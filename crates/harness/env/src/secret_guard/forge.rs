@@ -1,10 +1,33 @@
 //! Rules 2 and 4: which commands write to a forge or tracker, whether the text they send holds command substitution,
-//! and which files they send.
+//! and which files they send. The board counts as a tracker.
 
 use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
 use super::shell::{Command, Script, Word};
 
+/// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. The guard checks
+/// every other one, and a new subcommand until this list names it.
+pub const SUBCOMMANDS_THAT_POST_NOTHING: [(&str, &[&str]); 19] = [
+    ("archon", &["alarm", "answer", "attach", "brief", "dismiss", "enqueue", "list", "mute", "status", "tail", "wake"]),
+    ("config", &["explain", "migrate", "schema", "show"]),
+    ("daemon", &["end-cooldown", "log", "pause", "quit", "resume", "stop"]),
+    ("diagnose", &[]),
+    ("divine", &["list", "search", "show"]),
+    ("graph", &[]),
+    ("hook", &["antigravity", "claude", "claude-status-line", "commit-attribution", "list", "pi"]),
+    ("lint", &[]),
+    ("pr", &["merge-default"]),
+    ("prompt", &["list", "show"]),
+    ("spec", &["pending", "show"]),
+    ("state", &[]),
+    ("status", &[]),
+    ("tally", &[]),
+    ("template", &["show"]),
+    ("token", &[]),
+    ("update", &[]),
+    ("verify", &[]),
+    ("worktree", &["create"]),
+];
 const HTTP_CLIENTS: [&str; 5] = ["curl", "http", "https", "xh", "xhs"];
 const FORGE_HOSTS: [&str; 6] =
     ["github.com", "api.github.com", "uploads.github.com", "gitlab.com", "linear.app", "api.linear.app"];
@@ -72,11 +95,12 @@ fn is_forge_command(command: &Command, project_host: Option<&str>) -> bool {
     }
 }
 
-/// Returns whether an `egregore` command posts text to a forge or tracker. `egregore divine` does not, since it writes
-/// to the local board.
 fn posts_through_egregore(command: &Command) -> bool {
-    let words: Vec<&str> = command.subcommand().iter().map(|word| word.text.as_str()).collect();
-    matches!(words.as_slice(), ["pr", "open", ..] | ["issue", "create" | "resolve", ..] | ["spec" | "snag", ..])
+    let mut words = command.subcommand().iter().map(|word| word.text.as_str());
+    let (group, verb) = (words.next(), words.next());
+    !SUBCOMMANDS_THAT_POST_NOTHING.iter().any(|(name, verbs)| {
+        group == Some(*name) && (verbs.is_empty() || verb.is_some_and(|verb| verbs.contains(&verb)))
+    })
 }
 
 fn is_forge_host(host: &str, project_host: Option<&str>) -> bool {
@@ -100,20 +124,33 @@ fn flag_files(command: &Command) -> Vec<String> {
         .skip(1)
         .map(|word| if word.substitutions.is_empty() { word.text.as_str() } else { "" })
         .collect();
-    let files: Vec<&str> = match (command.program(), args.first()) {
-        (Some("gh" | "glab"), Some(&"api")) => {
+    let subcommand = command.subcommand().first().map(|word| word.text.as_str());
+    let files: Vec<&str> = match (command.program(), subcommand) {
+        (Some("gh" | "glab"), Some("api")) => {
             let mut files = option_values(&args, &["--input"]);
             files.extend(option_values(&args, &["-F", "--field"]).into_iter().filter_map(|field| after(field, "=@")));
             files
         }
         (Some("gh"), _) => option_values(&args, &["--body-file", "-F", "--notes-file"]),
         (Some("glab"), _) => option_values(&args, &["--description-file"]),
+        (Some("egregore"), Some("divine")) => approved_files(&args),
         (Some("egregore"), _) => option_values(&args, &["--body-file", "--file", "--revise"]),
         (Some("curl"), _) => curl_files(&args),
         (Some(_), _) => args.iter().filter_map(|arg| httpie_file(arg)).collect(),
         (None, _) => Vec::new(),
     };
     files.into_iter().filter(|file| !file.is_empty()).map(str::to_owned).collect()
+}
+
+/// Returns the files whose content `egregore divine approval --file PATH NEW_FILE REASON` sends. `PATH` is where the
+/// content would go, and no file has to be there yet.
+fn approved_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    args.windows(3)
+        .filter_map(|words| match words {
+            ["--file", _, new_file] => Some(*new_file),
+            _ => None,
+        })
+        .collect()
 }
 
 fn curl_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
@@ -254,7 +291,8 @@ mod tests {
         assert!(!forge("ghx issue view 3"));
         assert!(!forge("egregore status"));
         assert!(!forge("egregore pr merge-default abc123"));
-        assert!(!forge("egregore divine post --title issue create"));
+        assert!(!forge("egregore divine show thr-3"));
+        assert!(!forge("GH_TOKEN=\"$(egregore token)\" git push"));
         assert!(!forge("curl https://example.com/github.com"));
         assert!(!forge("echo gh"));
     }
@@ -263,7 +301,16 @@ mod tests {
     fn an_option_before_the_subcommand_does_not_hide_a_posting_command() {
         assert!(forge("egregore --config c.toml pr open o/r --body-file b.md"));
         assert!(forge("egregore --ledger=l.db issue create o/r --body-file b.md"));
+        assert!(forge("egregore --config status snag --kind repair summary"));
         assert!(!forge("egregore --config snag status"));
+    }
+
+    #[test]
+    fn an_egregore_subcommand_that_the_guard_does_not_know_writes_to_a_forge() {
+        assert!(forge("egregore announce 'a release'"));
+        assert!(forge("egregore spec publish 3"));
+        assert!(forge("egregore \"$GROUP\" list"));
+        assert!(forge("echo 'issue create o/r' | xargs egregore"));
     }
 
     #[test]
@@ -306,6 +353,11 @@ mod tests {
         assert_eq!(files("egregore issue resolve 3 --file c.md"), ["c.md"]);
         assert_eq!(files("egregore pr open o/r --title t --body-file b.md"), ["b.md"]);
         assert_eq!(files("egregore spec review 3 --revise s.md"), ["s.md"]);
+        assert_eq!(
+            files("egregore divine approval --file a.rs new_a.rs why --file b.rs new_b.rs why"),
+            ["new_a.rs", "new_b.rs"]
+        );
+        assert_eq!(files("egregore --config c.toml divine approval --file a.rs new_a.rs why"), ["new_a.rs"]);
         assert_eq!(
             files("curl https://api.github.com -d @d.json --data-binary @e.json -T u.bin -F 'a=@f.md;type=text/plain'"),
             ["d.json", "e.json", "f.md", "u.bin"]

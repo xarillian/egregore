@@ -14,6 +14,8 @@ use egregore_betterleaks::ScanError;
 pub use egregore_contracts::{BETTERLEAKS_MISSING, HookVerdict, ScanFailure};
 use egregore_harness_core::{HarnessKind, antigravity};
 
+pub use forge::SUBCOMMANDS_THAT_POST_NOTHING;
+
 const REFUSED: &str = "Refused by the secret guard";
 
 /// A secret found by a [`SecretScanner`]. It carries only the rule that matched, so the secret never leaves the
@@ -191,16 +193,18 @@ pub fn check_shell_command(command: &str, project_forge_host: Option<&str>) -> S
     let writes_to_forge = forge::writes_to_forge(&script, project_forge_host);
     if writes_to_forge && forge::has_expansion(&script) {
         return ShellVerdict::Refuse(format!(
-            "{REFUSED} (substitution-in-forge-text): this command writes to a forge or tracker, and its text holds \
-             command substitution (`$( )` or backticks), a variable, `~`, or a glob, which the shell would expand \
-             and send. Put the text in a file and pass the file by its plain path, such as `--body-file body.md`."
+            "{REFUSED} (substitution-in-forge-text): this command writes to a forge, a tracker, or the board, and it \
+             holds command substitution (`$( )` or backticks), a variable, `~`, or a glob, which the shell would \
+             expand and send. Put the text in a file and pass the file by its plain path, such as `--body-file \
+             body.md`. A command that takes no file, such as `egregore divine reply`, takes the text in single quotes, \
+             with each apostrophe in it as `'\\''`."
         ));
     }
     if writes_to_forge && forge::changes_directory(&script) {
         return ShellVerdict::Refuse(format!(
-            "{REFUSED} (directory-change-in-forge-command): this command changes directory and writes to a forge or \
-             tracker, so the guard cannot tell which files it sends. Run the forge command on its own from the \
-             working directory."
+            "{REFUSED} (directory-change-in-forge-command): this command changes directory and writes to a forge, a \
+             tracker, or the board, so the guard cannot tell which files it sends. Run the forge command on its own \
+             from the working directory."
         ));
     }
     let files = if writes_to_forge { forge::sent_files(&script, project_forge_host) } else { Vec::new() };
@@ -571,16 +575,99 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_in_the_body_file_of_a_pull_request_opened_through_egregore_is_refused() {
+    fn a_variable_in_text_that_an_egregore_command_posts_is_refused() {
         // Setup
-        let call = shell("egregore pr open o/r --title t --body-file body.md --head fix");
+        let commands = [
+            "egregore issue create o/r --title \"$TEXT\" --body-file body.md",
+            "egregore issue resolve 3 --file \"$TEXT\"",
+            "egregore pr open o/r --title \"$TEXT\" --body-file body.md --head fix",
+            "egregore snag --kind repair \"$TEXT\"",
+            "egregore spec submit 3 --blocked \"$TEXT\"",
+            "egregore spec review 3 --deny \"$TEXT\"",
+            "egregore divine approval --file a.rs new.rs \"$TEXT\"",
+            "egregore divine ask \"$TEXT\" --why blocked",
+            "egregore divine post --title t --body \"$TEXT\"",
+            "egregore divine record --question q --answer \"$TEXT\"",
+            "egregore divine reply q-3 \"$TEXT\"",
+            "egregore divine tag thr-3 \"$TEXT\"",
+            "egregore divine verdict att-3 --verdict ack --note \"$TEXT\"",
+        ];
+
+        for command in commands {
+            // Execute
+            let reason = refusal(command);
+
+            // Assert
+            assert!(reason.contains("(substitution-in-forge-text)"), "{command}\n{reason}");
+        }
+    }
+
+    #[test]
+    fn a_secret_in_a_file_that_an_egregore_command_posts_is_refused() {
+        // Setup
+        let commands = [
+            "egregore issue create o/r --title t --body-file body.md",
+            "egregore issue resolve 3 --file body.md",
+            "egregore pr open o/r --title t --body-file body.md --head fix",
+            "egregore spec submit 3 --file body.md",
+            "egregore spec review 3 --revise body.md",
+            "egregore divine approval --file notes.md body.md why",
+        ];
         let body = format!("token {MARKER}\n");
 
+        for command in commands {
+            // Execute
+            let verdict = run_secrets(&shell(command), None, &MarkerScanner, files(&[("body.md", &body)]));
+
+            // Assert
+            let reason = verdict_refusal(verdict);
+            assert!(reason.contains("(github-app-token) in `body.md`"), "{command}\n{reason}");
+        }
+    }
+
+    #[test]
+    fn text_in_single_quotes_reaches_the_board_as_it_is_written() {
+        // Setup
+        let commands = [
+            "egregore divine reply q-3 'Run `cargo xtask clippy`, and leave $HOME and ~/notes*.md alone.'",
+            r"egregore divine reply q-3 'It'\''s `x` that costs $5, and I can'\''t say why.'",
+            r#"egregore divine reply q-3 'It'"'"'s $(date), not `date`.'"#,
+            "egregore divine reply q-3 'First line.\n\n- `a`: $1\n- `b`: $2'",
+            r"egregore divine ask 'Should `$TMPDIR` win, or the operator'\''s key?' --why 'I can'\''t start without it.'",
+            "egregore divine post --question 'Which of `a` and `b`?' --why '$PATH differs.' --option '`a`' --option '`b`'",
+            r"egregore divine post --title 'The daemon'\''s log' --body 'It holds `$(x)`.'",
+        ];
+
+        for command in commands {
+            // Execute
+            let verdict = run_secrets(&shell(command), None, &MarkerScanner, files(&[]));
+
+            // Assert
+            assert_eq!(verdict, HookVerdict::Allow, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_text_for_a_command_without_a_file_option_names_single_quotes() {
         // Execute
-        let reason = verdict_refusal(run_secrets(&call, None, &MarkerScanner, files(&[("body.md", &body)])));
+        let reason = refusal("egregore divine reply q-3 \"Run `date`.\"");
 
         // Assert
-        assert!(reason.contains("(github-app-token) in `body.md`"), "{reason}");
+        assert!(reason.contains(r"takes the text in single quotes, with each apostrophe in it as `'\''`"), "{reason}");
+    }
+
+    #[test]
+    fn an_approval_may_name_a_file_that_is_not_there_yet_but_not_an_unreadable_draft() {
+        // Setup
+        let call = shell("egregore divine approval --file src/new.rs draft.rs 'The parser moves here.'");
+
+        // Execute
+        let readable = run_secrets(&call, None, &MarkerScanner, files(&[("draft.rs", "fn parse() {}\n")]));
+        let unreadable = run_secrets(&call, None, &MarkerScanner, files(&[]));
+
+        // Assert
+        assert_eq!(readable, HookVerdict::Allow);
+        assert!(verdict_refusal(unreadable).contains("cannot read `draft.rs`"));
     }
 
     #[test]
