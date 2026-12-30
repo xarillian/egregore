@@ -1,6 +1,10 @@
-//! Antigravity reads its environment from `ANTIGRAVITY_CONFIG_REL_DIR`, a copy of `~/.gemini` whose instructions,
-//! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's. The MCP
-//! servers are the machine's own that the role names, with the role's own added.
+//! Antigravity reads its environment from `--gemini_dir`, which replaces `~/.gemini` for one process. The environment is
+//! a copy of `~/.gemini` whose instructions, skills, hooks, MCP servers, and plugins Egregore writes and whose sign-in
+//! and history link back to the machine's. The MCP servers are the machine's own that the role names, with the role's
+//! own added.
+//!
+//! `agy --help` does not list `--gemini_dir`. An `agy` without the flag refuses to start, so no agent runs without its
+//! hooks.
 
 use std::path::Path;
 
@@ -17,7 +21,7 @@ use super::{
 };
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
-const CONTEXT_BEARING_ROOT: [&str; 4] = ["AGENTS.md", "GEMINI.md", "config", "context"];
+const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
 /// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
 
@@ -40,15 +44,7 @@ pub(super) fn write(
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
     let instructions = contents.context(&Value::Object(hooks.clone()), HarnessKind::Antigravity, &repo_files);
-    let flags = if contents.extra_context.is_some() {
-        // Pass an isolated directory holding only AGENTS.md via --add-dir because agy 1.5.32 ignores ANTIGRAVITY_CONFIG_REL_DIR.
-        write_file(&staging.join("context/AGENTS.md"), &instructions)?;
-        std::os::unix::fs::symlink("context/AGENTS.md", staging.join("AGENTS.md"))?;
-        vec![Word::plain("--add-dir"), Word::entry("context")]
-    } else {
-        write_file(&staging.join("AGENTS.md"), &instructions)?;
-        Vec::new()
-    };
+    write_file(&staging.join("AGENTS.md"), &instructions)?;
     egregore_hooks.join_antigravity_hooks(&mut hooks);
     write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
@@ -56,12 +52,10 @@ pub(super) fn write(
     write_owner_only_json(&config.join("mcp_config.json"), &mcp)?;
 
     Ok(LaunchPlan {
-        prefix: vec![
-            Word::plain("env"),
-            Word::dir("ANTIGRAVITY_CONFIG_REL_DIR="),
-            Word::Plain(contents.spec.compaction.agy_override()),
-        ],
-        flags,
+        prefix: vec![Word::plain("env"), Word::Plain(contents.spec.compaction.agy_override())],
+        // A shared `agy` server runs each turn on its own configuration, so an agent that attached to one would lose
+        // this environment.
+        flags: vec![Word::plain("--gemini_dir"), Word::Dir, Word::plain("--no-server")],
     })
 }
 
