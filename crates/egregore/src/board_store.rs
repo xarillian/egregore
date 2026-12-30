@@ -399,6 +399,37 @@ mod tests {
     }
 
     #[test]
+    fn another_poll_of_the_factory_and_an_agents_poll_with_the_same_options_are_no_issue_questions() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let poll = |author: &str, role: AuthorRole, options: [&str; 2]| NewThread {
+            parent_ref: Some("acme/app#7".to_owned()),
+            ..thread(
+                author,
+                role,
+                AttachmentPayload::Poll {
+                    question: "Start #7?".to_owned(),
+                    why_now: String::new(),
+                    options: options.map(str::to_owned).to_vec(),
+                    recommendation: String::new(),
+                },
+            )
+        };
+        let polls = [
+            poll("factory", AuthorRole::Factory, ["Now", "Later"]),
+            poll(SERVITOR, AuthorRole::Servitor, ["Start it", "Send it back"]),
+        ];
+
+        // Execute
+        for poll in &polls {
+            specs.with_store(|store| store.post_thread(poll)).expect("posted");
+        }
+
+        // Assert
+        assert_eq!(specs.open_issue_questions().expect("open questions"), []);
+    }
+
+    #[test]
     fn an_issue_question_acknowledged_or_answered_in_other_words_sends_the_issue_back_with_them() {
         // Setup
         let specs = DiviningSpecStore::in_memory();

@@ -10,9 +10,10 @@ use egregore_factory_rules::ports::*;
 use egregore_factory_rules::triage::IssueTriageOutcome;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, PassContext, run_pass};
 use egregore_factory_workflows::triage::issue::{TriagedProject, run_issue_triage};
+use egregore_factory_workflows::triage::operator_questions::TriageStores;
 use egregore_test_support::git::TempRepo;
 
-use crate::world::{Factory, TestResult};
+use crate::world::{Factory, TestResult, lock};
 
 const MANIFEST: &str = "[triage]\nthresholds = [\n  { at_least = 0.8, result = \"pass\" },\n  { at_least = 0.4, \
                         result = \"ask\" },\n  { at_least = 0, result = \"fail\" },\n]\n";
@@ -172,6 +173,53 @@ fn a_changed_issue_loses_its_question_and_is_judged_again_in_the_same_pass() -> 
     assert_eq!(bench.open_questions()?, Vec::<String>::new());
     assert_eq!(bench.factory.specs.issue_answer("thr-1")?, IssueAnswer::Withdrawn);
     assert_eq!(bench.launched(), [Some("#42".to_owned())]);
+    Ok(())
+}
+
+#[test]
+fn a_comment_by_a_person_changes_what_the_question_was_about_and_one_by_a_bot_does_not() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-comment")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+    let comment = |author_kind: CommentAuthorKind| IssueComment {
+        author: "ada".to_owned(),
+        body: "Read it from the root.".to_owned(),
+        created_at: "2026-12-07T00:00:00Z".to_owned(),
+        author_kind,
+    };
+
+    // Execute
+    lock(&bench.factory.app.tracker.comments).push(comment(CommentAuthorKind::Bot));
+    bench.pass(1_060)?;
+    let after_the_bot = bench.open_questions()?;
+    lock(&bench.factory.app.tracker.comments).push(comment(CommentAuthorKind::Human));
+    bench.pass(1_120)?;
+
+    // Assert
+    assert_eq!(after_the_bot, ["thr-1"]);
+    assert_eq!(bench.open_questions()?, ["thr-2"]);
+    Ok(())
+}
+
+#[test]
+fn an_issue_judged_by_hand_after_it_changed_keeps_only_the_new_question() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-by-hand")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+    bench.factory.app.tracker.change(42, |issue| issue.title = "Doubtful manifest and more".to_owned());
+    let [app, _] = bench.factory.projects();
+    let project = TriagedProject { config: &app.config, path: &bench.checkout.path };
+    let judge = Judge { asked: Arc::default() };
+    let stores = TriageStores { ledger: &bench.factory.ledger, board: &bench.factory.specs, now_epoch_secs: 1_060 };
+
+    // Execute
+    run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitLab(42), project, Some(stores))?;
+
+    // Assert
+    assert_eq!(bench.factory.specs.issue_answer("thr-1")?, IssueAnswer::Withdrawn);
+    assert_eq!(bench.open_questions()?, ["thr-2"]);
     Ok(())
 }
 

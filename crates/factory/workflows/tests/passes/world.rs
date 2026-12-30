@@ -43,7 +43,7 @@ pub(crate) enum AutoMerge {
     Stuck,
 }
 
-fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -347,6 +347,8 @@ fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    /// The comments on every issue alike.
+    pub(crate) comments: Mutex<Vec<IssueComment>>,
     writes: Journal,
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
@@ -385,7 +387,7 @@ impl IssueTracker for Tracker {
             },
             labels: issue.labels.clone(),
             issue_type: None,
-            comments: Vec::new(),
+            comments: lock(&self.comments).clone(),
             open_blockers: Vec::new(),
         })
     }
