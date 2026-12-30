@@ -211,6 +211,9 @@ those files or the generated guide. The app rewrites them on start.
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
   `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
   native, and no command or mod reads or types a key there.
+- The Archons page is the mod `archons`. `page.open {"name": "Archons"}` shows the
+  aeon and every archon, with their settings, mail and wakes. Its functions are
+  `archons`, `wakeArchon`, `messageArchon` and `dismissMail`, beside those of Config.
 - The Metrics page reads its dashboards from `dashboards/<name>.json` in the app
   home and from `mods/<mod>/dashboards/`, and shows a saved file at once. The
   person's copy of a mod's dashboard is in `dashboards/<mod>/`. The format is

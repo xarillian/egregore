@@ -198,12 +198,12 @@ fn metrics_opens(cx: &mut gpui::TestAppContext) {
     let mut page = MetricsPage::open(cx);
     page.shows("Tokens written by agent");
 
-    // Assert: Archons is at 30, on a branch of its own.
+    // Assert
     let order = |name: &str| {
         let manifest = std::fs::read_to_string(metrics_file(&format!("mods/{name}/mod.json"))).unwrap();
         serde_json::from_str::<serde_json::Value>(&manifest).unwrap()["page"]["order"].as_u64().unwrap()
     };
-    assert_eq!((order("metrics"), order("config")), (40, 50));
+    assert!(["archons", "metrics", "config"].map(order).is_sorted());
     let tabs = ["usage", "issues", "skills"].map(|name| drawn(page.cx, &format!("dashboard-metrics/{name}.json")).unwrap().left());
     assert!(tabs.is_sorted());
 }

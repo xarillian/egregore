@@ -90,6 +90,7 @@ const claude = () => harness("claude", { limits: [limit("five_hour", 23, NOON + 
 const workspace = () => ({
   usage: [] as Harness[],
   read: { running: true, error: null as string | null },
+  archons: { running: true, error: null, archons: [] as { name: string; state: string }[], changes: [] as { kind: string; archon: string }[] },
   pages: [{ mod: "inbox", name: "Inbox", icon: "mods/inbox/inbox.svg", count: 11, listed: true }, { mod: "archons", name: "Archons", icon: "mods/archons/archons.svg", count: 0, listed: true }],
   spaces: [{ id: "s1", name: "egregore", active: true, tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "docs", named: true }] }],
   panes: [{ pane: "p1", tab: "t2", terminal: "a2", focused: true }],
@@ -106,10 +107,11 @@ const workspace = () => ({
 
 async function sidebar(world = workspace(), focus: Record<string, unknown> = { pane: "p1", terminal: "a2" }) {
   const ran: unknown[][] = [];
+  const shared: Record<string, unknown> = {};
   const scrolled: number[] = [];
   let order: string[] = [];
   let command: (value: string) => void = () => {};
-  const work = await load("sheet-side", "work.js", "workRows");
+  const work = await load("sheet-side", "work.js", "({ AEON, workRows, workingArchons })");
   class SpaceList {
     pressed = null;
     rows(t: unknown, folded: boolean, spaces: any[]) {
@@ -128,7 +130,8 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   });
   const bindings = {
     ...menus, UsageRows: usage.UsageRows, div: element, svg: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({ scroll_to_item: (index: number) => scrolled.push(index) }) },
-    SpaceList, current: (t: unknown) => t, shownName: (name: string) => name, spaceMark: element, workRows: work,
+    SpaceList, current: (t: unknown) => t, shownName: (name: string) => name, spaceMark: element, ...work, archons: () => world.archons,
+    shared: (key: string) => shared[key] ?? null, setShared: (key: string, value: unknown) => { shared[key] = value; },
     pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents, terminals: () => world.terminals,
     focused: () => focus, layout: () => null, window: () => ({ platform: "linux" }), checking: () => false,
     nextCommand: () => new Promise<string>(resolve => { command = resolve; }),
@@ -142,7 +145,7 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   const theme = new Proxy({}, { get: (_, name) => name });
   const render = (folded = false) => view.render(theme, folded) as Element;
   return {
-    view, render, ran, scrolled, opened, closed, cx,
+    view, render, ran, shared, scrolled, opened, closed, cx,
     card: (id: string) => new usage.UsageCard(id, cx).render(theme) as Element,
     handle, openAgent,
     order: () => order,
@@ -157,6 +160,25 @@ test("each running agent is listed by its work, with the aeon first", async () =
   expect(h.order()).toEqual(["a4", "a1", "a3", "a2"]);
   expect(h.order().map(address => texts(find(root, `agent-${address}`)).join())).toEqual(["aeon", "repair-596", "spec-ENG-12", "docs"]);
   expect(find(root, "agent-a1").calls.tooltip).toEqual(["PR #596: Fix the suite"]);
+});
+
+test("a working archon and one that you woke follow the aeon, and a click shows its page each time", async () => {
+  // Setup
+  const world = workspace();
+  world.archons.archons = [{ name: "acme__app__docs", state: "working" }, { name: "triage", state: "sleeping" }, { name: "herald", state: "warm_idle" }];
+  world.archons.changes = [{ kind: "wake", archon: "triage" }, { kind: "message", archon: "herald" }];
+  const h = await sidebar(world);
+
+  // Execute
+  const shown = texts(h.render());
+  const row = find(h.render(), "archon-row-acme__app__docs");
+  row.calls.on_click[0]();
+  row.calls.on_click[0]();
+
+  // Assert
+  expect(shown.slice(shown.indexOf("Agents"))).toEqual(["Agents", "aeon", "docs", "triage", "repair-596", "spec-ENG-12", "docs"]);
+  expect(h.shared["archons.open"]).toEqual({ name: "acme__app__docs", at: 2 });
+  expect(h.ran).toEqual([["page.open", { name: "Archons" }], ["page.open", { name: "Archons" }]]);
 });
 
 test("each page shows its name and, when something waits, its count", async () => {

@@ -11099,6 +11099,8 @@ export default class Probe extends View {
     #[cfg(unix)]
     include!("window/item_tests.rs");
     #[cfg(unix)]
+    include!("window/archons_page_tests.rs");
+    #[cfg(unix)]
     include!("window/metrics_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a

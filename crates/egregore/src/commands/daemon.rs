@@ -76,7 +76,7 @@ use crate::memory_pressure::MemoryPressureWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ArchonServices, ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
+use crate::persistent_runner::{ArchonServices, ManualWakeQueue, NextWakes, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::transcript_watcher::TranscriptWatcher;
@@ -441,12 +441,13 @@ fn run_foreground(
     let resting = shutdown.clone();
     let slots = Live::new(daemon_cfg.clone());
     let (stop_slots, stop_state) = (slots.clone(), runtime_state.clone());
-    let manual_wakes = ManualWakeQueue::default();
+    let (manual_wakes, next_wakes) = (ManualWakeQueue::default(), NextWakes::default());
     let persistent_pool = PersistentPoolHandle::new()?;
     let (on_prepare_attach, on_complete_attach) = persistent_pool.attach_hooks();
     let persistent_backend = Arc::new(
         SwarmStoreBackend::new(SwarmStore::open(&db_path)?)
             .with_wake_hook(manual_wakes.hook(shutdown.clone()))
+            .with_next_wake_hook(next_wakes.hook())
             .with_attach_hooks(on_prepare_attach, on_complete_attach),
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
@@ -526,7 +527,8 @@ fn run_foreground(
         manual_wakes,
         strata_server.clone(),
         shutdown.clone(),
-    )?;
+    )?
+    .with_next_wakes(next_wakes);
     let strata = LiveStrata::new(machine.clone(), strata_server.clone());
     let launcher = LiveLauncher::new(strata.clone());
     let live = LiveMachine {

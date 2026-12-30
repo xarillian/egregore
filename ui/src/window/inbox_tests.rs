@@ -1810,8 +1810,8 @@ fn inbox_reminder_changed(cx: &mut gpui::TestAppContext) {
     assert!(drawn(cx, "pin-thr-2").is_some());
 }
 
-/// Serves the items of the Inbox's and the issue page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
-/// so that a screenshot can be compared with the prototype's. The sessions show the terminal in `EGREGORE_SAMPLE_TERMINAL`.
+/// Serves the items of the Inbox's and the issue page's prototype, and the activity of the archons in it, until it is
+/// stopped, for a window started with the same `XDG_RUNTIME_DIR`, so that a screenshot can be compared with the prototype's. The sessions show the terminal in `EGREGORE_SAMPLE_TERMINAL`.
 /// The Metrics page gets the answers in the file that `EGREGORE_SAMPLE_METRICS` names, as `sample_metrics` reads it.
 #[test]
 #[ignore = "runs until it is stopped"]
@@ -1930,6 +1930,7 @@ fn serve_the_items_of_the_prototype() {
         answers.mention_names = mention_names();
         answers.answer_metrics = std::env::var_os("EGREGORE_SAMPLE_METRICS").map(|file| sample_metrics(file.as_ref()));
         answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
+        answers.archons = archons_of_the_prototype(now);
     }
     loop {
         std::thread::park();

@@ -333,6 +333,12 @@ impl Keyed for ArchonConfig {
 }
 
 impl ArchonConfig {
+    /// Returns the archon `name` with the default of every setting.
+    pub(crate) fn without_settings(name: String, source: ArchonSource) -> Result<Self> {
+        let fields = toml::from_str("").map_err(|err| Error::Config(format!("an archon needs a setting: {err}")))?;
+        Ok(Self { source, ..Self::from_keyed(name, fields) })
+    }
+
     /// Returns where the archon's settings are, as an error names it: `[archons.docs.wake]` for the `wake` table of a
     /// machine config entry, and `/path/docs.toml [wake]` for the one of a file. An empty `table` stands for the
     /// archon's top-level keys.

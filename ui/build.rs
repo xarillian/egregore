@@ -12,6 +12,20 @@ use std::path::Path;
 /// The files of the Inbox that the page of one issue uses too. A mod can only import from its own folder.
 const SHARED_WITH_ITEM: [&str; 5] = ["answering.js", "item.js", "items.js", "mentions.js", "picker.js"];
 
+/// The files of the Config page that the Archons page uses too. It draws its icons from the Config page's folder.
+const SHARED_WITH_ARCHONS: [&str; 10] = [
+    "controls.js",
+    "fields.js",
+    "library.js",
+    "models.js",
+    "page.js",
+    "prompts.js",
+    "savebar.js",
+    "settings.js",
+    "shipped.js",
+    "values.js",
+];
+
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -50,6 +64,9 @@ fn main() {
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut mods = files(&base, "defaults/mods");
     mods.extend(SHARED_WITH_ITEM.map(|file| include(&format!("item/{file}"), &format!("defaults/mods/inbox/{file}"))));
+    mods.extend(
+        SHARED_WITH_ARCHONS.map(|file| include(&format!("archons/{file}"), &format!("defaults/mods/config/{file}"))),
+    );
     embed(&mods, "DEFAULT_MODS", "default_mods.rs");
     embed(&files(&base, "defaults/icons"), "DEFAULT_ICONS", "default_icons.rs");
     embed(&files(&base, "defaults/frame"), "FRAME_MODS", "frame_mods.rs");

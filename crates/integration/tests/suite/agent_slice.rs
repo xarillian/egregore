@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_swarm_runtime::agent_slice::{
-    Agent, BASH_ENV, Limits, Shares, SliceScopes, install_bash_env, limit_archon_scopes, limit_unit, probe,
-    scope_prefix,
+    Agent, BASH_ENV, Limits, Shares, SliceMemory, SliceScopes, install_bash_env, limit_archon_scopes, limit_unit,
+    probe, scope_prefix,
 };
 
 use crate::support::TestResult;
@@ -281,8 +281,13 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     let held = first_line(&mut holder)?;
     let full = SliceScopes::new(&anonymous.name).memory();
     let scope = printed_cgroup(&mut reader)?;
-    let in_use = fs::read_to_string(scope.with_file_name("memory.current"));
-    let reclaimable = SliceScopes::new(&cached.name).memory();
+    let scopes = SliceScopes::new(&cached.name);
+    let reading = || -> TestResult<(u64, SliceMemory)> {
+        let in_use = fs::read_to_string(scope.with_file_name("memory.current"))?.trim().parse()?;
+        Ok((in_use, scopes.memory()?.ok_or("the slice does not run")?))
+    };
+    // The kernel can count the page cache in `memory.current` before it does in `memory.stat`.
+    let cache = once_applied(reading, |(_, memory)| !memory.is_at_limit(None));
     for child in [&mut holder, &mut reader] {
         child.kill()?;
         child.wait()?;
@@ -293,7 +298,7 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     assert_eq!(held, "held");
     let full = full?.ok_or("the slice does not run")?;
     assert!(full.is_at_limit(None), "{full:?}");
-    let (in_use, reclaimable) = (in_use?.trim().parse::<u64>()?, reclaimable?.ok_or("the slice does not run")?);
+    let (in_use, reclaimable) = cache?;
     assert!(in_use >= 230 << 20, "the page cache left {in_use} bytes in use");
     assert!(!reclaimable.is_at_limit(None), "{reclaimable:?}");
     Ok(())
@@ -401,15 +406,12 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
 
 /// Returns the first reading of a cgroup that `applied` accepts, or the last one after ten seconds. systemd may write
 /// a limit to the cgroup after `systemctl` has returned.
-fn once_applied(
-    read: impl Fn() -> io::Result<[String; 3]>,
-    applied: impl Fn(&[String; 3]) -> bool,
-) -> io::Result<[String; 3]> {
+fn once_applied<T, E>(read: impl Fn() -> Result<T, E>, applied: impl Fn(&T) -> bool) -> Result<T, E> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let limits = read()?;
-        if applied(&limits) || Instant::now() >= deadline {
-            return Ok(limits);
+        let reading = read()?;
+        if applied(&reading) || Instant::now() >= deadline {
+            return Ok(reading);
         }
         thread::sleep(Duration::from_millis(50));
     }
