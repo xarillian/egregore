@@ -48,6 +48,6 @@ export function queueRow(t, issue, page) {
     .when(showsLabels && labels.length > 0, (el) => el.child(div().id(`queue-labels-${id}`).w_full().text_size(13).text_color(t.muted).child(labels.join(", "))))
     .child(h_flex().w_full().min_h(28).mt(5).items_center().gap(7).text_size(14)
       .children(condition(t, issue, page))
-      .when(showsNumber, (el) => el.child(div().flex_none().text_color(t.muted).child(issueLink(`queue-number-${id}`, page.keyOf(issue), url, page)))))
+      .when(showsNumber, (el) => el.child(div().flex_none().text_color(t.muted).child(issueLink(`queue-number-${id}`, page.keyOf(issue), url, page).text_decoration_none()))))
     .when(isOpen, (el) => el.child(opened(t, issue)));
 }
