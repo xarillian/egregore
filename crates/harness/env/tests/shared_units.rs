@@ -1,8 +1,9 @@
 //! Shares compiled dependencies between worktrees that the pinned toolchain builds.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
@@ -401,6 +402,42 @@ fn a_unit_that_cargo_has_not_finished_or_that_has_no_artifacts_is_not_stored() -
     lab.write(&format!("unfinished/target/debug/.fingerprint/{UNIT}/lib-common"), "0123456789abcdef")?;
     store_units(&unfinished, &lab.shared())?;
     assert_eq!(lab.stored_units()?, [UNIT]);
+    Ok(())
+}
+
+#[test]
+fn a_unit_is_stored_with_its_own_artifacts_only() -> TestResult {
+    // Setup
+    let lab = Lab::new()?;
+    let one = lab.compiled_worktree("one")?;
+    lab.write("one/target/debug/deps/libapp-fedcba9876543210.rlib", "the worktree's own")?;
+
+    // Execute
+    store_units(&one, &lab.shared())?;
+
+    // Assert
+    let stored = names(&lab.shared().join("store/target/debug/units").join(UNIT).join("deps"))?;
+    assert_eq!(stored, ["libcommon-0123456789abcdef.rlib"]);
+    Ok(())
+}
+
+#[test]
+fn a_target_directory_with_an_unreadable_entry_is_an_error() -> TestResult {
+    for entry in [".fingerprint", ".egregore-settled-units", &format!("build/{UNIT}/output")] {
+        // Setup
+        let lab = Lab::new()?;
+        let one = lab.built_worktree("one", "", ["word", "text"])?;
+        lab.write("one/target/debug/.egregore-settled-units", "")?;
+        let entry = one.join("target/debug").join(entry);
+        fs::set_permissions(&entry, Permissions::from_mode(0o200))?;
+
+        // Execute
+        let stored = store_units(&one, &lab.shared());
+
+        // Assert
+        fs::set_permissions(&entry, Permissions::from_mode(0o700))?;
+        assert!(stored.is_err(), "{}", entry.display());
+    }
     Ok(())
 }
 

@@ -27,8 +27,6 @@ const DEPS: &str = "deps";
 const BUILD: &str = "build";
 /// The file that every Cargo version locks while it builds in a profile's directory.
 const CARGO_LOCK: &str = ".cargo-lock";
-/// The length of the hash that ends a unit's name.
-const HASH_LEN: usize = 16;
 
 /// Lists, in a profile's directory, the units that never go to the store again.
 const SETTLED_UNITS: &str = ".egregore-settled-units";
@@ -384,7 +382,6 @@ fn hash_of(unit: &str) -> Option<&str> {
 /// Splits a unit's name, such as `serde-023b3335a8f95364`, into its package and hash.
 fn split_unit(unit: &str) -> Option<(&str, &str)> {
     unit.rsplit_once('-')
-        .filter(|(_, hash)| hash.len() == HASH_LEN && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// Locks `profile` against builds until the file is dropped, or returns `None` while Cargo builds in it.
@@ -420,13 +417,12 @@ fn settled_units(profile: &Path) -> Result<BTreeSet<String>> {
     }
 }
 
+/// Starts a store, unless there is one, whose age stays as it is.
 fn start_store(shared_target: &Path) -> Result<()> {
     let store = shared_target.join(STORE);
     fs::create_dir_all(&store)?;
-    match File::create_new(store.join(STARTED)) {
-        Err(err) if err.kind() != ErrorKind::AlreadyExists => Err(err.into()),
-        Ok(_) | Err(_) => Ok(()),
-    }
+    OpenOptions::new().create(true).append(true).open(store.join(STARTED))?;
+    Ok(())
 }
 
 /// Takes a store older than [`STORE_LIFETIME`] out of use. Deleting it can take longer than an agent's start may.
