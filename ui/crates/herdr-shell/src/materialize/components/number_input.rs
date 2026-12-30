@@ -200,7 +200,7 @@ impl Decoration {
         // Motion is sampled against an identity the same way every other node's
         // is; the script's own name for the slot wins over its address for the
         // same reason it does there.
-        apply_motion(element_id(slot, behavior.key.clone()), &motions, &mut refinement, window, cx);
+        apply_motion(element_id(arena, slot, behavior.key.clone()), &motions, &mut refinement, window, cx);
 
         let flex = match component {
             Component::Div => None,

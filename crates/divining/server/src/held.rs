@@ -3,10 +3,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::ThreadId;
+use egregore_contracts::time::now_ms;
 use egregore_divining_domain::{HeldAction, HeldAnswer, WorkReactionKind};
 use egregore_divining_store::Application;
 
@@ -159,12 +160,6 @@ impl HeldAnswers {
     fn report_not_applied(&self, thread_id: &ThreadId, reason: &str) {
         (self.report)(HeldFailure::NotApplied { thread_id, reason });
     }
-}
-
-/// Returns the time now, in milliseconds since the epoch.
-#[must_use]
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

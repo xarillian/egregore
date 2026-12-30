@@ -8,7 +8,7 @@ use super::{
 };
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
-use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, queued_issue};
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -51,19 +51,9 @@ struct Scene {
 impl Scene {
     fn agent(stage: &str, work: (&str, &str), state: &str) -> Self {
         let issue = QueuedIssue {
-            repo: repo(),
-            issue_id: IssueId::GitHub(21),
-            stage: Stage::InProgress,
             title: "Add a flag".to_owned(),
             priority: Priority::Position(1),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
+            ..queued_issue(repo(), IssueId::GitHub(21), Stage::InProgress)
         };
         let project = ProjectWorld {
             spec_enabled: true,

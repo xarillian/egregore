@@ -7,9 +7,9 @@ use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::{LinearStates, TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FinishedIssues, HeadCi, IssueId, IssueTracker,
-    Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore,
-    StatusSource, StatusState, StatusVerdict, TriageFeedback,
+    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FeedbackVerdict, FinishedIssues, HeadCi, IssueId,
+    IssueTracker, Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy,
+    StageStore, StatusSource, StatusState, StatusVerdict, TriageFeedback,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -302,8 +302,7 @@ fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs()
     assert_eq!(on_forgejo, [Some("2026-12-07T09:00:00Z".to_owned()), None]);
 }
 
-/// A listed pull request whose posted `Review triage` status did not pass, so the listing on GitLab and Forgejo read no
-/// threads.
+/// A listed pull request that could not merge, so the listing on GitLab and Forgejo read no threads.
 fn listed(number: u64) -> OpenPullRequest {
     OpenPullRequest {
         opened_at: None,
@@ -335,15 +334,17 @@ fn every_forge_tells_whether_a_listed_pull_request_has_an_unresolved_thread() {
         ("/api/v4/projects/acme%2Fapp/merge_requests/7/discussions", RESOLVED),
         ("/api/v4/projects/acme%2Fapp/merge_requests/8/discussions", UNRESOLVED),
         (
-            "/api/v1/repos/acme/app/pulls/7/comments",
+            "/api/v1/repos/acme/app/pulls/7/reviews/1/comments",
             r#"[{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":{"login":"dev"}}]"#,
         ),
         (
-            "/api/v1/repos/acme/app/pulls/8/comments",
+            "/api/v1/repos/acme/app/pulls/8/reviews/2/comments",
             r#"[{"id":2,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":null}]"#,
         ),
+        ("/api/v1/repos/acme/app/pulls/7/reviews", r#"[{"id":1,"state":"COMMENT"}]"#),
+        ("/api/v1/repos/acme/app/pulls/8/reviews", r#"[{"id":2,"state":"COMMENT"}]"#),
     ]);
     let base = server.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
@@ -700,7 +701,10 @@ fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edit
 
     // Assert
     let reasons = vec!["No criteria".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
 }
 
@@ -806,8 +810,27 @@ fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
 
     // Assert
     let reasons = vec!["Two features".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
+}
+
+#[test]
+fn linear_reads_a_pass_as_the_last_verdict_on_an_issue_that_was_sent_back_before() {
+    // Setup
+    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
+    let server = linear_with(&serde_json::json!([
+        comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"),
+        comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
+    ]));
+
+    // Execute
+    let feedback = linear(&server).triage_feedback(&IssueId::Linear("OPS-7".to_owned())).expect("feedback");
+
+    // Assert
+    assert_eq!(feedback, Some(TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 }));
 }
 
 #[test]

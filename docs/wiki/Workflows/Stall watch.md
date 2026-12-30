@@ -4,7 +4,7 @@ tags: [egregore/workflows]
 ---
 # Stall watch
 
-The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. An agent that asked a question or requested an approval, and has not heard the outcome, is waiting and never stalled. Its quiet time starts again when it hears the outcome (see [[divine]]). The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes, or when the agent's transcript gets an entry. An agent's quiet time runs from the later of its mark and its status time, without the time in which memory pressure held the agent back.
+The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. `advance_activity` in `egregore-contracts` tracks the activity of the terminals, and `egregore-factory-rules` holds the checks of each stage, pull request, and CI result. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. An agent that asked a question or requested an approval, and has not heard the outcome, is waiting and never stalled. Its quiet time starts again when it hears the outcome (see [[divine]]). The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes, or when the agent's transcript gets an entry. An agent's quiet time runs from the later of its mark and its status time, without the time in which memory pressure held the agent back.
 
 An agent is stalled when it shows one of these for its harness's `stall_minutes`:
 
@@ -33,18 +33,21 @@ From the next pass, the stalled runs reconciler follows up each open stall. The 
 
 | Order | Rule | What the daemon does |
 |---|---|---|
-| 1 | The work no longer needs the agent | Ends the stall, and withdraws its question |
-| 2 | The operator answered | Does what the [[#What the operator can answer\|answer]] says |
-| 3 | The daemon asked, and has no answer | Waits |
-| 4 | The session stalled `max_session_stalls` times, or as many agents in a row stalled on this work | Asks the operator on the board |
-| 5 | The session can go on | Resumes it |
-| 6 | Otherwise | Starts a new agent |
+| 1 | The operator sent the issue back | Waits while the issue has an open pull request and is not ready again, then ends the stall |
+| 2 | The work no longer needs the agent | Ends the stall, and withdraws its question |
+| 3 | The operator answered | Does what the [[#What the operator can answer\|answer]] says |
+| 4 | The daemon asked, and has no answer | Waits |
+| 5 | The session stalled `max_session_stalls` times, or as many agents in a row stalled on this work | Asks the operator on the board |
+| 6 | The session can go on | Resumes it |
+| 7 | Otherwise | Starts a new agent |
 
-Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. Once the daemon has asked about a pull request, a push to it ends the stall too, and [[CI repair]] and the hand-overs decide what the new head needs. The daemon ends no stall while the listing that would say so could not be read.
+Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. Once the daemon has asked about a pull request, a push to it ends the stall too, and [[CI repair]] and the hand-overs decide what the new head needs. A push to the pull request of an implementing agent ends the stall in the same way until the operator answers about its issue. After that, the answer applies. The daemon ends no stall while the listing that would say so could not be read.
 
 ### Resuming the session
 
 The daemon starts the harness again with the ID of the same session, in the same worktree and with the same model and effort. Its first message names what the daemon saw, the step the agent owes, and what the next stall does. No spec agent starts, and a resume counts neither a claim nor a repair attempt.
+
+When the session does not start working in time, the next pass resumes it once more, because a machine under load can start it slowly. The ledger counts these timeouts, so a daemon restart adds no try. After the second timeout, a new agent takes the work over.
 
 The session goes on only on its own harness, so it waits for a slot there even when another harness has one free. While the harness cools down, the issue has the condition `no_free_slot`.
 
@@ -53,13 +56,13 @@ The session goes on only on its own harness, so it waits for a slot there even w
 A session cannot go on in these cases:
 
 - The agent reported no session, or its transcript is gone.
-- The harness ended at once, or did not start working in time, when the daemon tried to resume the session. The log says why. After such a failure, the daemon tries no other session on that harness until the next pass, because a harness that hangs holds the pass up for its whole start time.
+- The harness ended at once when the daemon tried to resume the session, or the session twice did not start working in time. The log says why. After each failed try, the daemon resumes no other session on that harness until the next pass, because a harness that hangs holds the pass up for its whole start time.
 - The harness left the role's pool.
 - The worktree is gone, or no longer carries the fingerprint of the work.
 
 Then a new agent of the same stage continues from the approved spec, the branch, and the uncommitted changes in the worktree. Its prompt holds an `## Earlier agent` section with each stall and the last message of the agent before it. A new repair agent reads the state of the pull request itself, because the CI, conflicts, and threads can have changed. So does the agent that replaces an implementing agent whose issue has an open pull request, because the first agent already got the comments.
 
-A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An answer of the operator starts that row again.
+A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An agent that ends without a stall, or an answer of the operator, starts that row again.
 
 ### Asking the operator
 
@@ -70,8 +73,8 @@ The question goes on the board. It names the issue or pull request, the time and
 ### What the operator can answer
 
 - **Start a new agent:** a new agent continues as above, and its prompt holds the operator's note.
-- **Send it back**, for an issue: the daemon releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments with the report and the note. The comment ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] launches nothing for it. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
-- **Leave it to me**, for a pull request: no agent works on the pull request until its head changes or someone comments on it after the answer. It has the condition `left_to_operator`.
+- **Send it back**, for an issue: the daemon releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments with the report and the note. The comment ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] launches nothing for it. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo. Until then, no agent works on the open pull request of the stopped agent, whether its CI fails, someone comments on it, or it conflicts. A pull request that someone opened by hand for the issue is not held. The issue has the condition `left_to_operator` meanwhile.
+- **Leave it to me**, for a pull request: no agent works on the pull request until its head changes or someone comments on it after the answer. It has the condition `left_to_operator` too.
 - **An answer in other words**, or an acknowledgement, does what the second option does, with the words as the note.
 
 ### What an open stall holds

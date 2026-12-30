@@ -6,13 +6,13 @@ use std::process::Command;
 use egregore_config::secrets::Secret;
 use egregore_contracts::error::{Error, Result};
 
-use super::output_within;
+use super::{ReadEntries, output_within};
 
-/// Returns the value of each `(secret, reference)`, read together.
+/// Returns the value of each `(secret, reference)`, read together, or why 1Password gave none.
 ///
 /// `op inject` fills a `NAME={{ op://... }}` template, one line per secret. A value that spans lines would break the
 /// template apart, so one is refused rather than cut.
-pub(super) fn read_all(op: &Path, references: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
+pub(super) fn read_all(op: &Path, references: &[(Secret, &str)]) -> Result<ReadEntries> {
     if references.is_empty() {
         return Ok(Vec::new());
     }
@@ -25,18 +25,15 @@ pub(super) fn read_all(op: &Path, references: &[(Secret, &str)]) -> Result<Vec<(
             "1Password returned a value that spans lines; egregore reads single-line secrets only".to_owned(),
         ));
     }
-    references
-        .iter()
-        .zip(lines)
-        .map(|((secret, _), line)| {
-            let value = line
-                .strip_prefix(secret.name())
-                .and_then(|rest| rest.strip_prefix('='))
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| Error::Config(format!("1Password returned no value for {secret}")))?;
-            Ok((*secret, value.trim().to_owned()))
-        })
-        .collect()
+    Ok(references.iter().zip(lines).map(|(&(secret, _), line)| (secret, value_in(line, secret))).collect())
+}
+
+fn value_in(line: &str, secret: Secret) -> Result<String> {
+    line.strip_prefix(secret.name())
+        .and_then(|rest| rest.strip_prefix('='))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::Config(format!("1Password returned no value for {secret}")))
 }
 
 fn inject(op: &Path, template: &str) -> Result<String> {

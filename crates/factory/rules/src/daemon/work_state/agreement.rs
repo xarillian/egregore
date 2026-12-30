@@ -13,7 +13,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
-use crate::daemon::world::testing::{ci_verdict, empty_project};
+use crate::daemon::world::testing::{ci_verdict, empty_project, queued_issue};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
     MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec,
@@ -99,13 +99,9 @@ impl Action {
                 matches!(state.step, Step::SpecReview | Step::PullRequest)
                     && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
             }
-            // While CI goes again, the issue waits for it and not yet for the lints.
             Self::PutLintHoldOnBoard => {
                 state.step == Step::PullRequest
-                    && state
-                        .conditions
-                        .iter()
-                        .any(|condition| matches!(condition, Condition::HeldByLints { .. } | Condition::Ci))
+                    && held.any(|condition| matches!(condition, Condition::HeldByLints { .. }))
             }
             Self::RepairCi => {
                 state.step == Step::PullRequest
@@ -147,7 +143,9 @@ impl Action {
             Self::GoOnAfterStall => !held.any(|condition| {
                 matches!(
                     condition,
-                    Condition::StalledWithOperator { .. } | Condition::LeftToOperator | Condition::NoAgent { .. }
+                    Condition::StalledWithOperator { .. }
+                        | Condition::LeftToOperator { .. }
+                        | Condition::NoAgent { .. }
                 )
             }),
         }
@@ -337,6 +335,8 @@ enum FollowUp {
     StartAgent,
     /// The operator answered at this time that no agent goes on.
     HandBack(u64),
+    /// The daemon sent the issue back after that answer.
+    SentBack,
 }
 
 /// An open stall of an agent at `stage`.
@@ -385,8 +385,10 @@ impl OpenStall {
             },
             session_stalls: vec![stall; stalls],
             unanswered_replacements: 1,
+            resume_timeouts: 0,
             resume_failure: (self.follow_up == FollowUp::NotResumed).then(|| "it never worked".to_owned()),
             thread: self.answer().map(|_| format!("thr-stall-{number}")),
+            is_sent_back: self.follow_up == FollowUp::SentBack,
         }
     }
 
@@ -397,6 +399,7 @@ impl OpenStall {
             FollowUp::Asked => Some(StallAnswer::Unanswered),
             FollowUp::StartAgent => Some(StallAnswer::StartAgent { note: String::new() }),
             FollowUp::HandBack(at) => Some(StallAnswer::HandBack { note: String::new(), at }),
+            FollowUp::SentBack => Some(StallAnswer::HandBack { note: String::new(), at: 400 }),
         }
     }
 }
@@ -545,19 +548,12 @@ impl Case {
 
     fn queued(&self, id: IssueId, number: u64) -> QueuedIssue {
         QueuedIssue {
-            repo: repo(),
-            issue_id: id,
-            stage: self.stage,
             title: format!("Issue {number}"),
             priority: Priority::Position(2),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
             open_blockers: (self.waiting == Waiting::Blocker).then(|| "#99".to_owned()).into_iter().collect(),
             stage_actor: (self.marker == Marker::Stranger).then(|| "mallory".to_owned()),
             previous_stage: Some(Stage::Triage),
-            label_actors: Vec::new(),
+            ..queued_issue(repo(), id, self.stage)
         }
     }
 
@@ -1058,6 +1054,7 @@ fn open_stall() -> impl Strategy<Value = OpenStall> {
         FollowUp::StartAgent,
         FollowUp::HandBack(400),
         FollowUp::HandBack(600),
+        FollowUp::SentBack,
     ]);
     (select(vec![AgentStage::Spec, AgentStage::Implement, AgentStage::Repair]), follow_up)
         .prop_map(|(stage, follow_up)| OpenStall { stage, follow_up })
@@ -1161,8 +1158,11 @@ proptest! {
         let states = setting.build().states().into_iter().zip(without_pulls.build().states());
         for (((number, beside), (_, alone)), case) in states.zip(&setting.cases) {
             // Without its pull request, a repair agent's stall is over and holds nothing. The agent that follows a stalled
-            // implementing one works on the pull request where one is open, and on the issue where none is.
-            let follows_pull = case.stall.is_some_and(|stall| stall.stage != AgentStage::Spec);
+            // implementing one works on the pull request where one is open, and on the issue where none is. The stall of an
+            // issue that was sent back holds only an open pull request.
+            let follows_pull = case
+                .stall
+                .is_some_and(|stall| stall.stage != AgentStage::Spec || stall.follow_up == FollowUp::SentBack);
             if !case.has_submitted_spec() || follows_pull {
                 continue;
             }
