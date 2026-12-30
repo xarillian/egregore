@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { groups, pages, rowsOf, search } from "../defaults/mods/config/settings.js";
+import { HARNESSES, groups, harnessCells, pages, rowsOf, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, arrows, counts, nameOf } from "../defaults/mods/config/steps.js";
 import { Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
 
@@ -164,4 +164,95 @@ test("every page belongs to one group", () => {
     const ids = groups(project).flatMap(([, list]) => list.map(page => page.id));
     expect(new Set(ids).size).toBe(ids.length);
   }
+});
+
+type Schema = Record<string, any>;
+
+// Every setting that a schema documents, by dotted key. `<name>` stands for a name that the operator picks, and `[]`
+// for an entry of a list of tables.
+function schemaKeys(root: Schema) {
+  const found = new Set<string>();
+  const walk = (node: Schema, key: string) => {
+    const at = node.$ref ? root.$defs[node.$ref.split("/").pop()] : node;
+    const parts = [at, ...["anyOf", "oneOf", "allOf"].flatMap(name => at[name] ?? [])];
+    let isTable = false;
+    const into = (child: unknown, next: string) => {
+      if (typeof child !== "object" || child === null) return;
+      isTable = true;
+      walk(child, next);
+    };
+    for (const part of parts) {
+      if (part !== at && part.$ref) into(part, key);
+      for (const [name, child] of Object.entries(part.properties ?? {})) into(child, key ? `${key}.${name}` : name);
+      if (Object.keys(part.additionalProperties ?? {}).length) into(part.additionalProperties, `${key}.<name>`);
+      const items = part.items?.$ref ? root.$defs[part.items.$ref.split("/").pop()] : part.items;
+      if (items?.properties) into(items, `${key}[]`);
+    }
+    if (!isTable) found.add(key);
+  };
+  walk(root, "");
+  return found;
+}
+
+const schema = async (name: string) => schemaKeys(await Bun.file(new URL(`../../schemas/${name}.schema.json`, import.meta.url)).json());
+
+// Configs that bring every conditional row onto a page.
+const VARIANTS = [
+  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true },
+  { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev" }, { "lint.backend": "local", "classifier.backend": "local" },
+];
+const MACHINE = { "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
+
+function drawn(project: string | null) {
+  const keys = new Set<string>();
+  for (const variant of VARIANTS) for (const [harness] of HARNESSES) {
+    const v = values({ ...Object.fromEntries(Object.entries(variant).map(([key, value]) => [key, file(value)])), "review.passes.claude": fallback(["/code-review medium"]) }, MACHINE);
+    const slot = { index: 0, fields: { role: "spec", harness } };
+    const rows = pages(project).flatMap(page => rowsOf(v, project, page, { harness }));
+    const cells = project === null ? [...harnessCells(harness), ...slotCells(v, slot)] : [];
+    for (const row of [...rows, ...cells]) if (row.key.length && !["head", "named", "tabs"].includes(row.type)) keys.add(`${row.on === "computer" ? "computer" : ""}:${dotted(row.key)}`);
+  }
+  return [...keys].map(key => key.split(/:(.*)/s).slice(0, 2));
+}
+
+// The schema's name for a key that the page draws.
+const named = (keys: Set<string>, key: string) => [...keys].find(name => {
+  const [wanted, given] = [name.replaceAll("[]", ".[]").split("."), steps(key)];
+  return wanted.length === given.length && wanted.every((part, i) => part === given[i] || part === "<name>" || part === "[]");
+});
+
+// Settings that no row draws, with where the operator finds each.
+const ELSEWHERE: [RegExp, string][] = [
+  [/^(aeon|archons)\./, "#622, the pages of the aeon and the archons"],
+  [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
+  [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
+  [/^github_app\./, "#648, the Setup button"],
+  [/^pickup\./, "#617, the filter on Home"],
+  [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
+  [/^agents\.<name>\.commands$/, "the table of the Commands page"],
+  [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
+  [/^tracker\.states\./, "the rows of the other spelling, `tracker.ready_state` and its like"],
+  [/^lint\.thresholds\[\]\./, "the row of `lint.thresholds`"],
+  [/^\$schema$/, "editors"],
+];
+
+test("every row changes a setting that egregore reads", async () => {
+  const [machine, manifest] = [await schema("machine"), await schema("manifest")];
+  const isRead = (keys: Set<string>, key: string) => Boolean(named(keys, key)) || [...keys].some(name => name.startsWith(`${key}[]`));
+
+  const unread = [
+    ...drawn(null).filter(([, key]) => !isRead(machine, key) && !isRead(manifest, key)),
+    ...drawn(APP).filter(([on, key]) => !isRead(on === "computer" ? machine : manifest, key)),
+  ];
+
+  expect(unread).toEqual([]);
+});
+
+test("every setting that egregore reads has a row, or is listed with the place that has it", async () => {
+  const rows = [...drawn(null), ...drawn(APP)].map(([, key]) => key);
+  const keys = [...await schema("machine"), ...await schema("manifest")].filter(key => !key.startsWith("defaults."));
+
+  const missing = keys.filter(key => !rows.some(row => named(new Set([key]), row)) && !ELSEWHERE.some(([pattern]) => pattern.test(key)));
+
+  expect(missing).toEqual([]);
 });

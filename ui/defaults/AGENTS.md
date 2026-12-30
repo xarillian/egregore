@@ -1133,7 +1133,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
   Inbox, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
   removes the page. Selecting it runs `page.open {name}`, which shows the mod
-  in a tab. With `"count": true`, egregore also runs a second copy of the mod
+  in a tab. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
   for as long as the window is open, drawn at no size with
   `props().part === "count"`: call `setPageCount(n)` there with how much waits
   for the person. The sidebar shows a count over 0, and the banner's red band
