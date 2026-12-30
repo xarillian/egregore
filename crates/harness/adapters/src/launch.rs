@@ -148,7 +148,7 @@ mod tests {
 
     use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, CompactAt, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
@@ -174,7 +174,7 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
-            compaction: Compaction::At(400_000),
+            compaction: CompactAt(400_000),
             limits: None,
         }
     }
@@ -246,7 +246,7 @@ mod tests {
     fn claude_is_told_to_compact_at_the_agents_limit() {
         // Setup
         let mut agent = agent_spec(HarnessKind::Claude, "opus");
-        agent.environment.compaction = Compaction::At(250_000);
+        agent.environment.compaction = CompactAt(250_000);
 
         // Execute
         let cmd = claude_command(&agent, &bare());

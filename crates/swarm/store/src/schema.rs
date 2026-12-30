@@ -173,31 +173,37 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
 /// Clears each archon's stored session once, in version 3. Before it, a session could live in a temporary or host
 /// home, which the sandbox every archon now runs in does not have.
 fn forget_sessions_of_old_homes(conn: &Connection) -> Result<()> {
-    let tx = write_transaction(conn)?;
-    let recorded = tx
-        .execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 3, 0)", [])
-        .map_err(|err| db_err(&err))?;
-    if recorded > 0 {
-        tx.execute("UPDATE archons SET active_session_id = NULL", []).map_err(|err| db_err(&err))?;
-    }
-    tx.commit().map_err(|err| db_err(&err))
+    migrate_once(conn, 3, |tx| {
+        tx.execute("UPDATE archons SET active_session_id = NULL", []).map(drop).map_err(|err| db_err(&err))
+    })
 }
 
 /// Moves archons once, in version 4, from the sessions that the daemon ran to Herdr terminals: it puts each one that the
 /// daemon kept warm or attached to rest, and drops the handoff note, which compaction replaces.
 fn forget_daemon_owned_sessions(conn: &Connection) -> Result<()> {
-    let tx = write_transaction(conn)?;
-    let recorded = tx
-        .execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 4, 0)", [])
-        .map_err(|err| db_err(&err))?;
-    if recorded > 0 {
+    migrate_once(conn, 4, |tx| {
         tx.execute("UPDATE archons SET state = 'sleeping' WHERE state IN ('warm_idle', 'attached')", [])
             .map_err(|err| db_err(&err))?;
         for column in ["handoff_note", "handoff_session_id", "idle_until"] {
-            if has_column(&tx, "archons", column)? {
+            if has_column(tx, "archons", column)? {
                 tx.execute(&format!("ALTER TABLE archons DROP COLUMN {column}"), []).map_err(|err| db_err(&err))?;
             }
         }
+        Ok(())
+    })
+}
+
+/// Runs `migrate` and records `version` in one transaction, unless the database has that version already.
+fn migrate_once(conn: &Connection, version: u32, migrate: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    let recorded = tx
+        .execute(
+            "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', ?1, 0)",
+            [version],
+        )
+        .map_err(|err| db_err(&err))?;
+    if recorded > 0 {
+        migrate(&tx)?;
     }
     tx.commit().map_err(|err| db_err(&err))
 }

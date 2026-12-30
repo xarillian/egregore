@@ -14,8 +14,8 @@ use egregore_contracts::{
 };
 
 use super::{
-    BoardSockets, HcListResponse, HcTerminalDetail, HerdrAdapter, HerdrPlace, classify_failure, combined_output,
-    hc_run_failed, label_model_and_place,
+    BoardSockets, HcTerminalDetail, HerdrAdapter, HerdrPlace, classify_failure, combined_output, hc_run_failed,
+    label_model_and_place,
 };
 
 /// Most characters in a name that Herdr takes.
@@ -117,15 +117,9 @@ impl HerdrAdapter {
     ///
     /// Returns [`Error::Config`] when `hc` fails, or [`Error::Io`] when it cannot start.
     pub fn archon_terminal(&self, archon: &str) -> Result<Option<ArchonTerminal>> {
-        let label = format!("{ARCHON_LABEL}={archon}");
-        let output = Command::new(&self.hc_bin).args(["ls", "--all", "--json", "--label", &label]).output()?;
-        if !output.status.success() {
-            return Err(Error::Config(format!("`hc ls` failed for {archon}: {}", combined_output(&output).trim())));
-        }
-        let listed: HcListResponse = serde_json::from_slice(&output.stdout)
-            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        let live = listed.terminals.iter().find(|terminal| terminal.is_live());
-        let Some(terminal) = live.or_else(|| listed.terminals.last()) else {
+        let listed = self.list(&["--all", "--label", &format!("{ARCHON_LABEL}={archon}")])?;
+        let live = listed.iter().find(|terminal| terminal.is_live());
+        let Some(terminal) = live.or_else(|| listed.last()) else {
             return Ok(None);
         };
         match self.read_terminal_detail(&terminal.address) {
@@ -135,12 +129,20 @@ impl HerdrAdapter {
         }
     }
 
+    /// Returns the terminal that `archon` has open.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::archon_terminal`] does.
+    pub fn live_archon_terminal(&self, archon: &str) -> Result<Option<ArchonTerminal>> {
+        Ok(self.archon_terminal(archon)?.filter(ArchonTerminal::is_live))
+    }
+
     /// Returns the usage limit that the harness in `terminal` shows while it rests.
     #[must_use]
     pub fn archon_usage_limit(&self, terminal: &ArchonTerminal) -> Option<UsageLimit> {
-        let builder = self.command_builder.as_deref()?;
         let rested_at = terminal.state_since.filter(|_| terminal.is_live() && terminal.is_at_rest())?;
-        builder.usage_limit_on_screen(&self.last_screen(&terminal.address)?, rested_at)
+        self.usage_limit_since(&terminal.address, rested_at)
     }
 
     /// Starts an archon's terminal in the Herdr space of the daemon, and returns its address. The archon's `divining` socket

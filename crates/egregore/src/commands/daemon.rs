@@ -72,6 +72,7 @@ use crate::interface::{
 use crate::issue_command::command_log;
 use crate::key_desk::{KeyDesk, KeyDeskHost};
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
+use crate::local_models::LocalModels;
 use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_pressure::MemoryPressureWatcher;
 use crate::memory_stops::MemoryStopWatcher;
@@ -527,7 +528,7 @@ fn run_foreground(
         config_path: config_path.map(Path::to_path_buf),
         sandbox_host: sandbox,
         machine_env: Machine::from_env()?,
-        strata_server: strata_server.clone(),
+        local_models: LocalModels::new(strata_server.clone()),
     };
     let mut archon_watch = ArchonWatch {
         runner: PersistentRunner::new(archon_site, manual_wakes, next_wakes, shutdown.clone()),

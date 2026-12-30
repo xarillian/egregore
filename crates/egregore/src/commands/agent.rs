@@ -22,7 +22,7 @@ use egregore_contracts::{
 use egregore_swarm_core::{
     ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
-use egregore_swarm_runtime::herdr::{ArchonTerminal, HerdrAdapter};
+use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
@@ -42,9 +42,6 @@ const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the window may take to list a terminal that the daemon has just started.
 const LISTED_WITHIN: Duration = Duration::from_secs(3);
 const FOCUS_RETRY_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Names the Herdr terminal that a command runs in.
-const HERDR_TERMINAL_ENV: &str = "HC_TERMINAL_ID";
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
@@ -824,7 +821,7 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
     // Inside Herdr, the window shows the terminal, since one terminal cannot show another.
-    if std::env::var_os(HERDR_TERMINAL_ENV).is_some_and(|id| !id.is_empty()) {
+    if herdr.own_terminal().is_some() {
         focus_once_listed(&herdr, &address)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -846,7 +843,7 @@ fn focus_once_listed(herdr: &HerdrAdapter, address: &str) -> Result<()> {
 /// Returns the terminal that archon `name` has open, or asks the daemon to start one. Returns `None` when there is neither
 /// a terminal nor a daemon.
 fn open_terminal(herdr: &HerdrAdapter, name: &str) -> Result<Option<String>> {
-    if let Some(open) = herdr.archon_terminal(name)?.filter(ArchonTerminal::is_live) {
+    if let Some(open) = herdr.live_archon_terminal(name)? {
         return Ok(Some(open.address));
     }
     let archon = name.to_owned();

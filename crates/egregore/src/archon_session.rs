@@ -5,16 +5,16 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use egregore_contracts::{Error, Result};
+use egregore_contracts::{Error, HarnessLauncher as _, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::ArchonConfig;
-use egregore_factory_rules::ports::ArchonWorktree;
+use egregore_factory_rules::ports::{ArchonActivity, ArchonWorktree};
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_harness_adapters::launch::build_command;
 use egregore_harness_adapters::prompt_box::draft_on_screen;
 use egregore_harness_core::HarnessKind;
-use egregore_harness_core::environment::Compaction;
+use egregore_harness_core::environment::CompactAt;
 use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::AgentIdentityConfig;
@@ -26,6 +26,7 @@ use egregore_swarm_runtime::agent_slice::Shares;
 use egregore_swarm_runtime::herdr::{ArchonStart, ArchonTerminal, HerdrAdapter};
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use egregore_swarm_runtime::sandbox::{ArchonFolder, SandboxHost, launch_hash};
+use egregore_swarm_store::SwarmStore;
 
 use crate::archon_room::{ArchonLaunch, archon_launch};
 use crate::wiring::agent_identity;
@@ -85,7 +86,7 @@ impl<'a> SessionLaunch<'a> {
             .transpose()?;
         let context_limit = candidate.context_limit.tokens();
         let bundle = AgentEnvironment::for_archon(&archon.name, &config.agents).to_environment_bundle();
-        let mut environment = to_environment_spec(&bundle, Compaction::At(context_limit));
+        let mut environment = to_environment_spec(&bundle, CompactAt(context_limit));
         let limits = ArchonLimits {
             shares: Shares::of_archon(archon),
             spec: &archon_spec,
@@ -173,6 +174,32 @@ pub(crate) fn wake_text<'a>(folder: &ArchonFolder, envelope: &'a str) -> Result<
 /// screen without a prompt box takes none, since the text could answer a question there.
 pub(crate) fn takes_a_wake(herdr: &HerdrAdapter, terminal: &ArchonTerminal) -> bool {
     terminal.is_at_rest() && draft_in(herdr, terminal).is_some_and(|draft| draft.is_empty())
+}
+
+/// Closes the terminal of `archon` unless the archon is in a turn or the operator types there. Returns
+/// [`ArchonActivity::Occupied`] when it left the terminal open.
+pub(crate) fn close_terminal_at_rest(store: &SwarmStore, herdr: &HerdrAdapter, archon: &str) -> Result<ArchonActivity> {
+    let terminal = herdr.live_archon_terminal(archon)?;
+    let activity = activity_in(store, herdr, archon, terminal.as_ref())?;
+    if activity == ArchonActivity::Resting
+        && let Some(terminal) = terminal
+    {
+        herdr.kill_and_remove(&terminal.address)?;
+    }
+    Ok(activity)
+}
+
+/// Returns whether `archon`, whose open terminal is `terminal`, is in a turn or the operator types there.
+pub(crate) fn activity_in(
+    store: &SwarmStore,
+    herdr: &HerdrAdapter,
+    archon: &str,
+    terminal: Option<&ArchonTerminal>,
+) -> Result<ArchonActivity> {
+    // A wake is claimed in the store before it reaches the terminal.
+    let is_claimed = store.get_agent(archon)?.is_some_and(|agent| agent.state.is_busy());
+    let is_resting = !is_claimed && terminal.is_none_or(|terminal| takes_a_wake(herdr, terminal));
+    Ok(if is_resting { ArchonActivity::Resting } else { ArchonActivity::Occupied })
 }
 
 /// Returns what stands in the prompt box of `terminal`, or `None` when its screen shows no prompt box.

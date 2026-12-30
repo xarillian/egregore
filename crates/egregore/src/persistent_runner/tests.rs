@@ -36,6 +36,7 @@ use super::{
 };
 use crate::divining_adapter::DiviningSpecStore;
 use crate::live_machine::{Live, Machine};
+use crate::local_models::LocalModels;
 use crate::logged_lines::Lines;
 use crate::wiring::StandardHarnessBuilder;
 
@@ -211,7 +212,13 @@ fn runner_in(dir: &TempRepo, manual_wakes: ManualWakeQueue) -> PersistentRunner 
         config_path: None,
         sandbox_host: sandbox_host(dir),
         machine_env: HarnessMachine::new(&dir.path.join("home"), &dir.path.join("state")),
-        strata_server: StrataServer::new(dir.path.clone(), "pi", dir.path.clone(), Duration::ZERO, || Ok(0)),
+        local_models: LocalModels::new(StrataServer::new(
+            dir.path.clone(),
+            "pi",
+            dir.path.clone(),
+            Duration::from_millis(10),
+            || Ok(1),
+        )),
     };
     PersistentRunner::new(site, manual_wakes, NextWakes::default(), ShutdownSignal::detached())
 }
@@ -353,6 +360,46 @@ fn a_wake_waits_while_the_operator_has_a_draft_in_the_terminal_and_no_turn_fails
     assert_eq!(held, [("herald".to_owned(), until)]);
     assert_eq!((typed_over_the_draft, batch.outcome), (None, BatchOutcome::Completed));
     assert!(herdr.typed("herald").is_some_and(|typed| typed.contains("second errand")));
+}
+
+#[test]
+fn a_wake_waits_for_the_server_of_a_local_model_while_other_archons_wake_and_fails_when_the_server_does() {
+    // Setup
+    let mut herdr = Terminals::of(
+        "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"local/tiny\"\n\
+         [archons.herald]\n[archons.smith]\nharness = \"pi\"\nmodel = \"local/tiny\"\n",
+    );
+    let (up, serve) = (herdr.dir.path.join("up"), herdr.dir.path.join("serve"));
+    write_executable(&serve, &format!("#!/bin/sh\nuntil [ -e '{}' ]; do sleep 0.05; done\nexit 3\n", up.display()))
+        .expect("serve");
+    let table = format!(
+        "[strata.\"local/tiny\"]\nserve = [\"{}\"]\nbase_url = \"http://127.0.0.1:9\"\nmin_free_ram_gib = 1\n",
+        serve.display()
+    );
+    herdr.config.strata = DaemonConfig::parse(&table).expect("strata").strata;
+    let (requests, _received) = mpsc::channel();
+    herdr.manual_wakes.hook(requests)("smith", "errand", WakeSource::Exempt).expect("ask for a wake");
+
+    // Execute
+    let sent = herdr.wake("herald", "errand", NOW);
+    let while_it_starts = [herdr.take_start("herald").is_some(), herdr.take_start("smith").is_some()];
+    fs::write(&up, "").expect("the server ends");
+    let mut ended = Vec::new();
+    for look in 1..100 {
+        ended.extend(herdr.with_services(|runner, services| runner.tick(services, NOW + look)).expect("tick"));
+        if !settled(&ended).is_empty() {
+            break;
+        }
+    }
+
+    // Assert
+    assert_eq!(sent, []);
+    assert_eq!(while_it_starts, [true, false]);
+    let ended = settled(&ended);
+    let [("smith", BatchOutcome::Failed, Some(why))] = ended[..] else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("serve"), "{why}");
 }
 
 #[test]
@@ -526,7 +573,7 @@ fn opening_the_terminal_of_an_archon_starts_one_that_waits_and_later_finds_it() 
 
     // Assert
     assert!(unknown.is_err_and(|err| err.to_string().contains("no archon `scribe`")));
-    assert_eq!((first.expect("start"), again.expect("find")), ("herald".to_owned(), "herald".to_owned()));
+    assert_eq!((first.expect("start"), again.expect("find")), (Some("herald".to_owned()), Some("herald".to_owned())));
     let start = herdr.take_start("herald").expect("a terminal");
     assert!(!start.contains("egregore-wake"), "{start}");
     assert!(herdr.store.recent_batches("herald", 1).expect("batches").is_empty());
