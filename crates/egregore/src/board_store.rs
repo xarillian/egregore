@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use egregore_contracts::ids::{MessageId, ThreadId};
 use egregore_divining_domain::{
     Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, Message, NewAttachment, NewReply, NewThread, NewVerdict,
-    Question, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind, mentions,
+    ParentRef, Question, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
+    Urgency, VerdictKind, mentions,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
@@ -163,7 +163,7 @@ fn mention_in(store: &DiviningStore, event: &ThreadEvent) -> Result<Option<Menti
         message: reply.id.to_string(),
         names,
         board: thread.board_id.to_string(),
-        parent_ref: thread.parent_ref,
+        parent_ref: thread.parent_ref.map(|parent| parent.name),
     }))
 }
 
@@ -216,7 +216,7 @@ fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread>
         title: format!("Start {repo} {issue_id}? {title}"),
         body: format!("Issue triage is not sure enough to start this issue by itself:\n\n{reasons}"),
         urgency: Urgency::Blocking,
-        parent_ref: Some(format!("{repo}{issue_id}")),
+        parent_ref: Some(ParentRef::issue(repo, issue_id)),
         attachments: vec![NewAttachment {
             id: None,
             payload: AttachmentPayload::Poll {
@@ -251,7 +251,7 @@ fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
     if poll.verdict.is_some() || options != [START, SEND_BACK] {
         return None;
     }
-    let (repo, number) = thread.summary.parent_ref.as_deref()?.rsplit_once('#')?;
+    let (repo, number) = thread.summary.parent_ref.as_ref()?.name.rsplit_once('#')?;
     Some(OpenIssueQuestion {
         thread: thread.summary.id.to_string(),
         repo: repo.to_owned(),
@@ -323,7 +323,7 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
             "{description}\n\n{url} at {head_sha}\n\nApproving the head commit on the forge releases it.{quoted}"
         ),
         urgency: Urgency::Blocking,
-        parent_ref: Some(format!("{repo}#{pr_number}")),
+        parent_ref: Some(ParentRef::pull_request(repo, *pr_number)),
         attachments: Vec::new(),
         created_at: at,
     })
@@ -433,8 +433,8 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 mod tests {
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, HeldAction, NewAttachment, NewQuestion, NewReply, NewThread,
-        NewVerdict, ReactionKind, ReactionTarget, RemindWhen, RequestedFile, ThreadDetail, ThreadFilter, ThreadId,
-        ThreadStatus, Urgency, VerdictKind,
+        NewVerdict, ParentKind, ParentRef, ReactionKind, ReactionTarget, RemindWhen, RequestedFile, ThreadDetail,
+        ThreadFilter, ThreadId, ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_divining_store::UndoPeriod;
     use egregore_factory_rules::ports::{
@@ -551,7 +551,7 @@ mod tests {
         // Setup
         let specs = DiviningSpecStore::in_memory();
         let poll = |author: &str, role: AuthorRole, options: [&str; 2]| NewThread {
-            parent_ref: Some("acme/app#7".to_owned()),
+            parent_ref: Some(ParentRef::issue("acme/app", "#7")),
             ..thread(
                 author,
                 role,
@@ -637,6 +637,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lint_hold_names_a_pull_request_and_an_issue_question_with_the_same_number_names_an_issue() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+
+        // Execute
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("lint hold");
+        let question = ask(&specs, 7);
+
+        // Assert
+        let threads = specs.with_store(|store| store.list_threads(None, ThreadFilter::OpenOnly)).expect("threads");
+        let (asked, held): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.id.as_str() == question);
+        let reference = |kind| Some(ParentRef { name: "acme/app#7".to_owned(), kind: Some(kind) });
+        assert_eq!((asked.len(), held.len()), (1, 1));
+        assert_eq!(asked[0].parent_ref, reference(ParentKind::Issue));
+        assert_eq!(held[0].parent_ref, reference(ParentKind::PullRequest));
+    }
+
     /// Returns the open threads that no reminder hides at `now`.
     fn unhidden(specs: &DiviningSpecStore, now: u64) -> Vec<String> {
         let snapshots = specs.with_store(|store| store.load_rank_snapshots(None, ThreadFilter::OpenOnly, 0, now));
@@ -663,7 +681,10 @@ mod tests {
                 })
             })
             .expect("ask");
-        let raised = NewThread { parent_ref: Some(asked.id.clone()), ..thread("aeon", AuthorRole::Aeon, note) };
+        let raised = NewThread {
+            parent_ref: Some(ParentRef::of_unknown_kind(asked.id.clone())),
+            ..thread("aeon", AuthorRole::Aeon, note)
+        };
         let question = specs.with_store(|store| store.post_thread(&raised)).expect("question").summary.id;
         let files = specs.with_store(|store| store.post_thread(&approval())).expect("files").summary.id;
         let stored = specs
@@ -869,7 +890,7 @@ mod tests {
     fn a_reply_of_the_operator_is_a_mention_with_the_board_and_the_subject_of_its_thread() {
         // Setup
         let specs = DiviningSpecStore::in_memory();
-        let about = NewThread { parent_ref: Some("acme/app#12".to_owned()), ..approval() };
+        let about = NewThread { parent_ref: Some(ParentRef::issue("acme/app", "#12")), ..approval() };
         let asked = specs.with_store(|store| store.post_thread(&about)).expect("post");
 
         // Execute
