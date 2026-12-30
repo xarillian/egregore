@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::spec_review::SpecRuling;
+
 /// The step of the factory an issue is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -15,6 +17,9 @@ pub enum Step {
 }
 
 impl Step {
+    const ALL: [Self; 6] =
+        [Self::Queued, Self::Spec, Self::SpecReview, Self::Implementation, Self::PullRequest, Self::Merged];
+
     /// Returns the words `egregore status` shows and the ledger stores for this step.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -26,6 +31,12 @@ impl Step {
             Self::PullRequest => "pull request",
             Self::Merged => "merged",
         }
+    }
+
+    /// Returns the step the stored words name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|step| step.as_str() == raw)
     }
 }
 
@@ -131,6 +142,8 @@ pub struct WorkSpec {
     pub author: String,
     pub text: String,
     pub created_at: u64,
+    /// `None` while it waits for one. A daemon from before this field sends none.
+    pub ruling: Option<SpecRuling>,
 }
 
 /// The answer to a [`WorkQuestion`].
@@ -166,6 +179,16 @@ pub struct WorkChange {
     pub reason: Option<String>,
 }
 
+/// One move of an issue to another step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkStepChange {
+    /// The step it moved to.
+    pub step: Step,
+    pub at: u64,
+    /// Who the issue waited on last in the step it left.
+    pub waited_on: Option<WaitsOn>,
+}
+
 /// One issue with what is known about its work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkItem {
@@ -176,6 +199,8 @@ pub struct WorkItem {
     pub questions: Vec<WorkQuestion>,
     /// Oldest first.
     pub history: Vec<WorkChange>,
+    /// Oldest first. A daemon from before this field sends none.
+    pub steps: Vec<WorkStepChange>,
 }
 
 /// A pull request that merged.
@@ -194,16 +219,20 @@ mod tests {
     use super::{Step, WaitsOn};
 
     #[test]
-    fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores() {
+    fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores_and_parses_back() {
         // Setup
         let steps = [Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
 
         // Execute
-        let shown = steps.map(|step| (step.as_str(), step.to_string()));
+        let shown = steps.map(|step| (step.as_str(), step.to_string(), Step::parse(step.as_str())));
+        let unknown = Step::parse("nowhere");
 
         // Assert
         let words = ["queued", "spec", "spec review", "implementation", "pull request", "merged"];
-        assert_eq!(shown, words.map(|word| (word, word.to_owned())));
+        let expected: Vec<_> =
+            words.iter().zip(steps).map(|(word, step)| (*word, (*word).to_owned(), Some(step))).collect();
+        assert_eq!(shown.to_vec(), expected);
+        assert_eq!(unknown, None);
     }
 
     #[test]

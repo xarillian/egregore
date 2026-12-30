@@ -273,6 +273,8 @@ CREATE TABLE IF NOT EXISTS step_changes (
     waited_on TEXT
 );
 
+CREATE INDEX IF NOT EXISTS step_changes_issue ON step_changes (repo, issue);
+
 CREATE TABLE IF NOT EXISTS usage_limits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,

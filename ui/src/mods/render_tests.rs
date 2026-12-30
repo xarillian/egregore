@@ -243,6 +243,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             Ok(to_host(&json!({ "running": true, "error": null, "thread": thread })))
         })
         .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
+        .function("workItem", |_| Ok(to_host(&json!({ "running": true, "error": null, "item": null }))))
+        .component("Terminal", super::embedded_terminals::terminal_component(0))
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })
@@ -814,8 +816,8 @@ fn sidebar_with_pages_names_each_page_and_folded_draws_only_the_counts(cx: &mut 
         values.insert(
             "pages".into(),
             json!([
-                {"mod":"inbox","name":"Inbox","icon":"mods/inbox/inbox.svg","count":11},
-                {"mod":"metrics","name":"Metrics","icon":"mods/metrics/metrics.svg","count":null},
+                {"mod":"inbox","name":"Inbox","icon":"mods/inbox/inbox.svg","count":11,"listed":true},
+                {"mod":"metrics","name":"Metrics","icon":"mods/metrics/metrics.svg","count":null,"listed":true},
             ]),
         );
         values.get_mut("layout").unwrap()["children"][0]["size"] = json!({ "px": width });
