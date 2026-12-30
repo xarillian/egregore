@@ -256,15 +256,177 @@ fn triage_target(kind: &str, number: u64) -> TriageTarget {
 mod tests {
     use egregore_contracts::work::{Step, WaitsOn};
     use egregore_factory_rules::ports::{
-        IssueId, IssueState, PullRequestObservation, RepoId, StateStore as _, StepObservation, TrackedIssue,
+        AgentObservation, IssueId, IssueReadiness, IssueState, LedgerStore as _, PullRequestObservation, RepoId,
+        RunWork, SnagInput, SnagKind, StateStore as _, StepObservation, TrackedIssue, TriageVerdict,
+        TriageVerdictRecord, UsageLimitObservation,
     };
+    use egregore_factory_rules::stage::AgentStage;
+    use egregore_factory_rules::triage::review_rules::CheckConclusion;
     use egregore_test_support::TempDatabase;
 
-    use super::RecordedStay;
+    use super::{RecordedIssue, RecordedRun, RecordedStay, RecordedUsageLimit, TriageTarget};
     use crate::{SqliteLedger, StateReader};
 
     fn repo() -> RepoId {
         RepoId::parse("acme/app").expect("repo")
+    }
+
+    #[test]
+    fn a_verdict_names_an_issue_or_a_pull_request_by_what_was_triaged() {
+        // Setup
+        let path = TempDatabase::new("recorded-verdicts").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let of_issue = TriageVerdict::Issue { number: 42, readiness: IssueReadiness::NotReady };
+        let of_pull_request = TriageVerdict::Review {
+            number: 51,
+            head_sha: "abc".to_owned(),
+            conclusion: CheckConclusion::Success,
+            description: "May merge on its own".to_owned(),
+        };
+        for verdict in [of_issue, of_pull_request] {
+            let record = TriageVerdictRecord { repo: repo(), verdict, reasons: Vec::new(), classifiers: Vec::new() };
+            ledger.record_triage_verdict(&record).expect("verdict");
+        }
+
+        // Execute
+        let verdicts = StateReader::open(&path).expect("reader").triage_verdicts().expect("verdicts");
+
+        // Assert
+        let mut read: Vec<_> = verdicts.iter().map(|given| (given.target, given.verdict.as_str())).collect();
+        read.sort_by_key(|(_, verdict)| *verdict);
+        assert_eq!(read, [(TriageTarget::Issue(42), "not_ready"), (TriageTarget::PullRequest(51), "success")]);
+    }
+
+    #[test]
+    fn a_snag_reported_twice_is_one_row_with_two_occurrences() {
+        // Setup
+        let path = TempDatabase::new("recorded-snags").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let snag = SnagInput {
+            kind: SnagKind::Repair,
+            repo: "acme/app".to_owned(),
+            model: "opus".to_owned(),
+            summary: "node is missing from PATH".to_owned(),
+            hypothesis: None,
+            reporter: None,
+        };
+        ledger.upsert_snag("path", &snag).expect("first");
+        ledger.upsert_snag("path", &snag).expect("second");
+
+        // Execute
+        let snags = StateReader::open(&path).expect("reader").snags().expect("snags");
+
+        // Assert
+        let read: Vec<_> = snags
+            .iter()
+            .map(|snag| (snag.kind.as_str(), snag.repo.as_str(), snag.model.as_str(), snag.occurrences))
+            .collect();
+        assert_eq!(read, [("repair", "acme/app", "opus", 2)]);
+    }
+
+    #[test]
+    fn an_issue_keeps_its_times_and_an_open_one_has_no_closing_time() {
+        // Setup
+        let path = TempDatabase::new("recorded-issues").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let open = TrackedIssue {
+            id: IssueId::Linear("OPS-7".to_owned()),
+            title: "Load the manifest".to_owned(),
+            state: IssueState::Open,
+            opened_at: 50,
+            closed_at: None,
+            updated_at: 60,
+        };
+        let closed = TrackedIssue {
+            id: IssueId::Linear("OPS-8".to_owned()),
+            state: IssueState::Closed,
+            closed_at: Some(300),
+            ..open.clone()
+        };
+        ledger.observe_issues(&repo(), "linear, OPS", &[open, closed]).expect("issues");
+
+        // Execute
+        let issues = StateReader::open(&path).expect("reader").issues().expect("issues");
+
+        // Assert
+        let recorded = |issue: &str, state: &str, closed_at| RecordedIssue {
+            repo: "acme/app".to_owned(),
+            issue: issue.to_owned(),
+            title: "Load the manifest".to_owned(),
+            state: state.to_owned(),
+            opened_at: 50,
+            closed_at,
+        };
+        assert_eq!(issues, [recorded("OPS-7", "open", None), recorded("OPS-8", "closed", Some(300))]);
+    }
+
+    #[test]
+    fn a_run_names_its_issue_or_its_pull_request_and_has_no_end_while_it_runs() {
+        // Setup
+        let path = TempDatabase::new("recorded-runs").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let agent = |terminal: &str, work, stage| AgentObservation {
+            repo: repo(),
+            work,
+            stage,
+            agent: terminal.to_owned(),
+            terminal: terminal.to_owned(),
+            harness: "claude".to_owned(),
+            model: Some("opus".to_owned()),
+            effort: None,
+            worktree: "/tmp/issue-42".to_owned(),
+            branch: None,
+            state: "working".to_owned(),
+            status_message: None,
+        };
+        let builds = agent("t1", RunWork::Issue("#42".to_owned()), AgentStage::Implement);
+        let repairs = agent("t2", RunWork::PullRequest(51), AgentStage::Repair);
+        ledger.record_run_start(&builds, 100).expect("build");
+        ledger.record_run_start(&repairs, 200).expect("repair");
+        ledger.end_run("t1", "merged", 300).expect("end");
+
+        // Execute
+        let runs = StateReader::open(&path).expect("reader").runs().expect("runs");
+
+        // Assert
+        let built = RecordedRun {
+            repo: "acme/app".to_owned(),
+            issue: Some("#42".to_owned()),
+            pull_request: None,
+            stage: Some(AgentStage::Implement.as_str().to_owned()),
+            harness: "claude".to_owned(),
+            model: Some("opus".to_owned()),
+            started_at: 100,
+            ended_at: Some(300),
+            outcome: Some("merged".to_owned()),
+        };
+        let repairing = RecordedRun {
+            issue: None,
+            pull_request: Some(51),
+            stage: Some(AgentStage::Repair.as_str().to_owned()),
+            started_at: 200,
+            ended_at: None,
+            outcome: None,
+            ..built.clone()
+        };
+        assert_eq!(runs, [built, repairing]);
+    }
+
+    #[test]
+    fn a_usage_limit_has_no_reset_time_when_the_harness_named_none() {
+        // Setup
+        let path = TempDatabase::new("recorded-limits").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let limit = |resets_at| UsageLimitObservation { harness: "claude".to_owned(), resets_at };
+        ledger.record_usage_limit(&limit(Some(900)), 100).expect("named");
+        ledger.record_usage_limit(&limit(None), 200).expect("unnamed");
+
+        // Execute
+        let limits = StateReader::open(&path).expect("reader").usage_limits().expect("limits");
+
+        // Assert
+        let recorded = |at, resets_at| RecordedUsageLimit { at, harness: "claude".to_owned(), resets_at };
+        assert_eq!(limits, [recorded(100, Some(900)), recorded(200, None)]);
     }
 
     #[test]

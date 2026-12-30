@@ -199,7 +199,7 @@ pub(crate) struct Project {
     pub(crate) repo: RepoId,
     /// Checkout the daemon reads lints from. No directory is there unless a test makes one.
     pub(crate) path: PathBuf,
-    config: ProjectConfig,
+    pub(crate) config: ProjectConfig,
     pub(crate) tracker: Tracker,
     pub(crate) forge: Forge,
 }

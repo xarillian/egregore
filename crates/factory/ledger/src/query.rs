@@ -170,7 +170,10 @@ fn cell(value: ValueRef<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
+    use egregore_factory_rules::error::Error;
     use egregore_factory_rules::ports::{
         Change, ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
         StateStore as _, StepObservation, WaitObservation,
@@ -179,6 +182,28 @@ mod tests {
 
     use super::{StateReader, Table};
     use crate::SqliteLedger;
+
+    #[test]
+    fn a_read_ends_with_an_error_after_the_deadline_and_with_its_rows_before_it() {
+        // Setup
+        let path = TempDatabase::new("read-deadline").expect("database");
+        drop(SqliteLedger::open(&path).expect("ledger"));
+        let long =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) SELECT max(i) FROM n";
+        let read_until = |deadline| {
+            let mut reader = StateReader::open(&path).expect("reader");
+            reader.stop_at(deadline).expect("deadline");
+            reader.query(long)
+        };
+
+        // Execute
+        let late = read_until(Instant::now());
+        let in_time = read_until(Instant::now() + Duration::from_secs(3_600));
+
+        // Assert
+        assert!(matches!(late, Err(Error::Database(_))), "{late:?}");
+        assert_eq!(in_time.expect("rows").rows, [["100000"]]);
+    }
 
     #[test]
     fn the_history_of_an_issue_takes_its_pull_requests_and_agents_and_nothing_of_another_issue_or_project() {

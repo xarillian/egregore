@@ -820,6 +820,31 @@ fn the_first_pass_reads_every_issue_and_the_next_reads_from_the_newest_recorded_
 }
 
 #[test]
+fn a_pass_reads_every_issue_again_after_the_project_moves_to_another_team() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    factory.app.config.tracker.team_key = Some("OPS".to_owned());
+    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
+        id: IssueId::GitLab(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Open,
+        opened_at: 100,
+        closed_at: None,
+        updated_at: 900,
+    }];
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.app.config.tracker.team_key = Some("WEB".to_owned());
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(*lock(&factory.app.tracker.updates_asked), [None, None, Some(900)]);
+    Ok(())
+}
+
+#[test]
 fn a_tracker_that_cannot_list_its_updated_issues_is_a_fault_and_the_pass_goes_on() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;

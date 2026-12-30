@@ -270,7 +270,10 @@ mod rpc_tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use egregore_client::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_work};
+    use egregore_client::{
+        MetricsQuery, MetricsValue, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
+        rpc_query_metrics, rpc_work,
+    };
     use egregore_contracts::factory_capnp as fc;
     use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
     use egregore_ipc::rpc::connect_uds;
@@ -323,6 +326,35 @@ mod rpc_tests {
 
         // Assert
         assert_eq!(work.expect("work"), []);
+    }
+
+    /// A `MetricsViewer` whose every answer has no rows.
+    struct EmptyMetrics;
+
+    impl fc::metrics_viewer::Server for EmptyMetrics {
+        async fn query(
+            self: capnp::capability::Rc<Self>,
+            _params: fc::metrics_viewer::QueryParams,
+            _results: fc::metrics_viewer::QueryResults,
+        ) -> capnp::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_factory_service_hands_out_the_metrics_viewer_it_was_given() {
+        // Setup
+        let service = service_client(
+            GraphRegistry::new(),
+            CallerViewers { metrics: capnp_rpc::new_client(EmptyMetrics), ..no_viewers() },
+        );
+        let query = MetricsQuery { sql: "SELECT 1".to_owned(), since: None, project: None };
+
+        // Execute
+        let answer = rpc_query_metrics(&service, &query).await;
+
+        // Assert
+        assert_eq!(answer.expect("answer").rows, Vec::<Vec<MetricsValue>>::new());
     }
 
     #[tokio::test]
