@@ -1,12 +1,13 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! The client side of the daemon's `divining.sock`, `swarm.sock`, and `factory.sock`.
+//! The client side of the daemon's `divining.sock`, `swarm.sock`, `factory.sock`, and `keys.sock`.
 //!
 //! This crate reaches no store and no server crate, so a program can call the daemon without linking SQLite. It
 //! re-exports the types its functions name, so a caller needs no `divining` or `swarm` crate.
 
 mod divining;
 mod factory;
+mod keys;
 mod swarm;
 
 pub use divining::{
@@ -19,6 +20,7 @@ pub use factory::{
     rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_merged_pull_requests, rpc_usage,
     rpc_work, rpc_work_item,
 };
+pub use keys::{rpc_key_page, rpc_remove_key, rpc_save_key, rpc_skip_unlock, rpc_undo_key, rpc_unlock};
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
     rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages,
@@ -31,6 +33,9 @@ pub use swarm::{
 pub use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
+pub use egregore_contracts::keys::{
+    KeyChange, KeyChangeKind, KeyLoss, KeyManager, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, Password, Unlocking,
+};
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
@@ -38,7 +43,8 @@ pub use egregore_contracts::work::{
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
-    PollingUndo, Result, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, swarm_capnp,
+    PollingUndo, Result, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, keys_capnp,
+    swarm_capnp,
 };
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
