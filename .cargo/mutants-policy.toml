@@ -16,11 +16,11 @@ excluded_packages = [
 egregore = 500
 ui = 150
 
-# The most mutants one shard of a pull request runs, which sets how many jobs mutants-pr.yml starts: at most 5 for
+# The most mutants one shard of a pull request runs, which sets how many jobs mutants-pr.yml starts: at most 7 for
 # `egregore` and 15 for `ui`. GitHub runs 20 jobs of an account at once on its free plan, and more shards would queue.
 # A mutant of `ui/` takes about a minute, and one of `egregore` about ten seconds.
 [pr_mutants_per_shard]
-egregore = 100
+egregore = 75
 ui = 10
 
 # The directories that hold each subsystem's crates.
