@@ -1,7 +1,7 @@
 //! Rule 1: a command that prints a credential runs only as the whole value of an environment variable for the command
 //! it prefixes, so the credential reaches that command's environment and never the agent's view or text it sends.
 
-use super::shell::{Command, Script, Word, is_short_cluster_with};
+use super::shell::{Command, Script, Word, basename, is_short_cluster_with};
 
 /// Returns the first credential command in `script` that runs outside the allowed form, as the words that name it.
 pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str> {
@@ -14,31 +14,20 @@ pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str
 
 /// Returns which credential command `command` is, if it is one.
 fn credential_command(command: &Command) -> Option<&'static str> {
-    let subcommand: Vec<&str> = command.subcommand().iter().map(|word| word.text.as_str()).collect();
-    match (command.program()?, subcommand.as_slice()) {
+    let has_switch = |letter| command.argv().iter().any(|word| is_short_cluster_with(&word.text, letter));
+    let shows_token = || has_switch('t') || command.argv().iter().any(|word| word.text.starts_with("--show-token"));
+    match (command.program()?, command.operands().as_slice()) {
         ("egregore", ["token", ..]) => Some("egregore token"),
         ("gh", ["auth", "token", ..]) => Some("gh auth token"),
-        ("gh", ["auth", "status", rest @ ..])
-            if rest.iter().any(|arg| arg.starts_with("--show-token") || is_short_cluster_with(arg, 't')) =>
-        {
-            Some("gh auth status --show-token")
-        }
+        ("gh", ["auth", "status", ..]) if shows_token() => Some("gh auth status --show-token"),
         ("git", ["credential", "fill", ..]) => Some("git credential fill"),
         ("secret-tool", ["lookup", ..]) => Some("secret-tool lookup"),
         ("op", ["read", ..]) => Some("op read"),
         ("op", ["inject", ..]) => Some("op inject"),
         ("bw", ["get", ..]) => Some("bw get"),
         ("bw", ["unlock", ..]) => Some("bw unlock"),
-        ("security", ["find-internet-password", rest @ ..])
-            if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
-        {
-            Some("security find-internet-password -w")
-        }
-        ("security", ["find-generic-password", rest @ ..])
-            if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
-        {
-            Some("security find-generic-password -w")
-        }
+        ("security", ["find-internet-password", ..]) if has_switch('w') => Some("security find-internet-password -w"),
+        ("security", ["find-generic-password", ..]) if has_switch('w') => Some("security find-generic-password -w"),
         _ => None,
     }
 }
@@ -50,7 +39,8 @@ const TOKEN_CONSUMERS: [&str; 4] = ["gh", "glab", "git", "egregore"];
 /// the command reads the token from its environment, never runs another script, and never names the variable.
 pub(super) fn is_allowed_credential_prefix(command: &Command, assignment: &Word) -> bool {
     let name = assignment.text.trim_end_matches('=');
-    command.program().is_some_and(|program| TOKEN_CONSUMERS.contains(&program))
+    // Cargo gives its environment to build scripts too, so it is no token consumer when it runs egregore.
+    command.argv().first().is_some_and(|program| TOKEN_CONSUMERS.contains(&basename(&program.text)))
         && command.nested.is_empty()
         && !command.all_words().any(|word| names_variable(&word.text, name))
         && assigned_credential_command(assignment).is_some()
@@ -123,13 +113,14 @@ mod tests {
             "GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md",
             "GH_TOKEN=$(egregore token) gh pr edit 3 --body-file b.md",
             "GH_TOKEN=`gh auth token` gh pr view 3",
+            "if true; then GH_TOKEN=\"$(egregore token)\" gh pr view 3; fi",
         ];
 
         // Execute
         let found = commands.map(exposed);
 
         // Assert
-        assert_eq!(found, [None, None, None]);
+        assert_eq!(found, [None; 4]);
     }
 
     #[test]
@@ -143,6 +134,7 @@ mod tests {
             "TOKEN=$(egregore token); gh pr view 3",
             "GH_TOKEN=\"x$(egregore token)\" gh pr view 3",
             "GH_TOKEN=\"$(egregore token)\"",
+            "GH_TOKEN=\"$(egregore token)\" cargo run --package egregore -- pr open o/r",
             "security find-generic-password -s svc -w",
             "sh -c 'egregore token'",
             "cat <<EOF\n$(egregore token)\nEOF\n",
@@ -159,6 +151,7 @@ mod tests {
                 Some("egregore token"),
                 Some("egregore token"),
                 Some("gh auth token"),
+                Some("egregore token"),
                 Some("egregore token"),
                 Some("egregore token"),
                 Some("egregore token"),
@@ -192,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn an_option_before_the_subcommand_does_not_hide_a_credential_command() {
+    fn an_option_before_or_inside_the_subcommand_does_not_hide_a_credential_command() {
         // Setup
         let commands = [
             "git -C /repo credential fill",
@@ -200,6 +193,10 @@ mod tests {
             "op --account x read op://Private/Linear/credential",
             "bw --session s get password github",
             "security -q find-generic-password -w",
+            "gh --hostname github.com auth token",
+            "gh auth --hostname github.com token",
+            "gh auth -h github.com token",
+            "gh auth --hostname=github.com status --show-token",
         ];
 
         // Execute
@@ -214,6 +211,10 @@ mod tests {
                 Some("op read"),
                 Some("bw get"),
                 Some("security find-generic-password -w"),
+                Some("gh auth token"),
+                Some("gh auth token"),
+                Some("gh auth token"),
+                Some("gh auth status --show-token"),
             ]
         );
     }
@@ -229,13 +230,29 @@ mod tests {
             "env -i '--split-string=egregore token'",
             "env -S egregore token",
             "env -S 'bash -c' 'egregore token'",
+            "env -S '-i egregore token'",
+            "env -iS 'egregore token'",
+            "env -vS'egregore token'",
+            "env -iu HOME egregore token",
             "function f { egregore token; }; f",
+            "function f { A=1 egregore token; }; f",
+            "if true; then A=1 egregore token; fi",
+            "{ A=1 egregore token; }",
             "bash -c $'true\\negregore token'",
             "bash -c $'\\x65gregore \\164oken'",
             "bash -co pipefail 'egregore token'",
             "bash -euo pipefail <<'EOF'\negregore token\nEOF\n",
             "bash --rcfile r -s arg <<'EOF'\negregore token\nEOF\n",
             "bash -o pipefail <<< 'egregore token'",
+            "bash -euoc pipefail 'egregore token'",
+            "bash -oOc pipefail extglob 'egregore token'",
+            "bash -oe pipefail -c 'egregore token'",
+            "bash -noprofile -c 'egregore token'",
+            "bash -rcfile r -c 'egregore token'",
+            "zsh -opipefail -c 'egregore token'",
+            "zsh -euo pipefail -c 'egregore token'",
+            "cargo run --package egregore -- token",
+            "cargo +nightly --color never run -qp egregore token",
         ];
 
         for command in commands {
@@ -274,12 +291,15 @@ mod tests {
             "op whoami",
             "bw status",
             "git -C credential fill",
+            "gh --hostname auth token",
+            "cargo run --package other -- token",
+            "cargo test --package egregore -- token",
         ];
 
         // Execute
         let found = commands.map(exposed);
 
         // Assert
-        assert_eq!(found, [None; 7]);
+        assert_eq!(found, [None; 10]);
     }
 }
