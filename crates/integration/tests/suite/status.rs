@@ -128,6 +128,7 @@ esac
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [
                                 {
                                     "number": 20,
@@ -183,6 +184,7 @@ esac
             serde_json::json!({
                 "data": {
                     "search": {
+                        "pageInfo": { "hasNextPage": false },
                         "nodes": [
                             issue_node(5, "Add five", "In progress", &[]),
                             issue_node(7, "Half done", "In review", &[]),
@@ -466,6 +468,7 @@ esac
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [untriaged_pull_request_node(30, "egregore/issue-6")]
                         }
                     }
@@ -478,6 +481,7 @@ esac
             serde_json::json!({
                 "data": {
                     "search": {
+                        "pageInfo": { "hasNextPage": false },
                         "nodes": [
                             issue_node(5, "Add five", "In progress", &[]),
                             issue_node(6, "Add six", "In review", &[]),
@@ -577,14 +581,16 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         "fake_hc.sh",
         "#!/usr/bin/env sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\n",
     )?;
-    let github = pickup_fakes::github_serving(issues, |req| match (req.method.as_str(), req.path.as_str()) {
+    let github = pickup_fakes::github_serving(issues, |req| {
+        match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
             (200, serde_json::json!({ "workflow_runs": [] }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
+    }
     })?;
     let config = DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))?;
     let repo = RepoId::parse("acme/app")?;

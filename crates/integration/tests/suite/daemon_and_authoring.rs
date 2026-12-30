@@ -358,11 +358,11 @@ esac
         // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready to build, #12 still has an open question)
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
         ),
         ("POST", "/graphql") if req.body.contains("repo:xarillian/red ") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string(),
         ),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, green_issue_read(req)),
         ("POST", "/graphql") => (
@@ -370,6 +370,7 @@ esac
             serde_json::json!({
                 "data": {
                     "search": {
+                        "pageInfo": { "hasNextPage": false },
                         "nodes": [
                             {
                                 "number": 10,
@@ -743,7 +744,7 @@ fn linear_pass(
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
         ),
         _ => (404, "{}".to_owned()),
     }

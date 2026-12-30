@@ -161,7 +161,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => (
             200,
@@ -178,7 +178,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [{
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                 "number": 11,
                 "title": "Fix bug",
                 "createdAt": "2026-12-02T00:00:00Z",

@@ -192,14 +192,14 @@ fn github(req: &RecordedRequest, issues: &[(u64, &str)]) -> (u16, String) {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("search(") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
             let issue = nodes.iter().find(|node| node["number"].as_u64() == requested_issue(req));
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         ("POST", _) if posts_to("labels") => (200, "[]".to_owned()),
         ("POST", _) if posts_to("comments") => (201, "{}".to_owned()),
