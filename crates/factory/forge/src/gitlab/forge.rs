@@ -14,6 +14,7 @@ use egregore_factory_rules::triage::lints::LINTS;
 use super::types::*;
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
 use super::*;
+use crate::http::opened_at;
 
 impl CodeForge for GitLabAdapter {
     fn repo_id(&self) -> &RepoId {
@@ -247,6 +248,7 @@ impl CodeForge for GitLabAdapter {
                 number: mr.iid,
                 approval: egregore_factory_rules::ports::Approval::None,
                 title: mr.title,
+                opened_at: opened_at(mr.iid, mr.created_at.as_deref())?,
                 head_sha: mr.sha.clone(),
                 head_ref: mr.source_branch,
                 base_ref: mr.target_branch,

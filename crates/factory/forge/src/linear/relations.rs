@@ -3,9 +3,13 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
+use egregore_factory_rules::ports::{
+    FinishedIssues, IssueId, IssueState, Membership, Progress, RelatedIssue, TrackedIssue,
+};
 
 use super::LinearAdapter;
+use crate::updated_issue::IssueTimes;
+use egregore_contracts::time::rfc3339_utc;
 
 const QUERY: &str = r"
     query($filter: IssueFilter!, $after: String) {
@@ -23,6 +27,15 @@ const QUERY: &str = r"
             }
           }
         }
+      }
+    }
+";
+
+const UPDATED_QUERY: &str = r"
+    query($filter: IssueFilter!, $after: String) {
+      issues(first: 100, after: $after, filter: $filter, includeArchived: true) {
+        pageInfo { hasNextPage endCursor }
+        nodes { identifier title state { name type } createdAt completedAt canceledAt updatedAt }
       }
     }
 ";
@@ -84,6 +97,28 @@ impl LinearAdapter {
         Ok(related)
     }
 
+    /// Lists every issue of the pickup filter's project, or of the team when the filter names none, that was updated at
+    /// or after `since` (Unix epoch seconds).
+    pub(super) fn issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let mut filter = self.relations_scope()?.filter(FinishedIssues::All);
+        if let Some(since) = since {
+            filter["updatedAt"] = serde_json::json!({ "gte": rfc3339_utc(since)? });
+        }
+        let mut updated = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let variables = serde_json::json!({ "filter": filter, "after": after });
+            let data: UpdatedData = self.graphql(UPDATED_QUERY, &variables)?;
+            for issue in data.issues.nodes {
+                updated.push(issue.tracked()?);
+            }
+            if !data.issues.page_info.has_next_page {
+                return Ok(updated);
+            }
+            after = data.issues.page_info.end_cursor;
+        }
+    }
+
     fn relations_scope(&self) -> Result<Scope> {
         if let Some(name) = &self.project {
             return Ok(Scope::Project(self.project_id(name)?));
@@ -97,14 +132,44 @@ impl LinearAdapter {
 
 #[derive(Debug, Deserialize)]
 struct RelationsData {
-    issues: IssuePage,
+    issues: IssuePage<GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdatedData {
+    issues: IssuePage<UpdatedIssue>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IssuePage {
+struct IssuePage<I> {
     page_info: PageInfo,
-    nodes: Vec<GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>>,
+    nodes: Vec<I>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdatedIssue {
+    identifier: String,
+    title: String,
+    state: State,
+    created_at: String,
+    completed_at: Option<String>,
+    canceled_at: Option<String>,
+    updated_at: String,
+}
+
+impl UpdatedIssue {
+    fn tracked(self) -> Result<TrackedIssue> {
+        let finished = FINISHED_TYPES.contains(&self.state.kind.as_str());
+        let times = IssueTimes {
+            opened: &self.created_at,
+            closed: self.completed_at.as_deref().or(self.canceled_at.as_deref()),
+            updated: &self.updated_at,
+        };
+        let state = if finished { IssueState::Closed } else { IssueState::Open };
+        times.tracked(IssueId::Linear(self.identifier), self.title, state)
+    }
 }
 
 #[derive(Debug, Deserialize)]

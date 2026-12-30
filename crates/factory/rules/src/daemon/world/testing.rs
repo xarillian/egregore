@@ -51,6 +51,7 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
 /// Returns an open pull request that passed CI, merges cleanly, and has no `Review triage` or `Lints` status.
 pub(crate) fn passed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
+        opened_at: None,
         number,
         title: format!("Fix {number}"),
         head_sha: format!("sha-{number}"),

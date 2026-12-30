@@ -509,6 +509,7 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         })
     };
     OpenPullRequest {
+        opened_at: None,
         number: PULL_REQUEST + number,
         title: format!("Fix {number}"),
         head_sha: format!("sha-{number}"),

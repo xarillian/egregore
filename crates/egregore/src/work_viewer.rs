@@ -369,6 +369,8 @@ mod tests {
             ledger.observe_steps(&repo, &[seen], at).expect("step");
         }
         let open = PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number: 3,
             issue: None,
             head_sha: "abc".to_owned(),

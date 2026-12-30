@@ -176,6 +176,8 @@ mod tests {
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let repo = |name| RepoId::parse(name).expect("repo");
         let pull_request = |number, issue| PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number,
             issue: Some(issue),
             head_sha: "abc".to_owned(),
@@ -229,6 +231,8 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("repo");
         let issue = IssueId::Linear("OPS-7".to_owned());
         let pull_request = PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number: 12,
             issue: Some(issue.clone()),
             head_sha: "abc".to_owned(),
@@ -310,6 +314,8 @@ mod tests {
         let open: Vec<_> = numbers
             .iter()
             .map(|number| PullRequestObservation {
+                opened_at: None,
+                title: "Load the manifest".to_owned(),
                 number: *number,
                 issue: None,
                 head_sha: "abc".to_owned(),
