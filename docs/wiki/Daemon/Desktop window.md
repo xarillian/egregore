@@ -53,21 +53,40 @@ The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it 
 
 A daemon in a terminal without `EGREGORE_WINDOW`, or in one that outlived its window, runs on its own.
 
-## Config of a space
+## The Config page
 
-**Config** in a space's menu lists each setting in force for that space, the project's manifest above the machine config. **Config** in the machines menu lists the machine config alone, and `egregore-ui do app.config` opens either. Defaults are grey. A project setting that comes from the machine config's `[defaults]` reads **From Global**. Only a setting the project sets has a reset control, labeled **Use Global's** when `[defaults]` holds the key and **Use the default** otherwise. Clicking a setting shows its description and a control that writes that one key, so comments and the other lines stay as they are. A refused value shows its reason and leaves the file alone. An edit from an editor shows in the open list.
+The **Config** page edits every setting of this computer and of each project that the machine config lists. The bar at the top selects **Global**, which is this computer, or a project. **Config** in a space's menu opens the page at the space's project, and `egregore-ui do app.config` opens it at Global.
 
-- The space's folder decides the project. A worktree's settings come from its main checkout ([[Project boundary]]).
-- A space on another machine has no config here, and its list says so.
-- The list is generated from the schemas in `crates/config`. An optional key without a default appears once the file sets it, as do the keys of an absent table such as `[aeon]`.
+- A setting shows the value in force. A default is faded, and a value from the machine config's `[defaults]` reads **From Global**. The tooltip of a setting names its key and its file.
+- The reset button removes the key from the file. The setting then takes Global's value, or else egregore's.
+- The page also edits triage rules, lints, `AGENTS.md` and `CLAUDE.md` files, `.agents/guardrails`, `.agents/protected`, and [[Templates]].
+- The **Workflow** page draws the steps that an issue passes through. A step that is turned off is dashed.
+- Edits collect in a draft that closes with the window. The bar at the bottom counts the changes and lists the lines that each file gains and loses.
+- egregore's own parsers check the draft. A value that they refuse shows the reason, and nothing can be saved until you change it.
+- **Save** writes every changed file, or none when a file changed since the page read it. Comments stay. **Undo** puts back the old files and the draft.
+- **Save** never commits. When a project's files changed, **Commit** commits those files alone and leaves other staged files staged.
 
-A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings with `resolvedConfig(spaceId)`, which is read-only. Its `sources` name where each setting comes from: `file`, `defaults`, or `egregore`.
+The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 
-The list is a GPUI view that layouts name `egregore:config`, as they name a mod. `ui/src/panels.rs` holds these names and looks them up before mods. Herdr reports that name as a missing mod.
+The page shows only the names of MCP servers, because their definitions can hold secrets. The keys of the aeon, the archons, the GitHub App, and `[pickup]` have no row yet, so edit the file for them. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
+
+The page is the mod `ui/defaults/mods/config/`, and it uses only functions that every mod has. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
+
+| Function | Use |
+|---|---|
+| `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, and templates |
+| `configRevision()` | How many times `configPlaces()` got a new answer |
+| `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |
+| `saveConfig(changes, seen)` | Writes the changes, unless a file differs from its text in `seen` |
+| `prompts()` | The prompts, skills, and templates that egregore ships, and what each placeholder means |
+
+These functions concern this computer. `crates/config` reads the places (`places.rs`), and it plans, checks, and writes the changes (`changes.rs`).
+
+A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings in force for a space with `resolvedConfig(spaceId)`, which is read-only. Its `sources` name where each setting comes from: `file`, `defaults`, or `egregore`.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, `pages` and `setPageCount` for the pages in the sidebar, eight functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon. These eight read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages in the sidebar, eight functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon. These eight read the daemon:
 
 | Function | Value |
 |---|---|

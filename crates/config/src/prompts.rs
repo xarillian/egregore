@@ -315,7 +315,7 @@ pub const PROMPTS: &[Prompt] = &[
         "Says what looks stalled, the next step, and when the session is stopped",
         None,
         "Tells an agent that it looks stalled. An agent is stalled if it stopped before its step was done, or if its \
-         status did not change, for 30 minutes. Nudge after, on Global's Agents page, sets that time for each \
+         status did not change, for 30 minutes. Nudge after, on Global's Harnesses page, sets that time for each \
          harness. Names the next step. If the agent stays stalled for the same time again, egregore stops it."
     ),
     prompt!(
