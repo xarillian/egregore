@@ -44,6 +44,9 @@ const UPDATED_QUERY: &str = r"
 /// Workflow state types Linear gives an issue that is done with, completed or not.
 pub(super) const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
 
+/// The workflow state type Linear gives an issue that repeats another one.
+const DUPLICATE_TYPE: &str = "duplicate";
+
 /// Where the graphed issues live: the pickup filter's project, or else the whole team.
 #[derive(Debug)]
 enum Scope {
@@ -153,7 +156,7 @@ struct UpdatedIssue {
 
 impl UpdatedIssue {
     fn tracked(self) -> Result<TrackedIssue> {
-        let finished = FINISHED_TYPES.contains(&self.state.kind.as_str());
+        let finished = FINISHED_TYPES.contains(&self.state.kind.as_str()) || self.state.kind == DUPLICATE_TYPE;
         let times = IssueTimes {
             opened: &self.created_at,
             closed: self.completed_at.as_deref().or(self.canceled_at.as_deref()),

@@ -115,14 +115,18 @@ fn forgejo_lists_an_issue_closed_after_the_time_and_leaves_out_a_pull_request() 
 }
 
 #[test]
-fn linear_lists_a_canceled_issue_as_closed_when_it_was_canceled_and_a_started_one_as_open() {
+fn linear_lists_a_canceled_issue_and_a_duplicate_as_closed_and_a_started_one_as_open() {
     // Setup
     let node = |identifier: &str, state: &str, canceled_at: Value| {
         json!({ "identifier": identifier, "title": "Load the manifest", "state": { "name": state, "type": state },
                 "createdAt": "2026-12-22T19:00:00.120Z", "completedAt": null, "canceledAt": canceled_at,
                 "updatedAt": "2026-12-22T20:01:00.500Z" })
     };
-    let nodes = [node("OPS-7", "canceled", json!("2026-12-22T20:01:00.400Z")), node("OPS-8", "started", Value::Null)];
+    let nodes = [
+        node("OPS-7", "canceled", json!("2026-12-22T20:01:00.400Z")),
+        node("OPS-8", "started", Value::Null),
+        node("OPS-9", "duplicate", json!("2026-12-22T20:01:00.400Z")),
+    ];
     let page = json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes });
     let server = answering(&json!({ "data": { "issues": page } }));
     let config = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n").expect("manifest");
@@ -139,7 +143,8 @@ fn linear_lists_a_canceled_issue_as_closed_when_it_was_canceled_and_a_started_on
     // Assert
     let started =
         TrackedIssue { state: IssueState::Open, closed_at: None, ..closed(IssueId::Linear("OPS-8".to_owned())) };
-    assert_eq!(issues, [closed(IssueId::Linear("OPS-7".to_owned())), started]);
+    let canceled = |id: &str| closed(IssueId::Linear(id.to_owned()));
+    assert_eq!(issues, [canceled("OPS-7"), started, canceled("OPS-9")]);
     let team = json!({ "key": { "eq": "OPS" } });
     assert_eq!(asked["filter"], json!({ "team": team, "updatedAt": { "gte": "2026-12-22T20:00:00Z" } }));
     assert_eq!(asked_for_all["filter"], json!({ "team": team }));
