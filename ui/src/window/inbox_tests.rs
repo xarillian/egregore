@@ -786,7 +786,8 @@ fn inbox_no_daemon(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let (_view, mut daemon, cx) = open_inbox(cx, three_notes());
-    once_current(cx, "thr-1");
+    // The buttons come with the thread's own read, after the list.
+    once_drawn(cx, "bar-att-thr-1-0");
     assert!(drawn(cx, "inbox-error").is_none());
 
     // Execute
