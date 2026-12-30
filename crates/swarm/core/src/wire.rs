@@ -473,14 +473,8 @@ pub fn write_archon_activity(mut builder: sc::archon_activity::Builder<'_>, acti
         builder.set_has_next_wake_at(true);
         builder.set_next_wake_at(at);
     }
-    let mut mail = builder.reborrow().init_mail(list_len(activity.mail.len()));
-    for (i, item) in (0..).zip(&activity.mail) {
-        write_archon_mail(mail.reborrow().get(i), item);
-    }
-    let mut wakes = builder.init_wakes(list_len(activity.wakes.len()));
-    for (i, wake) in (0..).zip(&activity.wakes) {
-        write_archon_wake(wakes.reborrow().get(i), wake);
-    }
+    write_list(builder.reborrow().init_mail(list_len(activity.mail.len())), &activity.mail, write_archon_mail);
+    write_list(builder.init_wakes(list_len(activity.wakes.len())), &activity.wakes, write_archon_wake);
 }
 
 /// Reads an [`ArchonActivity`] from `reader`.

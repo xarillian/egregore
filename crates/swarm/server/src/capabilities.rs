@@ -7,7 +7,7 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::wire::list_len;
+use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
@@ -753,14 +753,8 @@ impl sc::archon_control::Server for ArchonControlServer {
         let archons = off_thread(move || backend.archon_activity(now)).await?;
         let changes = self.handle.state.archon_changes()?;
         let mut answer = results.get();
-        let mut out = answer.reborrow().init_archons(list_len(archons.len()));
-        for (i, activity) in (0..).zip(&archons) {
-            write_archon_activity(out.reborrow().get(i), activity);
-        }
-        let mut out = answer.init_changes(list_len(changes.len()));
-        for (i, change) in (0..).zip(&changes) {
-            write_archon_change(out.reborrow().get(i), change);
-        }
+        write_list(answer.reborrow().init_archons(list_len(archons.len())), &archons, write_archon_activity);
+        write_list(answer.init_changes(list_len(changes.len())), &changes, write_archon_change);
         Ok(())
     }
 

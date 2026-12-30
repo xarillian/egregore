@@ -74,7 +74,11 @@ impl ArchonChanges {
             payload_json: "{}".to_owned(),
             arrived_at: now.as_secs(),
         };
-        let (outcome, item) = off_thread(move || backend.enqueue_at(&message, undo.over_at_secs())).await?;
+        let queue = move || {
+            backend.require_archon(&message.agent_name)?;
+            backend.enqueue_at(&message, undo.over_at_secs())
+        };
+        let (outcome, item) = off_thread(queue).await?;
         match outcome {
             RpcEnqueueOutcome::Queued => self.keep_new(&agent, ArchonAct::Message { item }, undo),
             RpcEnqueueOutcome::UnknownAgent => Err(Error::Validation(format!("There is no archon `{agent}`."))),
@@ -372,7 +376,7 @@ mod tests {
             .serve(async |service| {
                 let first = rpc_wake_archon(&service, "herald").await.expect("wake");
                 let second = rpc_wake_archon(&service, "herald").await.expect("wake again");
-                let unknown = rpc_wake_archon(&service, "ghost").await;
+                let unknown = [rpc_wake_archon(&service, "ghost").await, rpc_wake_archon(&service, "aeon").await];
                 let early = daemon.woken.lock().expect("woken").len();
                 after_undo_time().await;
                 (first, second, early, unknown)
@@ -380,7 +384,7 @@ mod tests {
             .await;
 
         // Assert
-        assert!(first.is_some() && unknown.is_err(), "{first:?} {unknown:?}");
+        assert!(first.is_some() && unknown.iter().all(Result::is_err), "{first:?} {unknown:?}");
         assert_eq!((second, early), (None, 0));
         let woken = daemon.woken.lock().expect("woken");
         assert_eq!(*woken, [("herald".to_owned(), WAKE_REASON.to_owned(), WakeSource::Exempt)]);
