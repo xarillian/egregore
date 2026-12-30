@@ -354,6 +354,13 @@ impl StatusVerdict {
         self.state == "success"
     }
 
+    /// Returns whether the verdict is a failure, under any forge's name for one.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        // GitLab names the state `failed` where GitHub and Forgejo name it `failure`.
+        matches!(self.state.as_str(), "failure" | "failed")
+    }
+
     /// Returns whether the daemon stored the verdict, or a trusted CI actor for `forge` created the status.
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.

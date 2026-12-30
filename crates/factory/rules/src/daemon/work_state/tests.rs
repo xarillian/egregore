@@ -20,8 +20,9 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate,
     Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind,
-    SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin,
+    RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -450,6 +451,25 @@ fn a_listed_issue_at_another_stage_is_not_ready() {
 }
 
 #[test]
+fn an_offered_issue_with_an_open_question_waits_on_the_operator_and_takes_no_slot() {
+    // Setup
+    let mut scene = Scene::queued();
+    let question =
+        OpenIssueQuestion { thread: "thr-7".to_owned(), repo: "acme/app".to_owned(), issue: "#5".to_owned() };
+    scene.ledger.issue_questions.push(question);
+
+    // Execute
+    let (waiting, dispatched) = (scene.state(), scene.view_at(NOW, |view| forecast_dispatch(view).dispatched));
+    scene.overlay.withdraw_question("thr-7");
+    let withdrawn = scene.state();
+
+    // Assert
+    assert_eq!(waiting, at(Step::Queued, [Condition::StartWithOperator { thread: "thr-7".to_owned() }]));
+    assert!(dispatched.is_empty(), "{dispatched:?}");
+    assert_eq!(withdrawn, at(Step::Queued, []));
+}
+
+#[test]
 fn an_issue_marked_ready_by_someone_else_waits_on_the_operator() {
     let ready = QueuedIssue { stage_actor: Some("mallory".to_owned()), ..issue(5, Stage::Ready) };
     let scene = Scene::of(project(vec![ready]));
@@ -724,6 +744,70 @@ fn a_red_head_with_no_attempts_left_waits_on_the_operator() {
 
     let used_up = Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) };
     assert_eq!(scene.state(), at(Step::PullRequest, [used_up]));
+}
+
+/// Issue #5's pull request, whose head `sha-50` review triage sent back.
+fn sent_back() -> Scene {
+    Scene::with_pull_request(|pr| {
+        pr.review_triage = Some(ci_verdict("failure", "Sent back to the agent: diff (different)"));
+    })
+}
+
+#[test]
+fn a_change_that_review_triage_sent_back_goes_to_an_agent_once_and_then_waits_on_the_operator() {
+    // Setup
+    let mut scene = sent_back().agent("implement", "idle");
+
+    // Execute
+    let sent = scene.view_at(NOW, |view| CiRepair.reconcile(view));
+    let due = scene.state();
+    scene.ledger.sent_back_heads.insert((repo(), 50), BTreeSet::from(["sha-50".to_owned()]));
+    let sent_again = scene.view_at(NOW, |view| CiRepair.reconcile(view));
+    let left_as_it_is = scene.state();
+
+    // Assert
+    let [Intent { effect: Effect::MessageAgent { purpose, .. }, .. }] = sent.as_slice() else {
+        panic!("one message to the agent: {sent:?}");
+    };
+    assert!(purpose.message().contains("diff (different)"), "{}", purpose.message());
+    assert!(sent_again.is_empty(), "{sent_again:?}");
+    let reason = "Sent back to the agent: diff (different)".to_owned();
+    assert_eq!(due, at(Step::PullRequest, [Condition::AnsweringReview]));
+    assert_eq!(left_as_it_is, at(Step::PullRequest, [Condition::HeldByReviewTriage { reason }]));
+}
+
+#[test]
+fn send_backs_run_out_over_all_heads_of_a_pull_request_and_apart_from_its_ci_repairs() {
+    // Setup
+    let mut scene = sent_back();
+    let limit = scene.project.ci.max_repair_attempts;
+    scene.ledger.ci_repair_attempts.insert((repo(), 50, "sha-50".to_owned()), limit);
+    let mut switched_off = sent_back();
+    switched_off.project.ci.max_repair_attempts = 0;
+
+    // Execute
+    let after_spent_ci_repairs = scene.state();
+    scene.ledger.sent_back_heads.insert((repo(), 50), (0..limit).map(|head| format!("old-{head}")).collect());
+    let after_spent_send_backs = scene.state();
+    let with_no_attempts = switched_off.state();
+
+    // Assert
+    let used_up = |attempts| Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, attempts };
+    assert_eq!(after_spent_ci_repairs, at(Step::PullRequest, [Condition::AnsweringReview]));
+    assert_eq!(after_spent_send_backs, at(Step::PullRequest, [used_up(u64::from(limit))]));
+    assert_eq!(with_no_attempts, at(Step::PullRequest, [used_up(0)]));
+}
+
+#[test]
+fn a_sent_back_change_that_the_maintainer_approved_goes_to_no_agent() {
+    let mut scene = sent_back();
+    let open_prs = scene.project.open_prs.as_ref().expect("read").iter().cloned();
+    scene.project.open_prs =
+        Observed::Fresh(open_prs.map(|pr| OpenPullRequest { approval: Approval::Maintainer, ..pr }).collect());
+
+    let repairs = scene.view_at(NOW, |view| CiRepair.reconcile(view));
+
+    assert!(repairs.is_empty(), "{repairs:?}");
 }
 
 #[test]

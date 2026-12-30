@@ -454,7 +454,7 @@ fn an_edited_default_reaches_a_running_project_and_a_refused_one_keeps_the_last(
     let claude = harness("claude", 1, 1, "sonnet");
     let daemon = Daemon::new(&claude)?;
     let own_targets = format!("{claude}[defaults.worktree]\nshared_target_dir = false\n");
-    let refused = format!("{claude}[defaults.review]\nmin_probability = 2.0\n");
+    let refused = format!("{claude}[defaults.review]\nthresholds = []\n");
 
     // Execute
     daemon.run(&[

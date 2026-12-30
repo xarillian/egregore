@@ -12,8 +12,8 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
-    OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -56,6 +56,8 @@ pub struct LedgerSnapshot {
     /// Since when agents are at their shared memory limit (Unix epoch seconds), or `None` while they are below it.
     pub memory_limit_since: Option<u64>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
+    /// Issues that wait for the operator to say whether to start them.
+    pub issue_questions: Vec<OpenIssueQuestion>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
@@ -64,6 +66,9 @@ pub struct LedgerSnapshot {
     pub resolved_branches: BTreeSet<(RepoId, String)>,
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
+    /// The heads of each pull request that an agent took back after review triage sent them back, by pull request whose
+    /// current head it sent back.
+    pub sent_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
     pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     /// The daemon's last failure to judge an open pull request's head.
@@ -124,6 +129,10 @@ pub struct PassOverlay {
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
+    /// Board threads on which this pass asked the operator whether to start an offered issue.
+    pub asked_issues: BTreeMap<(RepoId, IssueId), String>,
+    /// Board threads of the issue questions this pass withdrew.
+    pub withdrawn_questions: BTreeSet<String>,
     /// When each cooldown this pass set ends (Unix epoch seconds), by harness.
     pub cooling_harnesses: BTreeMap<String, u64>,
     /// Since when agents are at their shared memory limit (Unix epoch seconds), once this pass has seen them there.
@@ -223,7 +232,17 @@ impl PassOverlay {
     /// Counts the issues issue triage judged in this pass, whichever way the verdict went.
     #[must_use]
     pub fn judged_issues(&self) -> usize {
-        self.passed_triage.len() + self.sent_back.len()
+        self.passed_triage.len() + self.sent_back.len() + self.asked_issues.len()
+    }
+
+    /// Records that this pass asked the operator on `thread` whether to start `issue_id` in `repo`.
+    pub fn ask_about_issue(&mut self, repo: &RepoId, issue_id: &IssueId, thread: String) {
+        self.asked_issues.insert((repo.clone(), issue_id.clone()), thread);
+    }
+
+    /// Records that this pass withdrew the issue question in `thread`.
+    pub fn withdraw_question(&mut self, thread: &str) {
+        self.withdrawn_questions.insert(thread.to_owned());
     }
 
     /// Records that this pass reverted an unauthorized move to `Ready` on `issue_id` in `repo`.
@@ -589,6 +608,22 @@ impl<'a> WorldView<'a> {
         self.overlay.sent_back.contains(&(repo.clone(), issue_id.clone()))
     }
 
+    /// Returns the board thread that asks the operator whether to start `issue_id` in `repo`, while it has no answer.
+    #[must_use]
+    pub fn open_issue_question(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&str> {
+        let asked_before = || self.open_issue_questions().find(|question| question.is_about(repo, issue_id));
+        let asked_now = self.overlay.asked_issues.get(&(repo.clone(), issue_id.clone()));
+        asked_now.or_else(|| asked_before().map(|question| &question.thread)).map(String::as_str)
+    }
+
+    /// Returns the issue questions that waited for the operator when the pass began, less those it withdrew.
+    pub fn open_issue_questions(&self) -> impl Iterator<Item = &OpenIssueQuestion> {
+        self.ledger
+            .issue_questions
+            .iter()
+            .filter(|question| !self.overlay.withdrawn_questions.contains(&question.thread))
+    }
+
     /// Returns whether `issue_id` in `repo` had an unauthorized `Ready` stage reverted earlier in this pass.
     #[must_use]
     pub fn is_issue_reverted(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
@@ -599,6 +634,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u32 {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
+    }
+
+    /// Returns the heads of pull request `pr_number` that an agent took back after review triage sent them back, or `None`
+    /// when there are none or its current head is not sent back.
+    #[must_use]
+    pub fn sent_back_heads(&self, repo: &RepoId, pr_number: u64) -> Option<&'a BTreeSet<String>> {
+        self.ledger.sent_back_heads.get(&(repo.clone(), pr_number))
     }
 
     /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`.

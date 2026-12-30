@@ -18,19 +18,22 @@ use crate::daemon::world::{
     MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec,
     WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
-use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+use crate::daemon::{CiRepairCandidate, DaemonConfig, QueuedIssue, RepairCause, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
-    DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
+    DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
     PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest,
     TerminalActivity, TerminalInfo,
 };
+use crate::triage::review_rules::is_sent_back;
 
 const NOW: u64 = 10_000;
 /// Added to an issue's number to number its pull request.
 const PULL_REQUEST: u64 = 100;
+/// A failed verdict that sends the change back to its agent.
+const SENT_BACK: &str = "sent back";
 
 /// What a reconciler plans to do about an issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +44,7 @@ enum Action {
     AskReview,
     PutLintHoldOnBoard,
     RepairCi,
+    AnswerSendBack,
     ResolveConflict,
     Merge,
     DispatchTriage,
@@ -50,6 +54,13 @@ enum Action {
 }
 
 impl Action {
+    fn of_repair(candidate: &CiRepairCandidate) -> Self {
+        match candidate.cause {
+            RepairCause::Check(_) => Self::RepairCi,
+            RepairCause::SentBack(_) => Self::AnswerSendBack,
+        }
+    }
+
     fn is_allowed_by(self, state: &WorkState) -> bool {
         let holds = |condition: &Condition| state.conditions.contains(condition);
         // An open question or file request shows beside whatever else the issue waits for, and holds no launch.
@@ -101,6 +112,17 @@ impl Action {
                             Condition::Ci
                                 | Condition::CiRepairDelay { .. }
                                 | Condition::RepairAttemptsUsedUp { repair: Repair::Ci, .. }
+                        )
+                    })
+            }
+            Self::AnswerSendBack => {
+                state.step == Step::PullRequest
+                    && holds(&Condition::AnsweringReview)
+                    && !held.any(|condition| {
+                        matches!(
+                            condition,
+                            Condition::HeldByReviewTriage { .. }
+                                | Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. }
                         )
                     })
             }
@@ -170,6 +192,8 @@ enum Tip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempts {
     Left,
+    /// An agent already took over the current head once.
+    HeadTaken,
     UsedUp,
 }
 
@@ -223,6 +247,7 @@ struct Pull {
     failed_at: u64,
     /// When the failures in a row began, when the pass read it.
     failing_since: Option<u64>,
+    /// The state of the `Review triage` status, or [`SENT_BACK`].
     verdict: Option<&'static str>,
     approval: Approval,
     threads: Threads,
@@ -304,6 +329,14 @@ struct Case {
     pull: Option<Pull>,
     stop: Stop,
     pickup: Pickup,
+    start: Start,
+}
+
+/// Whether issue triage asked the operator to say if the issue starts, and has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Settled,
+    Asked,
 }
 
 impl Default for Case {
@@ -319,6 +352,7 @@ impl Default for Case {
             pull: None,
             stop: Stop::NotAsked,
             pickup: Pickup::Passes,
+            start: Start::Settled,
         }
     }
 }
@@ -488,7 +522,10 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
             Ci::Superseded => failure(true),
             Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
         },
-        review_triage: pull.verdict.map(|state| ci_verdict(state, "Classifier held diff")),
+        review_triage: pull.verdict.map(|verdict| match verdict {
+            SENT_BACK => ci_verdict("failure", "Sent back to the agent: diff (different)"),
+            state => ci_verdict(state, "Classifier held diff"),
+        }),
         body: match pull.body {
             Body::Own => with_marker("", &fingerprint(number)),
             Body::Missing => String::new(),
@@ -609,17 +646,20 @@ impl Setting {
                     pull.map_or(CommentTarget::Issue(number), |_| CommentTarget::PullRequest(PULL_REQUEST + number));
                 comments.push(comment(number, target));
             }
+            if case.start == Start::Asked {
+                ledger.issue_questions.push(OpenIssueQuestion {
+                    thread: format!("thr-{number}"),
+                    repo: repo().to_string(),
+                    issue: format!("#{number}"),
+                });
+            }
             if case.waiting == Waiting::Question {
                 ledger.open_requests.push(question(number));
             }
             if let Some(pull) = pull {
                 reports.insert(PULL_REQUEST + number, None);
                 failing_since.extend(pull.failing_since.map(|since| (PULL_REQUEST + number, since)));
-                if pull.attempts == Attempts::UsedUp {
-                    let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
-                    ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
-                    ledger.conflict_repair_attempts.insert(head, u64::from(CiConfig::default().max_repair_attempts));
-                }
+                record_attempts(&mut ledger, pull.attempts, number);
                 if pull.tip == Tip::Contained {
                     current.insert(PULL_REQUEST + number);
                 }
@@ -717,7 +757,9 @@ impl Built {
                 }
                 LaunchIntent::HandOver { plan, .. } => (number(&plan.issue.issue_id), Action::HandOver),
                 LaunchIntent::Respec { plan, .. } => (number(&plan.issue.issue_id), Action::ReturnDenied),
-                LaunchIntent::CiRepair { candidate, .. } => (issue_of(candidate.pr_number), Action::RepairCi),
+                LaunchIntent::CiRepair { candidate, .. } => {
+                    (issue_of(candidate.pr_number), Action::of_repair(candidate))
+                }
                 LaunchIntent::Comments { batch, .. } => {
                     (issue_of(batch.comments[0].id + PULL_REQUEST), { Action::AnswerComments })
                 }
@@ -726,7 +768,9 @@ impl Built {
                 }
             }),
             Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
-                MessagePurpose::CiRepair(candidate) => Some((issue_of(candidate.pr_number), Action::RepairCi)),
+                MessagePurpose::CiRepair(candidate) => {
+                    Some((issue_of(candidate.pr_number), Action::of_repair(candidate)))
+                }
                 MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
                 MessagePurpose::SpecReview(request) => Some((number(&request.issue_id), Action::AskReview)),
                 MessagePurpose::SpecDenied(denial) => Some((number(&denial.issue_id), Action::ReturnDenied)),
@@ -753,6 +797,8 @@ impl Built {
             }
             Effect::JudgeReview { pr_number, .. } => Some((issue_of(*pr_number), Action::JudgeReview)),
             Effect::RemoveWorktree { .. }
+            | Effect::RecheckIssueQuestion { .. }
+            | Effect::WithdrawIssueQuestion { .. }
             | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
@@ -854,13 +900,13 @@ fn pull() -> impl Strategy<Value = Pull> {
         select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::Cancelled]),
         // Nest the pair, because a strategy takes at most twelve elements.
         (select(vec![100, NOW - 60]), select(vec![None, Some(50), Some(NOW - 90)])),
-        select(vec![None, Some("pending"), Some("success"), Some("failure")]),
+        select(vec![None, Some("pending"), Some("success"), Some("failure"), Some(SENT_BACK)]),
         select(vec![Approval::None, Approval::Maintainer]),
         select(vec![Threads::Resolved, Threads::Unresolved]),
         select(vec![Mergeability::Clean, Mergeability::Conflicting, Mergeability::Blocked, Mergeability::Unknown]),
         select(vec![Base::Default, Base::Stacked]),
         select(vec![Tip::Contained, Tip::Behind]),
-        select(vec![Attempts::Left, Attempts::UsedUp]),
+        select(vec![Attempts::Left, Attempts::HeadTaken, Attempts::UsedUp]),
         select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
         (
             select(vec![Body::Own, Body::Missing, Body::Unknown]),
@@ -913,8 +959,9 @@ fn case() -> impl Strategy<Value = Case> {
         proptest::option::of(pull()),
         select(vec![Stop::NotAsked, Stop::Asked]),
         select(vec![Pickup::Passes, Pickup::Fails]),
+        select(vec![Start::Settled, Start::Asked]),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup)| Case {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start)| Case {
             stage,
             marker,
             spec,
@@ -925,6 +972,7 @@ fn case() -> impl Strategy<Value = Case> {
             pull,
             stop,
             pickup,
+            start,
         })
 }
 
@@ -1087,6 +1135,22 @@ fn archon_pull() -> impl Strategy<Value = ArchonPull> {
         .prop_map(|(pull, waiting, mailed, terminal)| ArchonPull { pull, waiting, mailed, terminal })
 }
 
+/// Records the `attempts` spent on the pull request of issue `number`, whose head is `sha-<number>`.
+fn record_attempts(ledger: &mut LedgerSnapshot, attempts: Attempts, number: u64) {
+    let limit = CiConfig::default().max_repair_attempts;
+    if attempts == Attempts::UsedUp {
+        let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
+        ledger.ci_repair_attempts.insert(head.clone(), limit);
+        ledger.conflict_repair_attempts.insert(head, u64::from(limit));
+    }
+    let sent_back: BTreeSet<String> = match attempts {
+        Attempts::Left => BTreeSet::new(),
+        Attempts::HeadTaken => BTreeSet::from([format!("sha-{number}")]),
+        Attempts::UsedUp => (0..limit).map(|head| format!("old-{head}")).collect(),
+    };
+    ledger.sent_back_heads.insert((repo(), PULL_REQUEST + number), sent_back);
+}
+
 fn push_fresh<T>(observed: &mut Observed<Vec<T>>, item: T) {
     if let Observed::Fresh(items) = observed {
         items.push(item);
@@ -1135,8 +1199,16 @@ impl Built {
             let case = Case { agent: Agent::Implement(status), ..Case::default() };
             self.snapshot.terminals.extend(case.terminal(issue));
         }
+        record_attempts(&mut self.ledger, pull.attempts, issue);
+        let opened = open_pull_request(pull, issue, branch);
         let project = &mut self.snapshot.projects[0];
-        push_fresh(&mut project.open_prs, open_pull_request(pull, issue, branch));
+        if let Some(verdict) = opened.review_triage.clone() {
+            let status = CommitStatus { verdict, target_url: String::new(), created_at_epoch_secs: 100 };
+            let mut statuses = project.triage_statuses.as_ref().cloned().unwrap_or_default();
+            statuses.insert(number, status);
+            project.triage_statuses = Observed::Fresh(statuses);
+        }
+        push_fresh(&mut project.open_prs, opened);
         push_fresh(&mut project.checkouts, checkout.clone());
         let pull_request = PullRequestBranchState::Open;
         push_fresh(&mut project.worktrees, WorktreeState { worktree: checkout, pull_request, dirty: false });
@@ -1144,6 +1216,27 @@ impl Built {
             push_fresh(&mut project.comments, comment(number, CommentTarget::PullRequest(number)));
         }
     }
+}
+
+/// Returns the pull request whose archon `effect` tells that review triage sent the change back.
+fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
+    let Effect::MailArchon { purpose, .. } = effect else {
+        return None;
+    };
+    let is_told = match purpose {
+        MessagePurpose::CiRepair(candidate) => matches!(candidate.cause, RepairCause::SentBack(_)),
+        MessagePurpose::Verdict(notice) => is_sent_back(&notice.status.verdict),
+        MessagePurpose::Nudge(_)
+        | MessagePurpose::Comments { .. }
+        | MessagePurpose::StackSettled(_)
+        | MessagePurpose::BranchUpdated(_)
+        | MessagePurpose::Conflict(_)
+        | MessagePurpose::SpecReview(_)
+        | MessagePurpose::SpecDenied(_)
+        | MessagePurpose::BoardMail(_)
+        | MessagePurpose::Continue(_) => false,
+    };
+    is_told.then(|| purpose.pull_request()).flatten()
 }
 
 /// Returns the pull request that `effect` would have a servitor work on.
@@ -1165,6 +1258,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::RemoveIssueLabels { .. }
         | Effect::MoveIssueStage(_)
         | Effect::TriageIssue { .. }
+        | Effect::RecheckIssueQuestion { .. }
+        | Effect::WithdrawIssueQuestion { .. }
         | Effect::DispatchTriage { .. }
         | Effect::JudgeReview { .. }
         | Effect::PostReviewVerdict { .. }
@@ -1202,6 +1297,23 @@ proptest! {
             prop_assert!(taken.is_none(), "{intent:?}");
             let mailed = matches!(intent.effect, Effect::MailArchon { .. });
             prop_assert!(!mailed || standing == Standing::MayChange, "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_review_triage_sent_back_reaches_its_archon_once_per_head_while_attempts_are_left(
+        setting in setting(),
+        pulls in proptest::collection::vec(archon_pull(), 1..4),
+    ) {
+        let built = setting.build().with_archon_pulls(Standing::MayChange, &pulls);
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let intents: Vec<_> =
+            DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| reconciler.reconcile(&view)).collect();
+        for (number, archon_pull) in (ARCHON_PULL_REQUEST..).zip(&pulls) {
+            let told = intents.iter().filter(|intent| sent_back_to_an_archon(&intent.effect) == Some(number)).count();
+            let is_due = archon_pull.pull.verdict == Some(SENT_BACK) && archon_pull.pull.attempts == Attempts::Left;
+            prop_assert!(told <= usize::from(is_due), "#{number} told {told} times: {intents:?}");
         }
     }
 }
@@ -1263,6 +1375,11 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         (Action::RepairCi, pulled(failed)),
         (Action::RepairCi, pulled(Pull { lints: Lints::Failed, ..Pull::default() })),
         (Action::RepairCi, by_hand(failed)),
+        (Action::AnswerSendBack, pulled(Pull { verdict: Some(SENT_BACK), ..Pull::default() })),
+        (
+            Action::AnswerSendBack,
+            one(Case { pull: Some(Pull { verdict: Some(SENT_BACK), ..Pull::default() }), ..Case::default() }),
+        ),
         (Action::ResolveConflict, by_hand(conflicting)),
         (Action::PutLintHoldOnBoard, pulled(Pull { lints: Lints::Held, ..Pull::default() })),
         (Action::RepairCi, one(Case { pull: Some(failed), ..Case::default() })),

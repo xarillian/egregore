@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use egregore_factory_rules::daemon::effect::{EffectKind, pr_subject};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ArchonWorktree, Checkout, GuardedFiles, HeadCi, LedgerStore, RunOutcome, StatusSource, StatusVerdict,
@@ -126,6 +127,30 @@ fn a_verdict_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
     // Assert
     assert!(matches!(first.as_slice(), [verdict] if verdict.contains("Classifier held diff")), "{first:?}");
     assert_eq!(second, first);
+    assert_no_terminal_took_part(&factory);
+    Ok(())
+}
+
+#[test]
+fn a_change_that_review_triage_sent_back_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
+    // Setup
+    let factory = with_pull_request(HERALD)?;
+    let sent_back = StatusVerdict { description: "Sent back to the agent: diff (different)".to_owned(), ..hold() };
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    factory.app.forge.post_review_triage(&sent_back, 900);
+
+    // Execute
+    let first = heard_after(&factory, &[1_000])?;
+    factory.archons.complete_turns();
+    let later = heard_after(&factory, &[1_060, 1_120])?;
+
+    // Assert
+    assert!(matches!(first.as_slice(), [findings] if findings.contains("diff")), "{first:?}");
+    assert_eq!(later, first);
+    // The mailbox drops a repeated event, so the ledger and the log show that no later pass sent it again.
+    let sent_back_heads = factory.ledger.applied_effects(EffectKind::SendBack, &pr_subject(&factory.app.repo, 7))?;
+    assert_eq!(sent_back_heads.len(), 1, "{sent_back_heads:?}");
+    assert_eq!(factory.log.with("review triage sending back pull request #7").len(), 1);
     assert_no_terminal_took_part(&factory);
     Ok(())
 }

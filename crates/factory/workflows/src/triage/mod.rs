@@ -4,13 +4,14 @@ use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    CiRun, CodeForge, GitInspector, IssueEvent, LedgerStore, PullRequest, PullRequestOrigin, TrackerIssue,
-    TriageVerdictRecord,
+    CiRun, CodeForge, CommentAuthorKind, GitInspector, IssueEvent, LedgerStore, PullRequest, PullRequestOrigin,
+    TrackerIssue, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::labelled_after_push;
 
 pub mod issue;
 pub mod lints;
+pub mod operator_questions;
 pub mod review;
 
 use review::{CommitSource, ReviewGrounds};
@@ -89,6 +90,16 @@ pub(super) fn classified_issue(issue: &TrackerIssue) -> serde_json::Value {
         "title": issue.title,
         "description": issue.body.as_deref().unwrap_or(""),
     })
+}
+
+/// Returns the `issue` object that issue triage judges: the classified fields and the comments people wrote.
+fn judged_issue(issue: &TrackerIssue) -> serde_json::Value {
+    let written = issue.comments.iter().filter(|comment| comment.author_kind == CommentAuthorKind::Human);
+    let comments: Vec<serde_json::Value> =
+        written.map(|comment| serde_json::json!({ "author": comment.author, "body": comment.body })).collect();
+    let mut judged = classified_issue(issue);
+    judged["comments"] = comments.into();
+    judged
 }
 
 /// Records `record` in `ledger`, when there is one.
