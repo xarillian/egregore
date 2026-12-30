@@ -13,6 +13,7 @@ pub mod model;
 mod persisted;
 pub mod question;
 pub mod reaction;
+pub mod reminder;
 pub mod spec;
 pub mod tags;
 pub mod weights;
@@ -34,6 +35,7 @@ pub use model::{
 };
 pub use question::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
 pub use reaction::{ReactionKind, ReactionTarget};
+pub use reminder::{RemindWhen, Reminder};
 pub use spec::{NewSpec, SpecRecord};
 pub use tags::{APPROVAL_TAG, MAX_AUTHOR_TAGS, board_tags, validate_author_tags};
 pub use weights::{ActiveRankWeights, RankWeights};

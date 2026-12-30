@@ -271,9 +271,13 @@ export interface InboxThread extends ThreadHeader {
   pinned: boolean;
   /** When the operator last dismissed it, or null. New activity after that time needs the operator again. */
   dismissed_at: number | null;
+  /** The reminder the operator set with `remind`, or null when none stands. The thread returns at `due_at`, or, when
+   *  that is null, once something changes on it. */
+  reminder: { due_at: number | null } | null;
 }
 
-/** The open threads of egregore's Inbox, the one that matters most first. Mods re-render when the list changes. */
+/** The open threads of egregore's Inbox, the one that matters most first. It also gives those with a reminder, which a
+ *  page leaves out of its list and its count until `reminder` is null. Mods re-render when the list changes. */
 export function inbox(): DaemonRead & { threads: InboxThread[] };
 
 export interface ThreadMessage {
@@ -324,7 +328,12 @@ export interface ThreadInfo extends ThreadHeader {
  *  answered. Mods re-render when it changes. */
 export function thread(id: string): DaemonRead & { thread: ThreadInfo | null };
 
-export type ReactionKind = "upvote" | "downvote" | "pin" | "bookmark" | "dismiss" | "snooze";
+export type ReactionKind = "upvote" | "downvote" | "pin" | "bookmark" | "dismiss";
+
+/** When a reminder brings a thread back. `tomorrow_morning` is 9:00 on the next day, in the time zone of the computer
+ *  that the daemon runs on. `when_something_changes` is a new reply of someone else, a new version of the thread's spec
+ *  or of a file it asks for, or the moment when work begins to wait for it. */
+export type RemindWhen = "in_an_hour" | "tomorrow_morning" | "when_something_changes";
 
 /** An answer to an attachment. A `choice` answers a poll, and a `revise` saves `text` as the spec's next revision. */
 export type BoardAnswer = { note?: string } & (
@@ -336,8 +345,8 @@ export type BoardAnswer = { note?: string } & (
 /** Replies to a thread as the operator, or to one of its messages with `parent`. The daemon holds the reply for the
  *  undo time, `undo_secs` in the machine config, and resolves with its id in `waitingAnswers()`. It rejects with the
  *  reason when the daemon does not take it, such as when no daemon runs, in a space on another machine, or in
- *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `undo`, `sendAgain`, and `recordEngagement` reject for the
- *  same reasons. */
+ *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, and
+ *  `recordEngagement` reject for the same reasons. */
 export function reply(thread: string, body: string, options?: { parent?: string }): Promise<{ id: string }>;
 
 /** Answers an attachment. The daemon holds the answer as it holds a reply, and takes no second one while it waits. */
@@ -349,17 +358,23 @@ export function react(target: { thread: string } | { message: string }, reaction
 /** Removes the operator's reaction from a thread at once, whenever it was added. It removes nothing when there is none. */
 export function removeReaction(thread: string, reaction: ReactionKind): Promise<null>;
 
+/** Sets a reminder on an open thread at once, in place of the one it has. `undo` takes it back during the undo time. */
+export function remind(thread: string, when: RemindWhen): Promise<{ id: string }>;
+
+/** Ends the reminder on a thread at once, whenever it was set. It changes nothing when there is none. */
+export function removeReminder(thread: string): Promise<null>;
+
 /** What the operator did with a thread: it came on screen, was passed over, was looked at for a while, was opened, got
- *  a reply or a reaction, or was dismissed or snoozed. */
+ *  a reply, a reaction, or a reminder, or was dismissed. */
 export type EngagementKind =
   | "feed_impression" | "scroll_skip" | "dwell_sample" | "thread_opened"
-  | "reply_sent" | "reaction_set" | "thread_dismissed" | "thread_snoozed";
+  | "reply_sent" | "reaction_set" | "thread_dismissed" | "reminder_set";
 
 /** Records what the operator did, all at the time of the call. egregore learns the order of the Inbox from it, and
- *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, or dismissal. */
+ *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, dismissal, or reminder. */
 export function recordEngagement(events: { thread: string; kind: EngagementKind }[]): Promise<null>;
 
-/** Takes back a held answer or reaction, or a change of the daemon, or drops an answer that was not applied. */
+/** Takes back a held answer, a reaction, a reminder, or a change of the daemon, or drops an answer that was not applied. */
 export function undo(id: string): Promise<null>;
 
 /** Holds an answer that was not applied for a new undo time. */
@@ -371,14 +386,14 @@ export interface WaitingAnswer {
   thread: string;
   /** The thread's title. */
   title: string;
-  /** The attachment it answers, or null for a reply or a reaction. */
+  /** The attachment it answers, or null for a reply, a reaction, or a reminder. */
   attachment: string | null;
-  action: "reply" | "approve" | "refuse" | "revise" | "choice" | "ack" | ReactionKind;
-  /** The option a `choice` answer picked. */
+  action: "reply" | "approve" | "refuse" | "revise" | "choice" | "ack" | "reminder" | ReactionKind;
+  /** The option a `choice` answer picked, or the `RemindWhen` of a reminder. */
   choice: string | null;
   /** The reply, the revised spec, or the answer's note. */
   text: string;
-  /** `waiting`: the board does not have it yet. `applied`: a reaction the board has, which `undo` takes back.
+  /** `waiting`: the board does not have it yet. `applied`: a reaction or a reminder the board has, which `undo` takes back.
    *  `not_applied`: the board does not have it, and gets it only through `sendAgain`. */
   state: "waiting" | "applied" | "not_applied";
   /** Why it was not applied. */

@@ -15,7 +15,6 @@ persisted_enum! {
         Pin = "pin",
         Bookmark = "bookmark",
         Dismiss = "dismiss",
-        Snooze = "snooze",
     }
 }
 
@@ -51,13 +50,12 @@ mod tests {
             ReactionKind::Pin,
             ReactionKind::Bookmark,
             ReactionKind::Dismiss,
-            ReactionKind::Snooze,
         ];
 
         // Execute / Assert
         for kind in kinds {
             assert_eq!(ReactionKind::parse(kind.as_str()).expect("kind"), kind);
         }
-        assert!(ReactionKind::parse("heart").is_err());
+        assert!(ReactionKind::parse("snooze").is_err());
     }
 }

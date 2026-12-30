@@ -9,7 +9,7 @@ import { projectOf } from "./mentions.js";
 import { Picker } from "./picker.js";
 
 const PAUSE = 500;
-const LISTED_WITHIN = 3000;
+export const LISTED_WITHIN = 3000;
 
 export const minuteOf = (time) => Math.floor(time / 60_000);
 export const zoomed = (size) => size / (settings().zoom || 1);
@@ -35,7 +35,10 @@ export class AnsweringPage {
   // The operator worked with a thread.
   opened(_listed) {}
 
-  // The board took a reply, a reaction, or a dismissal. `kind` is an `EngagementKind`.
+  // The operator undid what the daemon held as `row`.
+  undone(_row) {}
+
+  // The board took a reply, a reaction, a dismissal, or a reminder. `kind` is an `EngagementKind`.
   did(_thread, _kind) {}
 
   // Puts a thread on screen before its reply field takes the keyboard.
@@ -172,12 +175,17 @@ export class AnsweringPage {
   }
 
   dismiss(listed, cx) {
+    this.takeOut(listed, () => react({ thread: listed.id }, "dismiss"), "Could not dismiss", "thread_dismissed", cx);
+  }
+
+  // Sends a change that takes a thread out of the list, one at a time. A rejected one shows its reason under `title`.
+  takeOut(listed, change, title, kind, cx) {
     this.press(cx, () => {
       if (this.locked.has(listed.id)) return;
       this.locked.add(listed.id);
       const unlock = () => this.locked.delete(listed.id);
-      this.track(react({ thread: listed.id }, "dismiss"), "Could not dismiss", cx, {
-        done: () => { unlock(); this.did(listed.id, "thread_dismissed"); },
+      this.track(change(), title, cx, {
+        done: () => { unlock(); this.did(listed.id, kind); },
         failed: unlock,
       });
     });
@@ -186,7 +194,7 @@ export class AnsweringPage {
   undo(row, cx) {
     if (this.state === "disabled") return;
     this.handle.focus();
-    this.track(undo(row.id), "Could not undo", cx);
+    this.track(undo(row.id), "Could not undo", cx, { done: () => this.undone(row) });
   }
 
   // ---------- The reply field ----------

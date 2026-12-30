@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter
 
 use crate::questions::{answer_from_verdict, raise_question};
 use crate::reads::mark_read;
+use crate::reminders::{end_reminder_on_change, end_reminders_on_older_versions};
 use crate::specs::{check_postable, settle_from_verdict};
 use crate::tags::{SetBy, insert_tags};
 use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64, write_transaction};
@@ -124,6 +125,7 @@ impl DiviningStore {
 
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
+            end_reminders_on_older_versions(&tx, author_id, &att.payload)?;
         }
         insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
         insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
@@ -345,8 +347,8 @@ impl DiviningStore {
         Ok(events)
     }
 
-    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first. Leaves out each reply by
-    /// the factory to a message, which is for the author of that message.
+    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first. Leaves out each notice
+    /// that a mention reached no agent.
     ///
     /// # Errors
     ///
@@ -356,8 +358,7 @@ impl DiviningStore {
         said.retain(|event| match &event.body {
             ThreadEventBody::ThreadPosted(_) => false,
             ThreadEventBody::ReplyPosted(reply) => {
-                let answers_someone = reply.author_role == AuthorRole::Factory && reply.parent_message_id.is_some();
-                reply.author_id != author_id && !answers_someone
+                reply.author_id != author_id && !is_mention_notice(reply.author_role, reply.parent_message_id.as_ref())
             }
             ThreadEventBody::AttachmentResolved(verdict) => verdict.actor_id != author_id,
         });
@@ -496,7 +497,8 @@ impl DiviningStore {
         rows.into_iter().map(|(thread, at)| Ok((ThreadId::parse(&thread)?, to_u64(at, "created_at")?))).collect()
     }
 
-    /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
+    /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`, each with the
+    /// reminder that stands at `now_epoch_secs`.
     ///
     /// # Errors
     ///
@@ -506,11 +508,12 @@ impl DiviningStore {
         board_id: Option<&BoardId>,
         filter: ThreadFilter,
         recent_since_epoch_secs: u64,
+        now_epoch_secs: u64,
     ) -> Result<Vec<ThreadSnapshot>> {
         let summaries = self.list_threads(board_id, filter)?;
         let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
         let dismissals = self.dismissal_times()?;
-        let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
+        let reminders = self.standing_reminders(now_epoch_secs)?;
         let recent_replies = self.recent_reply_counts(recent_since_epoch_secs)?;
         let snapshots = summaries.into_iter().map(|summary| {
             let has_mention = summary.unresolved_attachments > 0
@@ -519,7 +522,7 @@ impl DiviningStore {
             ThreadSnapshot {
                 pinned: FlagState::from(pinned.contains(&summary.id)),
                 dismissed_at: dismissals.get(&summary.id).copied(),
-                snoozed: FlagState::from(snoozed.contains(&summary.id)),
+                reminder: reminders.get(&summary.id).copied(),
                 unresolved_mention: FlagState::from(has_mention),
                 recent_reply_count: recent_replies.get(&summary.id).copied().unwrap_or(0),
                 summary,
@@ -696,6 +699,12 @@ pub(crate) fn attachment_thread_id(conn: &Connection, attachment_id: &Attachment
     raw.map(|s| ThreadId::parse(&s)).transpose()
 }
 
+/// Returns whether a reply tells the operator that their mention reached no agent. Only these replies by the factory
+/// answer a message, and they are news to no one else.
+fn is_mention_notice(author_role: AuthorRole, answered: Option<&MessageId>) -> bool {
+    author_role == AuthorRole::Factory && answered.is_some()
+}
+
 /// Writes `request` as [`DiviningStore::add_reply`] does, in the transaction `conn` holds.
 pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Message, Seq)> {
     let body = request.body.trim();
@@ -731,6 +740,8 @@ pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Mes
     .db()?;
     if request.author_role == AuthorRole::Operator {
         mark_read(conn, request.thread_id.as_str(), created_at)?;
+    } else if !is_mention_notice(request.author_role, request.parent_message_id.as_ref()) {
+        end_reminder_on_change(conn, &request.thread_id)?;
     }
     conn.execute(
         "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
