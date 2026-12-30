@@ -1192,7 +1192,7 @@ passes = ["Read the diff."]
 "#;
 
 #[test]
-fn a_machine_config_and_a_manifest_that_need_every_removal_at_once_load_after_one_migration() {
+fn a_machine_config_and_a_manifest_that_need_every_rewrite_at_once_load_after_one_migration() {
     // Setup
     let files = [
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: OLDEST_MACHINE },
@@ -1204,6 +1204,7 @@ fn a_machine_config_and_a_manifest_that_need_every_removal_at_once_load_after_on
             let table: toml::Table = toml::from_str(config.text).expect("TOML");
             super::removals(config.file).filter(move |removal| (removal.found)(&table).is_none())
         })
+        .filter(|removal| !matches!(removal.rewrite, super::Rewrite::ByHand))
         .map(|removal| removal.replacement)
         .collect();
 
