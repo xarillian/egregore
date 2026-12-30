@@ -17,6 +17,7 @@ use egregore_contracts::{
 use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
@@ -289,16 +290,8 @@ impl PersistentRunner {
     /// # Errors
     ///
     /// Returns an error if shared SQLite persistence or board ingestion fails.
-    pub(crate) fn tick(
-        &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        ledger: &SqliteLedger,
-        runtime_state: &InMemorySwarmState,
-        now_secs: u64,
-    ) -> Result<Vec<(String, RouteOutcome)>> {
-        let services = SettleServices { config, store, divining, ledger, runtime_state };
+    pub(crate) fn tick(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<Vec<(String, RouteOutcome)>> {
+        let ArchonServices { config, store, divining, ledger, runtime_state, log: _ } = services;
         let mut outcomes = self.settle_turns(services, now_secs)?;
         if ledger.daemon_polling_state()?.stands_by() {
             return Ok(outcomes);
@@ -340,16 +333,18 @@ impl PersistentRunner {
 
     /// Reaps dead attaches and completed turns, and hibernates idle workers. It wakes no archon.
     ///
+    /// Logs a turn that cannot be settled and leaves it out of the outcomes.
+    ///
     /// # Errors
     ///
-    /// Returns an error if settling a completed turn or updating an archon's state fails.
+    /// Returns an error if updating an archon's state fails.
     pub(crate) fn settle_turns(
         &mut self,
-        services: SettleServices<'_>,
+        services: ArchonServices<'_>,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
         self.reap_dead_attaches(services.store, now_secs)?;
-        let outcomes = self.reap_completed_turns(services, now_secs)?;
+        let outcomes = self.reap_completed_turns(services, now_secs);
         self.hibernate_idle_workers(services.store, now_secs)?;
         Ok(outcomes)
     }
@@ -359,21 +354,21 @@ impl PersistentRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if settling any completed turn fails.
+    /// Returns the first error from settling a turn, after it has settled every other turn and logged each failure.
     pub(crate) fn drain_in_flight(
         &mut self,
-        services: SettleServices<'_>,
+        services: ArchonServices<'_>,
         now_fn: impl Fn() -> u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
-        let mut outcomes = Vec::new();
         let pending = std::mem::take(&mut self.in_flight);
+        let mut settled = Vec::with_capacity(pending.len());
         for (name, turn) in pending {
             let now_secs = now_fn();
             let delivery = turn.rx.recv().unwrap_or_else(|_| interrupted_delivery(&turn.prepared));
-            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
-            outcomes.push((name, outcome));
+            let outcome = self.settle_or_log_failure(services, &name, &turn, &delivery, now_secs);
+            settled.push(outcome.map(|outcome| (name, outcome)));
         }
-        Ok(outcomes)
+        settled.into_iter().collect()
     }
 
     /// Cleanly hibernates every warm `on_demand` worker on daemon exit.
@@ -395,11 +390,7 @@ impl PersistentRunner {
         reset_matching_agent_state(store, &hibernated, ArchonState::WarmIdle, now_secs)
     }
 
-    fn reap_completed_turns(
-        &mut self,
-        services: SettleServices<'_>,
-        now_secs: u64,
-    ) -> Result<Vec<(String, RouteOutcome)>> {
+    fn reap_completed_turns(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Vec<(String, RouteOutcome)> {
         let mut finished = Vec::new();
         for (name, turn) in &self.in_flight {
             match turn.rx.try_recv() {
@@ -415,15 +406,28 @@ impl PersistentRunner {
             let Some(turn) = self.in_flight.remove(&name) else {
                 continue;
             };
-            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
-            outcomes.push((name, outcome));
+            if let Ok(outcome) = self.settle_or_log_failure(services, &name, &turn, &delivery, now_secs) {
+                outcomes.push((name, outcome));
+            }
         }
-        Ok(outcomes)
+        outcomes
+    }
+
+    fn settle_or_log_failure(
+        &mut self,
+        services: ArchonServices<'_>,
+        name: &str,
+        turn: &InFlightTurn,
+        delivery: &WakeTurnDelivery,
+        now_secs: u64,
+    ) -> Result<RouteOutcome> {
+        self.settle_completed_turn(services, name, turn, delivery, now_secs)
+            .inspect_err(|err| services.log_failure(&format!("settle a turn of archon `{name}`"), err))
     }
 
     fn settle_completed_turn(
         &mut self,
-        services: SettleServices<'_>,
+        services: ArchonServices<'_>,
         name: &str,
         turn: &InFlightTurn,
         delivery: &WakeTurnDelivery,
@@ -456,9 +460,11 @@ impl PersistentRunner {
             && let Some(harness) = &delivery.harness
         {
             // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here, once
-            // the batch is settled and a failed write strands no items.
+            // the batch is settled. A failed write then strands no items, and the turn keeps its outcome.
             let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
-            services.ledger.record_usage_limit(&limit, now_secs)?;
+            if let Err(err) = services.ledger.record_usage_limit(&limit, now_secs) {
+                services.log_failure("record a usage limit", &err);
+            }
         }
         Ok(outcome)
     }
@@ -586,14 +592,22 @@ fn reset_matching_agent_state(
     Ok(())
 }
 
-/// What settling a finished turn reads and writes.
+/// What supervising archons reads and writes.
 #[derive(Clone, Copy)]
-pub(crate) struct SettleServices<'a> {
+pub(crate) struct ArchonServices<'a> {
     pub(crate) config: &'a DaemonConfig,
     pub(crate) store: &'a SwarmStore,
     pub(crate) divining: &'a DiviningSpecStore,
     pub(crate) ledger: &'a SqliteLedger,
     pub(crate) runtime_state: &'a InMemorySwarmState,
+    pub(crate) log: &'a dyn DaemonLog,
+}
+
+impl ArchonServices<'_> {
+    fn log_failure(&self, call: &str, error: &Error) {
+        // A log that cannot record has nowhere left to report to.
+        drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1061,6 +1075,7 @@ mod tests {
     use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon_log::StructuredDaemonLog;
     use egregore_factory_rules::ports::{
         ClosedObservation, DaemonPollingState, IssueId, LedgerStore as _, PullRequestEnding, PullRequestObservation,
         RepoId, StateStore as _,
@@ -1079,6 +1094,7 @@ mod tests {
         select_persistent_candidate,
     };
     use crate::divining_adapter::DiviningSpecStore;
+    use crate::logged_lines::Lines;
 
     fn merged(number: u64) -> ClosedObservation {
         let (title, url) = (format!("Title of {number}"), format!("https://github.com/owner/app/pull/{number}"));
@@ -1556,12 +1572,14 @@ nighttime_slots = 1
             .in_flight
             .insert("herald".to_owned(), super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx });
         let ledger = SqliteLedger::open(&dir.join("ledger.db")).expect("ledger");
-        let services = super::SettleServices {
+        let lines = Lines::default();
+        let services = super::ArchonServices {
             config: &cfg,
             store: &store,
             divining: &DiviningSpecStore::in_memory(),
             ledger: &ledger,
             runtime_state: &InMemorySwarmState::new(),
+            log: &StructuredDaemonLog::new(&lines),
         };
 
         // Execute
@@ -1574,6 +1592,204 @@ nighttime_slots = 1
         assert_eq!(limits.rows, [["claude", "2026-12-22T20:00:00Z"]]);
         runner.shutdown();
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A runner whose archons each have a finished turn to settle, and the services that settle them.
+    struct FinishedTurns {
+        dir: std::path::PathBuf,
+        config: DaemonConfig,
+        store: SwarmStore,
+        divining: DiviningSpecStore,
+        ledger: SqliteLedger,
+        runtime_state: InMemorySwarmState,
+        lines: Lines,
+        runner: super::PersistentRunner,
+        batches: std::collections::BTreeMap<String, String>,
+    }
+
+    impl FinishedTurns {
+        /// Prepares a wake for each archon of `config` and sends `delivery` as its result. `test` names the directory.
+        fn new(test: &str, config: &str, delivery: &super::WakeTurnDelivery) -> Self {
+            use egregore_swarm_core::ManualWakeRequest;
+            use egregore_swarm_daemon::{PrepareOutcome, WakeRouter, sync_archon_registry};
+            use jiff::tz::TimeZone;
+
+            let dir = std::env::temp_dir().join(format!("egregore-runner-{test}-{}", std::process::id()));
+            drop(std::fs::remove_dir_all(&dir));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let config = DaemonConfig::parse(config).expect("cfg");
+            let store = SwarmStore::open_in_memory().expect("store");
+            let mut runner = super::PersistentRunner::new(
+                super::PersistentPoolHandle::new().expect("pool"),
+                None,
+                sandbox_host(&dir),
+                super::ManualWakeQueue::default(),
+                StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0)),
+                ShutdownSignal::detached(),
+            )
+            .expect("runner");
+            let manual =
+                ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
+            let open = (SlotAvailability::Open, CooldownState::Ready);
+            let mut batches = std::collections::BTreeMap::new();
+            for spec in sync_archon_registry(&store, &config, 1_000, &TimeZone::UTC).expect("sync") {
+                let PrepareOutcome::Ready(prepared) = WakeRouter::new(TimeZone::UTC)
+                    .prepare_agent(&store, &spec, open, None, Some(&manual), 1_100)
+                    .expect("prepare")
+                else {
+                    panic!("expected a prepared wake");
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                tx.send(delivery.clone()).expect("send");
+                drop(batches.insert(spec.name.clone(), prepared.batch_id.clone()));
+                let turn = super::InFlightTurn { spec: spec.clone(), prepared: *prepared, rx };
+                drop(runner.in_flight.insert(spec.name, turn));
+            }
+            Self {
+                dir,
+                config,
+                store,
+                divining: DiviningSpecStore::in_memory(),
+                ledger: SqliteLedger::open_in_memory().expect("ledger"),
+                runtime_state: InMemorySwarmState::new(),
+                lines: Lines::default(),
+                runner,
+                batches,
+            }
+        }
+
+        /// Points the turn of `archon` at a batch that the store does not have, so that it cannot be settled.
+        fn lose_batch(&mut self, archon: &str) {
+            self.runner.in_flight.get_mut(archon).expect("turn").prepared.batch_id = "missing".to_owned();
+        }
+
+        /// Calls `settle` with the runner and the services that settle its turns.
+        fn settle_with<T>(
+            &mut self,
+            settle: impl FnOnce(&mut super::PersistentRunner, super::ArchonServices<'_>) -> T,
+        ) -> T {
+            let log = StructuredDaemonLog::new(&self.lines);
+            let services = super::ArchonServices {
+                config: &self.config,
+                store: &self.store,
+                divining: &self.divining,
+                ledger: &self.ledger,
+                runtime_state: &self.runtime_state,
+                log: &log,
+            };
+            settle(&mut self.runner, services)
+        }
+
+        fn batch(&self, archon: &str) -> egregore_swarm_core::WakeBatchRecord {
+            self.store.get_batch(&self.batches[archon]).expect("get").expect("batch")
+        }
+
+        fn end(mut self) {
+            self.runner.shutdown();
+            drop(std::fs::remove_dir_all(&self.dir));
+        }
+    }
+
+    fn finished_delivery(outcome: egregore_harness_core::stdio::TurnOutcome) -> super::WakeTurnDelivery {
+        super::WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some("claude".to_owned()),
+            model: Some("sonnet".to_owned()),
+            usage: egregore_harness_core::stdio::TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome,
+            error_text: None,
+            rate_limit_resets_at: None,
+            allowance: Vec::new(),
+            handoff_captured: None,
+        }
+    }
+
+    #[test]
+    fn a_turn_that_cannot_be_settled_leaves_the_other_turn_of_the_same_tick_its_outcome() {
+        // Setup
+        use egregore_harness_core::stdio::TurnOutcome;
+        use egregore_swarm_core::BatchOutcome;
+        use egregore_swarm_daemon::RouteOutcome;
+
+        let delivery = finished_delivery(TurnOutcome::Success);
+        let mut turns = FinishedTurns::new("settle-others", "[archons.gardener]\n[archons.herald]\n", &delivery);
+        turns.lose_batch("gardener");
+
+        // Execute
+        let [first, second] = [(); 2]
+            .map(|()| turns.settle_with(|runner, services| runner.settle_turns(services, 1_200)).expect("settle"));
+
+        // Assert
+        assert!(
+            matches!(
+                first.as_slice(),
+                [(archon, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. })] if archon == "herald"
+            ),
+            "{first:?}"
+        );
+        assert!(second.is_empty(), "{second:?}");
+        let herald = turns.batch("herald");
+        assert_eq!((herald.outcome, herald.error_text), (BatchOutcome::Completed, None));
+        let lines = turns.lines.0.borrow().clone();
+        assert!(matches!(lines.as_slice(), [line] if line.contains("archon `gardener`")), "{lines:?}");
+        turns.end();
+    }
+
+    #[test]
+    fn a_turn_that_cannot_be_settled_leaves_the_other_turn_its_outcome_while_the_daemon_ends() {
+        // Setup
+        use egregore_harness_core::stdio::TurnOutcome;
+        use egregore_swarm_core::BatchOutcome;
+
+        let delivery = finished_delivery(TurnOutcome::Success);
+        let mut turns = FinishedTurns::new("drain-others", "[archons.gardener]\n[archons.herald]\n", &delivery);
+        turns.lose_batch("gardener");
+
+        // Execute
+        let drained = turns.settle_with(|runner, services| runner.drain_in_flight(services, || 1_200));
+
+        // Assert
+        let error = drained.expect_err("the batch of `gardener` is missing").to_string();
+        assert!(error.contains("wake batch `missing` not found"), "{error}");
+        let herald = turns.batch("herald");
+        assert_eq!((herald.outcome, herald.error_text), (BatchOutcome::Completed, None));
+        let lines = turns.lines.0.borrow().clone();
+        assert!(matches!(lines.as_slice(), [line] if line.contains("archon `gardener`")), "{lines:?}");
+        turns.end();
+    }
+
+    #[test]
+    fn a_turn_keeps_its_outcome_when_its_usage_limit_cannot_be_stored() {
+        // Setup
+        use egregore_harness_core::stdio::TurnOutcome;
+        use egregore_swarm_core::BatchOutcome;
+        use egregore_swarm_daemon::RouteOutcome;
+
+        // The swarm store accepts this time, and the ledger cannot write it as a date.
+        let delivery = super::WakeTurnDelivery {
+            rate_limit_resets_at: Some(i64::MAX.unsigned_abs()),
+            ..finished_delivery(TurnOutcome::RateLimited)
+        };
+        let mut turns = FinishedTurns::new("limit-unstored", "[archons.herald]\n", &delivery);
+
+        // Execute
+        let drained = turns.settle_with(|runner, services| runner.drain_in_flight(services, || 1_200)).expect("drain");
+
+        // Assert
+        assert!(
+            matches!(
+                drained.as_slice(),
+                [(archon, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. })] if archon == "herald"
+            ),
+            "{drained:?}"
+        );
+        assert_eq!(turns.batch("herald").outcome, BatchOutcome::RateLimited);
+        let lines = turns.lines.0.borrow().clone();
+        assert!(matches!(lines.as_slice(), [line] if line.contains("record a usage limit")), "{lines:?}");
+        turns.end();
     }
 
     #[test]
@@ -1597,12 +1813,21 @@ nighttime_slots = 1
         let divining = DiviningSpecStore::open(&dir.join("egregore.db")).expect("specs");
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
         let runtime_state = InMemorySwarmState::new();
+        let lines = Lines::default();
+        let services = super::ArchonServices {
+            config: &config,
+            store: &store,
+            divining: &divining,
+            ledger: &ledger,
+            runtime_state: &runtime_state,
+            log: &StructuredDaemonLog::new(&lines),
+        };
         let states = [DaemonPollingState::Paused, DaemonPollingState::Stopped, DaemonPollingState::Polling];
 
         // Execute
         let registered = states.map(|state| {
             ledger.set_daemon_polling_state(state, 100).expect("state");
-            drop(runner.tick(&config, &store, &divining, &ledger, &runtime_state, 100).expect("tick"));
+            drop(runner.tick(services, 100).expect("tick"));
             store.list_agents().expect("agents").len()
         });
 
@@ -1664,9 +1889,18 @@ nighttime_slots = 1
         let divining = DiviningSpecStore::in_memory();
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
         ledger.set_daemon_polling_state(DaemonPollingState::Paused, 100).expect("pause");
+        let lines = Lines::default();
+        let services = super::ArchonServices {
+            config: &config,
+            store: &store,
+            divining: &divining,
+            ledger: &ledger,
+            runtime_state: &InMemorySwarmState::new(),
+            log: &StructuredDaemonLog::new(&lines),
+        };
 
         // Execute
-        let outcomes = runner.tick(&config, &store, &divining, &ledger, &InMemorySwarmState::new(), 120).expect("tick");
+        let outcomes = runner.tick(services, 120).expect("tick");
 
         // Assert
         assert!(matches!(outcomes.as_slice(), [(agent, RouteOutcome::Dispatched { .. })] if agent == "herald"));
@@ -1771,17 +2005,18 @@ nighttime_slots = 1
         let store = SwarmStore::open_in_memory().expect("store");
         let divining = DiviningSpecStore::in_memory();
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        let state = InMemorySwarmState::new();
-
-        // Execute
-        runner.tick(&cfg, &store, &divining, &ledger, &state, 1_797_700_000).expect("tick");
-        let services = super::SettleServices {
+        let lines = Lines::default();
+        let services = super::ArchonServices {
             config: &cfg,
             store: &store,
             divining: &divining,
             ledger: &ledger,
-            runtime_state: &state,
+            runtime_state: &InMemorySwarmState::new(),
+            log: &StructuredDaemonLog::new(&lines),
         };
+
+        // Execute
+        runner.tick(services, 1_797_700_000).expect("tick");
         runner.drain_in_flight(services, || 1_797_700_100).expect("drain");
         runner.shutdown();
 
@@ -1965,12 +2200,14 @@ done
         let divining = DiviningSpecStore::in_memory();
         let runtime_state = InMemorySwarmState::new();
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        let services = super::SettleServices {
+        let lines = Lines::default();
+        let services = super::ArchonServices {
             config: &cfg,
             store: &swarm_store,
             divining: &divining,
             ledger: &ledger,
             runtime_state: &runtime_state,
+            log: &StructuredDaemonLog::new(&lines),
         };
         let drained = runner.drain_in_flight(services, || 1_200).expect("drain");
         runner.shutdown();
