@@ -13,7 +13,7 @@ import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
 import {
-  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, pagesFor, placeWork,
+  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, placeWork,
   remindedThreads, replacementOf,
 } from "./items.js";
 import { listRows } from "./list.js";
@@ -74,6 +74,8 @@ class InboxPage extends AnsweringPage {
     // The thread that becomes the item once it is listed again.
     this.returning = null;
     this.order = [];
+    // The item that another page asked for, until the page shows it.
+    this.opening = null;
     this.work = [];
     this.merged = [];
     this.current = null;
@@ -134,13 +136,9 @@ class InboxPage extends AnsweringPage {
     this.followReminders(now);
     this.items = placed.map(({ thread, work }) => (thread ? this.itemOf(thread) : this.workItemOf(work)));
     this.followQuestions(now);
+    this.followOpen();
     this.listNames(this.item?.thread && this.item);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
-  }
-
-  workItemOf(work) {
-    const subject = { project: work.project, kind: work.kind === "under_specified_issue" ? "issue" : "pull_request" };
-    return { id: work.id, work, open: [], pages: pagesFor(subject, this.pages, this.uniquePages), textSize: this.textSize };
   }
 
   // Keeps the current item while the list changes around it.
@@ -172,6 +170,33 @@ class InboxPage extends AnsweringPage {
 
   expect(thread) {
     this.returning = { thread, until: Date.now() + LISTED_WITHIN };
+  }
+
+  // Takes the thread that another page asked for, once for each time it asks.
+  followOpen() {
+    const open = shared("inbox.open");
+    if (!open || !this.ready || String(open.at) === localStorage.getItem("opened")) return;
+    localStorage.setItem("opened", String(open.at));
+    this.opening = { thread: open.thread, refuse: open.refuse, isShown: false };
+  }
+
+  // Shows the thread that another page asked for, and its field for the reason once the attachment to refuse is read.
+  showOpening(cx) {
+    const { thread, refuse, isShown } = this.opening ?? {};
+    const item = this.items?.find(({ id }) => id === thread);
+    if (!item || (isShown && this.current !== thread)) {
+      this.opening = null;
+      return;
+    }
+    if (!isShown) {
+      this.choose(item, cx);
+      this.opening.isShown = true;
+    }
+    if (refuse && !item.info) return;
+    this.opening = null;
+    if (!refuse || !item.open.length) return;
+    this.askReason(item.thread, item.open[0], cx);
+    cx.notify();
   }
 
   show(id) {
@@ -321,11 +346,6 @@ class InboxPage extends AnsweringPage {
     this.takeOut(work.id, () => reactToWork(work, "dismiss"), "Could not dismiss", cx);
   }
 
-  openWork(work, cx) {
-    // Not a `press`, which does nothing without the daemon.
-    if (work.url && !this.dropsPress()) cx.open_url(work.url);
-  }
-
   undone(row) {
     if (row.action === "reminder") this.expect(row.thread);
   }
@@ -409,6 +429,7 @@ class InboxPage extends AnsweringPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
+    this.showOpening(cx);
     const current = this.item?.thread ?? null;
     if (current) this.fieldOf(current.id, cx);
     this.releaseFields();

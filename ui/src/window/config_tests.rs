@@ -47,7 +47,7 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |this, window, cx| {
         this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
         this.documents.get_mut("").unwrap().available = true;
-        this.new_space("", Some(app.to_str().unwrap().into()), None, super::Program::Alone(vec!["sh".into()]), None, true, window)
+        this.new_space("", Some(app.to_str().unwrap().into()), None, super::Program::Alone(vec!["sh".into()]), None, super::TabSelection::Select, window)
             .unwrap();
         this.publish(cx);
     });

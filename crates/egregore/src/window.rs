@@ -116,24 +116,33 @@ impl Window {
     }
 
     /// Opens or raises the window and runs `argv`, the daemon's interface, beside the running `aeon`, or in the
-    /// window's space for `folder` when no pane shows one.
+    /// window's space for `folder` when no pane shows one. A window that this call opens stays on its Home page.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] when the window does not open, or refuses the interface until [`OPENING`] passes.
     pub(crate) fn run_interface(&self, argv: &[String], folder: &Path, aeon: Option<&str>) -> Result<()> {
+        let mut args = serde_json::json!({ "argv": argv, "folder": folder, "beside": aeon });
+        if !self.run(&["status"])?.status.success() {
+            args["focus"] = false.into();
+        }
+        let args = args.to_string();
         let mut opening = self.raise()?;
-        let args = serde_json::json!({ "argv": argv, "folder": folder, "beside": aeon }).to_string();
         let deadline = Instant::now() + OPENING;
         self.wait_for(&["status"], &mut opening, deadline)?;
         // The window refuses terminals until herdr-core has sent it the spaces.
         self.wait_for(&["do", "interface.start", &args], &mut opening, deadline)
     }
 
+    /// Runs a window command against the window that is open now.
+    fn run(&self, args: &[&str]) -> io::Result<Output> {
+        Command::new(&self.program).args(args).env_remove(WINDOW_ENV).output()
+    }
+
     /// Repeats a window command until the window carries it out, `deadline` passes, or `opening` fails.
     fn wait_for(&self, args: &[&str], opening: &mut Child, deadline: Instant) -> Result<()> {
         loop {
-            let output = Command::new(&self.program).args(args).env_remove(WINDOW_ENV).output()?;
+            let output = self.run(args)?;
             if output.status.success() {
                 return Ok(());
             }

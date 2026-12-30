@@ -214,7 +214,7 @@ pub(crate) fn record_aeon_event(
     }
 }
 
-/// Focuses the daemon's interface or the aeon, whichever `[interface] show` names.
+/// Focuses the daemon's interface or the aeon in their tab, whichever `[interface] show` names.
 ///
 /// # Errors
 ///
@@ -223,7 +223,7 @@ pub(crate) fn focus_shown_pane(daemon_cfg: &DaemonConfig, herdr: &HerdrAdapter) 
     show_pane(herdr, &herdr.list_terminals()?, daemon_cfg.interface.show)
 }
 
-/// Focuses the daemon's interface or the aeon, whichever `shown` names.
+/// Focuses the daemon's interface or the aeon in their tab, whichever `shown` names.
 fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane) -> Result<()> {
     let wanted = |terminal: &&TerminalInfo| match shown {
         ShownPane::Daemon => is_daemon_terminal(terminal),
@@ -231,7 +231,7 @@ fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane)
     };
     let terminal =
         terminals.iter().find(wanted).ok_or_else(|| Error::Config("the terminal to focus is gone".to_owned()))?;
-    herdr.focus_terminal(&terminal.address)
+    herdr.focus_in_tab(&terminal.address)
 }
 
 /// Returns what the aeon receives: `[agents.aeon]` of the machine config under that of the project holding
@@ -252,13 +252,18 @@ pub(crate) fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::Duration;
+
     use egregore_factory_ledger::{SqliteLedger, StateReader};
+    use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::error::Result;
     use egregore_swarm_daemon::AeonEvent;
-    use egregore_test_support::TempDatabase;
+    use egregore_swarm_runtime::herdr::HerdrAdapter;
+    use egregore_test_support::{TempDatabase, write_executable};
 
-    use super::record_aeon_event;
+    use super::{focus_shown_pane, record_aeon_event};
 
     /// A log that prints nothing, since only the ledger is under test.
     struct NoLog;
@@ -271,6 +276,36 @@ mod tests {
         fn local_time(&self, epoch_secs: u64) -> String {
             epoch_secs.to_string()
         }
+    }
+
+    #[test]
+    fn the_shown_pane_gets_the_focus_of_its_tab_while_the_window_keeps_the_tab_it_shows() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-shown-pane-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch directory");
+        let (hc, window, calls) = (dir.join("hc"), dir.join("egregore-ui"), dir.join("calls"));
+        let terminal = |address: &str, name: &str| {
+            format!(r#"{{"address":"{address}","name":"{name}","cwd":"/tmp","state":"live","status":"working"}}"#)
+        };
+        let listed = [terminal("t1", "egregore"), terminal("t2", "egregore-aeon")].join(",");
+        write_executable(&hc, &format!("#!/bin/sh\necho '{{\"terminals\":[{listed}]}}'\n")).expect("fake hc");
+        write_executable(&window, &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display())).expect("fake window");
+        let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::from_secs(1), Duration::ZERO)
+            .with_app_bin(&window);
+
+        // Execute
+        for shown in ["daemon", "aeon"] {
+            let machine = dir.join("config.toml");
+            fs::write(&machine, format!("[interface]\nshow = \"{shown}\"\n")).expect("machine config");
+            let config = DaemonConfig::load(&machine).expect("machine config");
+            focus_shown_pane(&config, &herdr).expect("focused");
+        }
+
+        // Assert
+        let calls = fs::read_to_string(&calls).expect("calls");
+        let focus = |address| format!(r#"do pane.focus {{"select":false,"terminal":"{address}"}}"#);
+        assert_eq!(calls.lines().collect::<Vec<_>>(), [focus("t1"), focus("t2")]);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]

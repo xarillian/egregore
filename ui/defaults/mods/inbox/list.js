@@ -1,19 +1,7 @@
 // Draws the list beside the feed: one row for each item, which can be answered there too.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { ageOf } from "./items.js";
-import { answerButtons, authorMark, dismissButton, issueLink, pressable } from "./item.js";
-import { openButton } from "./work.js";
-
-const tail = (t) => h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap();
-
-function threadTail(t, { thread, subject, pages }, page) {
-  return tail(t)
-    .when(Boolean(subject), (el) => el.child(issueLink(`row-issue-${thread.id}`, subject.issue, pages.get(subject.issue), page)).child(", "))
-    .child(ageOf(thread.last_activity_at, page.now));
-}
-
-const workTail = (t, { id, key, url }, page) => tail(t).child(issueLink(`row-issue-${id}`, key, url, page));
+import { answerButtons, authorMark, dismissButton, openButton, pressable, threadTail, workTail } from "./item.js";
 
 function buttons(t, item, page, fill) {
   const { thread, work, open, asks } = item;
