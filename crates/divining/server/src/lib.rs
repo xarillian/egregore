@@ -10,7 +10,7 @@ pub use capabilities::{
     AgentDesks, BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client,
     feed_viewer_client, service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
-pub use held::{HeldAnswers, HeldFailure, now_ms};
+pub use held::{HeldAnswers, HeldFailure};
 pub use worker::{StoreHandle, compute_ranked_feed};
 
 #[cfg(test)]

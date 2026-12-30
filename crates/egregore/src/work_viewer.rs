@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::time::now_ms;
 use egregore_contracts::wire::work::{
     write_issue, write_item, write_mention_name, write_merged, write_work_for_operator,
 };
@@ -15,7 +16,7 @@ use egregore_contracts::work::{
 };
 use egregore_contracts::{AEON_TERMINAL_NAME, Error, Result, SpecReview};
 use egregore_divining_domain::{Question, SpecRecord, WorkReaction};
-use egregore_divining_server::{StoreHandle, now_ms};
+use egregore_divining_server::StoreHandle;
 use egregore_factory_ledger::StateReader;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;

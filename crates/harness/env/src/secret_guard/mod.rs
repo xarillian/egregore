@@ -571,6 +571,19 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_in_the_body_file_of_a_pull_request_opened_through_egregore_is_refused() {
+        // Setup
+        let call = shell("egregore pr open o/r --title t --body-file body.md --head fix");
+        let body = format!("token {MARKER}\n");
+
+        // Execute
+        let reason = verdict_refusal(run_secrets(&call, None, &MarkerScanner, files(&[("body.md", &body)])));
+
+        // Assert
+        assert!(reason.contains("(github-app-token) in `body.md`"), "{reason}");
+    }
+
+    #[test]
     fn a_clean_body_file_is_allowed() {
         let call = shell("gh issue comment 1 --body-file body.md");
 
