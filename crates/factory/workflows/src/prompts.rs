@@ -116,7 +116,14 @@ pub(crate) fn assemble_ci_repair_prompt(
         ),
         RepairCause::SentBack(verdict) => (
             "Answer Review Triage",
-            fill(SENT_BACK, &[("findings", sent_back_findings(verdict))]),
+            fill(
+                SENT_BACK,
+                &[
+                    ("findings", sent_back_findings(verdict)),
+                    ("repo", &candidate.repo.to_string()),
+                    ("pr_number", &candidate.pr_number.to_string()),
+                ],
+            ),
             "Read each rule that sent the change back",
         ),
     };
