@@ -20,7 +20,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
 
 use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
@@ -94,12 +94,6 @@ impl<T> DbResult<T> for rusqlite::Result<T> {
     fn db(self) -> Result<T> {
         self.map_err(|err| Error::Database(err.to_string()))
     }
-}
-
-/// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as busy,
-/// without waiting, when another connection writes in between.
-pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
-    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()
 }
 
 pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
