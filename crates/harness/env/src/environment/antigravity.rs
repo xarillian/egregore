@@ -14,6 +14,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::{ANTIGRAVITY_HOOKS, PathKind};
 
+use super::antigravity_hooks::read_antigravity_hooks;
 use super::egregore_hooks::EgregoreHooks;
 use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
@@ -59,12 +60,13 @@ pub(super) fn write(
     })
 }
 
-/// Returns the user's hooks with the role's hooks file merged over them.
+/// Returns the user's hooks with the role's hooks file merged over them. Each file is checked before the merge, so that
+/// an error names the file that holds the mistake.
 fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
-    let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
+    let mut hooks = read_antigravity_hooks(&machine.antigravity_hooks_file())?;
     let declared = contents.spec.declared.antigravity.as_ref().map_or(&[][..], |agy| agy.hooks.as_slice());
     for path in contents.manifest.existing_all(declared, ANTIGRAVITY_HOOKS, PathKind::File)? {
-        merge_into(&mut hooks, &read_json_object(&path)?);
+        merge_into(&mut hooks, &read_antigravity_hooks(&path)?);
     }
     Ok(hooks)
 }
