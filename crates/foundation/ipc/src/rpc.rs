@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use crate::uds::{PeerCredentials, PrivateUnixListener};
+use crate::uds::PrivateUnixListener;
 
 /// Task handle driving a Cap'n Proto [`RpcSystem`] to completion on a `LocalSet`.
 pub type RpcTask = JoinHandle<std::result::Result<(), capnp::Error>>;
@@ -73,7 +73,7 @@ impl UdsServerHandle {
 /// creates its root capability. A connection lasts at most as long as the server.
 pub fn spawn_uds_server<F>(listener: PrivateUnixListener, make_bootstrap: F) -> UdsServerHandle
 where
-    F: Fn(PeerCredentials) -> Client + 'static,
+    F: Fn() -> Client + 'static,
 {
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task = tokio::task::spawn_local(async move {
@@ -82,9 +82,8 @@ where
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept_verified() => {
-                    if let Ok((stream, peer)) = accepted {
-                        let bootstrap = make_bootstrap(peer);
-                        connections.spawn_local(serve_stream(stream, bootstrap));
+                    if let Ok(stream) = accepted {
+                        connections.spawn_local(serve_stream(stream, make_bootstrap()));
                     }
                 }
                 Some(_ended) = connections.join_next() => {}
@@ -212,7 +211,7 @@ mod tests {
         let (top_reply, scoped_reply) = local
             .run_until(async {
                 let listener = PrivateUnixListener::bind(&sock).expect("bind uds listener");
-                let server = spawn_uds_server(listener, |_peer| {
+                let server = spawn_uds_server(listener, || {
                     let root: ping::Client = capnp_rpc::new_client(PingImpl);
                     root.client
                 });
@@ -246,7 +245,7 @@ mod tests {
         let (before, after) = LocalSet::new()
             .run_until(async {
                 let listener = PrivateUnixListener::bind(&sock).expect("bind uds listener");
-                let server = spawn_uds_server(listener, |_peer| {
+                let server = spawn_uds_server(listener, || {
                     let root: ping::Client = capnp_rpc::new_client(PingImpl);
                     root.client
                 });

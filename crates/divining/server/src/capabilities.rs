@@ -130,7 +130,7 @@ pub fn spawn_divining_uds_server(
     held: HeldAnswers,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone(), held.clone()).client))
+    Ok(spawn_uds_server(listener, move || service_client(handle.clone(), held.clone()).client))
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use, with
@@ -146,7 +146,7 @@ pub fn spawn_agent_uds_server(
     desks: AgentDesks,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| {
+    Ok(spawn_uds_server(listener, move || {
         let service: dc::divining_service::Client = capnp_rpc::new_client(AgentServiceServer {
             handle: handle.clone(),
             identity: identity.clone(),
