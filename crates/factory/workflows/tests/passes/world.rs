@@ -1229,6 +1229,9 @@ impl SwarmRuntimeState for Runtime {
         *lock(&self.marks) = marks.to_vec();
         Ok(())
     }
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(AgentReadings::default())
+    }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))
     }

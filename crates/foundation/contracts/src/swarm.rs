@@ -188,14 +188,33 @@ pub struct TerminalActivity {
     pub usage_limit: Option<UsageLimit>,
 }
 
-/// What an agent terminal showed when the daemon last saw it change, and since when (Unix epoch seconds).
+/// Time in which the kernel held every running process of an agent back for lack of memory (Unix epoch seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressureSpan {
+    pub from: u64,
+    pub until: u64,
+}
+
+/// What the daemon last read about each agent outside its terminal, by terminal name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentReadings {
+    /// The time of the newest tool call, tool result, or message in the agent's transcripts (Unix epoch seconds).
+    pub last_entries: BTreeMap<String, u64>,
+    pub pressure: BTreeMap<String, Vec<PressureSpan>>,
+}
+
+/// What an agent terminal showed when the daemon last saw the agent act.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivityMark {
     pub terminal: String,
     pub state: String,
     pub status_message: Option<String>,
     pub foreground: Option<String>,
+    /// When the terminal last changed or the agent's transcript last got an entry, whichever is later (Unix epoch
+    /// seconds).
     pub since: u64,
+    /// The memory pressure on the agent that lasted beyond `since`.
+    pub pressure: Vec<PressureSpan>,
 }
 
 /// A harness, or one model on it, that takes no new agent until `until` (Unix epoch seconds).
@@ -321,27 +340,39 @@ pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
         || terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str) == Some(DAEMON_ROLE_VALUE)
 }
 
-/// Advances `stored` marks to what `terminals` show at `now`, covering only agent terminals.
+/// Advances `stored` marks to what `terminals` show and `readings` hold at `now`, covering only agent terminals.
 ///
-/// A terminal showing what its stored mark shows keeps the mark's `since`. Any other agent terminal is marked at
-/// `now`, and marks of terminals that no longer exist drop out.
+/// A terminal showing what its stored mark shows keeps the mark's `since`, or moves it forward to the agent's last
+/// transcript entry. Any other agent terminal is marked at `now`, and marks of terminals that no longer exist drop out.
+/// A mark keeps its stored pressure while `readings` have none for its agent.
 #[must_use]
-pub fn advance_activity(stored: &[ActivityMark], terminals: &[TerminalInfo], now: u64) -> Vec<ActivityMark> {
+pub fn advance_activity(
+    stored: &[ActivityMark],
+    terminals: &[TerminalInfo],
+    readings: &AgentReadings,
+    now: u64,
+) -> Vec<ActivityMark> {
     terminals
         .iter()
         .filter(|terminal| terminal.labels.contains_key(HARNESS_LABEL))
         .map(|terminal| {
-            let seen = ActivityMark {
+            let name = terminal.name.as_deref().unwrap_or_default();
+            let prior = stored.iter().find(|mark| mark.terminal == terminal.address);
+            let mut mark = ActivityMark {
                 terminal: terminal.address.clone(),
                 state: terminal.status_state.clone(),
                 status_message: terminal.activity.status_message.clone(),
                 foreground: terminal.activity.foreground.clone(),
                 since: now,
+                pressure: Vec::new(),
             };
-            match stored.iter().find(|mark| mark.terminal == seen.terminal) {
-                Some(prior) if shows_the_same(prior, &seen) => ActivityMark { since: prior.since, ..seen },
-                _ => seen,
+            if let Some(prior) = prior.filter(|prior| shows_the_same(prior, &mark)) {
+                let last_entry = readings.last_entries.get(name).copied();
+                mark.since = last_entry.map_or(prior.since, |at| at.max(prior.since)).min(now);
             }
+            let pressure = readings.pressure.get(name).or_else(|| prior.map(|prior| &prior.pressure));
+            mark.pressure = pressure.into_iter().flatten().filter(|span| span.until > mark.since).copied().collect();
+            mark
         })
         .collect()
 }
@@ -774,6 +805,14 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()>;
 
+    /// Returns what the daemon last read about each agent. Outside the daemon it is empty, because the activity marks
+    /// already hold it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn agent_readings(&self) -> Result<AgentReadings>;
+
     /// Replaces the messages held for `repo`, keeping the earliest `held_at` time for unchanged entries.
     ///
     /// # Errors
@@ -862,8 +901,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, PollingUndo, StopProgress,
-        StopRequest, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState, HARNESS_LABEL,
+        PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo, advance_activity,
+        board_name, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -875,6 +915,71 @@ mod tests {
             labels: BTreeMap::new(),
             activity: TerminalActivity::default(),
         }
+    }
+
+    const NOW: u64 = 1_000;
+
+    fn agent() -> TerminalInfo {
+        let labels = BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]);
+        TerminalInfo { labels, ..terminal("t1", Some("ldthmrgp"), "working") }
+    }
+
+    /// Returns the mark of [`agent`] since 500, with memory pressure around that time.
+    fn stored_mark() -> ActivityMark {
+        ActivityMark {
+            terminal: "t1".to_owned(),
+            state: "working".to_owned(),
+            status_message: None,
+            foreground: None,
+            since: 500,
+            pressure: vec![PressureSpan { from: 400, until: 500 }, PressureSpan { from: 490, until: 600 }],
+        }
+    }
+
+    #[test]
+    fn a_newer_transcript_entry_moves_the_mark_forward_and_never_back_or_past_now() {
+        // Setup
+        let entries = [("ldthmrgp", 700), ("ldthmrgp", 300), ("ldthmrgp", 9_000), ("other", 700)];
+
+        // Execute
+        let since = entries.map(|(name, at)| {
+            let last_entries = BTreeMap::from([(name.to_owned(), at)]);
+            let readings = AgentReadings { last_entries, ..AgentReadings::default() };
+            advance_activity(&[stored_mark()], &[agent()], &readings, NOW)[0].since
+        });
+
+        // Assert
+        assert_eq!(since, [700, 500, NOW, 500]);
+    }
+
+    #[test]
+    fn a_changed_terminal_is_marked_now_whatever_its_last_entry() {
+        // Setup
+        let readings =
+            AgentReadings { last_entries: BTreeMap::from([("ldthmrgp".to_owned(), 700)]), ..AgentReadings::default() };
+        let rested = TerminalInfo { status_state: "idle".to_owned(), ..agent() };
+
+        // Execute
+        let marks = advance_activity(&[stored_mark()], &[rested], &readings, NOW);
+
+        // Assert
+        assert_eq!((marks[0].since, marks[0].pressure.as_slice()), (NOW, &[][..]));
+    }
+
+    #[test]
+    fn a_mark_takes_the_pressure_read_or_keeps_its_own_and_drops_what_ended_by_its_time() {
+        // Setup
+        let read = vec![PressureSpan { from: 100, until: 200 }, PressureSpan { from: 800, until: 900 }];
+        let readings =
+            AgentReadings { pressure: BTreeMap::from([("ldthmrgp".to_owned(), read)]), ..AgentReadings::default() };
+
+        // Execute
+        let [kept, taken] = [&AgentReadings::default(), &readings]
+            .map(|readings| advance_activity(&[stored_mark()], &[agent()], readings, NOW)[0].pressure.clone());
+
+        // Assert
+        assert_eq!(kept, [PressureSpan { from: 490, until: 600 }]);
+        assert_eq!(taken, [PressureSpan { from: 800, until: 900 }]);
     }
 
     #[test]

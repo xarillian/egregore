@@ -312,4 +312,5 @@ interface DiviningService {
   usageDesk @6 () -> (desk :Factory.UsageDesk);
   snagDesk @7 () -> (desk :Factory.SnagDesk);
   worktreeDesk @8 () -> (desk :Factory.WorktreeDesk);
+  transcriptDesk @9 () -> (desk :Factory.TranscriptDesk);
 }

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::wire::list_len;
+use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, PollingUndo,
-    TerminalActivity, TerminalInfo, UsageLimit,
+    PressureSpan, TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 use crate::{
@@ -195,6 +195,12 @@ pub fn write_activity_mark(mut builder: sc::activity_mark_record::Builder<'_>, m
         builder.set_foreground(fg);
     }
     builder.set_since(mark.since);
+    write_list(builder.init_pressure(list_len(mark.pressure.len())), &mark.pressure, write_pressure_span);
+}
+
+fn write_pressure_span(mut builder: sc::pressure_span_record::Builder<'_>, span: &PressureSpan) {
+    builder.set_from(span.from);
+    builder.set_until(span.until);
 }
 
 /// Reads an [`ActivityMark`] from `reader`.
@@ -212,7 +218,12 @@ pub fn read_activity_mark(reader: sc::activity_mark_record::Reader<'_>) -> capnp
         status_message,
         foreground,
         since: reader.get_since(),
+        pressure: reader.get_pressure()?.iter().map(read_pressure_span).collect(),
     })
+}
+
+fn read_pressure_span(reader: sc::pressure_span_record::Reader<'_>) -> PressureSpan {
+    PressureSpan { from: reader.get_from(), until: reader.get_until() }
 }
 
 pub fn write_held_message(mut builder: sc::held_message_record::Builder<'_>, msg: &HeldMessage, held_at: u64) {
@@ -659,9 +670,11 @@ mod properties {
             status_message in any::<Option<String>>(),
             foreground in any::<Option<String>>(),
             since in any::<u64>(),
+            spans in prop::collection::vec(any::<(u64, u64)>(), 0..4),
         ) {
             // Setup
-            let sent = ActivityMark { terminal, state, status_message, foreground, since };
+            let pressure = spans.into_iter().map(|(from, until)| PressureSpan { from, until }).collect();
+            let sent = ActivityMark { terminal, state, status_message, foreground, since, pressure };
 
             // Execute
             let received = over_the_wire!((&sent), write_activity_mark, read_activity_mark);

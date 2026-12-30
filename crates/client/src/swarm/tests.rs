@@ -6,7 +6,7 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::wire::{list_len, text_str};
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, PollingUndo,
-    TerminalActivity, TerminalInfo,
+    PressureSpan, TerminalActivity, TerminalInfo,
 };
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
@@ -99,6 +99,7 @@ fn activity_mark() -> ActivityMark {
         status_message: Some("reading".to_owned()),
         foreground: Some("cargo test".to_owned()),
         since: 40,
+        pressure: vec![PressureSpan { from: 50, until: 70 }],
     }
 }
 
