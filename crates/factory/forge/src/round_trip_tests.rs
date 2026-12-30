@@ -85,7 +85,7 @@ fn read_status(state: &str, creator: Option<&str>) -> CommitStatus {
     }
 }
 
-const GITHUB_OPEN: &str = r#"{"data":{"repository":{"pullRequests":{"nodes":[{
+const GITHUB_OPEN: &str = r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{
     "number":7,"title":"Seven","body":"","headRefOid":"abc","headRefName":"egregore/7","baseRefName":"main",
     "isDraft":false,"mergeable":"MERGEABLE","reviewThreads":{"totalCount":0,"nodes":[]},"labels":{"nodes":[]},
     "labeled":{"nodes":[]},"unlabeled":{"nodes":[]},
@@ -439,7 +439,7 @@ fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as
     let server = serving(&[
         (
             "/graphql",
-            r#"{"data":{"repository":{"pullRequests":{"nodes":[
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[
                 {"number":7,"title":"Own","headRefOid":"a","headRefName":"own","baseRefName":"main","isCrossRepository":false,
                  "labels":{"nodes":[]},"commits":{"nodes":[]}},
                 {"number":8,"title":"Fork","headRefOid":"b","headRefName":"fork","baseRefName":"main","isCrossRepository":true,
@@ -482,6 +482,32 @@ fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as
     // Assert
     let expected = [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::Fork), (9, PullRequestOrigin::Fork)];
     assert_eq!(listed, [expected; 3]);
+}
+
+#[test]
+fn github_lists_the_open_pull_requests_on_every_page() {
+    // Setup
+    let server = MockHttpServer::with_handler(|request| {
+        let (number, next) = if request.body.contains("page-2") { (8, None) } else { (7, Some("page-2")) };
+        let page = serde_json::json!({
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "number": number, "title": "Open", "headRefOid": "a", "headRefName": "own", "baseRefName": "main",
+                "isCrossRepository": false, "labels": { "nodes": [] }, "commits": { "nodes": [] }
+            }]
+        });
+        let answer = serde_json::json!({ "data": { "repository": { "pullRequests": page } } });
+        MockResponse::json(200, answer.to_string())
+    })
+    .expect("mock forge");
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let listed = origins(&github);
+
+    // Assert
+    assert_eq!(listed, [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::SameRepository)]);
 }
 
 /// Returns a forge whose default branch had one run of each of `outcomes`, newest first. Each outcome is the word that
