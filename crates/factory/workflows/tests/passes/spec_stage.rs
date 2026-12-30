@@ -21,7 +21,7 @@ fn submitted(machine: &str) -> TestResult<(Factory, String)> {
 }
 
 /// Opens a factory as [`submitted`] does, whose `acme/app` manifest is `manifest`.
-fn submitted_under(machine: &str, manifest: &str) -> TestResult<(Factory, String)> {
+pub(crate) fn submitted_under(machine: &str, manifest: &str) -> TestResult<(Factory, String)> {
     let factory = Factory::new(machine, manifest)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;

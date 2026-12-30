@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{
-    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, issue_of_agent, pull_requests_held_for_operator,
-    state_of, work_states,
+    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, blocking_requests, issue_of_agent,
+    pull_requests_held_for_operator, state_of, work_states,
 };
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, ForgeKind};
@@ -21,11 +21,11 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate,
-    Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin,
-    RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BlockingRequest, BranchPullRequest, BranchPullRequestState,
+    BranchUpdate, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment,
+    HeadCi, IssueId, Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState,
+    PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -1881,12 +1881,17 @@ fn a_review_triage_due_on_a_head_that_failed_ci_waits_for_a_resume_beside_what_h
     assert_eq!(paused, [used_up, Condition::PollingPaused]);
 }
 
+/// Returns the `Lints` status on a head that the lints hold.
+fn held_lints() -> CommitStatus {
+    let verdict = ci_verdict("pending", "Held for the operator: comments");
+    CommitStatus { verdict, target_url: String::new(), created_at_epoch_secs: 900 }
+}
+
 #[test]
 fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() {
     // Setup
     let mut scene = Scene::with_pull_request(|pr| {
-        let held = ci_verdict("pending", "Held for the operator: comments");
-        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+        pr.lints = Some(held_lints());
     });
     scene.project.lints = LintRequirement::Required;
 
@@ -1897,6 +1902,36 @@ fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() 
     let held = Condition::HeldByLints { reason: "Held for the operator: comments".to_owned() };
     assert_eq!(polling, std::slice::from_ref(&held));
     assert_eq!(paused, [held]);
+}
+
+#[test]
+fn a_lint_hold_blocks_the_work_in_every_state_of_ci_on_its_head_and_not_on_a_head_without_a_status() {
+    // Setup
+    let states = [
+        HeadCi::Passed,
+        HeadCi::Unfinished,
+        HeadCi::Failed(failure()),
+        HeadCi::Failed(CiFailure { has_newer_run: true, ..failure() }),
+        HeadCi::Other("cancelled".to_owned()),
+    ];
+    let held = held_lints();
+    let blocking = |ci: &HeadCi, lints: Option<&CommitStatus>| {
+        let mut scene = Scene::with_pull_request(|pr| {
+            pr.ci = ci.clone();
+            pr.lints = lints.cloned();
+        });
+        scene.project.lints = LintRequirement::Required;
+        scene.view_at(NOW, |view| blocking_requests(view, &work_states(view, &forecast_dispatch(view))))
+    };
+
+    // Execute
+    let on_held_head = states.each_ref().map(|ci| blocking(ci, Some(&held)));
+    let on_new_head = states.each_ref().map(|ci| blocking(ci, None));
+
+    // Assert
+    let hold = || vec![BlockingRequest::LintHold { repo: repo(), pull_request: 50 }];
+    assert_eq!(on_held_head, [hold(), hold(), hold(), hold(), hold()]);
+    assert!(on_new_head.iter().all(Vec::is_empty), "{on_new_head:?}");
 }
 
 /// Returns the number and hold of each pull request that waits for the operator in `scene`.
@@ -1969,8 +2004,7 @@ fn a_pull_request_that_waits_for_anything_but_an_approval_does_not_wait_for_the_
     let review = HeadReview { release: Some(HoldRelease::Labelled), ..HeadReview::default() };
     judgement_due.project.head_reviews = Observed::Fresh(BTreeMap::from([(50, review)]));
     let mut held_by_lints = Scene::with_pull_request(|pr| {
-        let held = ci_verdict("pending", "Held for the operator: comments");
-        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+        pr.lints = Some(held_lints());
     });
     held_by_lints.project.lints = LintRequirement::Required;
     let scenes = [

@@ -1,6 +1,6 @@
 //! Issue tracker port and normalized issue/comment snapshots.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::TriageOnFail;
 use crate::daemon::QueuedIssue;
@@ -162,14 +162,14 @@ pub trait IssueTracker: Sync {
     /// tracker.
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
 
-    /// Returns those of `issues` that are closed, completed, or cancelled. Leaves out a number the tracker does not know,
-    /// and one that names a pull request. An empty set asks the tracker nothing.
+    /// Returns the state of each of `issues`. Leaves out a number the tracker does not know, and one that names a pull
+    /// request. An empty set asks the tracker nothing.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
     /// failure, or for an ID of another tracker.
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>>;
 
     /// Lists the issues updated at or after `since` (Unix epoch seconds), open and closed, or every issue when `since` is
     /// `None`. Leaves out pull requests.

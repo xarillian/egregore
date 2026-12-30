@@ -190,6 +190,11 @@ impl Factory {
         lock(&self.writes).clone()
     }
 
+    /// Returns the blocking requests that each pass and observation told the board, oldest first.
+    pub(crate) fn recorded_blocking(&self) -> Vec<Vec<BlockingRequest>> {
+        lock(&self.specs.blocking).clone()
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
     }
@@ -376,7 +381,7 @@ pub(crate) struct Tracker {
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
     closed: Mutex<BTreeSet<IssueId>>,
-    /// How many times the daemon asked which issues are closed.
+    /// How many times the daemon asked for the state of issues.
     lookups: Mutex<usize>,
     /// The error every such question answers with, while set.
     lookup_down: Mutex<Option<String>>,
@@ -480,11 +485,15 @@ impl IssueTracker for Tracker {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
     }
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         *lock(&self.lookups) += 1;
         match &*lock(&self.lookup_down) {
             Some(error) => Err(Error::Tracker(error.clone())),
-            None => Ok(lock(&self.closed).intersection(issues).cloned().collect()),
+            None => {
+                let closed = lock(&self.closed).iter().map(|id| (id.clone(), IssueState::Closed)).collect::<Vec<_>>();
+                let open = lock(&self.issues).iter().map(|issue| (issue.issue_id.clone(), IssueState::Open)).collect();
+                Ok([closed, open].into_iter().flatten().filter(|(id, _)| issues.contains(id)).collect())
+            }
         }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
