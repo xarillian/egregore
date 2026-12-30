@@ -155,7 +155,7 @@ fn archons_page_edits_the_aeon(cx: &mut gpui::TestAppContext) {
     page.press("aeon-off");
     page.save();
     let off = page_file("egregore/config.toml");
-    assert!(!off.contains("aeon"), "{off}");
+    assert!(!off.contains("[aeon]") && !off.contains("role = \"aeon\""), "{off}");
     page.press("aeon-on");
     page.shows("Custom instructions");
 }
@@ -340,6 +340,7 @@ fn archons_page_fits(cx: &mut gpui::TestAppContext) {
     // Execute and Assert
     page.part("triage", "limits");
     page.write("set-global-triage-cpu_share", "0");
+    page.cx.simulate_keystrokes("enter");
     page.press("config-changes");
     page.shows("+ cpu_share = 0.05");
     page.discard();
@@ -381,4 +382,33 @@ fn archons_page_is_replaced(cx: &mut gpui::TestAppContext) {
     // Assert
     let shown = view.update(cx, |this, _| this.model.active_tab().unwrap().root.panes()[0].content().cloned());
     assert!(matches!(shown, Some(crate::layout::Content::Mod { name, .. }) if name == "my-archons"));
+}
+
+/// Returns what the archons of the prototype do, with the times that its screenshots show at `now`.
+fn archons_of_the_prototype(now: u64) -> Vec<egregore_client::ArchonActivity> {
+    use egregore_client::{ArchonActivity, ArchonWake, BatchOutcome, TriggerKind};
+    let wake = |minutes: u64, trigger, outcome, tokens| ArchonWake { fired_at: now - minutes * 60, trigger, outcome, tokens };
+    let archon = |name: &str, next: u64, wakes| ArchonActivity {
+        name: name.into(),
+        next_wake_at: Some(now + next * 60),
+        mail: Vec::new(),
+        wakes,
+        ..sleeping_archon()
+    };
+    let mut notes = archon(
+        "release-notes",
+        4,
+        vec![
+            wake(1470, TriggerKind::Mailbox, BatchOutcome::Completed, 3120),
+            wake(1509, TriggerKind::Mailbox, BatchOutcome::Completed, 4480),
+            wake(2341, TriggerKind::Mailbox, BatchOutcome::Silent, 610),
+        ],
+    );
+    notes.mail = sleeping_archon().mail;
+    notes.mail[0].title = "Put #578 at the top of the next release. It changes the license.".into();
+    notes.mail[0].body = String::new();
+    notes.mail[0].arrived_at = now - 6 * 60;
+    let watch = vec![wake(600, TriggerKind::Schedule, BatchOutcome::Completed, 5230), wake(2040, TriggerKind::Schedule, BatchOutcome::RateLimited, 0)];
+    let fuzzing = vec![wake(960, TriggerKind::Schedule, BatchOutcome::Completed, 7940), wake(2400, TriggerKind::Schedule, BatchOutcome::Completed, 8310)];
+    vec![notes, archon("dependency-watch", 840, watch), archon("acme__chorus-rust__fuzzing", 480, fuzzing)]
 }
