@@ -16,6 +16,7 @@ export class Picker {
     this.scroll = ScrollHandle.new();
     this.field = null;
     this.names = [];
+    this.project = null;
     this.picked = null;
   }
 
@@ -24,20 +25,25 @@ export class Picker {
     cx.bind_keys([{ keystroke: "tab", action: CHOOSE, context: CONTEXT }]);
   }
 
-  // Shows the names that match what is typed in `field`, with the first one picked.
+  // Shows the names that match what is typed in `field`, with the first one picked. Returns whether that changes what is
+  // drawn, because a redraw of the page for each letter of a reply is slow.
   open(field) {
+    const wasOpen = this.picked !== null;
     this.field = field;
     this.pick(0);
+    return wasOpen || this.picked !== null;
   }
 
   close() {
     this.field = null;
+    this.picked = null;
   }
 
   // Lists `names`, and keeps the picked one while it still matches.
   list(names, project) {
     this.names = names;
     this.project = project;
+    this.picked = this.rows[this.at]?.name ?? null;
   }
 
   get rows() {
@@ -88,7 +94,7 @@ export class Picker {
     const popup = Popup.new("inbox-names-anchor", box).anchor("bottom_left").w_full();
     const holder = div().id("inbox-names-field").flex_1().min_w(0);
     if (!rows.length) return holder.child(popup);
-    const list = v_flex().id("inbox-names").role("listbox").accessibility_label("Agents")
+    const list = v_flex().id("inbox-names").role("list_box").accessibility_label("Agents")
       .w(Math.min(WIDTH, width / zoom - 2 * EDGE)).max_h(Math.round((height / zoom) * 0.6))
       .overflow_y_scroll().track_scroll(this.scroll)
       .p(4).bg(t.background).text_color(t.foreground).border(2).border_color(t.solid)
@@ -100,7 +106,7 @@ export class Picker {
   }
 
   row(t, row, picked, mark) {
-    return h_flex().id(`inbox-name-${row.name}`).role("option").aria_selected(picked).w_full().flex_none()
+    return h_flex().id(`inbox-name-${row.name}`).role("list_box_option").aria_selected(picked).w_full().flex_none()
       .items_center().gap(10).px(10).py(6).cursor_pointer()
       .when(picked, (el) => el.bg(t.solid).text_color(t.solid_foreground).aria_active_descendant())
       .when(!picked, (el) => el.hover((s) => s.bg(t.selection)))
