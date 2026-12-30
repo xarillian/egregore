@@ -250,7 +250,7 @@ pub struct MachineRoster<'a> {
     projects: ManifestRoster<'a>,
     apply: ApplyMachine<'a>,
     refusal: Refusal,
-    keys: Option<WatchedKeys<'a>>,
+    keys: WatchedKeys<'a>,
 }
 
 impl fmt::Debug for MachineRoster<'_> {
@@ -263,46 +263,39 @@ impl fmt::Debug for MachineRoster<'_> {
 }
 
 impl<'a> MachineRoster<'a> {
-    /// Watches the machine config at `path`, which the daemon runs as `config` over `projects`, putting a changed one in
-    /// force through `apply`.
+    /// Watches the machine config at `path`, which the daemon runs as `config` over `projects`, and `keys`. Puts a
+    /// change to either in force through `apply`.
     #[must_use]
-    pub fn new(path: PathBuf, config: DaemonConfig, projects: ManifestRoster<'a>, apply: ApplyMachine<'a>) -> Self {
-        Self { path, config, projects, apply, refusal: Refusal::default(), keys: None }
-    }
-
-    /// Also applies the config again whenever `reread` returns another revision of the keys than `applied`, the one
-    /// that the projects connected with.
-    #[must_use]
-    pub fn with_keys(mut self, reread: RereadKeys<'a>, applied: u64) -> Self {
-        self.keys = Some(WatchedKeys { reread, applied, unreadable: Refusal::default(), unusable: Refusal::default() });
-        self
+    pub fn new(
+        path: PathBuf,
+        config: DaemonConfig,
+        projects: ManifestRoster<'a>,
+        keys: WatchedKeys<'a>,
+        apply: ApplyMachine<'a>,
+    ) -> Self {
+        Self { path, config, projects, apply, refusal: Refusal::default(), keys }
     }
 
     fn reload_machine(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         // Take the revision before the config is applied, so that a key that changes meanwhile is applied next time.
-        let revision = self.keys.as_mut().map(|keys| keys.reread(record));
+        let revision = self.keys.reread(record);
         let reread = self.reread();
         let refused = |error: &Error| record(&DaemonEvent::MachineConfigRefused { config: &self.path, error });
         if let Some((config, applied)) = self.refusal.settle(reread, refused) {
             self.config = config;
             record(&DaemonEvent::MachineConfigReloaded { config: &self.path });
             self.run_over(applied, record);
-        } else if self.keys.as_ref().map(|keys| keys.applied) == revision || !self.apply_keys(record) {
+        } else if self.keys.applied == revision || !self.apply_keys(record) {
             return;
         }
-        if let Some((keys, revision)) = self.keys.as_mut().zip(revision) {
-            keys.applied = revision;
-        }
+        self.keys.applied = revision;
     }
 
     /// Applies the running config again with the keys that changed, and returns whether that worked.
     fn apply_keys(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) -> bool {
         let applied = (self.apply)(&self.config, &self.projects.projects());
-        let Some(keys) = &mut self.keys else {
-            return false;
-        };
         let refused = |error: &Error| record(&DaemonEvent::KeysRefused { error });
-        let Some(applied) = keys.unusable.settle(applied.map(Some), refused) else {
+        let Some(applied) = self.keys.unusable.settle(applied.map(Some), refused) else {
             return false;
         };
         record(&DaemonEvent::KeysReloaded);
@@ -394,14 +387,26 @@ impl Refusal {
 }
 
 /// The keys, and the revision of them that the daemon runs by.
-struct WatchedKeys<'a> {
+pub struct WatchedKeys<'a> {
     reread: RereadKeys<'a>,
     applied: u64,
     unreadable: Refusal,
     unusable: Refusal,
 }
 
-impl WatchedKeys<'_> {
+impl fmt::Debug for WatchedKeys<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WatchedKeys").field("applied", &self.applied).finish_non_exhaustive()
+    }
+}
+
+impl<'a> WatchedKeys<'a> {
+    /// Watches the keys whose revision `reread` returns. The projects connected with the revision `applied`.
+    #[must_use]
+    pub fn new(reread: RereadKeys<'a>, applied: u64) -> Self {
+        Self { reread, applied, unreadable: Refusal::default(), unusable: Refusal::default() }
+    }
+
     /// Returns the revision of the keys now, which stays the applied one while they cannot be read.
     fn reread(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) -> u64 {
         let refused = |error: &Error| record(&DaemonEvent::KeysRefused { error });
@@ -475,7 +480,7 @@ mod tests {
 
     use super::{
         Applied, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, PolledProject, ProjectRoster as _,
-        WaitingProject,
+        WaitingProject, WatchedKeys,
     };
 
     const STARTED_WITH: &str = "poll_interval_secs = 60\n";
@@ -572,7 +577,8 @@ mod tests {
             let started = DaemonConfig::parse(STARTED_WITH).expect("machine config");
             let app = self.project("acme/app");
             let projects = ManifestRoster::new(vec![self.connect(&app.repo, &app.path, app.config)], &connect);
-            let mut roster = MachineRoster::new(self.config_path(), started, projects, &apply).with_keys(&reread, 0);
+            let keys = WatchedKeys::new(&reread, 0);
+            let mut roster = MachineRoster::new(self.config_path(), started, projects, keys, &apply);
             let logged = edits
                 .iter()
                 .map(|edit| {

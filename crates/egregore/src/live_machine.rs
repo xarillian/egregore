@@ -276,7 +276,7 @@ impl LiveMachine {
     }
 
     /// Rebuilds a project whose manifest changed or whose key may have arrived, and returns a warning for each optional
-    /// secret it needs but lacks. The keys that `config` needs count as needed even while the project waits for them.
+    /// secret that it needs but lacks, once it connects. The keys that `config` needs count as needed even while the project waits for them.
     pub(crate) fn reconnect(
         &self,
         repo: &RepoId,
@@ -288,7 +288,9 @@ impl LiveMachine {
         let own = project_needs(&machine.config, &loaded);
         self.need(repo, &own)?;
         let project = reconnect_project(&machine.config, loaded, self.ledger_path.as_deref())?;
-        Ok((project, unset_optional_secrets(&own, secret)))
+        // A project that waits is rebuilt before every pass, so warn once it connects.
+        let warnings = if project.connected().is_some() { unset_optional_secrets(&own, secret) } else { Vec::new() };
+        Ok((project, warnings))
     }
 
     /// Makes `own` the needs of `repo`, and reads what they name from the password managers that ask nobody.
