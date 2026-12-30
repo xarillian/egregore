@@ -2,6 +2,7 @@
 //! the checkouts of other projects, so `egregore snag` goes through the agent's board socket to a `SnagDesk`. The daemon
 //! names the reporter from the socket, and finds a servitor's project in what it launched the servitor for.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -180,10 +181,13 @@ impl SnagDesks {
         let repo = project.as_ref().map_or_else(|| report.here.clone(), |project| project.name().to_owned());
         let mut told = Vec::new();
         let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told);
-        if let Some(project) = &project {
-            self.log_unfiled(project, &filing, &has_issue)?;
+        let logged = project.as_ref().map_or(Ok(()), |project| self.log_unfiled(project, &filing, &has_issue));
+        // The agent needs the tracker's error, or the news that its snag is recorded, more than the failure of the log.
+        let has_issue = has_issue?;
+        if let Err(err) = logged {
+            writeln!(told, "The daemon could not log this: {err}")?;
         }
-        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue: has_issue? }))
+        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue }))
     }
 }
 
@@ -248,6 +252,66 @@ async fn send(service: &dc::divining_service::Client, report: &SnagReport) -> ca
         return Ok(None);
     }
     Ok(Some(ReportedSnag { told: answer.get_told()?.to_string()?, has_issue: answer.get_has_issue() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::Arc;
+
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+    use egregore_factory_rules::error::{Error, Result};
+    use egregore_factory_rules::ports::SnagKind;
+    use egregore_test_support::git::TempRepo;
+
+    use super::{SnagDesks, SnagReport};
+    use crate::live_machine::Live;
+
+    struct FullDisk;
+
+    impl DaemonLog for FullDisk {
+        fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
+            Err(Error::Config("no space left on device".to_owned()))
+        }
+
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+    }
+
+    #[test]
+    fn an_agent_hears_that_its_snag_is_recorded_when_the_daemon_cannot_log_why_it_has_no_issue() {
+        // Setup
+        let app = TempRepo::new("snag-full-disk").expect("directory");
+        app.write(".agents/egregore.toml", "[tracker]\nkind = \"github\"\n").expect("manifest");
+        app.init_git_with_base("main").expect("repository");
+        fs::create_dir(app.path.join(".agents/templates")).expect("templates");
+        symlink("/nonexistent/snag.md", app.path.join(".agents/templates/snag.md")).expect("link");
+        let machine = format!("[projects.\"acme/app\"]\npath = {:?}\n", app.path);
+        let machine = Live::new(DaemonConfig::parse(&machine).expect("machine config"));
+        let desks =
+            SnagDesks::new(app.path.join("daemon.db"), machine, Arc::new(|| Ok(Vec::new())), Arc::new(FullDisk));
+        let report = SnagReport {
+            kind: SnagKind::Repair,
+            summary: "node is missing from PATH".to_owned(),
+            model: "opus".to_owned(),
+            hypothesis: None,
+            project: Some("acme/app".to_owned()),
+            here: "acme/app".to_owned(),
+            file_issue: true,
+        };
+
+        // Execute
+        let reported = desks.report("ldthmrgp".to_owned(), None, report).expect("recorded").expect("a project");
+
+        // Assert
+        assert!(!reported.has_issue);
+        for said in ["Recorded snag", "No issue filed on acme/app", "no space left on device"] {
+            assert!(reported.told.contains(said), "{}", reported.told);
+        }
+    }
 }
 
 #[cfg(test)]
