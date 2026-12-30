@@ -146,9 +146,20 @@ impl SnagDesks {
         filing
     }
 
-    /// Records and files `report` under the name `reporter`. Returns `None`, and
-    /// changes nothing, when the snag needs an issue and neither the report nor `assignment` nor the machine config
-    /// names its project.
+    /// Logs why the snag about `project` has no issue when `filing` was to open one. The agent is told too, but it cannot
+    /// mend a tracker or a template that its sandbox hides.
+    fn log_unfiled(&self, project: &SnagProject, filing: &SnagFiling, has_issue: &Result<bool>) -> Result<()> {
+        let error = match (has_issue, filing) {
+            (Err(error), _) => error.to_string(),
+            (Ok(false), SnagFiling::Unavailable { reason, .. }) => reason.clone(),
+            (Ok(_), _) => return Ok(()),
+        };
+        let Some(repo) = project.repo() else { return Ok(()) };
+        self.log.record(&DaemonEvent::SourceFailed { repo, call: "file a snag", error: &error })
+    }
+
+    /// Records and files `report` under the name `reporter`. Returns `None`, and changes nothing, when the snag needs an
+    /// issue and neither the report nor `assignment` nor the machine config names its project.
     fn report(
         &self,
         reporter: String,
@@ -166,10 +177,13 @@ impl SnagDesks {
             Some(project) => self.filing(project, &machine)?,
             None => return Ok(None),
         };
-        let repo = project.map_or_else(|| report.here.clone(), |project| project.name().to_owned());
+        let repo = project.as_ref().map_or_else(|| report.here.clone(), |project| project.name().to_owned());
         let mut told = Vec::new();
-        let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told)?;
-        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue }))
+        let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told);
+        if let Some(project) = &project {
+            self.log_unfiled(project, &filing, &has_issue)?;
+        }
+        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue: has_issue? }))
     }
 }
 
@@ -212,8 +226,8 @@ impl snag_desk::Server for SnagDeskServer {
     }
 }
 
-/// Sends `report` to the daemon at `socket`, and returns what the daemon did. Returns `None` when the daemon
-/// recorded nothing, because the report names no project and the machine config does not list `here`.
+/// Sends `report` to the daemon at `socket`, and returns what the daemon did. Returns `None` when the daemon recorded
+/// nothing, because the report names no project and the machine config does not list `here`.
 ///
 /// # Errors
 ///
