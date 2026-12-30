@@ -462,7 +462,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
                 200,
                 serde_json::json!({
-                    "data": { "repository": { "pullRequests": { "nodes": [{
+                    "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 106, "title": "Bad PR", "body": bad_body, "headRefOid": "sha-bad", "isCrossRepository": false,
                         "headRefName": "egregore/106",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
@@ -473,7 +473,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"good\"") => (
                 200,
                 serde_json::json!({
-                    "data": { "repository": { "pullRequests": { "nodes": [{
+                    "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 200, "title": "Good PR", "body": good_body, "headRefOid": "sha-good", "isCrossRepository": false,
                         "headRefName": "egregore/200",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
@@ -497,7 +497,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
                 serde_json::json!({
-                    "data": { "search": { "nodes": [{
+                    "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 5, "title": "Ready good", "createdAt": "2026-12-02T00:00:00Z",
                         "issueType": { "name": "Feature" },
                         "status": { "name": "Todo" },
@@ -507,7 +507,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
                 })
                 .to_string(),
             ),
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("POST", "/graphql") => (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned()),
             ("GET", p)
                 if p.contains("/pulls?state=closed")
                     || p.contains("/issues?state=closed")
@@ -598,10 +598,13 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")

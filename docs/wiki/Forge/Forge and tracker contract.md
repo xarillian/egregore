@@ -66,6 +66,12 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 | GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100`, then what failed each failed pipeline (see [[CI repair#A held head on GitLab]]) | All, since a pipeline counts as the one workflow `CI` |
 | Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the run that the head's CI state names: the newest failed run among each workflow's newest finished run, or else the newest cancelled one. A run has no start or end time, so its creation time stands for both |
 
+## GitHub's hourly GraphQL allowance
+
+GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages and follows the cursor to the end.
+
+To see what a query costs without paying for it, add `rateLimit(dryRun: true) { cost }` to it and send it with `gh api graphql`.
+
 ## Stage
 
 Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, `InReview`, or `Closed`.

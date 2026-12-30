@@ -294,7 +294,7 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
             }
             ("POST", "/graphql") if req.body.contains("pullRequests(") => (
                 200,
-                serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+                serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
             ),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (
                 200,
@@ -321,7 +321,7 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
                 });
                 // The search excludes Backlog, as `-status:Backlog` does on GitHub.
                 let nodes: Vec<_> = (issue.status != "Backlog").then_some(node).into_iter().collect();
-                (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+                (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
             }
             _ => (404, "{}".to_owned()),
         }
