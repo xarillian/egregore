@@ -9,6 +9,7 @@ on:
       - "docs/**"
       - "LICENSE"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -36,7 +37,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Pull requests only restore. Their caches together exceed the 10 GB that GitHub keeps, and evict this one.
-          save-if: ${{ github.event_name != 'pull_request' }}
+          # The pull request of an epic saves its own, because it cannot read those of its head branch.
+          save-if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'epic/') }}
 
       - name: Install Cap'n Proto
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
@@ -57,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: egregore-tests
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'epic/') }}
 
       - name: Install Cap'n Proto and bubblewrap
         run: |

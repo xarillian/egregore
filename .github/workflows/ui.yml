@@ -55,7 +55,7 @@ jobs:
         with:
           workspaces: ui
           shared-key: ui-tests
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'epic/') }}
 
       - name: Install the Linux packages
         if: runner.os == 'Linux'
