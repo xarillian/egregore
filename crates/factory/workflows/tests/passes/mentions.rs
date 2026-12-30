@@ -263,6 +263,22 @@ fn a_mention_of_a_closed_issue_gets_one_notice_and_reaches_no_agent_after_the_is
 }
 
 #[test]
+fn an_issue_the_tracker_lists_neither_as_open_nor_as_closed_is_looked_up_once_and_its_reply_waits() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    reply(&factory, 1, &["issue-95"])?;
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!(notices(&factory)?, ["No agent is working on #95. The next one gets this reply."]);
+    assert_eq!(factory.app.tracker.lookups(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_mention_of_a_pull_request_that_is_not_open_says_it_is_closed() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

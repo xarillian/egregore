@@ -103,7 +103,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
-    use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, PullRequestMail, RepoId};
+    use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, Letter, PullRequestMail, RepoId};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonState, MailboxPriority, PULL_REQUEST_SOURCE, PeerRole, TriggerKind, WakeSource,
     };
@@ -178,6 +178,32 @@ mod tests {
         assert_eq!(in_flight, BTreeSet::from([(repo(), 7), (repo(), 8)]));
         assert_eq!(after_turn, BTreeSet::from([(repo(), 8)]));
         assert_eq!(archons.mailed_pull_requests().expect("mailed"), after_turn);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_letter_wakes_the_archon_once_and_is_no_unfinished_work_on_a_pull_request() {
+        // Setup
+        let path = database("letter");
+        let (archons, store) = archons_at(&path);
+        let letter = Letter {
+            id: "event 4".to_owned(),
+            subject: "thr-1".to_owned(),
+            about: String::new(),
+            text: "@pr-7 rebase this".to_owned(),
+            addressees: BTreeSet::new(),
+        };
+
+        // Execute
+        for now in [200, 210] {
+            archons.queue_letter("herald", &letter, now).expect("queue");
+        }
+        let pending = store.list_pending_items("herald").expect("pending");
+
+        // Assert
+        assert!(matches!(pending.as_slice(), [item] if item.body == letter.text), "{pending:?}");
+        assert!(pending.iter().all(|item| item.priority == MailboxPriority::Waking));
+        assert_eq!(archons.mailed_pull_requests().expect("mailed"), BTreeSet::new());
         drop(std::fs::remove_file(&path));
     }
 

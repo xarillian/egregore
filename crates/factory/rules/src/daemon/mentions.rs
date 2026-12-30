@@ -340,16 +340,24 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{MentionedWork, Reception, Unheard, resolve};
+    use super::{
+        MentionedWork, Reception, Unheard, issues_to_look_up, mention_letters, mention_notice_key, mentionable_work,
+        resolve, subjects_of,
+    };
     use crate::config::TrackerKind;
-    use crate::daemon::world::testing::empty_project;
+    use crate::daemon::effect::Effect;
+    use crate::daemon::reconciler::{BoardMailDelivery, MentionNotices, Reconciler as _};
+    use crate::daemon::world::testing::{empty_project, passed_pr};
     use crate::daemon::world::{
-        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, REPO_LABEL, WorldDiff, WorldSnapshot,
-        WorldView,
+        FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MentionedIssue, Observed, PassOverlay,
+        REPO_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue};
+    use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
-    use crate::ports::{IssueId, Letter, Mention, RepoId, Stage, TerminalActivity, TerminalInfo};
+    use crate::ports::{
+        ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, Stage, TerminalActivity, TerminalInfo,
+    };
 
     const PROJECTS: [&str; 3] = ["acme/app", "acme/app-web", "acme/other"];
 
@@ -409,10 +417,23 @@ mod tests {
 
     /// Returns the project a mention of `name` goes to, and the terminal that takes it or why none does.
     fn resolved(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> Option<(String, String)> {
-        let config = DaemonConfig::parse("").expect("config");
-        let (diff, ledger, overlay) = (WorldDiff::default(), LedgerSnapshot::default(), PassOverlay::default());
-        let view = WorldView { config: &config, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        let (work, reception) = resolve(&view, mention, name)?;
+        seen("", snapshot, &LedgerSnapshot::default(), |view| described(view, mention, name))
+    }
+
+    /// Returns what `look` sees of `snapshot` and `ledger` under the machine config `machine`.
+    fn seen<T>(
+        machine: &str,
+        snapshot: &WorldSnapshot,
+        ledger: &LedgerSnapshot,
+        look: impl FnOnce(&WorldView<'_>) -> T,
+    ) -> T {
+        let config = DaemonConfig::parse(machine).expect("config");
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        look(&WorldView { config: &config, snapshot, diff: &diff, ledger, overlay: &overlay })
+    }
+
+    fn described(view: &WorldView<'_>, mention: &Mention, name: &str) -> Option<(String, String)> {
+        let (work, reception) = resolve(view, mention, name)?;
         let reception = match reception {
             Reception::Agent(terminal) => terminal.address.clone(),
             Reception::Archon(owned) => owned.archon.clone(),
@@ -421,6 +442,195 @@ mod tests {
             Reception::Unread => "unread".to_owned(),
         };
         Some((work.repo().to_string(), reception))
+    }
+
+    /// Returns a mention of `names` on a thread about `acme/app#3`.
+    fn naming(names: &[&str]) -> Mention {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        Mention { names, ..mention("general", Some("acme/app#3")) }
+    }
+
+    /// Returns a ledger in which no agent heard a mention of `names`.
+    fn unheard(names: &[&str]) -> LedgerSnapshot {
+        LedgerSnapshot { mentions: vec![naming(names)], ..LedgerSnapshot::default() }
+    }
+
+    /// Returns a ledger in which the spec of `acme/app#12` waits for its implementing agent.
+    fn awaiting_implementation(ledger: LedgerSnapshot) -> LedgerSnapshot {
+        let spec = SubmittedSpec {
+            episode: 1,
+            revision: 1,
+            review: egregore_contracts::SpecReview::WithAeon,
+            delivered: BTreeSet::new(),
+        };
+        let awaiting_handover = BTreeMap::from([((repo("acme/app"), IssueId::GitHub(12)), spec)]);
+        LedgerSnapshot { awaiting_handover, ..ledger }
+    }
+
+    /// Returns the texts of the notices a pass posts, in order.
+    fn notice_texts(snapshot: &WorldSnapshot, ledger: &LedgerSnapshot) -> Vec<String> {
+        let intents = seen("", snapshot, ledger, |view| MentionNotices.reconcile(view));
+        let texts = intents.into_iter().map(|intent| {
+            let Effect::PostMentionNotice(notice) = &intent.effect else { panic!("not a notice: {intent:?}") };
+            notice.text()
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn the_aeon_and_the_agent_of_an_issue_each_get_a_letter_recorded_under_what_the_name_stands_for() {
+        // Setup
+        let snapshot = world(vec![agent("acme/app", "#12")]);
+
+        // Execute
+        let letters = seen("", &snapshot, &unheard(&["aeon", "issue-12", "issue-13"]), mention_letters);
+
+        // Assert
+        let addressed: Vec<_> = letters.into_iter().map(|(to, letter)| (to, letter.addressees)).collect();
+        let under = |subject: &str| BTreeSet::from([subject.to_owned()]);
+        let expected = [("aeon", under("aeon")), ("agent-acme/app", under("acme/app #12"))];
+        assert_eq!(addressed, expected.map(|(to, subjects)| (to.to_owned(), subjects)));
+    }
+
+    #[test]
+    fn a_hearing_can_be_recorded_under_the_work_of_every_project_and_the_aeon_has_one_subject() {
+        // Setup
+        let snapshot = world(Vec::new());
+
+        // Execute
+        let subjects = ["aeon", "pr-7", "nobody"].map(|name| subjects_of(&snapshot, &naming(&[name]), name));
+
+        // Assert
+        let of_pull_request = PROJECTS.map(|project| format!("{project} pull request 7")).to_vec();
+        assert_eq!(subjects, [vec!["aeon".to_owned()], of_pull_request, Vec::new()]);
+    }
+
+    #[test]
+    fn a_mention_no_agent_took_gets_the_notice_of_open_or_closed_work_until_that_notice_is_recorded() {
+        // Setup
+        let mut snapshot = world(Vec::new());
+        snapshot.projects[0].issues = Observed::Fresh(vec![listed("acme/app", IssueId::GitHub(12))]);
+        snapshot.projects[0].mentioned_issues =
+            Observed::Fresh(BTreeMap::from([(IssueId::GitHub(13), MentionedIssue::Closed)]));
+        let ledger = unheard(&["issue-12", "issue-13", "pr-7"]);
+        let recorded = LedgerSnapshot {
+            mention_notices: BTreeSet::from([mention_notice_key("acme/app #12", "event 1")]),
+            ..ledger.clone()
+        };
+
+        // Execute
+        let (first, later) = (notice_texts(&snapshot, &ledger), notice_texts(&snapshot, &recorded));
+
+        // Assert
+        let expected = [
+            "No agent is working on #12. The next one gets this reply.",
+            "#13 is closed. No agent received this.",
+            "#7 is closed. No agent received this.",
+        ];
+        assert_eq!(first, expected);
+        assert_eq!(later, expected[1..]);
+    }
+
+    #[test]
+    fn only_the_project_a_mention_goes_to_looks_up_an_issue_that_it_does_not_list() {
+        // Setup
+        let snapshot = world(Vec::new());
+        let ledger = unheard(&["issue-12", "pr-7"]);
+
+        // Execute
+        let looked_up =
+            seen("", &snapshot, &ledger, |view| [0, 1, 2].map(|at| issues_to_look_up(view, &snapshot.projects[at])));
+
+        // Assert
+        assert_eq!(looked_up, [BTreeSet::from([IssueId::GitHub(12)]), BTreeSet::new(), BTreeSet::new()]);
+    }
+
+    #[test]
+    fn work_with_two_agents_is_listed_once_and_an_issue_whose_spec_is_submitted_is_not() {
+        // Setup
+        let fingerprint = Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint");
+        let second = TerminalInfo { address: "t-second".to_owned(), ..agent("acme/app", "#12") };
+        let mut repairer = agent("acme/other", "");
+        repairer.labels.remove(ISSUE_LABEL);
+        repairer.labels.insert(FINGERPRINT_LABEL.to_owned(), fingerprint.to_string());
+        let snapshot = world(vec![agent("acme/app", "#12"), second, repairer]);
+        let ledger = LedgerSnapshot {
+            pull_request_fingerprints: BTreeMap::from([((repo("acme/other"), 7), fingerprint)]),
+            ..LedgerSnapshot::default()
+        };
+
+        // Execute
+        let working = seen("", &snapshot, &ledger, mentionable_work);
+        let submitted = seen("", &snapshot, &awaiting_implementation(ledger), mentionable_work);
+
+        // Assert
+        let issue = MentionedWork::Issue(repo("acme/app"), IssueId::GitHub(12));
+        let pull_request = MentionedWork::PullRequest(repo("acme/other"), 7);
+        assert_eq!(working, [issue, pull_request.clone()]);
+        assert_eq!(submitted, [pull_request]);
+    }
+
+    #[test]
+    fn a_mention_of_an_archons_pull_request_or_its_issue_goes_to_its_mailbox_while_it_may_change_the_project() {
+        // Setup
+        let mut snapshot = world(Vec::new());
+        let pr = OpenPullRequest { body: "Closes #12".to_owned(), ..passed_pr(7, "fix/loader") };
+        snapshot.projects[0].open_prs = Observed::Fresh(vec![passed_pr(6, "fix/other"), pr]);
+        let ledger = LedgerSnapshot {
+            archon_worktrees: vec![ArchonWorktree {
+                repo: repo("acme/app"),
+                branch: "fix/loader".to_owned(),
+                archon: "herald".to_owned(),
+                path: PathBuf::from("/archons/herald/worktrees/fix-loader"),
+                fingerprint: Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint"),
+            }],
+            ..unheard(&["issue-12", "pr-6", "pr-7"])
+        };
+        let project = "[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\n";
+        let allowed = format!("{project}implement_in = [\"acme/app\"]\n");
+
+        // Execute
+        let intents = seen(&allowed, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
+        let barred = seen(project, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
+        let barred_reception = seen(project, &snapshot, &ledger, |view| described(view, &naming(&[]), "pr-7"));
+
+        // Assert
+        let mailed: Vec<_> = intents
+            .into_iter()
+            .map(|intent| {
+                let Effect::MailLetter { archon, letter } = &intent.effect else { panic!("not a letter: {intent:?}") };
+                (archon.clone(), letter.addressees.clone())
+            })
+            .collect();
+        let under = |subject: &str| ("herald".to_owned(), BTreeSet::from([subject.to_owned()]));
+        assert_eq!(mailed, [under("acme/app #12"), under("acme/app pull request 7")]);
+        assert_eq!(barred, []);
+        assert_eq!(barred_reception, Some(("acme/app".to_owned(), "waits".to_owned())));
+    }
+
+    #[test]
+    fn an_agent_told_the_same_news_twice_reads_it_once_and_each_hearing_is_recorded() {
+        // Setup
+        let letter = |id: &str, to: &str| Letter {
+            id: id.to_owned(),
+            addressees: BTreeSet::from([to.to_owned()]),
+            ..mention("general", None).letter
+        };
+        let mut ledger = LedgerSnapshot::default();
+
+        // Execute
+        for news in [letter("event 1", "a"), letter("event 1", "b"), letter("event 2", "a")] {
+            ledger.address("agent-acme/app".to_owned(), news);
+        }
+
+        // Assert
+        let read: Vec<_> = ledger.letters.values().flatten().map(|letter| letter.id.as_str()).collect();
+        let keys: Vec<_> = ledger.letters.values().flatten().flat_map(Letter::keys).collect();
+        assert_eq!(read, ["event 1", "event 2"]);
+        assert_eq!(
+            keys.iter().map(|key| (key.subject.as_str(), key.event.as_str())).collect::<Vec<_>>(),
+            [("a", "event 1"), ("b", "event 1"), ("a", "event 2")]
+        );
     }
 
     #[test]
