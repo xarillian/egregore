@@ -159,12 +159,10 @@ impl UnlockRequest {
     }
 
     fn controls_row(&self, cx: &mut Context<Self>) -> Div {
-        let unlock = button("unlock-go", "Unlock", Look::Main, self.pressable)
-            .track_focus(&self.unlock)
-            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)));
-        let skip = button("unlock-skip", "Skip", Look::Plain, self.pressable)
-            .track_focus(&self.skip)
-            .on_click(cx.listener(|this, _, _, cx| this.answer(Answer::Skip, cx)));
+        let unlock = cx.listener(|this, _, _, cx| this.unlock(cx));
+        let unlock = button("unlock-go", "Unlock", Look::Main, self.pressable, unlock).track_focus(&self.unlock);
+        let skip = cx.listener(|this, _, _, cx| this.answer(Answer::Skip, cx));
+        let skip = button("unlock-skip", "Skip", Look::Plain, self.pressable, skip).track_focus(&self.skip);
         div()
             .flex()
             .gap(z(6.0))

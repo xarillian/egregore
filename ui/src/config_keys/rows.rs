@@ -1,7 +1,7 @@
 //! The rows of the Keys page: where each key is kept and who needs it, never the key itself.
 use super::{
     state::ConfigKeys,
-    widgets::{Hint, Look, Pressable, alert, button, code, field, named, page_text, reachable, words as text},
+    widgets::{Hint, Look, Pressable, alert, button, code, field, named, page_text, pressed, reachable, words as text},
     words::{self, Kept},
 };
 use crate::{
@@ -90,27 +90,24 @@ impl ConfigKeys {
             Kept::Reference(reference) => code(text(reference)).min_w_0(),
         });
         let unlock = words::locked_in(row).map(|manager| {
-            button(id("unlock"), "Unlock", Look::Plain, self.pressable()).when(!self.is_changing, |button| {
-                button.on_click(cx.listener(move |this, _, window, cx| this.unlock(manager, window, cx)))
-            })
+            let unlock = cx.listener(move |this, _, window, cx| this.unlock(manager, window, cx));
+            button(id("unlock"), "Unlock", Look::Plain, self.pressable(), unlock)
         });
         let does = if row.source.is_some() { "Replace" } else { "Add" };
         let name = row.name.clone();
-        let change = button(id("change"), does, Look::Plain, self.pressable())
-            .aria_label(format!("{does} {} key", words::label(&row.name)))
-            .when(!self.is_changing, |button| {
-                button.on_click(cx.listener(move |this, _, window, cx| this.open_form(name.clone(), window, cx)))
-            });
+        let open = cx.listener(move |this, _, window, cx| this.open_form(name.clone(), window, cx));
+        let change = button(id("change"), does, Look::Plain, self.pressable(), open)
+            .aria_label(format!("{does} {} key", words::label(&row.name)));
         div().flex().items_center().gap(z(8.0)).children(source).children(unlock).child(change)
     }
 
     fn form_of(&self, row: &KeyRow, cx: &mut Context<Self>) -> Div {
         let label = format!("{} key", words::label(&row.name));
         let typed = self.form.iter().map(|form| field("key-text", &label, &form.typed));
-        let save = button("key-save", "Save", Look::Main, self.pressable())
-            .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
-        let cancel = button("key-cancel", "Cancel", Look::Plain, self.pressable())
-            .when(!self.is_changing, |button| button.on_click(cx.listener(|this, _, _, cx| this.close_form(cx))));
+        let save = cx.listener(|this, _, _, cx| this.save(cx));
+        let save = button("key-save", "Save", Look::Main, self.pressable(), save);
+        let cancel = cx.listener(|this, _, _, cx| this.close_form(cx));
+        let cancel = button("key-cancel", "Cancel", Look::Plain, self.pressable(), cancel);
         div()
             .flex()
             .gap(z(6.0))
@@ -129,18 +126,13 @@ impl ConfigKeys {
 
     fn remove_button(&self, row: &KeyRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = row.name.clone();
-        reachable(named(format!("key-{name}-remove")))
+        let button = reachable(named(format!("key-{name}-remove")))
             .aria_label(format!("Remove {} key", words::label(&name)))
             .tooltip(|_, cx| cx.new(|_| Hint("Remove".into())).into())
             .p(z(6.0))
-            .child(svg().data(X).size(z(18.0)).text_color(color("muted")))
-            .when(self.is_changing, |button| button.opacity(0.35))
-            .when(!self.is_changing, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color("hover")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove(name.clone(), cx)))
-            })
+            .child(svg().data(X).size(z(18.0)).text_color(color("muted")));
+        let remove = cx.listener(move |this, _, _, cx| this.remove(name.clone(), cx));
+        pressed(button, self.pressable(), |style| style.bg(color("hover")), remove)
     }
 }
 
