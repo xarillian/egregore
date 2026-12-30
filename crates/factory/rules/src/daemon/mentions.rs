@@ -143,9 +143,9 @@ pub fn subjects_of(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> V
     if name == AEON_TERMINAL_NAME {
         return vec![AEON_TERMINAL_NAME.to_owned()];
     }
-    let works: Vec<MentionedWork> = candidates(snapshot, mention, name).into_iter().map(|(_, work)| work).collect();
-    let subject = works.first().map(MentionedWork::subject);
-    subject.into_iter().chain(works.iter().map(MentionedWork::subject_in_project)).collect()
+    let candidates = candidates(snapshot, mention, name);
+    let subject = candidates.first().map(|(_, work)| work.subject());
+    subject.into_iter().chain(candidates.iter().map(|(_, work)| work.subject_in_project())).collect()
 }
 
 /// Returns the letter of each mention that a live agent takes, under that agent's board name.

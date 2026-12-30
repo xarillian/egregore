@@ -576,9 +576,10 @@ fn owes_spec(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
 
 /// Returns the spec no implementing agent has taken over. One launched earlier in this pass takes it over.
 fn standing_spec<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> Option<&'a SubmittedSpec> {
+    let spec = world.awaiting_handover(repo, issue)?;
     let mut implementers = world.agents_on(repo, issue, AgentStage::Implement);
     let taken = implementers.any(|agent| world.was_launched_this_pass(&agent.address));
-    world.awaiting_handover(repo, issue).filter(|_| !taken)
+    (!taken).then_some(spec)
 }
 
 /// Returns the issue the open pull request `pr` in `project` belongs to.
