@@ -132,6 +132,8 @@ pub struct PassOverlay {
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
+    /// Listed issues that issue triage found outside the triage stage in this pass, so it did not judge them.
+    pub left_triage_stage: BTreeSet<(RepoId, IssueId)>,
     /// Board threads on which this pass asked the operator whether to start an offered issue.
     pub asked_issues: BTreeMap<(RepoId, IssueId), String>,
     /// Board threads of the issue questions this pass withdrew.
@@ -232,10 +234,16 @@ impl PassOverlay {
         self.sent_back.insert((repo.clone(), issue_id.clone()));
     }
 
-    /// Counts the issues issue triage judged in this pass, whichever way the verdict went.
+    /// Records that issue triage found `issue_id` in `repo` outside the triage stage in this pass.
+    pub fn leave_triage_stage(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.left_triage_stage.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Counts the issues issue triage read in this pass: those it judged, whichever way the verdict went, and those it
+    /// found outside the triage stage.
     #[must_use]
-    pub fn judged_issues(&self) -> usize {
-        self.passed_triage.len() + self.sent_back.len() + self.asked_issues.len()
+    pub fn triaged_issues(&self) -> usize {
+        self.passed_triage.len() + self.sent_back.len() + self.asked_issues.len() + self.left_triage_stage.len()
     }
 
     /// Records that this pass asked the operator on `thread` whether to start `issue_id` in `repo`.
@@ -609,6 +617,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn was_sent_back(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.overlay.sent_back.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether issue triage found `issue_id` in `repo` outside the triage stage earlier in this pass.
+    #[must_use]
+    pub fn has_left_triage_stage(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.left_triage_stage.contains(&(repo.clone(), issue_id.clone()))
     }
 
     /// Returns the board thread that asks the operator whether to start `issue_id` in `repo`, while it has no answer.

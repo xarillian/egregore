@@ -33,7 +33,9 @@ impl IssueTracker for GitLabAdapter {
             })
             .collect();
 
-        let readiness_state = if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
+        let readiness_state = if raw.is_closed() {
+            IssueReadinessState::OutsideTriageStage("is closed".to_owned())
+        } else if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
             IssueReadinessState::ReadyForTriage
         } else {
             IssueReadinessState::OutsideTriageStage(format!(

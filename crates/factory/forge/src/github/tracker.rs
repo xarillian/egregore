@@ -291,7 +291,7 @@ impl GitHubAdapter {
 pub(super) fn readiness_state(status: Option<&str>) -> IssueReadinessState {
     match status {
         Some(name) if IssueStatus::from_name(name) == Some(IssueStatus::Todo) => IssueReadinessState::ReadyForTriage,
-        Some(name) => IssueReadinessState::Other(format!("has status `{name}`, not `Todo`")),
-        None => IssueReadinessState::Other("has no status, not `Todo`".to_owned()),
+        Some(name) => IssueReadinessState::OutsideTriageStage(format!("has status `{name}`, not `Todo`")),
+        None => IssueReadinessState::OutsideTriageStage("has no status, not `Todo`".to_owned()),
     }
 }
