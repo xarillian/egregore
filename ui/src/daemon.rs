@@ -17,8 +17,12 @@ mod last_reads;
 mod reader;
 
 #[cfg(unix)]
-pub(crate) use last_reads::{Failure, Update, store};
+pub(crate) use actions::rejection;
+#[cfg(unix)]
+pub(crate) use last_reads::{Failure, Update, is_polling, store};
 pub(crate) use last_reads::{last, perform, want};
+#[cfg(unix)]
+pub(crate) use reader::{NOT_RUNNING, Socket};
 
 /// What a mod has the daemon do, with the arguments it gave.
 #[derive(Debug)]

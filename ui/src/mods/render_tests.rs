@@ -252,6 +252,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("daemon", move |_| Ok(to_host(&daemon)))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
         .function("configRevision", |_| Ok(to_host(&json!(1))))
+        .function("needsKey", |_| Ok(HostValue::Bool(true)))
         .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))
         .async_function("projectAt", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("previewConfig", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -739,7 +740,7 @@ fn describe_with_values(
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(egregore_module(&values))?
         .with_host_module(module(values, calls.clone()))?;
-    let runtime = ShellRuntime::new_isolated()?;
+    let runtime = ShellRuntime::new_isolated_with_components(crate::config_keys::components())?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
     let window = cx.add_window(|_, _| Empty);
     let result = window.update(cx, |_, window, cx| {
@@ -1624,9 +1625,10 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
     let sections =
         ["look", "machines", "alerts"].into_iter().map(|section| ("frame/settings", json!({"section":section}), None));
     let pages = (1..=4).map(|page| ("frame/welcome", json!({}), Some(format!("this.page = {page};"))));
-    let config = ["agents", "flow", "spec", "lints", "daemon", "skills", "templates", "placeholders", "decision"]
-        .into_iter()
-        .map(|page| ("mods/config", json!({}), Some(format!("this.readPlaces(); this.go(null, {page:?});"))));
+    let config =
+        ["agents", "flow", "spec", "lints", "daemon", "skills", "templates", "placeholders", "decision", "keys"]
+            .into_iter()
+            .map(|page| ("mods/config", json!({}), Some(format!("this.readPlaces(); this.go(null, {page:?});"))));
     for (entry, patch, setup) in shown.chain(config).chain(sidebar).chain(paged).chain(sections).chain(pages) {
         // Setup
         let mut p = props();

@@ -205,7 +205,8 @@ fn with_id(id: u64) -> Value {
     json!({ "id": id.to_string() })
 }
 
-fn rejection(failure: Failure) -> String {
+/// Returns why the daemon did not do what it was asked, in words for the operator.
+pub(crate) fn rejection(failure: Failure) -> String {
     match failure {
         Failure::Refused(error) => reason(&error),
         Failure::Unanswered(error) => error,

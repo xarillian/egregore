@@ -2,7 +2,8 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { nextCommand, pickFolder, readTextFile, shared, theme } from "herdr";
-import { configPlaces, configRevision, projectAt } from "egregore";
+import { configPlaces, configRevision, needsKey, projectAt } from "egregore";
+import { keys_page } from "egregore-ui";
 import { Controls, icon, mark, readFont } from "./controls.js";
 import { Documents } from "./documents.js";
 import { Fields } from "./fields.js";
@@ -135,7 +136,7 @@ export default class Config extends View {
       const on = project === place;
       return controls.press(`place-${project ?? "global"}`, () => this.go(project, this.ui.part)).role("tab").aria_selected(on).px(12).py(6).flex().items_center().gap(8)
         .when(on, el => el.bg(t.solid).text_color(t.solid_foreground)).when(!on, el => el.hover(s => s.bg(t.hover)))
-        .when(warning !== null, el => el.child(mark(t, "you"))).child(project === null ? "Global" : this.shortName(project));
+        .when(warning !== null || project === null && needsKey(), el => el.child(mark(t, "you").id(`place-${project ?? "global"}-mark`))).child(project === null ? "Global" : this.shortName(project));
     };
     const [global, ...projects] = v.places();
     return h_flex().id("places").flex_none().w_full().flex_wrap().items_center().gap(4).px(16).py(12).text_size(16).border_b_2().border_color(t.foreground)
@@ -215,6 +216,8 @@ export default class Config extends View {
     return [
       h_flex().w_full().mb(14).items_center().justify_between().child(title).when(page.id === "flow", el => el.child(this.flow.legend())),
       ...alerts.map(text => controls.alert(text)),
+      // The window draws the keys itself, so that no mod sees one that is typed.
+      ...(page.id === "keys" ? [keys_page()] : []),
       ...rowsOf(v, place, page, ui).map(row => controls.row(row)),
       ...(drawn[page.id]?.() ?? []),
       ...(page.rules && place !== null ? [parts.rules.draw(page.rules)] : []),

@@ -974,6 +974,26 @@ pub fn places_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry(PLACES).or_default() += 1);
 }
 
+const NEEDS_KEY: &str = "needsKey";
+
+thread_local! {
+    static KEY_NEEDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps whether egregore lacks a key that it needs. Returns whether that is news for the mods.
+pub(crate) fn set_needs_key(needs: bool) -> bool {
+    let changed = KEY_NEEDED.replace(needs) != needs;
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry(NEEDS_KEY).or_default() += 1);
+    }
+    changed
+}
+
+fn needs_key(reads: &RefCell<LiveReads>) -> HostValue {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(NEEDS_KEY, r));
+    HostValue::Bool(!checking() && KEY_NEEDED.get())
+}
+
 /// Keeps what a read of the daemon found, which differs from the read before.
 #[cfg(unix)]
 pub(crate) fn store_daemon_read(update: daemon::Update) {
@@ -1880,6 +1900,10 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("configRevision", {
             let reads = reads.clone();
             move |_| Ok(config_revision(&reads))
+        })
+        .function("needsKey", {
+            let reads = reads.clone();
+            move |_| Ok(needs_key(&reads))
         })
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
         .async_function("projectAt", |a| Ok(answered(crate::configs::project_at(a.string(0)?.into()))))
