@@ -1213,7 +1213,7 @@
           "properties": {
             "shared_target_dir": {
               "default": true,
-              "description": "Shares one Cargo target directory between agent worktrees.",
+              "description": "Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself.",
               "type": [
                 "boolean",
                 "null"

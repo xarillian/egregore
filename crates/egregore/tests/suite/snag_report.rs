@@ -1,4 +1,4 @@
-//! Runs `egregore report` as a subprocess to check where each project's snags are filed.
+//! Runs `egregore snag` as a subprocess to check where each project's snags are filed.
 
 use crate::isolated;
 use crate::support;
@@ -53,16 +53,15 @@ impl ScratchProject {
         Ok(project)
     }
 
-    fn git(&self, args: &[&str]) -> io::Result<()> {
-        let status = Command::new("git").args(args).current_dir(&self.path).status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
+    fn git(&self, args: &[&str]) -> io::Result<String> {
+        support::git(&self.path, args)
     }
 
     fn ledger(&self) -> PathBuf {
         self.path.join("egregore.db")
     }
 
-    /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
+    /// Runs `egregore snag` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         self.snag_command()?
             .arg("--repo-path")

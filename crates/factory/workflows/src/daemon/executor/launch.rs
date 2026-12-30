@@ -89,7 +89,7 @@ impl Executor<'_> {
                     fingerprint: batch.fingerprint.clone(),
                     issue,
                 };
-                self.launch_spec(project, servitor, entry, &work, prompt, checkout)
+                self.launch_spec(project, servitor, entry, &work, prompt, checkout)?
             }
             LaunchIntent::ConflictRepair { conflict, entry } => {
                 let target = RepairTarget {
@@ -202,7 +202,7 @@ impl Executor<'_> {
         };
         let servitor = Servitor::for_issue(&issue.issue_id, &issue.title, &self.taken_names(snapshot, overlay));
         let checkout = AgentCheckout { worktree, branch, fingerprint, issue: Some(issue.issue_id.to_string()) };
-        Ok(self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout))
+        self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout)
     }
 
     /// Posts `issue_id`'s latest spec on the board for the operator to rule on.
@@ -580,7 +580,7 @@ impl Executor<'_> {
             fingerprint: site.fingerprint,
             issue: target.issue.map(ToString::to_string),
         };
-        Ok(self.launch_spec(project, servitor, entry, &work, prompt, checkout))
+        self.launch_spec(project, servitor, entry, &work, prompt, checkout)
     }
 
     /// Builds the launch spec of `servitor` doing `work` with `prompt` on `entry`'s harness, in `checkout` of
@@ -593,12 +593,12 @@ impl Executor<'_> {
         work: &AgentWork,
         prompt: String,
         checkout: AgentCheckout,
-    ) -> AgentLaunchSpec {
+    ) -> Outcome<AgentLaunchSpec> {
         let AgentCheckout { worktree, branch, fingerprint, issue } = checkout;
         let role = Role::of_stage(work.stage());
         let environment =
             AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
-        AgentLaunchSpec {
+        Ok(AgentLaunchSpec {
             name: servitor.name,
             title: servitor.title,
             heading: servitor.heading,
@@ -612,10 +612,10 @@ impl Executor<'_> {
             environment: environment.to_environment_bundle(),
             worktree,
             branch,
-            cargo_target_dir: self.cargo_target_dir(project),
+            shared_target_dir: self.shared_target_dir(project)?,
             fingerprint,
             issue,
-        }
+        })
     }
 
     pub(super) fn taken_names(&self, snapshot: &WorldSnapshot, overlay: &PassOverlay) -> BTreeSet<String> {

@@ -1,6 +1,7 @@
 //! What a launch comes to, from how `hc run` answers and what `hc get` then says of the agent's terminal.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +45,18 @@ impl HarnessCommandBuilder for Builder {
 /// Launches an agent when `hc run` runs the shell commands `run` and `hc get` prints `terminal`. The files of the
 /// launch go in a directory named after `test`.
 fn launch(test: &str, run: &str, terminal: &str) -> Result<LaunchOutcome> {
-    let dir = std::env::temp_dir().join(format!("eg-herdr-launch-{test}-{}", std::process::id()));
+    let dir = launch_dir(test);
+    let outcome = launch_in(&dir, run, terminal, None);
+    std::fs::remove_dir_all(&dir)?;
+    outcome
+}
+
+fn launch_dir(test: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("eg-herdr-launch-{test}-{}", std::process::id()))
+}
+
+/// Launches an agent as [`launch`] does, with its files in `dir` and the shared target directory `shared_target_dir`.
+fn launch_in(dir: &Path, run: &str, terminal: &str, shared_target_dir: Option<PathBuf>) -> Result<LaunchOutcome> {
     let hc = dir.join("hc");
     write_executable(
         &hc,
@@ -65,17 +77,15 @@ fn launch(test: &str, run: &str, terminal: &str) -> Result<LaunchOutcome> {
         effort: String::new(),
         context_limit: ContextLimit::Default,
         work: WorkRef { kind: "implement".to_owned(), key: "#9".to_owned(), labels: Vec::new() },
-        worktree: dir.clone(),
+        worktree: dir.to_owned(),
         branch: "egregore/issue-9".to_owned(),
         prompt: "go".to_owned(),
-        cargo_target_dir: None,
+        shared_target_dir,
         environment: AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle(),
         fingerprint: Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?,
         issue: Some("#9".to_owned()),
     };
-    let outcome = adapter.launch(&spec);
-    std::fs::remove_dir_all(&dir)?;
-    outcome
+    adapter.launch(&spec)
 }
 
 fn refusal_cause(outcome: &Result<LaunchOutcome>) -> Option<RefusalCause> {
@@ -99,6 +109,27 @@ fn a_launch_succeeds_once_the_terminal_starts_working() {
         ),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn an_agents_own_process_gets_its_issue_and_the_shared_target_directory_that_hc_withholds() -> Result<()> {
+    // Setup
+    let dir = launch_dir("session-env");
+    let seen = dir.join("seen");
+    let agent = format!("#!/bin/sh\nprintenv EGREGORE_ISSUE EGREGORE_SHARED_TARGET > '{}'\n", seen.display());
+    write_executable(&dir.join("claude"), &agent)?;
+    let bare_terminal =
+        format!(r#"while [ "$1" != -- ]; do shift; done; shift; env -i PATH="{}:$PATH" "$@""#, dir.display());
+
+    // Execute
+    let outcome = launch_in(&dir, &bare_terminal, r#"{"address":"t9","status":"working"}"#, Some("/shared dir".into()));
+
+    // Assert
+    let seen = std::fs::read_to_string(seen);
+    std::fs::remove_dir_all(&dir)?;
+    assert!(matches!(outcome, Ok(LaunchOutcome::Launched { .. })), "{outcome:?}");
+    assert_eq!(seen?, "#9\n/shared dir\n");
+    Ok(())
 }
 
 #[test]

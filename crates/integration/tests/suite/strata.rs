@@ -257,7 +257,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         worktree: PathBuf::from("/wt/issue-200"),
         branch: "egregore/issue-200".to_owned(),
         prompt: "Implement #200".to_owned(),
-        cargo_target_dir: None,
+        shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&egregore_factory_rules::environment::AgentsConfig::new())
             .to_environment_bundle(),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,

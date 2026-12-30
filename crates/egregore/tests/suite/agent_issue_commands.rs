@@ -18,11 +18,10 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{IssueId, RepoId, StateStore as _, WaitObservation};
 use egregore_ipc::rpc::connect_uds;
-use egregore_test_support::git::git_as_author;
 use egregore_test_support::temp_socket_dir;
 use tokio::task::LocalSet;
 
-use crate::support::factory::{AGENT, Factory, TestResult, add_checkout, servitor, text};
+use crate::support::factory::{AGENT, Factory, TestResult, add_checkout, git, servitor, text};
 
 const SUBMIT: [&str; 5] = ["spec", "submit", "7", "--file", "../sandbox/text.md"];
 const RESOLVE: [&str; 5] = ["issue", "resolve", "7", "--file", "../sandbox/text.md"];
@@ -39,7 +38,7 @@ fn a_submitted_spec_reaches_the_daemons_database_and_the_pending_list() -> TestR
         until: None,
     };
     SqliteLedger::open(&factory.db())?.observe_waits(&RepoId::parse("acme/app")?, &[wait], 10)?;
-    let origin_main = git_as_author(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
+    let origin_main = git(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
 
     // Execute
     let submitted = factory.servitor("wt", &SUBMIT)?;
@@ -144,13 +143,13 @@ fn a_worktree_on_a_branch_of_other_work_resolves_nothing() -> TestResult {
     // Setup
     let factory = Factory::start("branch")?;
     let app = factory.root.join("app");
-    git_as_author(&app, &["branch", "egregore/issue-8"])?;
-    git_as_author(&app, &["worktree", "add", "--quiet", "-b", "someone/else", "../wt-else"])?;
+    git(&app, &["branch", "egregore/issue-8"])?;
+    git(&app, &["worktree", "add", "--quiet", "-b", "someone/else", "../wt-else"])?;
 
     // Execute
     let mut outputs = Vec::new();
     for branch in ["egregore/issue-8", "someone/else"] {
-        git_as_author(&factory.root.join("wt"), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+        git(&factory.root.join("wt"), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
         outputs.push((branch, factory.servitor("wt", &RESOLVE)?));
     }
 

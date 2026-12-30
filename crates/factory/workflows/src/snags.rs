@@ -1,4 +1,4 @@
-//! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
+//! Agent friction reporting (`egregore snag`) feeding self-repair and self-improvement loops.
 
 use std::fmt;
 

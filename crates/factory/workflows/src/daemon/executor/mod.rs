@@ -240,8 +240,20 @@ impl Executor<'_> {
         attempt("find project", self.projects.iter().find(|project| &project.repo == repo).ok_or_else(unknown))
     }
 
-    fn cargo_target_dir(&self, project: &ProjectHandle<'_>) -> Option<PathBuf> {
-        project.config.worktree.shared_target_dir.then(|| self.deps.worktrees.shared_target_dir(&project.path))
+    /// Returns the directory through which agents in `project` share compiled dependencies. Logs a directory that cannot
+    /// be created, and the agent then compiles its own.
+    fn shared_target_dir(&self, project: &ProjectHandle<'_>) -> Outcome<Option<PathBuf>> {
+        if !project.config.worktree.shared_target_dir {
+            return Ok(None);
+        }
+        match self.deps.worktrees.shared_target_dir(&project.path) {
+            Ok(shared) => Ok(Some(shared)),
+            Err(error) => {
+                let call = "create shared target directory";
+                self.log(&DaemonEvent::CallFailed { repo: Some(&project.repo), call, error: &error })?;
+                Ok(None)
+            }
+        }
     }
 
     /// Ends the run in `terminal`, which the daemon just closed. An agent the ledger never saw has none.

@@ -1,4 +1,4 @@
-Projects that you can change: {{projects}}. Their checkouts are read-only to you, so work in a worktree of your own:
+Projects that you can change: {{allowed_projects}}. Their checkouts are read-only to you, so work in a worktree of your own:
 
 - `egregore worktree create <owner/repo> <branch>` makes a worktree on a new branch and prints its path. Then end your turn. The worktree is read-only until egregore wakes you again, which it does at once.
 - Commit and push from the worktree. Run `egregore verify` there before you open the pull request, because no hook runs it for you.

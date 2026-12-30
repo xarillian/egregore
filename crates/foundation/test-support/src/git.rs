@@ -20,9 +20,18 @@ impl TempRepo {
     ///
     /// Returns the error from creating the directory.
     pub fn new(prefix: &str) -> io::Result<Self> {
+        Self::below(&std::env::temp_dir(), prefix)
+    }
+
+    /// Creates the empty directory below `parent`, for a test whose files are too large for the system temp directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from creating the directory.
+    pub fn below(parent: &Path, prefix: &str) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = parent.join(format!(
             "egregore-it-{prefix}-{nanos}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

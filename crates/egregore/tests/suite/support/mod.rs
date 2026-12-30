@@ -1,5 +1,6 @@
 //! Stand-ins for programs that a test must not run for real: `gh`, so the test machine's own login stays out of a test,
-//! and `systemctl` and `systemd-run`, so that no test touches its systemd user session.
+//! and `systemctl` and `systemd-run`, so that no test touches its systemd user session. [`git`] is the real one, for the
+//! repositories that a test builds.
 
 pub(crate) mod factory;
 
@@ -7,9 +8,16 @@ use std::env;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use egregore_harness_env::identity::default_tool_dir;
 use egregore_harness_env::tool_wrappers::strip_wrapper_dirs;
+pub(crate) use egregore_test_support::git::git_as_author as git;
+
+/// Returns everything `output` holds: what the program printed to stdout, then to stderr.
+pub(crate) fn text(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
 
 /// Writes `script` as an executable `gh` in `dir` and returns a `PATH` that finds it before any other `gh`.
 pub(crate) fn gh_on_path(dir: &Path, script: &str) -> io::Result<OsString> {
