@@ -11,11 +11,17 @@ excluded_packages = [
     "egregore-test-support",
 ]
 
-# The most mutants a pull request runs in each Cargo workspace, over all of its shards. Each shard must finish within
-# the timeout of mutants-pr.yml. A larger diff is sampled. A mutant of `ui/` takes over a minute to build and test.
+# The most mutants a pull request runs in each Cargo workspace, over all of its shards. A larger diff is sampled.
 [pr_max_mutants]
 egregore = 500
 ui = 150
+
+# The most mutants one shard of a pull request runs, which sets how many jobs mutants-pr.yml starts: at most 5 for
+# `egregore` and 15 for `ui`. GitHub runs 20 jobs of an account at once on its free plan, and more shards would queue.
+# A mutant of `ui/` takes about a minute, and one of `egregore` about ten seconds.
+[pr_mutants_per_shard]
+egregore = 100
+ui = 10
 
 # The directories that hold each subsystem's crates.
 [subsystems]

@@ -1,6 +1,7 @@
 # Retry failing tests during mutation runs so wall-clock flakes under load
 # pass on retry instead of counting a surviving mutant as caught.
 [profile.mutants]
-fail-fast = true
+# A caught mutant fails one test, so neither the tests still running nor a wait before each retry can change its result.
+fail-fast = { max-fail = 1, terminate = "immediate" }
 flaky-result = "pass"
-retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
+retries = 2
