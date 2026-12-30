@@ -1,10 +1,11 @@
 //! What `egregore divine` prints and stores as the aeon asks, the operator rules, and both read the result.
 
 use crate::isolated;
+use crate::support::git;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
@@ -27,20 +28,10 @@ impl Desk {
         let steps: [&[&str]; 3] = [
             &["init", "--quiet", "--initial-branch=egregore/issue-42"],
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                "base",
-            ],
+            &["commit", "--quiet", "--allow-empty", "-m", "base"],
         ];
         for args in steps {
-            assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+            git(&checkout, args)?;
         }
         Ok(Self(home))
     }
