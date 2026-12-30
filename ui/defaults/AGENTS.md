@@ -1546,8 +1546,8 @@ functions that change the board write anything.
   stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
-- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
-  the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step`,
+  the `conditions` it waits for, and the `labels` of its tracker), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
   questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
 - `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its

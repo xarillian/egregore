@@ -266,6 +266,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
                 until: Some(2),
             }],
             url: Some("https://example.com/4".into()),
+            labels: vec!["bug".into(), "p1".into()],
         },
         pull_request: Some(WorkPullRequest { number: 7, url: "https://example.com/pull/7".into() }),
         agents: vec![WorkAgent {
@@ -319,7 +320,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
         shown,
         json!({
             "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": null, "priority": "p1",
-            "step": "spec_review", "url": "https://example.com/4",
+            "step": "spec_review", "url": "https://example.com/4", "labels": ["bug", "p1"],
             "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
             "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
             "agents": [{ "name": "scribe", "terminal": "t5", "stage": "spec", "harness": "claude", "model": null }],

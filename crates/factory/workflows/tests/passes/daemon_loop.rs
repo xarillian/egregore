@@ -999,6 +999,23 @@ fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
 }
 
 #[test]
+fn a_published_issue_has_the_labels_of_its_tracker() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.labels = vec!["bug".to_owned(), "ui".to_owned()]);
+    let published = Published::new("work-labels");
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    let item = published.work.find("acme/app#42", DaemonPollingState::Polling).flatten().ok_or("not published")?;
+    assert_eq!(item.issue.labels, ["bug", "ui"]);
+    Ok(())
+}
+
+#[test]
 fn a_daemon_paused_before_its_first_pass_publishes_at_each_observation() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

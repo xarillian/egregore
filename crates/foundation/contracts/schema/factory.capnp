@@ -86,6 +86,7 @@ struct WorkIssue {
   conditions @8 :List(WorkCondition);
   hasUrl @9 :Bool;
   url @10 :Text;
+  labels @11 :List(Text);
 }
 
 struct WorkPullRequest {

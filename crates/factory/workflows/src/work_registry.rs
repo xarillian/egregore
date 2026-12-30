@@ -187,6 +187,7 @@ impl ProjectSource<'_> {
             step: state.step,
             conditions: Vec::new(),
             url,
+            labels: listed.map_or_else(Vec::new, |listed| listed.labels.clone()),
         }
     }
 }

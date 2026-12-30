@@ -72,6 +72,7 @@ fn work_issue() -> WorkIssue {
         step: Step::Queued,
         conditions: Vec::new(),
         url: None,
+        labels: Vec::new(),
     }
 }
 

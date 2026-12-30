@@ -3,7 +3,7 @@
 use crate::error::Result;
 use crate::factory_capnp as fc;
 use crate::spec_review::{SpecRuling, SpecVerdict};
-use crate::wire::{list_len, read_optional, read_text, write_list};
+use crate::wire::{list_len, read_optional, read_text, read_texts, write_list, write_texts};
 use crate::work::{
     MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
     WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
@@ -27,6 +27,7 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
         builder.set_has_url(true);
         builder.set_url(url);
     }
+    write_texts(builder.reborrow().init_labels(list_len(issue.labels.len())), &issue.labels);
     let conditions = builder.init_conditions(list_len(issue.conditions.len()));
     write_list(conditions, &issue.conditions, write_condition);
 }
@@ -194,6 +195,7 @@ pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
         step: step_from_wire(reader.get_step()?),
         conditions: reader.get_conditions()?.iter().map(read_condition).collect::<Result<_>>()?,
         url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
+        labels: read_texts(reader.get_labels()?)?,
     })
 }
 
@@ -367,8 +369,9 @@ mod properties {
             (optional(), optional(), optional()),
             step(),
             prop::collection::vec(condition(), 0..3),
+            prop::collection::vec(text(), 0..3),
         )
-            .prop_map(|((id, project, issue), (title, priority, url), step, conditions)| WorkIssue {
+            .prop_map(|((id, project, issue), (title, priority, url), step, conditions, labels)| WorkIssue {
                 id,
                 project,
                 issue,
@@ -377,6 +380,7 @@ mod properties {
                 step,
                 conditions,
                 url,
+                labels,
             })
     }
 
