@@ -357,6 +357,44 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_click_on_the_undo_bar_counts_when_the_window_reads_the_daemon_before_the_button_is_released() {
+    with_a_runtime_dir("undo_bar_click_over_a_read");
+}
+
+#[gpui::test]
+fn undo_bar_click_over_a_read(cx: &mut gpui::TestAppContext) {
+    use egregore_client::HeldAction;
+    use gpui::{Modifiers, MouseButton, point, px};
+    use serde_json::json;
+    if !running_alone("undo_bar_click_over_a_read") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[("thr-1", "Forks?")]);
+    let approve = r#"{"kind":"verdict","attachment_id":"att-1","verdict":"approve","choice":null,"note":""}"#;
+    daemon.answers().held.push(crate::daemon::fake::FakeHeld::waiting(1, HeldAction::from_json(approve).unwrap()));
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [probe_block(json!({ "quiet": "inbox" }))],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_probe(cx, layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let bar = || drawn.borrow().get("float:undo").copied();
+    let shown = wait_for(cx, "the bar", || bar().filter(|bar| bar.size.height == px(62.)));
+    let button = point(shown.right() - px(34.), shown.top() + px(24.));
+
+    // Execute
+    cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+    after_reads(cx, &daemon, 1);
+    cx.run_until_parked();
+    cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
+
+    // Assert
+    wait_for(cx, "the bar to go", || bar().filter(|bar| bar.size.height == px(0.)));
+    assert_eq!(changes(&daemon), [json!("undo 1")]);
+}
+
+#[test]
 fn the_undo_bar_stands_clear_of_what_a_shown_pane_keeps_free() {
     with_a_runtime_dir("undo_bar_clearance");
 }

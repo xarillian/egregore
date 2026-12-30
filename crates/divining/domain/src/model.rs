@@ -1,5 +1,7 @@
 //! Core board, thread, message, and mutation request types for `divining`.
 
+use std::fmt::Display;
+
 use egregore_contracts::operator_name;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +65,49 @@ pub struct Board {
     pub created_at: u64,
 }
 
+persisted_enum! {
+    /// What a [`ParentRef`] names.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ParentKind: "parent kind" {
+        Issue = "issue",
+        PullRequest = "pull_request",
+    }
+}
+
+/// What a thread is about, such as the issue `acme/app#12`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentRef {
+    /// The text of the reference, such as `acme/app#12`, `acme/appOPS-7`, or the question `q-3`.
+    pub name: String,
+    /// `None` for a thread from before references had a kind, and for a reference whose author gave none.
+    pub kind: Option<ParentKind>,
+}
+
+impl ParentRef {
+    /// Returns the reference to an issue, whose key is as its tracker writes it, such as `#12` or `OPS-7`.
+    #[must_use]
+    pub fn issue(repo: impl Display, issue: impl Display) -> Self {
+        Self { name: format!("{repo}{issue}"), kind: Some(ParentKind::Issue) }
+    }
+
+    #[must_use]
+    pub fn pull_request(repo: impl Display, number: u64) -> Self {
+        Self { name: format!("{repo}#{number}"), kind: Some(ParentKind::PullRequest) }
+    }
+
+    #[must_use]
+    pub const fn of_unknown_kind(name: String) -> Self {
+        Self { name, kind: None }
+    }
+
+    /// Returns the name that the kind persists as, or `None` when the kind is unknown.
+    #[must_use]
+    pub fn kind_name(&self) -> Option<&'static str> {
+        self.kind.map(ParentKind::as_str)
+    }
+}
+
 /// Thread metadata with aggregate counts for feed and list views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSummary {
@@ -74,7 +119,7 @@ pub struct ThreadSummary {
     pub body: String,
     pub status: ThreadStatus,
     pub urgency: Urgency,
-    pub parent_ref: Option<String>,
+    pub parent_ref: Option<ParentRef>,
     pub created_at: u64,
     pub updated_at: u64,
     pub last_activity_at: u64,
@@ -129,7 +174,7 @@ pub struct NewThread {
     pub title: String,
     pub body: String,
     pub urgency: Urgency,
-    pub parent_ref: Option<String>,
+    pub parent_ref: Option<ParentRef>,
     pub attachments: Vec<NewAttachment>,
     /// The tags the author gives the thread.
     pub tags: Vec<String>,

@@ -1,10 +1,12 @@
 //! Claude Code transcript parser and hook formatting adapter.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
+use super::activity::unless_missing;
 use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
 /// Model name Claude Code gives to messages it writes itself, which are not model requests.
@@ -69,6 +71,37 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
         }
     }
     out
+}
+
+/// Adds the transcript of each subagent of the session at `transcript` to `paths`, including the agents of a workflow,
+/// which [`sources`] leaves out.
+pub(super) fn add_subagent_transcripts(
+    transcript: &Path,
+    session_id: &str,
+    paths: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let Some(project) = transcript.parent() else {
+        return Ok(());
+    };
+    add_jsonl_files(&project.join(session_id).join("subagents"), paths)
+}
+
+/// Adds each `.jsonl` file below `dir` to `files`, at any depth, since the agents of a workflow write to
+/// `workflows/<id>/`. It follows no symbolic link to a directory, which could lead back to `dir`.
+fn add_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    let Some(entries) = unless_missing(fs::read_dir(dir))? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            add_jsonl_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "jsonl") {
+            files.push(path);
+        }
+    }
+    Ok(())
 }
 
 #[must_use]

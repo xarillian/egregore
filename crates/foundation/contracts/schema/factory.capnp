@@ -86,6 +86,7 @@ struct WorkIssue {
   conditions @8 :List(WorkCondition);
   hasUrl @9 :Bool;
   url @10 :Text;
+  uniqueKey @11 :Bool; # whether no pull request of the project can have the key `issue`
 }
 
 struct WorkPullRequest {
@@ -255,6 +256,12 @@ interface UsageViewer {
 # Takes the limits that the Claude Code session of one agent shows.
 interface UsageDesk {
   report @0 (limits :List(AllowanceLimit)) -> ();
+}
+
+# Takes the sessions that one agent runs, so that the daemon can read when each last got an entry.
+interface TranscriptDesk {
+  # `transcript` is the absolute path of the session's transcript, which may not exist yet.
+  report @0 (harness :Text, sessionId :Text, transcript :Text) -> ();
 }
 
 # Makes the worktrees of one archon. Its socket names the archon, so no call does.

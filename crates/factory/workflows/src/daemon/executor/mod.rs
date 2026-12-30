@@ -109,7 +109,9 @@ impl Executor<'_> {
             if skipped_scopes.contains(&scope) {
                 continue;
             }
-            if self.paused()? {
+            // The issue's agent has started, and it cannot submit its work until the ledger has the claim.
+            let is_claim = matches!(intent.effect, Effect::ClaimIssue { .. });
+            if !is_claim && self.paused()? {
                 return Ok(Round::Paused);
             }
             if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
@@ -279,9 +281,9 @@ impl Executor<'_> {
     }
 }
 
-/// Returns whether `effect` starts an agent, messages one, or claims an issue for one about to start.
+/// Returns whether `effect` starts an agent or messages one.
 const fn reaches_an_agent(effect: &Effect) -> bool {
-    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. } | Effect::ClaimIssue { .. })
+    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. })
 }
 
 #[cfg(test)]

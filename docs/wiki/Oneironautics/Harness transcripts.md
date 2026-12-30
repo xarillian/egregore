@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Harness transcripts
 
-Each harness writes transcripts differently. The shared parsers live in `crates/harness/adapters` (with shared types in `crates/harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. Adding a harness means adding one adapter and one harness variant.
+Each harness writes transcripts differently. The shared parsers live in `crates/harness/adapters` (with shared types in `crates/harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. The factory reads only when a session last acted, for the [[Stall watch#What counts as a transcript entry|stall watch]]. Adding a harness means adding one adapter and one harness variant.
 
 ## Event kinds
 
@@ -38,7 +38,7 @@ A result that gives neither has no outcome.
 | Hook payload | `session_id`, `transcript_path`, `cwd` |
 | Reply to `context` | JSON with `hookSpecificOutput.additionalContext` |
 | Environment detection | `CLAUDE_CODE_SESSION_ID`, with the transcript found under `~/.claude/projects/*/<id>.jsonl` |
-| Subagents | `<session>/subagents/*.jsonl` become sessions named `<id>/<stem>` with the parent recorded |
+| Subagents | `<session>/subagents/*.jsonl` become sessions named `<id>/<stem>` with the parent recorded. Ingestion leaves out the agents of a workflow, in `subagents/workflows/<id>/` |
 | Title | The last `custom-title` record |
 | Usage | `message.usage` of an `assistant` record: `input_tokens`, `cache_read_input_tokens` (cache read), `cache_creation_input_tokens` (cache write), `output_tokens`, with `message.model` |
 | Request key | `message.id` |
@@ -57,7 +57,7 @@ Claude Code writes one response on several lines that share a `message.id` and r
 | Usage | `message.usage` of an assistant `message` record: `input`, `cacheRead`, `cacheWrite`, `output`, with `message.model`. `cost` is not read |
 | Request key | The record `id`, or `message.responseId` when `id` is missing |
 
-The adapter reads `message` records. Assistant content blocks of type text and tool call become `assistant` and `tool_call` events. A `read` call on `skills/<name>/SKILL.md` also becomes a `skill` event, because pi loads a skill by reading its file.
+The adapter reads `message` records. The hook payload comes from Egregore's own extension, and it leaves out `transcript_path` for a session that pi does not save. Assistant content blocks of type text and tool call become `assistant` and `tool_call` events. A `read` call on `skills/<name>/SKILL.md` also becomes a `skill` event, because pi loads a skill by reading its file.
 
 ## Antigravity
 

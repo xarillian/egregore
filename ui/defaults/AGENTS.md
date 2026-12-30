@@ -1575,10 +1575,12 @@ functions that change the board write anything.
   `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
   stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
-  ranked order, each with its `reminder`, or null; leave out those that have one) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  ranked order, each with its `reminder`, or null; leave out those that have one. `parent_ref` is what it is about and
+  `parent_kind` whether that is an "issue" or a "pull_request", or null when unknown) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
 - `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
-  the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  the `conditions` it waits for, and with `unique_key`, which is false when a pull request can have the same number),
+  `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
   questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
 - `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
