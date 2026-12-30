@@ -30,6 +30,7 @@ use egregore_harness_core::environment::{
 };
 
 pub use baseline::{MENDING_NUDGE, herdr_instructions};
+pub use egregore_hooks::ANTIGRAVITY_HOOK_NAME;
 use egregore_hooks::EgregoreHooks;
 pub(crate) use egregore_hooks::running_binary;
 
@@ -71,7 +72,8 @@ impl Machine {
         }
     }
 
-    /// Reads the machine's directories from `HOME` and the variables each harness honours.
+    /// Reads the machine's directories from `HOME` and the variables that Claude Code and pi honour. `agy` honours none,
+    /// so its directory is always `~/.gemini`.
     ///
     /// # Errors
     ///
@@ -89,8 +91,6 @@ impl Machine {
             machine.claude_json = dir.join(".claude.json");
             machine.claude_dir = dir;
         }
-        // agy resolves a relative ANTIGRAVITY_CONFIG_REL_DIR against HOME, unlike the other two.
-        machine.gemini_dir = set("ANTIGRAVITY_CONFIG_REL_DIR").map_or(machine.gemini_dir, |dir| home.join(dir));
         machine.pi_agent_dir = set("PI_CODING_AGENT_DIR").unwrap_or(machine.pi_agent_dir);
         machine.pi_heading_extension =
             crate::xdg_path("XDG_STATE_HOME", &[".local", "state"], "pi/heading.ts", "the pi heading extension")?;
@@ -155,11 +155,10 @@ impl LaunchPlan {
 #[derive(Debug)]
 enum Word {
     Plain(String),
-    /// `before` followed by the environment directory, joined with `relative` when it names an entry.
-    InDir {
-        before: &'static str,
-        relative: Option<String>,
-    },
+    /// The environment directory itself.
+    Dir,
+    /// The entry of the environment directory at this relative path.
+    Entry(String),
 }
 
 impl Word {
@@ -167,21 +166,15 @@ impl Word {
         Self::Plain(text.to_owned())
     }
 
-    /// Returns the path of `relative` inside the environment.
     fn entry(relative: impl Into<String>) -> Self {
-        Self::InDir { before: "", relative: Some(relative.into()) }
-    }
-
-    /// Returns the environment directory itself, after `before`.
-    const fn dir(before: &'static str) -> Self {
-        Self::InDir { before, relative: None }
+        Self::Entry(relative.into())
     }
 
     fn resolve(self, dir: &Path) -> String {
         match self {
             Self::Plain(text) => text,
-            Self::InDir { before, relative: None } => format!("{before}{}", dir.display()),
-            Self::InDir { before, relative: Some(relative) } => format!("{before}{}", dir.join(relative).display()),
+            Self::Dir => dir.display().to_string(),
+            Self::Entry(relative) => dir.join(relative).display().to_string(),
         }
     }
 }

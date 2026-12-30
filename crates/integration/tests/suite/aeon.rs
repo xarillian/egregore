@@ -238,18 +238,12 @@ fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
     let (work, runs, messages) = launch_aeon_with_agents("aeon-environment", manifest).expect("aeon pass");
     // Assert
     let root = work.path.join("xdg-state/egregore/environments/acme__app/aeon/antigravity");
-    let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
-    let digest = runs
-        .split_once(&prefix)
-        .and_then(|(_, rest)| rest.split_once(" AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy "))
-        .map(|(digest, _)| digest);
+    let prefix = format!("env AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy --gemini_dir {}/", root.display());
+    let digest =
+        runs.split_once(&prefix).and_then(|(_, rest)| rest.split_once(" --no-server ")).map(|(digest, _)| digest);
     let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
-    assert!(runs.contains(&format!("--add-dir {}", environment.join("context").display())), "{runs}");
-    assert_eq!(
-        fs::read_link(environment.join("AGENTS.md")).expect("AGENTS.md symlink"),
-        Path::new("context/AGENTS.md")
-    );
-    let instructions = fs::read_to_string(environment.join("context/AGENTS.md")).expect("context/AGENTS.md");
+    assert!(!runs.contains("--add-dir"), "{runs}");
+    let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
     assert!(instructions.contains("# From Egregore"), "{instructions}");
     assert!(instructions.contains("# Egregore Aeon"), "{instructions}");
@@ -290,7 +284,7 @@ fn pi_aeon_loads_its_prompt_through_the_appended_system_prompt() {
 fn a_aeon_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
     let (_work, runs, messages) = launch_aeon_with_agents("aeon-baseline", "").expect("aeon pass");
 
-    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(runs.contains("agy --gemini_dir "), "{runs}");
     assert!(
         messages.iter().any(|message| message
             == "aeon agents in acme/app get only the baseline: neither the machine config nor \
@@ -304,7 +298,7 @@ fn no_context_silences_the_baseline_warning() {
     let (_work, runs, messages) =
         launch_aeon_with_agents("aeon-no-context", "[agents.aeon]\nno_context = true\n").expect("aeon pass");
 
-    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(runs.contains("agy --gemini_dir "), "{runs}");
     assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
 }
 

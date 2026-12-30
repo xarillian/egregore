@@ -12,7 +12,7 @@ The rendered aeon prompt combines the generic orchestrator base in `crates/swarm
 
 - `claude` receives the prompt through `--append-system-prompt`.
 - `pi` receives the prompt in the environment's `context.md`, loaded through `--append-system-prompt <env>/context.md`.
-- `antigravity` receives the prompt in the environment's `context/AGENTS.md` (linked from `AGENTS.md`), loaded through `--add-dir <env>/context`.
+- `antigravity` receives the prompt in the environment's `AGENTS.md`, loaded through `--gemini_dir <env>`.
 
 The prompt tells the aeon "You have truesight", so the `truesight` skill should stay out of its context, where it would read as a cue to load the skill. `[agents.aeon]` decides its skills on every harness, as [[Agent environments]] describes. Leave `truesight` out of that list.
 
