@@ -304,6 +304,9 @@ impl SwarmRuntimeState for FaultySwarmState {
     fn save_agent_activity(&self, marks: &[egregore_contracts::ActivityMark]) -> Result<()> {
         self.inner.save_agent_activity(marks)
     }
+    fn agent_readings(&self) -> Result<egregore_contracts::AgentReadings> {
+        self.inner.agent_readings()
+    }
     fn replace_held_messages(
         &self,
         repo: &RepoId,

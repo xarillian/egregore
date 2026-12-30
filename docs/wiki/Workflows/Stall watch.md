@@ -4,7 +4,7 @@ tags: [egregore/workflows]
 ---
 # Stall watch
 
-The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. An agent that asked a question or requested an approval, and has not heard the outcome, is waiting and never stalled. Its quiet time starts again when it hears the outcome (see [[divine]]). The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes. An agent's quiet time runs from the later of its mark and its status time.
+The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. An agent that asked a question or requested an approval, and has not heard the outcome, is waiting and never stalled. Its quiet time starts again when it hears the outcome (see [[divine]]). The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes, or when the agent's transcript gets an entry. An agent's quiet time runs from the later of its mark and its status time, without the time in which memory pressure held the agent back.
 
 An agent is stalled when it shows one of these for its harness's `stall_minutes`:
 
@@ -13,7 +13,7 @@ An agent is stalled when it shows one of these for its harness's `stall_minutes`
 | Spec | Resting (`idle`, `done`, `error`, or no state) while its issue is claimed and no spec was submitted in the current claim episode. |
 | Implement | Resting while its issue is claimed and its branch has no open pull request. |
 | Repair | Resting while CI still fails on the head the daemon sent it, and no newer run of that workflow has started. |
-| Any | Working (any other state) with the same status message and foreground command. |
+| Any | Working (any other state) with the same status message and foreground command, and no new transcript entry. |
 
 An implementing agent that rests with an open pull request waits for CI or review and is never stalled. A repair agent rests the same way once CI passes or a newer run starts. The stall watch skips an agent the daemon launched or messaged earlier in the pass, and skips a pass whose issue, pull request, or checkout reads failed for the agent's project.
 
@@ -24,6 +24,26 @@ When the agent is still stalled `stall_minutes` after its nudge, the daemon stop
 1. It closes the agent's terminal with `hc kill` and `hc rm`. From then on the agent takes no harness slot and does not hold the sleep inhibitor.
 2. For a spec or implementing agent, it releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments on the issue. The comment names the stage, the stall, the last status message, the foreground command, how long before the stop the nudge went out, the last commit on the agent's branch, and its pull request or the absence of one. It ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] takes it for that agent's own comment and launches nothing. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
 3. It ends the agent's run with the outcome `stalled` and logs the stop. A CI repair agent has no claimed issue, so its stop goes to `egregore.db` and the daemon log only.
+
+## What counts as a transcript entry
+
+A Claude Code agent in the sandbox shows no status message, and its foreground command is always `bwrap`. Its transcript is the only sign that it works through a long turn.
+
+- **Which transcript:** the `start` and `secrets` [[hook|hooks]] report the harness, the session ID, and the transcript path to the daemon through the agent's `TranscriptDesk` (see [[Capabilities and IPC]]). The daemon keeps the newest 64 sessions of each agent in RAM. After a daemon restart, the agent's next tool call reports its session again. When an agent starts under a name that was used before, the daemon forgets the sessions of the earlier agent.
+- **What counts:** a tool call, a tool result, or a message from the agent. On Claude Code, the entries of the session's subagents count too, including the agents of a workflow. On Antigravity, each subagent reports its own session.
+- **What does not count:** a user message, and any record that the harness writes for itself. A nudge is one of these, so it does not restart the quiet time of a silent agent.
+
+Every 5 seconds, the running daemon reads the newest entry of each session from the end of its files. A transcript that it cannot read is logged as a fault. An agent whose hooks could not report a session is judged on its terminal alone.
+
+A command that runs for longer than `stall_minutes` adds no entry until it ends, so its agent is nudged, and stopped one window later. Raise `stall_minutes` for a project with longer commands.
+
+## Time under memory pressure
+
+An agent cannot act while the kernel holds all of its processes back for lack of memory. That time counts neither toward the quiet time nor toward the window after a nudge.
+
+Every 5 seconds, the running daemon reads the `full` line of `memory.pressure` in each servitor's scope. When the kernel held the scope back for at least half of the time since the last reading, all of that time is left out. Below half, the agent still makes progress, so its entries show that it acts. The nudge, the log line, and the stop comment say how much time was left out, such as `working 30m with no status message in bwrap, not counting 20m of memory pressure`.
+
+On a machine that starts agents without scopes, such as macOS, or whose kernel has no `memory.pressure`, no time is left out. See [[Usage optimization#Memory pressure on one agent]].
 
 ## Agents asked to stop
 
@@ -41,7 +61,7 @@ An aeon paused at its usage limit cools its harness down in the same way, becaus
 
 The [[Daemon interface#Usage limits|daemon interface]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
 
-The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state and foreground command alone.
+The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state, its foreground command, and its transcript.
 
 ## Archons
 

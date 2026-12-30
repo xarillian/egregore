@@ -39,5 +39,6 @@ mod strata_shutdown;
 mod support;
 mod sync_defaults;
 mod templates;
+mod transcript_report;
 mod triage_review;
 mod update;

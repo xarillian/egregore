@@ -64,9 +64,18 @@ impl StallReport {
 }
 
 impl Stall {
-    /// Describes the stall as the daemon saw it, such as `idle 31m with no open pull request`.
+    /// Describes the stall as the daemon saw it, such as `idle 31m with no open pull request`. When memory pressure held
+    /// the agent back, it adds the time that the duration leaves out.
     #[must_use]
     pub fn describe(&self, observation: &Observation) -> String {
+        let seen = self.describe_quiet_time(observation);
+        match observation.held_back_secs_since(observation.quiet_since) {
+            0 => seen,
+            held_back => format!("{seen}, not counting {} of memory pressure", format_duration(held_back)),
+        }
+    }
+
+    fn describe_quiet_time(&self, observation: &Observation) -> String {
         let state = if observation.state.is_empty() { "stopped" } else { observation.state.as_str() };
         let quiet = format_duration(observation.quiet_secs());
         match self {

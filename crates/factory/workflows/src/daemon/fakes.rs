@@ -13,8 +13,8 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BlockingRequest, BoardStore, Checkout, CommitMessage, Cooldown,
-    GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, BlockingRequest, BoardStore, Checkout, CommitMessage,
+    Cooldown, GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake,
     LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest,
     ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
     SwarmRuntimeState, TerminalInfo, WorktreeManager,
@@ -94,6 +94,9 @@ impl SwarmRuntimeState for FakeSwarm {
         locked(&self.sampled).extend_from_slice(marks);
         *locked(&self.activity) = marks.to_vec();
         Ok(())
+    }
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(AgentReadings::default())
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         Ok(())

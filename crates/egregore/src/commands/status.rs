@@ -11,7 +11,9 @@ use egregore_client::{
     rpc_swarm_snapshot,
 };
 use egregore_contracts::xdg::resolve_swarm_socket_path;
-use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_contracts::{
+    ActivityMark, AgentReadings, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc,
+};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
@@ -70,6 +72,10 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
 
     fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
         self.fallback.save_agent_activity(marks)
+    }
+
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        self.fallback.agent_readings()
     }
 
     fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {

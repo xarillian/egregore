@@ -26,7 +26,9 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
-use egregore_swarm_core::InMemorySwarmState;
+use egregore_harness_adapters::transcript::activity::newest_entry_at;
+use egregore_harness_core::HarnessKind;
+use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
@@ -148,17 +150,27 @@ impl Factory {
         self.work.write(&format!("get-{address}.json"), &detail.to_string())
     }
 
+    /// Shows the implementing agent `t-impl` on `harness` as Herdr reports it from the sandbox: `working` since an hour
+    /// before `T0`, with no status message and `bwrap` in its foreground.
+    fn show_working_agent_without_status(&self, harness: HarnessKind) -> std::io::Result<()> {
+        self.show_agent("t-impl", "implement", "working", "", &["bwrap"])?;
+        let mut listed = self.read_json("terminals.json")?;
+        listed["terminals"][0]["labels"]["egregore.harness"] = harness.as_str().into();
+        self.work.write("terminals.json", &listed.to_string())
+    }
+
+    fn read_json(&self, name: &str) -> std::io::Result<serde_json::Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(self.work.path.join(name))?)?)
+    }
+
     /// Lists a second agent, at `address`, that shows what the one listed at `of` does.
     fn show_copy_of_agent(&self, of: &str, address: &str) -> std::io::Result<()> {
-        let read = |name: &str| -> std::io::Result<serde_json::Value> {
-            Ok(serde_json::from_str(&std::fs::read_to_string(self.work.path.join(name))?)?)
-        };
-        let mut listed = read("terminals.json")?;
+        let mut listed = self.read_json("terminals.json")?;
         let mut copy = listed["terminals"][0].clone();
         copy["address"] = address.into();
         copy["name"] = address.into();
         listed["terminals"] = serde_json::json!([listed["terminals"][0], copy]);
-        let mut detail = read(&format!("get-{of}.json"))?;
+        let mut detail = self.read_json(&format!("get-{of}.json"))?;
         detail["address"] = address.into();
         self.work.write("terminals.json", &listed.to_string())?;
         self.work.write(&format!("get-{address}.json"), &detail.to_string())
@@ -1099,4 +1111,127 @@ fn a_linear_claim_is_dropped_by_moving_the_issue_to_the_not_ready_state_with_a_c
     assert!(requests.iter().any(|r| r.body.contains("issueUpdate") && r.body.contains("st-not-ready")), "moved back");
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
     assert_eq!(written_field(comment, "/variables/body").as_deref(), Some("Egregore stopped the agent."));
+}
+
+/// The implementing agent `t-impl` on one harness, which works through one turn. It shows no status message, and its
+/// foreground command stays `bwrap`, so only its transcript tells whether it acts.
+struct LongTurn<'a> {
+    factory: &'a Factory,
+    swarm: &'a InMemorySwarmState,
+    session: ReportedSession,
+}
+
+impl LongTurn<'_> {
+    /// Adds `record` to the transcript.
+    fn write(&self, record: &serde_json::Value) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut transcript = std::fs::OpenOptions::new().create(true).append(true).open(&self.session.transcript)?;
+        writeln!(transcript, "{record}")
+    }
+
+    /// Adds a tool call at `at`, as the harness writes it.
+    fn call_a_tool(&self, at: u64) -> std::io::Result<()> {
+        let at = rfc3339_utc(at).map_err(std::io::Error::other)?;
+        self.write(&match self.session.harness {
+            HarnessKind::Claude => serde_json::json!({ "type": "assistant", "timestamp": at, "message": {
+                "role": "assistant", "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": {} }]
+            } }),
+            HarnessKind::Antigravity => serde_json::json!({
+                "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": at,
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            }),
+            HarnessKind::Pi => serde_json::json!({ "type": "message", "timestamp": at, "message": {
+                "role": "assistant", "content": [{ "type": "toolCall", "id": "1", "name": "bash", "arguments": {} }]
+            } }),
+        })
+    }
+
+    /// Adds the record of a nudge that arrived at `at`, as the harness writes it.
+    fn receive_nudge(&self, at: u64) -> std::io::Result<()> {
+        let at = rfc3339_utc(at).map_err(std::io::Error::other)?;
+        let nudge = "Egregore stall watch: you are the implementing agent";
+        self.write(&match self.session.harness {
+            HarnessKind::Claude => {
+                serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": nudge })
+            }
+            HarnessKind::Antigravity => serde_json::json!({
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": at, "content": nudge
+            }),
+            HarnessKind::Pi => serde_json::json!({ "type": "message", "timestamp": at, "message": {
+                "role": "user", "content": [{ "type": "text", "text": nudge }]
+            } }),
+        })
+    }
+
+    /// Reads the transcript as the daemon's watcher does between two passes.
+    fn read_transcript(&self) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let ReportedSession { harness, session_id, transcript } = &self.session;
+        if let Some(at) = newest_entry_at(*harness, transcript, session_id)? {
+            self.swarm.record_entry("t-impl", &self.session, at)?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs `test` over an agent of each harness that starts its turn at `T0`, with a pass that reads the transcript first.
+fn with_long_turn(
+    prefix: &str,
+    test: impl Fn(&LongTurn<'_>, &dyn Fn(u64) -> std::result::Result<PassSummary, Box<dyn std::error::Error>>),
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for harness in HarnessKind::ALL {
+        let factory = Factory::new(&format!("{prefix}-{}", harness.as_str()), "default_branch = \"main\"\n")?;
+        with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
+            factory.show_working_agent_without_status(harness)?;
+            let transcript = factory.work.path.join("s1.jsonl");
+            let session = ReportedSession { harness, session_id: "s1".to_owned(), transcript };
+            swarm.report_session("t-impl", session.clone())?;
+            let turn = LongTurn { factory: &factory, swarm, session };
+            turn.call_a_tool(T0)?;
+            test(&turn, &|at| {
+                turn.read_transcript()?;
+                Ok(pass(at)?)
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_acts_through_a_turn_of_three_hours_is_neither_nudged_nor_stopped_on_any_harness() {
+    with_long_turn("stall-long-turn", |turn, pass| {
+        let harness = turn.session.harness;
+        for minutes in (0..=180).step_by(10) {
+            if minutes % 20 == 0 {
+                turn.call_a_tool(T0 + minutes * MINUTE).expect("transcript");
+            }
+
+            let summary = pass(T0 + minutes * MINUTE).expect("pass");
+
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{harness:?} at {minutes}m: {summary:?}");
+        }
+        assert!(turn.factory.sends().expect("sends").is_empty(), "{harness:?}");
+    })
+    .expect("factory pass");
+}
+
+#[test]
+fn an_agent_silent_through_its_turn_is_nudged_and_then_stopped_on_any_harness() {
+    with_long_turn("stall-silent-turn", |turn, pass| {
+        let harness = turn.session.harness;
+        let before_window = [0, 29].map(|minutes| pass(T0 + minutes * MINUTE).expect("pass"));
+        let nudged = pass(T0 + 30 * MINUTE).expect("pass");
+        turn.receive_nudge(T0 + 30 * MINUTE).expect("transcript");
+        let after_nudge = [31, 59].map(|minutes| pass(T0 + minutes * MINUTE).expect("pass"));
+
+        let stopped = pass(T0 + 60 * MINUTE).expect("pass");
+
+        for summary in before_window.iter().chain(&after_nudge) {
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{harness:?}: {summary:?}");
+        }
+        assert_eq!((nudged.nudged.as_slice(), nudged.stopped.len()), (&["t-impl".to_owned()][..], 0), "{harness:?}");
+        assert_eq!(stopped.stopped, ["t-impl"], "{harness:?}");
+        assert_eq!(turn.factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"], "{harness:?}");
+    })
+    .expect("factory pass");
 }

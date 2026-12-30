@@ -1,7 +1,7 @@
 //! The systemd slice that holds every agent the daemon starts: the CPU and memory limits of the slice and of an
 //! archon's own scope, the command that starts an agent in a scope, the file that makes the kernel stop an agent's
-//! build before the agent, the processes of each scope that the kernel stopped at a memory limit, and how close the
-//! slice is to its own memory limit.
+//! build before the agent, the processes of each scope that the kernel stopped at a memory limit, how long the kernel
+//! held each scope back for lack of memory, and how close the slice is to its own memory limit.
 
 use std::cell::OnceCell;
 use std::env;
@@ -57,6 +57,10 @@ const MEMORY_STAT: &str = "memory.stat";
 const MEMORY_EVENTS: &str = "memory.events";
 /// Counts only what happened at the control group's own limit, and not at the limit of a scope inside it.
 const MEMORY_EVENTS_LOCAL: &str = "memory.events.local";
+const MEMORY_PRESSURE: &str = "memory.pressure";
+
+/// What the unit name of every archon's scope starts with.
+const ARCHON_UNIT: &str = "egregore-archon.";
 
 /// The parts of the machine that a slice or a scope is limited to. A part that is not set has no limit of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -201,7 +205,7 @@ impl Agent<'_> {
                 format!("egregore-agent.{safe}.")
             }
             // An archon name holds no `.`, so `archon_scopes` matches one archon only.
-            Self::Archon(name) => format!("egregore-archon.{name}."),
+            Self::Archon(name) => format!("{ARCHON_UNIT}{name}."),
         }
     }
 
@@ -218,6 +222,12 @@ impl Agent<'_> {
             Self::Archon(name) => format!("egregore archon {name}"),
         }
     }
+}
+
+/// Returns whether the scope `unit` holds an archon.
+#[must_use]
+pub fn holds_archon(unit: &str) -> bool {
+    unit.starts_with(ARCHON_UNIT)
 }
 
 /// Returns the command, up to `--`, with which `systemd_run` starts `agent` in a scope of its own in `slice`, limited
@@ -323,6 +333,14 @@ pub struct StoppedProcesses {
     pub count: u64,
 }
 
+/// A scope of a slice and how long the kernel has held it back for lack of memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryStall {
+    pub unit: String,
+    /// Microseconds, since the scope started, in which every process of the scope that had work waited for memory.
+    pub total_micros: u64,
+}
+
 /// One reading of a slice's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SliceMemory {
@@ -372,6 +390,17 @@ impl SliceScopes {
         self.cgroup()?.map_or_else(|| Ok(Vec::new()), stopped_in)
     }
 
+    /// Returns how long each running scope of the slice was held back for lack of memory. A slice that does not run has
+    /// none, and neither has a kernel that does not measure memory pressure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `systemctl` fails or a `memory.pressure` file has no readable `full` total, and
+    /// [`Error::Io`] if the slice's control group cannot be read.
+    pub fn memory_stalls(&self) -> Result<Vec<MemoryStall>> {
+        self.cgroup()?.map_or_else(|| Ok(Vec::new()), stalled_in)
+    }
+
     /// Returns the memory of the slice now, or `None` when it does not run.
     ///
     /// # Errors
@@ -394,25 +423,52 @@ impl SliceScopes {
 
 /// Returns each scope under the control group `slice` whose `memory.events` counts a stopped process.
 fn stopped_in(slice: &Path) -> Result<Vec<StoppedProcesses>> {
-    let entries = match fs::read_dir(slice) {
-        Ok(entries) => entries,
-        Err(err) if ended(&err) => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
-    };
     let mut stopped = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let unit = entry.file_name().to_string_lossy().into_owned();
-        if !unit.ends_with(".scope") {
-            continue;
-        }
-        let Some(events) = read_unless_ended(&entry.path().join(MEMORY_EVENTS))? else { continue };
+    for (unit, events) in read_scopes(slice, MEMORY_EVENTS)? {
         let count = value_of(&events, "oom_kill", MEMORY_EVENTS)?;
         if count > 0 {
             stopped.push(StoppedProcesses { unit, count });
         }
     }
     Ok(stopped)
+}
+
+/// Returns each scope under the control group `slice` that has a `memory.pressure`, with the total of its `full` line.
+fn stalled_in(slice: &Path) -> Result<Vec<MemoryStall>> {
+    let scopes = read_scopes(slice, MEMORY_PRESSURE)?.into_iter();
+    scopes.map(|(unit, pressure)| Ok(MemoryStall { unit, total_micros: full_total(&pressure)? })).collect()
+}
+
+/// Returns the microseconds at the end of the `full` line, such as `full avg10=0.00 avg60=0.00 avg300=0.00 total=0`.
+fn full_total(pressure: &str) -> Result<u64> {
+    pressure
+        .lines()
+        .find_map(|line| line.strip_prefix("full "))
+        .and_then(|full| full.split_whitespace().find_map(|field| field.strip_prefix("total=")))
+        .and_then(|total| total.parse().ok())
+        .ok_or_else(|| Error::Config(format!("{MEMORY_PRESSURE} has no readable full total")))
+}
+
+/// Returns the unit name of each scope under the control group `slice` with the text of its `file`. A scope that has
+/// ended, or that has no such file, is left out.
+fn read_scopes(slice: &Path, file: &str) -> Result<Vec<(String, String)>> {
+    let entries = match fs::read_dir(slice) {
+        Ok(entries) => entries,
+        Err(err) if ended(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut scopes = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let unit = entry.file_name().to_string_lossy().into_owned();
+        if !unit.ends_with(".scope") {
+            continue;
+        }
+        if let Some(text) = read_unless_ended(&entry.path().join(file))? {
+            scopes.push((unit, text));
+        }
+    }
+    Ok(scopes)
 }
 
 /// Returns the memory of the control group `slice`, or `None` once it has ended.
