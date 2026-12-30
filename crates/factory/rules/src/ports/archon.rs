@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::error::Result;
 
-use super::RepoId;
+use super::{Letter, RepoId};
 
 /// Work on an archon's pull request, bound for its mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,14 @@ pub trait ArchonMailbox {
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn queue(&self, mail: &PullRequestMail, now_epoch_secs: u64) -> Result<()>;
+
+    /// Queues `letter` for `archon`, which wakes it as [`Self::queue`] does. An archon that already got the reply, because
+    /// it started the thread or the reply names it, does not get it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn queue_letter(&self, archon: &str, letter: &Letter, now_epoch_secs: u64) -> Result<()>;
 
     /// Returns the pull requests with mail that an archon has not finished, by repository and number.
     ///

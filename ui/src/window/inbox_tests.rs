@@ -1,9 +1,6 @@
 use crate::daemon::fake::{FakeDaemon, FakeHeld, FakeThread};
 use egregore_client::divining_capnp as dc;
-use egregore_client::{
-    AttachmentPayload, Dismissal, FileChange, HeldAction, HeldState, LinesChanged, MergedPullRequest, OperatorAsk,
-    PullRequestHold, RequestedFile, WorkForOperator, WorkReactions,
-};
+use egregore_client::{AttachmentPayload, Dismissal, FileChange, HeldAction, HeldState, LinesChanged, MergedPullRequest, OperatorAsk, PullRequestHold, RequestedFile, WorkForOperator, WorkReactions, MentionKind, MentionName};
 
 /// Opens the shipped Inbox page over a daemon that serves `threads`.
 fn open_inbox(
@@ -285,6 +282,197 @@ fn inbox_reply_waits(cx: &mut gpui::TestAppContext) {
     once_drawn(cx, "undo-1");
     assert_eq!(board_changes(&daemon), [reply_to("thr-1", "Yes")]);
     assert!(drawn(cx, "pin-thr-1").is_some());
+}
+
+#[test]
+fn the_list_of_agents_opens_on_screen_and_enter_writes_the_picked_name_without_sending() {
+    with_a_runtime_dir("inbox_picks_name");
+}
+
+#[gpui::test]
+fn inbox_picks_name(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_picks_name") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_reply(cx);
+
+    // Execute
+    cx.simulate_input("ask @");
+    let list = once_drawn(cx, "inbox-names");
+    let rows = ["aeon", "issue-528", "issue-547", "pr-9", "fuzzing"].map(|name| once_drawn(cx, &name_row(name)));
+    let bar = once_drawn(cx, "send-thr-1");
+    cx.simulate_input("oneir");
+    once_gone(cx, &name_row("aeon"));
+    let found = drawn(cx, &name_row("issue-547"));
+    cx.simulate_keystrokes("enter");
+    once_gone(cx, "inbox-names");
+    let sent_by_enter = board_changes(&daemon);
+    daemon.answers().thread("thr-1").replies.push("Go on.".into());
+    after_reads(cx, &daemon, 1);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    let window = gpui::Bounds::new(gpui::Point::default(), gpui::size(gpui::px(1400.), gpui::px(1000.)));
+    assert!(window.contains(&list.origin) && window.contains(&list.bottom_right()), "{list:?}");
+    assert_eq!(list.size.width, gpui::px(420.));
+    assert_eq!(list.bottom() + gpui::px(4.), bar.top(), "the list stands 4 px over the field");
+    assert!(rows.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{rows:?}");
+    assert!(found.is_some());
+    assert_eq!(sent_by_enter, Vec::<serde_json::Value>::new());
+    assert_eq!(once_changed(cx, &daemon, 1), [reply_to("thr-1", "ask @issue-547 go")]);
+}
+
+#[test]
+fn arrows_tab_and_a_press_pick_a_name_and_escape_closes_only_the_list() {
+    with_a_runtime_dir("inbox_name_keys");
+}
+
+#[gpui::test]
+fn inbox_name_keys(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_name_keys") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_reply(cx);
+    let opened = |cx: &mut gpui::VisualTestContext, typed: &str| {
+        cx.simulate_input(typed);
+        once_drawn(cx, "inbox-names");
+    };
+
+    // Execute: down past the last name to the first, up to the last, a press, and Escape before the send.
+    opened(cx, "@");
+    cx.simulate_keystrokes("down down down down down tab");
+    once_gone(cx, "inbox-names");
+    opened(cx, "@");
+    cx.simulate_keystrokes("up tab");
+    once_gone(cx, "inbox-names");
+    opened(cx, "@");
+    click(cx, &name_row("issue-528"));
+    once_gone(cx, "inbox-names");
+    opened(cx, "@pr");
+    cx.simulate_keystrokes("escape");
+    once_gone(cx, "inbox-names");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [reply_to("thr-1", "@aeon @fuzzing @issue-528 @pr")]);
+}
+
+#[test]
+fn the_list_of_agents_closes_when_the_page_is_scrolled_or_shows_another_item() {
+    with_a_runtime_dir("inbox_list_closes");
+}
+
+#[gpui::test]
+fn inbox_list_closes(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_list_closes") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_reply(cx);
+    let at = once_drawn(cx, "inbox-content").center();
+
+    // Execute
+    cx.simulate_input("@");
+    once_drawn(cx, "inbox-names");
+    let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(20.)));
+    cx.simulate_event(gpui::ScrollWheelEvent { position: at, delta, ..Default::default() });
+    once_gone(cx, "inbox-names");
+    cx.simulate_input("a");
+    once_drawn(cx, "inbox-names");
+    click(cx, "row-title-thr-2");
+    once_current(cx, "thr-2");
+
+    // Assert
+    once_gone(cx, "inbox-names");
+}
+
+#[test]
+fn the_field_that_asks_why_a_spec_is_refused_opens_no_list_of_agents() {
+    with_a_runtime_dir("inbox_refusal_names_no_one");
+}
+
+#[gpui::test]
+fn inbox_refusal_names_no_one(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_refusal_names_no_one") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, vec![FakeThread::new("spec", "A spec")]);
+    daemon.answers().mention_names = mention_names();
+
+    // Execute
+    click(cx, "bar-att-1-1");
+    tick(cx);
+    cx.simulate_input("ask @");
+    after_reads(cx, &daemon, 2);
+    let list = drawn(cx, "inbox-names");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(list, None);
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-1", "refuse", None, "ask @")]);
+}
+
+#[test]
+fn a_mention_is_marked_in_a_reply_of_the_operator_and_in_no_other() {
+    with_a_runtime_dir("inbox_marks_mentions");
+}
+
+#[gpui::test]
+fn inbox_marks_mentions(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_marks_mentions") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_reply(cx);
+    let selection = gpui::Rgba::try_from(&*crate::settings::theme()["selection"]).unwrap();
+    let selection = gpui::Background::from(gpui::Hsla::from(selection));
+    let marks = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.painted_quads().iter().filter(|quad| quad.background == selection).count())
+    };
+    let before = marks(cx);
+
+    // Execute
+    cx.simulate_input("@issue-528 and @nobody go");
+    cx.simulate_keystrokes("enter");
+    once_changed(cx, &daemon, 1);
+    let marked = once(cx, "the mark", |cx| Some(marks(cx)).filter(|count| *count > before));
+
+    // Assert
+    assert_eq!(marked, before + 1);
+}
+
+/// Opens the Inbox with the keyboard in the reply field of the first of three threads, while the daemon runs agents.
+fn open_reply(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
+    let (view, daemon, cx) = open_inbox(cx, three_notes());
+    daemon.answers().mention_names = mention_names();
+    once_current(cx, "thr-1");
+    tick(cx);
+    cx.simulate_keystrokes("t");
+    after_reads(cx, &daemon, 1);
+    (view, daemon, cx)
+}
+
+fn mention_names() -> Vec<MentionName> {
+    let agent = |name: &str, about: &str| (name.to_owned(), MentionKind::Agent, about.to_owned());
+    let names = [
+        ("aeon".to_owned(), MentionKind::Aeon, "Watches every agent".to_owned()),
+        agent("issue-528", "Recreate a guarded file"),
+        agent("issue-547", "Update oneironautics together with egregore"),
+        agent("pr-9", "Bump the lockfile"),
+        ("fuzzing".to_owned(), MentionKind::Archon, "Looks for crashes".to_owned()),
+    ];
+    let project = |kind| (kind == MentionKind::Agent).then(|| "acme/egregore".to_owned());
+    names.map(|(name, kind, about)| MentionName { name, kind, about, project: project(kind) }).into()
+}
+
+fn name_row(name: &str) -> String {
+    format!("inbox-name-{name}")
 }
 
 #[test]
@@ -1088,6 +1276,7 @@ fn open_inbox_with_work(
     if let Some(row) = first {
         once_drawn(cx, &row);
     }
+    daemon.answers().mention_names = mention_names();
     daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue()]);
     once_drawn(cx, &format!("row-{ISSUE}"));
     (view, daemon, cx)
@@ -1410,6 +1599,31 @@ fn inbox_remind_keyboard(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_reminder_menu_closes_the_list_of_agents_and_takes_the_keys_from_it() {
+    with_a_runtime_dir("inbox_remind_over_names");
+}
+
+#[gpui::test]
+fn inbox_remind_over_names(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_remind_over_names") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_reply(cx);
+    cx.simulate_input("@");
+    once_drawn(cx, "inbox-names");
+
+    // Execute
+    open_remind_menu(cx, "thr-1");
+    once_gone(cx, "inbox-names");
+    cx.simulate_keystrokes("down");
+    press_key(cx, "enter");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [reminder_of("thr-1", "tomorrow_morning")]);
+}
+
+#[test]
 fn escape_a_second_press_and_a_press_elsewhere_close_the_reminder_menu_without_a_change() {
     with_a_runtime_dir("inbox_remind_closes");
 }
@@ -1668,6 +1882,7 @@ fn serve_the_items_of_the_prototype() {
         ];
         answers.for_operator = Some(vec![held, vague]);
         answers.items = items_of_the_prototype(now);
+        answers.mention_names = mention_names();
         answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
     }
     loop {

@@ -7,8 +7,8 @@ use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
-use egregore_contracts::wire::work::{read_issue, read_item, read_merged, read_work_for_operator};
-use egregore_contracts::work::{MergedPullRequest, WorkForOperator, WorkIssue, WorkItem};
+use egregore_contracts::wire::work::{read_issue, read_item, read_mention_name, read_merged, read_work_for_operator};
+use egregore_contracts::work::{MentionName, MergedPullRequest, WorkForOperator, WorkIssue, WorkItem};
 
 /// Lists project keys available from `GraphViewer`.
 ///
@@ -106,6 +106,18 @@ pub async fn rpc_work_for_operator(service: &fc::factory_service::Client) -> Res
     let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let resp = viewer.for_operator_request().send().promise.await?;
     resp.get()?.get_work()?.iter().map(read_work_for_operator).collect()
+}
+
+/// Returns the names the operator can mention in a reply, from `WorkViewer`: the aeon, the agents that run, and the
+/// archons.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_mention_names(service: &fc::factory_service::Client) -> Result<Vec<MentionName>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.mention_names_request().send().promise.await?;
+    resp.get()?.get_names()?.iter().map(read_mention_name).collect()
 }
 
 /// Returns how much of each harness's allowance is used, from `UsageViewer`.

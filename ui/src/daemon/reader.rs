@@ -13,7 +13,7 @@ use capnp::capability::FromClientHook;
 use egregore_client::{
     AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, Result,
     ThreadDetail, ThreadFilter, ThreadId, WorkForOperator, divining_capnp as dc, factory_capnp as fc, rpc_get_spec,
-    rpc_get_thread, rpc_graph_snapshot, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
+    rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
     rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_for_operator, rpc_work_item,
     swarm_capnp as sc,
 };
@@ -149,8 +149,11 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                     | Key::Graph(_)
                     | Key::Merged(_)
                     | Key::ForOperator
+                    | Key::MentionNames
                     | Key::Usage,
-                ) => continue,
+                ) => {
+                    continue;
+                }
                 (Some(failure), _) => Err(Failure::clone(failure)),
                 (None, Key::Waiting) => {
                     let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
@@ -203,6 +206,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<
                         work.as_ref().map_or(READ_EVERY, |work| until_next_round(reaction_ends(work), now_ms()));
                     work.map(|work| json::for_operator(&work))
                 }
+                (Key::MentionNames, None) => factory.call(async |client| mention_names(&client).await).await,
                 (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
             };
             silent = unanswered(&read);
@@ -243,6 +247,10 @@ async fn read_merged(
     }
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     Ok(json::merged(newest.iter().flatten().take(count)))
+}
+
+async fn mention_names(client: &fc::factory_service::Client) -> Result<Value> {
+    Ok(json::mention_names(&rpc_mention_names(client).await?))
 }
 
 async fn usage(client: &fc::factory_service::Client) -> Result<Value> {

@@ -804,6 +804,8 @@ impl Built {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::RecordPause { .. }
+            | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
@@ -1281,6 +1283,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         Effect::MessageAgent { purpose, .. } => purpose.pull_request(),
         Effect::RemoveWorktree { .. }
         | Effect::MailArchon { .. }
+        | Effect::PostMentionNotice(_)
+        | Effect::MailLetter { .. }
         | Effect::ClaimIssue { .. }
         | Effect::RemoveIssueLabels { .. }
         | Effect::MoveIssueStage(_)
