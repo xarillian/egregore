@@ -138,6 +138,26 @@ fn a_refused_report_says_why_and_records_nothing() -> TestResult {
 }
 
 #[test]
+fn a_manifest_that_does_not_load_is_named_to_the_servitor_but_not_quoted() -> TestResult {
+    // Setup
+    let factory = start("snag-manifest")?;
+    fs::write(factory.root.join("other/.agents/egregore.toml"), "hidden_key = \"hidden value\"\n")?;
+
+    // Execute
+    let output = factory.servitor("wt", &snag(&["--project", "acme/other"]))?;
+
+    // Assert
+    let said = text(&output);
+    assert!(
+        !output.status.success() && said.contains("the .agents/egregore.toml of acme/other does not load"),
+        "{said}"
+    );
+    assert!(!said.contains("hidden") && !said.contains(&factory.root.display().to_string()), "{said}");
+    assert_eq!(recorded(&factory)?, []);
+    Ok(())
+}
+
+#[test]
 fn a_summary_at_the_limit_is_recorded_whole() -> TestResult {
     // Setup
     let factory = start("snag-limit")?;

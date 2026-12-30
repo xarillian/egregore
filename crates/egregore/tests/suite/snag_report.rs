@@ -510,6 +510,31 @@ fn a_snag_about_a_named_project_that_keeps_its_snags_is_not_filed_on_the_current
 }
 
 #[test]
+fn a_named_projects_manifest_decides_even_in_a_hook_of_another_repository() {
+    // Setup
+    let gitlab = MockHttpServer::with_responses([MockResponse::json(201, r#"{"iid": 5}"#)]).expect("gitlab");
+    let projects =
+        TwoProjects::new("snag-hook", &gitlab_manifest(&gitlab.base_url()), TO_THE_LEDGER).expect("projects");
+    let current = &projects.current;
+
+    // Execute
+    let output = current
+        .snag_command()
+        .expect("command")
+        .args(["--project", "acme/tool", SUMMARY])
+        .current_dir(&current.path)
+        .env("GITLAB_TOKEN", "token")
+        .env("GIT_DIR", current.path.join(".git"))
+        .output()
+        .expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("snags.target = \"ledger\" for the checkout of acme/tool"), "{output:?}");
+    assert_eq!(gitlab.requests(), [], "nothing was filed");
+}
+
+#[test]
 fn an_unknown_project_fails_lists_the_known_ones_and_records_nothing() {
     // Setup
     let projects = TwoProjects::new("snag-unknown", TO_THE_LEDGER, TO_THE_LEDGER).expect("projects");

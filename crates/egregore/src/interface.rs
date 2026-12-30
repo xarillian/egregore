@@ -152,8 +152,12 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
-        let snags =
-            Arc::new(SnagDesks::new(db_path.to_path_buf(), issue_config.clone(), Arc::clone(&swarm.list_terminals)));
+        let snags = Arc::new(SnagDesks::new(
+            db_path.to_path_buf(),
+            issue_config.clone(),
+            Arc::clone(&swarm.list_terminals),
+            Arc::<FaceLog>::clone(log),
+        ));
         let FactoryReadings { graphs, work, output } = readings;
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let work = WorkSources {
