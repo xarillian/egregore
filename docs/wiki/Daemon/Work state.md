@@ -57,6 +57,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `polling_paused` | Operator | The daemon is paused or stopped, and egregore would act on the issue if it polled |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error, or an errored agent carries the fingerprint that a launch or a spec hand-over needs |
+| `barred_archon` | Operator | The [[Archons\|archon]] that owns the branch left the config, or `implement_in` no longer lists the project |
 | `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
@@ -108,7 +109,7 @@ On Play, the daemon tells each agent with an open stop request to continue (see 
 
 - **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
 - **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
-- **Mods:** each pass, and each observation of a paused or stopped daemon, publishes both lists of conditions to `WorkViewer` on `factory.sock`, which serves the list for the current polling state. A pause, a stop, or a resume therefore shows at the next read. See [[Desktop window#The daemon and the Inbox]].
+- **Mods:** each pass, and each observation of a paused or stopped daemon, publishes both lists of conditions to `WorkViewer` on `factory.sock`, which serves the list for the current polling state. A pause, a stop, or a resume therefore shows at the next read. `WorkViewer.item` also serves the `step_changes` of an issue, which head its history on [[Desktop window#The page of one issue]].
 - **Merged pull requests:** the `pull_requests` table keeps the title, page, and merge time of each pull request that an observation saw merge. `WorkViewer.merged` serves the newest. A row written before these columns existed has no merge time and is left out, and so is a pull request that opened and merged between two observations.
 - **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
 - **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. A paused or stopped daemon's issues show `polling_paused` there too. See [[status]].

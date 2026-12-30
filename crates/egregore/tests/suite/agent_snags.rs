@@ -15,7 +15,8 @@ use egregore_factory_rules::ports::{LedgerStore as _, SnagRecord};
 use egregore_test_support::http::{MockHttpServer, MockResponse};
 use egregore_test_support::temp_socket_dir;
 
-use crate::support::factory::{AGENT, Factory, TestResult, add_checkout, answer_as_gitlab, outside, servitor, text};
+use crate::processes::with_gitlab;
+use crate::support::factory::{AGENT, Factory, TestResult, add_checkout, answer_as_gitlab, servitor, text};
 
 const SUMMARY: &str = "node is missing from PATH";
 
@@ -247,7 +248,7 @@ fn an_archons_snag_from_an_unlisted_project_with_a_tracker_is_filed_by_the_comma
     add_checkout(&site, "site", &factory.gitlab_url())?;
 
     // Execute
-    let output = outside(&factory.root)
+    let output = with_gitlab(&factory.root)
         .args(snag(&[]))
         .current_dir(&site)
         .env("EGREGORE_BOARD_SOCKET", factory.root.join(".run/egregore/agents/herald/board.sock"))

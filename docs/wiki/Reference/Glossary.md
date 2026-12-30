@@ -14,7 +14,7 @@ The operator-facing orchestrator and head of the swarm, working alongside any co
 
 ## Archon
 
-A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Configured under `[archons.<name>]` in [[Machine config]] and managed with `egregore archon`. It wakes for an answer on a thread it started, for a [[Divining bridges#Mentions|mention]] by the operator, and for its watches and alarms. See [[Usage optimization#Agent wake limit]], [[Capabilities and IPC]], and [[Servitor sandbox]].
+A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Configured under `[archons.<name>]` in [[Machine config]] and managed with `egregore archon`. It wakes for an answer on a thread it started, for a [[Divining bridges#Mentions|mention]] by the operator, for work on its pull requests, and for its watches and alarms. It can open pull requests in the projects that `implement_in` lists. See [[Archons]], [[Usage optimization#Agent wake limit]], [[Capabilities and IPC]], and [[Servitor sandbox]].
 
 ## Board
 
@@ -66,7 +66,7 @@ The branch pull requests target. Triage reads rules, classifiers, lints, and gua
 
 ## Factory pull request
 
-A pull request whose head branch has a managed worktree, so an agent of the factory owns it. Dispatch also counts one with a stored fingerprint, and one that needs a repair an agent may take. See [[Merge queue]] and [[Work state#Steps]].
+A pull request whose head branch has a managed worktree or one that an [[#Archon|archon]] owns, so an agent of the factory owns it. Dispatch also counts one with a stored fingerprint, and one that needs a repair an agent may take. See [[Merge queue]] and [[Work state#Steps]].
 
 ## Fingerprint
 
@@ -182,4 +182,4 @@ The `egregore_fulltext::websearch` function (and SQL function in `oneironautics 
 
 ## Worktree
 
-A git worktree the daemon creates for one issue or pull request. See [[Daemon pass]].
+A git worktree the daemon creates for one issue or pull request, or for an archon that asks for one. See [[Daemon pass]] and [[Archons]].

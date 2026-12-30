@@ -57,6 +57,7 @@ use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 use oneironautics::log::default_db_path;
 
+use crate::archon_mailbox::MachineArchons;
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
@@ -478,8 +479,14 @@ fn run_foreground(
     let machine = Live::new(builder.build(&daemon_cfg)?);
     let strata_server = StrataServer::for_machine()?;
     let limits_agents = sandbox.systemd_run.is_some();
-    let mut persistent_runner =
-        PersistentRunner::new(persistent_pool.clone(), sandbox, manual_wakes, strata_server.clone(), shutdown.clone())?;
+    let mut persistent_runner = PersistentRunner::new(
+        persistent_pool.clone(),
+        config_path.map(Path::to_path_buf),
+        sandbox,
+        manual_wakes,
+        strata_server.clone(),
+        shutdown.clone(),
+    )?;
     let strata = LiveStrata::new(machine.clone(), strata_server.clone());
     let launcher = LiveLauncher::new(strata.clone());
     let live = LiveMachine {
@@ -519,6 +526,7 @@ fn run_foreground(
         ..PassContext::default()
     };
 
+    let archons = MachineArchons::new(SwarmStore::open(&db_path)?, persistent_pool.clone());
     let keeper_launcher = StrataUserLauncher { inner: &launcher, persistent_pool };
     let keeper = StrataKeeper::new(&strata_server, &strata, &keeper_launcher, log);
     startup.begin("strata", "looking for idle Strata servers")?;
@@ -540,6 +548,7 @@ fn run_foreground(
         log,
         decision_model: &judge,
         review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
+        archons: Some(&archons),
         machine_templates: Some(&machine_templates),
     };
     let aeon_store = SwarmStore::open(&db_path)?;

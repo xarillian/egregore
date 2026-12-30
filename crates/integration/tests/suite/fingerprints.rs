@@ -92,6 +92,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         Ok(run_pass(&config, &projects, &deps, 14, 1_796_602_200, &PassContext::default())?)
@@ -140,7 +141,7 @@ fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }

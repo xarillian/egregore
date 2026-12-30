@@ -17,7 +17,7 @@ use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::{PullRequestEvent, SpecDenial};
+use crate::daemon::effect::{MessagePurpose, PullRequestEvent, SpecDenial};
 use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::reconciler::WaitingRepair;
@@ -74,6 +74,18 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         workflow_name: &'a str,
         failed_run_url: &'a str,
+    },
+    /// Work on a pull request was queued for the archon that owns its branch.
+    ArchonMailed {
+        archon: &'a str,
+        pr_number: u64,
+        purpose: &'a MessagePurpose,
+    },
+    /// An archon's process was stopped because its sandbox does not mount paths the merge needs guarded.
+    ArchonSandboxReplaced {
+        conflict: &'a ConflictRepair,
+        archon: &'a str,
+        paths: &'a [String],
     },
     /// A CI repair waits out the project's repair delay.
     RepairWaiting {

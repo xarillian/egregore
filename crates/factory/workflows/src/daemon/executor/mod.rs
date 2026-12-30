@@ -178,6 +178,7 @@ impl Executor<'_> {
                 };
                 self.post_lint_hold(&hold)?
             }
+            Effect::MailLetter { archon, letter } => self.mail_letter(&intent.repo, archon, letter)?,
             Effect::PostMentionNotice(notice) => self.post_mention_notice(notice)?,
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
@@ -185,6 +186,7 @@ impl Executor<'_> {
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
             Effect::MessageAgent { terminal, purpose } => self.message_agent(terminal, purpose, overlay, summary)?,
+            Effect::MailArchon { owned, purpose } => self.mail_archon(owned, purpose, overlay, summary)?,
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?

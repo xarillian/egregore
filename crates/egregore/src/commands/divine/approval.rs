@@ -12,6 +12,8 @@ use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, FileChange, NewAttachment, NewThread, RequestedFile, Urgency,
 };
+use egregore_factory_rules::ports::WorktreeManager as _;
+use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
 use super::{CommonTarget, posts};
 use crate::OutputFormat;
@@ -29,7 +31,9 @@ pub(crate) struct ApprovalArgs {
 }
 
 pub(super) fn handle_approval(args: &ApprovalArgs) -> Result<ExitCode> {
-    let files = requested_files(&args.files, &worktree_root()?)?;
+    let worktree = worktree_root()?;
+    let files = requested_files(&args.files, &worktree)?;
+    let fingerprint = LocalWorktreeManager.read_fingerprint(&worktree)?.map(|carried| carried.to_string());
     let count = files.len();
     let request = NewThread {
         tags: Vec::new(),
@@ -41,7 +45,7 @@ pub(super) fn handle_approval(args: &ApprovalArgs) -> Result<ExitCode> {
         body: String::new(),
         urgency: Urgency::Normal,
         parent_ref: None,
-        attachments: vec![NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files } }],
+        attachments: vec![NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files, fingerprint } }],
         created_at: now_epoch_secs(),
     };
     posts::post(&request, &args.target, args.format)

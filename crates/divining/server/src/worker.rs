@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use egregore_contracts::SpecReview;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
@@ -381,6 +382,15 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn latest_spec(&self, repo: String, issue: String, episode: Option<u64>) -> Result<Option<SpecRecord>> {
         self.run(move |store| store.latest_spec(&repo, &issue, episode)).await
+    }
+
+    /// Returns where the review of spec revision `id` stands. See [`DiviningStore::spec_review`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if there is no such spec, or [`Error::Database`] on SQLite failure.
+    pub async fn spec_review(&self, id: String) -> Result<SpecReview> {
+        self.run(move |store| store.spec_review(&id)).await
     }
 
     /// Holds `action` for `undo_time` and returns its id. See [`DiviningStore::hold`].

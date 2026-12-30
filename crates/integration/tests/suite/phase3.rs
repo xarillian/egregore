@@ -94,6 +94,7 @@ esac
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [
                                 {
                                     "number": 21,
@@ -171,7 +172,7 @@ esac
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string(),
         ),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -225,6 +226,7 @@ default_effort = "high"
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

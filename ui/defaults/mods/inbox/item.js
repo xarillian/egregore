@@ -1,15 +1,16 @@
 // Draws one item of the Inbox: its page, and the bar with its answer buttons and its reply field.
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
-import { settings } from "herdr";
+import { pages, work } from "egregore";
+import { run, settings } from "herdr";
 import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 import { markMentions } from "./mentions.js";
 
 const DISABLED = 0.45;
-const COPY_WIDTH = 646;
+export const COPY_WIDTH = 646;
 const CLEAR = "#00000000";
 
-const monospace = () => settings().font_family ?? "JetBrains Mono";
+export const monospace = () => settings().font_family ?? "JetBrains Mono";
 
 export function authorMark(t, role) {
   const mark = div().size(10).flex_none();
@@ -59,26 +60,59 @@ function iconButton(t, id, { icon, label, on = false, state }, press) {
     .child(svg(`mods/inbox/${icon}.svg`).size(18).flex_none());
 }
 
-export function issueLink(id, key, url) {
-  return url ? Link.new(id).href(url).flex_none().cursor_pointer().underline().child(key) : div().flex_none().child(key);
+// The issues that have a page: none when no mod shows it.
+export const knownIssues = () => (pages().some(({ name }) => name === "Issue") ? work().issues : []);
+
+function openIssue({ id, issue }) {
+  run("page.open", { name: "Issue", title: issue, props: { item: id } });
 }
 
-const textView = (id, text) => TextView.markdown(id, text).raw_html(false).selectable(true);
+// Opens the page of an issue that egregore lists, and any other address on the web.
+function openLink(url, cx) {
+  const issue = knownIssues().find((issue) => issue.url === url);
+  if (issue) openIssue(issue);
+  else cx.open_url(url);
+}
 
-const markdown = (id, text, pages) => textView(id, linkIssues(text, pages));
+const asLink = (element, text) => element.flex_none().cursor_pointer().underline().child(text);
+
+export const forgeLink = (id, url, text) => asLink(Link.new(id).href(url), text);
+
+// A link to an issue that egregore lists opens its page. Any other one opens the forge.
+export function issueLink(id, key, url, page) {
+  if (!url) return div().flex_none().child(key);
+  const issue = page.known.get(url);
+  return issue ? asLink(Button.new(id).on_click(() => openIssue(issue)), key) : forgeLink(id, url, key);
+}
+
+// Text whose issue numbers have links. Only that text needs its own handler for a click on a link.
+function linkedMarkdown(id, text) {
+  return TextView.markdown(id, text).raw_html(false).on_link_click(openLink);
+}
+
+function textView(id, text, isLinked) {
+  const view = isLinked ? linkedMarkdown(id, text) : TextView.markdown(id, text).raw_html(false);
+  return view.selectable(true);
+}
+
+export function markdown(id, text, pages) {
+  const linked = linkIssues(text, pages);
+  return textView(id, linked, linked !== text);
+}
 
 // What was said on a thread. Only the operator's replies reach the agents they name, so no other one is marked.
 function said(t, id, role, text, { pages }, names) {
   if (role !== "operator") return markdown(id, text, pages);
-  const marked = markMentions(linkIssues(text, pages), names);
+  const linked = linkIssues(text, pages);
+  const marked = markMentions(linked, names);
   return marked.ranges.reduce((view, { start, end }) => view.highlight_range(start, end, t.selection),
-    textView(id, marked.text));
+    textView(id, marked.text, linked !== text));
 }
 
-const copy = (...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(17).children(children);
+const copy = ({ textSize }, ...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(textSize).children(children);
 
 // The text as a paragraph, or nothing when there is none.
-const prose = (id, text, pages) => (text ? [copy(markdown(id, text, pages))] : []);
+const prose = (id, text, item) => (text ? [copy(item, markdown(id, text, item.pages))] : []);
 
 function header(t, item, page) {
   const { thread, subject, pages } = item;
@@ -86,7 +120,7 @@ function header(t, item, page) {
   return h_flex().items_center().gap(6)
     .child(h_flex().flex_1().min_w(0).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
       .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, thread.author_role)).child(nameOf(thread.author_role)))
-      .when(Boolean(subject), (el) => el.child(issueLink(reply, subject.issue, pages.get(subject.issue))).child(subject.project.split("/").at(-1)))
+      .when(Boolean(subject), (el) => el.child(issueLink(reply, subject.issue, pages.get(subject.issue), page)).child(subject.project.split("/").at(-1)))
       .child(ageOf(thread.last_activity_at, page.now)))
     .child(iconButton(t, `pin-${thread.id}`, {
       icon: "pin", label: thread.pinned ? "Unpin" : "Pin", on: thread.pinned, state: page.state,
@@ -100,7 +134,7 @@ function title(item, narrow) {
   const { thread, pages } = item;
   const linked = linkTitle(thread.title, pages);
   return div().w_full().mt(12).mb(4).text_size(narrow ? 28 : 34).line_height(1.08).font_semibold()
-    .child(linked ? TextView.markdown(`title-${thread.id}`, linked).raw_html(false) : thread.title);
+    .child(linked ? linkedMarkdown(`title-${thread.id}`, linked) : thread.title);
 }
 
 function runOf(t, { kind, lines }) {
@@ -121,20 +155,20 @@ function fileDiff(t, id, { path, diff }) {
         .child(v_flex().flex_none().min_w_full().children(diffRuns(diff).map((run) => runOf(t, run)))));
 }
 
-function askedOf(t, attachment, { pages }) {
+function askedOf(t, attachment, item) {
   const id = attachment.id;
   switch (attachment.kind) {
     case "file_request":
       return attachment.files.flatMap((file, index) => [
-        ...prose(`reason-${id}-${index}`, file.reason, pages),
+        ...prose(`reason-${id}-${index}`, file.reason, item),
         fileDiff(t, `diff-${id}-${index}`, file),
       ]);
     case "spec_draft":
-      return [copy(attachment.text === null ? "No spec is stored for this draft." : markdown(`spec-${id}`, attachment.text, pages))];
+      return [copy(item, attachment.text === null ? "No spec is stored for this draft." : markdown(`spec-${id}`, attachment.text, item.pages))];
     case "poll":
-      return [...prose(`question-${id}`, attachment.question, pages), ...prose(`why-${id}`, attachment.why_now, pages)];
+      return [...prose(`question-${id}`, attachment.question, item), ...prose(`why-${id}`, attachment.why_now, item)];
     default:
-      return [...prose(`note-${id}`, attachment.text, pages), ...prose(`context-${id}`, attachment.context, pages)];
+      return [...prose(`note-${id}`, attachment.text, item), ...prose(`context-${id}`, attachment.context, item)];
   }
 }
 
@@ -194,14 +228,15 @@ function talk(t, item, page) {
   return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...onBoard, ...waiting])];
 }
 
-export function itemPage(t, item, page) {
-  const { thread, info, error, pages } = item;
+export const itemPage = (t, item, page) => [header(t, item, page), title(item, page.narrow), ...itemBody(t, item, page)];
+
+// What a thread says and asks, without its author and its title.
+export function itemBody(t, item, page) {
+  const { thread, info, error } = item;
   const asked = (wanted) => (info?.attachments ?? []).filter(wanted)
     .flatMap((attachment) => [...askedOf(t, attachment, item), ...answerOf(t, attachment, item, page)]);
   return [
-    header(t, item, page),
-    title(item, page.narrow),
-    ...prose(`body-${thread.id}`, bodyOf(thread, info), pages),
+    ...prose(`body-${thread.id}`, bodyOf(thread, info), item),
     ...(info || !error ? [] : [div().mt(16).text_color(t.red_text).child(error)]),
     ...asked((attachment) => attachment.kind !== "poll"),
     ...(info ? talk(t, item, page) : []),
@@ -223,7 +258,7 @@ export function answerBar(t, item, page) {
   const { thread, open, asks, refusing } = item;
   const inBar = open.length === 1 && open[0].kind !== "poll" && !refusing;
   return h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
-    .px(page.narrow ? 20 : Math.max(32, (page.feedWidth - 756) / 2))
+    .px(page.barPadding)
     .when(page.narrow, (el) => el.flex_wrap())
     .when(inBar, (el) => el.children(answerButtons(t, "bar", open[0], page, thread)))
     .when(!asks, (el) => el.child(dismissButton(t, "bar", page, thread)))

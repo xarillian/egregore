@@ -9,31 +9,21 @@ use egregore_contracts::usage::AllowanceLimit;
 use crate::HarnessKind;
 use crate::environment::EnvironmentSpec;
 
-/// Native harness tool and network confinement requested for a stdio worker.
+/// Network confinement requested for a stdio worker.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StdioConfinement {
-    /// Standard tool set and network behavior.
+    /// The harness's own network behavior.
     #[default]
     Standard,
-    /// Restricts harness built-in tools to read-only inspection where supported.
-    ReadOnly,
     /// Disables startup network operations where supported.
     Offline,
-    /// Combines read-only tool restrictions and offline mode where supported.
-    ReadOnlyOffline,
 }
 
 impl StdioConfinement {
-    /// Returns whether read-only tool confinement is active.
-    #[must_use]
-    pub const fn is_read_only(self) -> bool {
-        matches!(self, Self::ReadOnly | Self::ReadOnlyOffline)
-    }
-
     /// Returns whether offline startup confinement is active.
     #[must_use]
     pub const fn is_offline(self) -> bool {
-        matches!(self, Self::Offline | Self::ReadOnlyOffline)
+        matches!(self, Self::Offline)
     }
 }
 
@@ -152,7 +142,7 @@ pub trait StdioCodec: fmt::Debug + Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{StdioCodec, StdioConfinement, TurnUsage, WorkerEvent};
+    use super::{StdioCodec, TurnUsage, WorkerEvent};
     use crate::HarnessKind;
 
     #[derive(Debug)]
@@ -168,19 +158,6 @@ mod tests {
         fn decode_line(&self, _line: &str) -> Vec<WorkerEvent> {
             Vec::new()
         }
-    }
-
-    #[test]
-    fn confinement_helpers_distinguish_read_only_and_offline_modes() {
-        // Setup / Execute / Assert
-        assert!(!StdioConfinement::Standard.is_read_only());
-        assert!(!StdioConfinement::Standard.is_offline());
-        assert!(StdioConfinement::ReadOnly.is_read_only());
-        assert!(!StdioConfinement::ReadOnly.is_offline());
-        assert!(!StdioConfinement::Offline.is_read_only());
-        assert!(StdioConfinement::Offline.is_offline());
-        assert!(StdioConfinement::ReadOnlyOffline.is_read_only());
-        assert!(StdioConfinement::ReadOnlyOffline.is_offline());
     }
 
     #[test]

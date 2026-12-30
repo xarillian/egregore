@@ -141,6 +141,15 @@ impl BranchWork {
         }
     }
 
+    /// Returns the open pull request this work covers, if there is one.
+    #[must_use]
+    pub const fn pull_request(&self) -> Option<u64> {
+        match self {
+            Self::Issue { pull_request, .. } => *pull_request,
+            Self::PullRequest(number) => Some(*number),
+        }
+    }
+
     /// Returns the pull request and issue this work covers, such as `pull request #12 and issue #86`.
     #[must_use]
     pub fn describe(&self) -> String {
@@ -355,6 +364,12 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld, b
             let signature = CommentSignature::new(&project.comment_signature, model, batch.work.marker());
             Some(slots.deliver(world, terminal, MessagePurpose::Comments { batch: Box::new(batch), signature }))
         }
+        BranchHandover::Mail(owned) => {
+            // Which model the archon wakes on is not known yet, so it signs with the marker alone.
+            let signature = CommentSignature::new(&project.comment_signature, None, batch.work.marker());
+            let purpose = MessagePurpose::Comments { batch: Box::new(batch), signature };
+            Some(Intent::mail_archon(purpose, owned))
+        }
         BranchHandover::Launch(checkout, entry) => Some(Intent::launch_for_comments(batch, checkout?, entry)),
     }
 }
@@ -566,10 +581,12 @@ mod tests {
                 Some((terminal.as_str(), purpose.message(), batch))
             }
             Effect::MessageAgent { .. }
+            | Effect::MailArchon { .. }
             | Effect::RemoveWorktree { .. }
             | Effect::RecordPause { .. }
             | Effect::PostLintHold { .. }
             | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }

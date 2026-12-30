@@ -236,9 +236,14 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
             ImplementingAgent::Ready(terminal) => {
                 intents.push(slots.deliver(world, terminal, MessagePurpose::BranchUpdated(Box::new(notice))));
             }
+            ImplementingAgent::Archon(owned) => {
+                let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+                intents.push(Intent::mail_archon(purpose, owned));
+            }
             ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
-            // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it.
-            ImplementingAgent::Busy | ImplementingAgent::Errored(_) => {}
+            // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it, and an
+            // archon once it may change the project again.
+            ImplementingAgent::Busy | ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) => {}
         }
     }
     intents

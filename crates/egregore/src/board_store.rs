@@ -376,7 +376,7 @@ mod tests {
 
     fn approval() -> NewThread {
         let file = RequestedFile { path: "Cargo.lock".to_owned(), reason: "ureq 3".to_owned(), change: None };
-        thread(SERVITOR, AuthorRole::Servitor, AttachmentPayload::FileRequest { files: vec![file] })
+        thread(SERVITOR, AuthorRole::Servitor, AttachmentPayload::FileRequest { files: vec![file], fingerprint: None })
     }
 
     fn rule(specs: &DiviningSpecStore, on: &ThreadDetail, verdict: VerdictKind, note: &str) {
@@ -652,7 +652,8 @@ mod tests {
         // Setup
         let specs = DiviningSpecStore::in_memory();
         let file = RequestedFile { path: "Cargo.lock".to_owned(), reason: "ureq 3".to_owned(), change: None };
-        let from_aeon = thread("aeon", AuthorRole::Aeon, AttachmentPayload::FileRequest { files: vec![file] });
+        let from_aeon =
+            thread("aeon", AuthorRole::Aeon, AttachmentPayload::FileRequest { files: vec![file], fingerprint: None });
         let note = AttachmentPayload::Note { text: "The lockfile is stale.".to_owned(), context: String::new() };
         let not_files = thread(SERVITOR, AuthorRole::Servitor, note);
 

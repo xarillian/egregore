@@ -38,6 +38,7 @@ The aeon never restarts, kills, removes, or replaces its own session unless the 
 
 - [[Daemon interface]]
 - [[Aeon configuration]]
+- [[Archons]]
 - [[Spec review gate]]
 - [[Divining bridges]]
 - [[divining]]

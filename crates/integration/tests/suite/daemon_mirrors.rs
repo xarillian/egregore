@@ -125,11 +125,11 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
             ),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
@@ -167,6 +167,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let summary =
@@ -196,6 +197,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let summary =
@@ -237,18 +239,18 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
             ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") if req.body.contains("repo:acme/bad ") => (
                 200,
                 serde_json::json!({
-                    "data": { "search": { "nodes": [todo_issue_node(1, "First"), todo_issue_node(2, "Second")] } }
+                    "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(1, "First"), todo_issue_node(2, "Second")] } }
                 })
                 .to_string(),
             ),
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
             ),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
@@ -295,6 +297,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -350,6 +353,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 9,
                                 "title": "Open PR",
@@ -368,7 +372,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string(),
         ),
         ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
@@ -404,6 +408,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
@@ -427,6 +432,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     run_pass(
@@ -463,13 +469,13 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
             ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
             ),
-            ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
+            ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string()),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -512,6 +518,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -570,6 +577,7 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
                     "data": {
                         "repository": {
                             "pullRequests": {
+                                "pageInfo": { "hasNextPage": false },
                                 "nodes": [{
                                     "number": 7,
                                     "title": "Tracked PR",
@@ -665,6 +673,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -892,6 +901,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -944,9 +954,10 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
     let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
         ("POST", "/graphql") => {
             let (labels, labeled, unlabeled) = if reprioritised_srv.load(Ordering::Relaxed) {
                 (
@@ -968,7 +979,11 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
                 "labeled": { "nodes": labeled },
                 "unlabeled": { "nodes": unlabeled }
             });
-            (200, serde_json::json!({ "data": { "search": { "nodes": [issue] } } }).to_string())
+            (
+                200,
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [issue] } } })
+                    .to_string(),
+            )
         }
         _ => (404, "{}".to_owned()),
     })
@@ -999,6 +1014,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -1047,6 +1063,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");

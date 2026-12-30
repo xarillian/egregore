@@ -9,7 +9,7 @@ use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::effect::{MessagePurpose, PullRequestEvent};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::repair_fingerprint::RepairFingerprint;
@@ -241,6 +241,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
     let (pr_number, terminal) = (7, "t7");
     let failed =
         |failed_run_url| DaemonEvent::RepairMessaged { repo, pr_number, terminal, workflow_name: "CI", failed_run_url };
+    let purpose = MessagePurpose::Conflict(Box::new(conflict.clone()));
+    let archon = "herald";
 
     // Execute
     let lines = [
@@ -253,6 +255,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
         DaemonEvent::ConflictMessaged { conflict: &conflict, terminal },
         DaemonEvent::CommentsMessaged { batch: &on_both, terminal },
         DaemonEvent::CommentsMessaged { batch: &on_issue, terminal },
+        DaemonEvent::ArchonMailed { archon, pr_number, purpose: &purpose },
+        DaemonEvent::ArchonSandboxReplaced { conflict: &conflict, archon, paths: &["new.toml".to_owned()] },
     ]
     .map(|event| line(&event));
 
@@ -269,6 +273,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
             "PR 7 told: terminal t7 (conflicts with main at tip, attempt 2) [app]",
             "PR 7 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "#11 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
+            "PR 7 told: archon herald (the conflict of pull request #7 with main) [app]",
+            "PR 7 agent: hibernated archon herald (its sandbox does not mount new.toml read-only) [app]",
         ]
     );
 }

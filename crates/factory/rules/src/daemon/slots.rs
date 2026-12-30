@@ -14,7 +14,7 @@ use crate::daemon::world::MODEL_LABEL;
 use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, full_project_limit, harness_hold};
 use crate::fingerprint::Fingerprint;
-use crate::ports::{RepoId, TerminalInfo};
+use crate::ports::{ArchonWorktree, RepoId, TerminalInfo};
 
 /// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
 /// launches.
@@ -199,6 +199,7 @@ impl Slots {
     ) -> Option<BranchHandover<'a>> {
         match reach(world, repo, fingerprint, branch).ok()?? {
             Reach::Deliver(terminal) => Some(BranchHandover::Deliver(terminal)),
+            Reach::Mail(owned) => Some(BranchHandover::Mail(owned)),
             Reach::Launch(None) if missing == MissingCheckout::Waits => None,
             Reach::Launch(checkout) => {
                 let entry = self.take(world, Role::Implementation, repo).ok()?;
@@ -219,6 +220,7 @@ impl Slots {
         let hold = match reach(world, repo, fingerprint, branch) {
             Err(hold) => Some(hold),
             Ok(None) => return HandOverState::Underway,
+            Ok(Some(Reach::Mail(_))) => None,
             Ok(Some(Reach::Deliver(terminal))) => self.delivery_hold(world, terminal),
             Ok(Some(Reach::Launch(_))) => self.launch_hold(world, Role::Implementation, repo),
         };
@@ -341,6 +343,8 @@ impl EntryUse {
 pub(crate) enum Reach<'a> {
     /// The ready agent in this terminal.
     Deliver(&'a TerminalInfo),
+    /// The archon that owns the branch.
+    Mail(&'a ArchonWorktree),
     /// A new agent, in the checkout of the branch carrying the fingerprint, or `None` while it is checked out nowhere.
     Launch(Option<&'a Path>),
 }
@@ -350,7 +354,8 @@ pub(crate) enum Reach<'a> {
 ///
 /// # Errors
 ///
-/// Returns why no agent can take it: one stopped on an error, or the branch is checked out without the fingerprint.
+/// Returns why no agent can take it: one stopped on an error, the branch is checked out without the fingerprint, or the
+/// archon that owns it may no longer change `repo`.
 pub(crate) fn reach<'a>(
     world: &WorldView<'a>,
     repo: &RepoId,
@@ -364,6 +369,8 @@ pub(crate) fn reach<'a>(
             Some(Reach::Launch(checkout.map(|checkout| checkout.path.as_path())))
         }
         ImplementingAgent::Errored(terminal) => return Err(Condition::agent_errored(world, terminal)),
+        ImplementingAgent::Archon(owned) => Some(Reach::Mail(owned)),
+        ImplementingAgent::BarredArchon(owned) => return Err(Condition::barred_archon(owned)),
         ImplementingAgent::Busy => None,
     })
 }
@@ -381,6 +388,8 @@ pub(crate) enum HandOverState {
 pub(crate) enum BranchHandover<'a> {
     /// Deliver the work to the ready agent in this terminal through [`Slots::deliver`].
     Deliver(&'a TerminalInfo),
+    /// Queue the work in the mailbox of the archon that owns the branch.
+    Mail(&'a ArchonWorktree),
     /// Launch an agent on this `implementation` entry, in this checkout or, with none, in a worktree the launch opens.
     Launch(Option<PathBuf>, PoolEntry),
 }

@@ -86,6 +86,31 @@ fn github_reads_the_pages_of_each_assignees_search_until_it_has_found_every_issu
 }
 
 #[test]
+fn github_lists_the_open_issues_on_every_page_of_a_search() {
+    // Setup
+    let server = serving(|request| {
+        let (number, next) = if variables(request)["after"] == "page-2" { (8, None) } else { (7, Some("page-2")) };
+        json!({ "data": { "search": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "number": number, "title": "Issue", "createdAt": "2026-12-01T00:00:00Z", "status": { "name": "Todo" },
+                "labels": { "nodes": [] }, "blockedBy": { "nodes": [] }
+            }]
+        } } })
+    });
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
+        .with_pickup(filter("github", "assignee = [\"@none\"]"), "austin");
+
+    // Execute
+    let listed = github.list_open_issues().expect("open issues");
+
+    // Assert
+    let ids: Vec<IssueId> = listed.into_iter().map(|issue| issue.issue_id).collect();
+    assert_eq!(ids, [IssueId::GitHub(7), IssueId::GitHub(8)]);
+}
+
+#[test]
 fn gitlab_asks_for_the_named_issues_at_any_stage_once_for_each_assignee() {
     // Setup
     let server = serving(|request| {

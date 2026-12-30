@@ -1,13 +1,16 @@
-//! Tells servitors what the aeon and the operator said to them, once each has a slot to act on it.
+//! Tells servitors what the aeon and the operator said to them, once each has a slot to act on it, and archons what the
+//! operator said about their pull requests.
 
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
+use crate::daemon::mentions::archon_letters;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{REPO_LABEL, WorldView};
 use crate::ports::{Letter, RepoId, TerminalInfo};
 
 use super::Reconciler;
 
-/// Hands each servitor the answers, replies, and verdicts it has not heard.
+/// Hands each servitor the answers, replies, and verdicts it has not heard, and each archon the replies that mention its
+/// pull requests.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BoardMailDelivery;
 
@@ -18,10 +21,12 @@ impl Reconciler for BoardMailDelivery {
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let mut slots = Slots::from_world(world);
+        let to_archons = archon_letters(world).into_iter().map(|(owned, letter)| Intent::mail_letter(letter, owned));
         world
             .active_terminals()
             .filter_map(|terminal| Some((terminal, BoardMail::waiting_for(world, terminal)?)))
             .map(|(terminal, mail)| slots.deliver(world, terminal, MessagePurpose::BoardMail(Box::new(mail))))
+            .chain(to_archons)
             .collect()
     }
 }
