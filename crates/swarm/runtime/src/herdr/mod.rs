@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -546,13 +546,17 @@ impl PaneManager for HerdrAdapter {
 
 /// Returns the assignments that tell the hooks of the agent in `spec` its issue and where it shares compiled dependencies.
 fn session_env(spec: &AgentLaunchSpec) -> Vec<OsString> {
-    let issue = spec.issue.as_ref().map(|issue| OsString::from(format!("{ISSUE_ENV}={issue}")));
-    let shared_target = spec.shared_target_dir.as_ref().map(|shared| {
-        let mut assignment = OsString::from(format!("{SHARED_TARGET_ENV}="));
-        assignment.push(shared);
-        assignment
-    });
+    let issue = spec.issue.as_ref().map(|issue| assignment(ISSUE_ENV, issue));
+    let shared_target = spec.shared_target_dir.as_ref().map(|shared| assignment(SHARED_TARGET_ENV, shared));
     issue.into_iter().chain(shared_target).collect()
+}
+
+/// Returns `key=value`, as `env` takes it.
+fn assignment(key: &str, value: impl AsRef<OsStr>) -> OsString {
+    let mut assignment = OsString::from(key);
+    assignment.push("=");
+    assignment.push(value);
+    assignment
 }
 
 /// Labels `cmd` with the agent's model, when it names one, and with the Herdr space and tab it joins.
