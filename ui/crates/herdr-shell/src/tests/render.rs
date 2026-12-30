@@ -196,11 +196,11 @@ export default class RichText extends View {
     assert!(tree.contains(":on_link_click(fn)"), "{tree}");
 }
 
-fn mount_text_view_link(cx: &mut TestAppContext, source: &str) -> (gpui::Entity<ScriptView>, VisualTestContext) {
+fn mount_script_view(cx: &mut TestAppContext, source: &str) -> (gpui::Entity<ScriptView>, VisualTestContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime.load_source("text-view-link.js", source).expect("load");
+    let view_type = runtime.load_source("mounted-view.js", source).expect("load");
     let window = cx.add_window(move |window, cx| {
         let view =
             runtime.instantiate_view_with_policy(&view_type, Rc::new(Policy::new()), window, cx).expect("instantiate");
@@ -244,7 +244,7 @@ export default class RichText extends View {{
                 );
                 // opened_url is app-wide; each case must start without an earlier open.
                 let mut app = cx.new_app();
-                let (_view, mut context) = mount_text_view_link(&mut app, &source);
+                let (_view, mut context) = mount_script_view(&mut app, &source);
                 context.simulate_mouse_down(point(px(10.), px(10.)), button, Modifiers::default());
                 context.simulate_mouse_up(point(px(10.), px(10.)), button, Modifiers::default());
                 let expected = (allowed && button != MouseButton::Right).then(|| url.to_owned());
@@ -283,7 +283,7 @@ export default class RichText extends View {{
 "#
                 );
                 let mut app = cx.new_app();
-                let (view, mut context) = mount_text_view_link(&mut app, &source);
+                let (view, mut context) = mount_script_view(&mut app, &source);
                 context.simulate_mouse_down(point(px(10.), px(10.)), button, Modifiers::default());
                 context.simulate_mouse_up(point(px(10.), px(10.)), button, Modifiers::default());
                 context.run_until_parked();
@@ -7173,50 +7173,37 @@ export default class Surface extends View {
 }
 
 #[gpui::test]
-fn a_click_reaches_its_button_when_a_banner_appears_above_it_during_the_press(cx: &mut TestAppContext) {
-    use std::ops::Deref as _;
-
+fn a_click_reaches_its_button_when_the_page_changes_during_the_press(cx: &mut TestAppContext) {
     // Setup
-    cx.update(crate::init);
-    let runtime = ShellRuntime::new_isolated().expect("runtime");
     let source = r#"
 import { div, View } from "gpui-kit";
 import { v_flex } from "gpui-base";
 
 export default class Page extends View {
   init() {
-    this.isLoaded = false;
+    this.isPressed = false;
     this.saves = 0;
   }
 
   render(_cx) {
     const page = v_flex().w(300).h(200);
-    if (this.isLoaded) page.child(div().absolute().top(150).child(div().child("Loaded")));
-    return page
-      .child(
-        div().role("group").on_mouse_down("left", (_event, cx) => {
-          this.isLoaded = true;
-          cx.notify();
-        }).child(
-          div().id("save").w(100).h(50).on_click((_event, cx) => {
-            this.saves += 1;
-            cx.notify();
-          }),
-        ),
-      )
-      .child(div().child(`saves=${this.saves}`));
+    const group = div().role("group").on_mouse_down("left", (_event, cx) => {
+      this.isPressed = true;
+      cx.notify();
+    });
+    if (this.isPressed) {
+      page.child(div().absolute().top(150).child(div().child("Loaded")));
+      group.on_mouse_move(() => {});
+    }
+    const save = div().id("save").w(100).h(50).on_click((_event, cx) => {
+      this.saves += 1;
+      cx.notify();
+    });
+    return page.child(group.child(save)).child(div().child(`saves=${this.saves}`));
   }
 }
 "#;
-    let view_type = runtime.load_source("banner", source).expect("load");
-    let runtime_for_view = Rc::clone(&runtime);
-    let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
-        RootedScriptView(view)
-    });
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
+    let (view, mut context) = mount_script_view(cx, source);
     let on_the_button = point(px(20.), px(20.));
 
     // Execute
@@ -7233,7 +7220,6 @@ export default class Page extends View {
     assert!(tree.contains("Loaded") && tree.contains("saves=1"), "{tree}");
 }
 
-// HERDR: the mouse's side buttons reach a script by name, each only its own handler.
 #[gpui::test]
 fn a_script_hears_the_back_and_forward_buttons(cx: &mut TestAppContext) {
     use gpui::{MouseButton, NavigationDirection};

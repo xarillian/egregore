@@ -798,6 +798,8 @@ pub struct SpecNode {
     component: Option<Component>,
     ops: SmallVec<[SpecOp; 8]>,
     children: SmallVec<[SpecId; 4]>,
+    /// What tells this node from the others. `None` until [`SpecArena::identify`].
+    identity: Option<u64>,
 }
 
 impl SpecNode {
@@ -987,8 +989,6 @@ pub struct SpecArena {
     mounted_views: HashSet<crate::entities::EntityHandle>,
     /// The shape of everything recorded so far. See [`StructureFingerprint`].
     structure: u64,
-    /// What tells the nodes apart, by [`SpecId`]. Empty until [`Self::identify`].
-    identities: Vec<u64>,
 }
 
 impl SpecArena {
@@ -1005,7 +1005,6 @@ impl SpecArena {
         self.mounted_views.clear();
         self.virtual_items = 0;
         self.structure = 0;
-        self.identities.clear();
     }
 
     /// The shape of what has been recorded, values excluded.
@@ -1137,6 +1136,7 @@ impl SpecArena {
         self.nodes.reserve(source.nodes.len());
         for node in &source.nodes {
             let mut node = node.clone();
+            node.identity = None;
             for child in &mut node.children {
                 *child += base;
             }
