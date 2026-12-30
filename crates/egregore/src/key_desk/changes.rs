@@ -12,6 +12,7 @@ use egregore_contracts::files::{write_if_changed, write_through_links};
 use egregore_contracts::keys::{KeyChange, KeyChangeKind};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::{Secret, SecretSource, unquote, with_reference, without_secret};
+use egregore_swarm_runtime::secrets::SecretValues;
 
 use super::{KeyDesk, named};
 
@@ -21,6 +22,8 @@ pub(super) struct Undoable {
     until: Instant,
     secret: Secret,
     before: Stored,
+    /// What a password manager had given for the key.
+    read: SecretValues,
     /// The text of `secrets.env` after the change.
     file_after: Option<String>,
 }
@@ -76,9 +79,10 @@ impl KeyDesk {
         let before = self.stored(secret)?;
         let after = change(&before)?;
         self.put(secret, &before, &after)?;
+        let read = changing.read_for(secret);
         changing.count(secret);
         changing.reread(&needs)?;
-        self.keep_undoable(secret, kind, before, after.file);
+        self.keep_undoable(secret, kind, before, read, after.file);
         drop(changing);
         self.use_changed_keys();
         Ok(())
@@ -88,7 +92,7 @@ impl KeyDesk {
     pub(super) fn undo(&self, id: u64) -> Result<()> {
         let changing = self.secrets.change();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(Undoable { secret, before, file_after, .. }) =
+        let Some(Undoable { secret, before, read, file_after, .. }) =
             undoable.as_ref().filter(|undoable| undoable.change.id == id && undoable.until > Instant::now())
         else {
             return Err(Error::Validation("it is too late to undo this change".to_owned()));
@@ -97,12 +101,13 @@ impl KeyDesk {
         if now.file != *file_after {
             return Err(Error::Validation("secrets.env changed since, so egregore cannot undo this".to_owned()));
         }
-        let secret = *secret;
+        let (secret, read) = (*secret, read.clone());
         self.put(secret, &now, before)?;
         *undoable = None;
         drop(undoable);
         changing.count(secret);
         changing.reread(&self.needs.current())?;
+        changing.hold_again(secret, read);
         drop(changing);
         self.use_changed_keys();
         Ok(())
@@ -122,14 +127,21 @@ impl KeyDesk {
         undoable.as_ref().filter(|undoable| undoable.until > Instant::now()).map(|undoable| undoable.change.clone())
     }
 
-    fn keep_undoable(&self, secret: Secret, kind: KeyChangeKind, before: Stored, file_after: Option<String>) {
+    fn keep_undoable(
+        &self,
+        secret: Secret,
+        kind: KeyChangeKind,
+        before: Stored,
+        read: SecretValues,
+        file_after: Option<String>,
+    ) {
         let undo_time = self.config.current().undo_secs.as_duration();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
         let undo_until_ms = epoch_ms(SystemTime::now() + undo_time);
         // The time a change was made at tells it apart from the changes of an earlier daemon.
         let id = undoable.as_ref().map_or(0, |last| last.change.id + 1).max(undo_until_ms);
         let change = KeyChange { id, name: secret.name().to_owned(), kind, undo_until_ms };
-        *undoable = Some(Undoable { change, until: Instant::now() + undo_time, secret, before, file_after });
+        *undoable = Some(Undoable { change, until: Instant::now() + undo_time, secret, before, read, file_after });
     }
 
     fn stored(&self, secret: Secret) -> Result<Stored> {
