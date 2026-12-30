@@ -72,6 +72,7 @@ Terms used across the notes.
 
 - [[Herdr]]: What Herdr, herdr-core, the windows, and `hc` are, how Egregore uses them, and where their documentation lives.
 - [[Harnesses]]: The agent programs Egregore starts, what a harness config holds, and where each program's documentation lives.
+- [[Codex]]: How Codex behaves under Egregore's guards and sandbox, and what a Codex harness must set.
 - [[External systems]]: Every outside system Egregore talks to, what it is used for, and where to find its documentation.
 - [[Glossary]]: Definitions of the terms this specification uses, each linked to the note that explains it.
 
