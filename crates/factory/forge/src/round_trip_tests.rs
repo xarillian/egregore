@@ -302,6 +302,7 @@ fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs()
 /// threads.
 fn listed(number: u64) -> OpenPullRequest {
     OpenPullRequest {
+        opened_at: None,
         number,
         title: "Seven".to_owned(),
         body: String::new(),

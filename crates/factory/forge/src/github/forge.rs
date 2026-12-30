@@ -12,6 +12,7 @@ use egregore_factory_rules::ports::{
 
 use super::types::*;
 use super::*;
+use crate::http::opened_at;
 
 /// How every App installation token starts. A daemon hands one to the commands that run beside it, and GitHub refuses it
 /// on `GET /user`.
@@ -270,6 +271,7 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    createdAt
                     body
                     headRefOid
                     headRefName
@@ -326,6 +328,7 @@ impl CodeForge for GitHubAdapter {
                 number: pr.number,
                 approval: egregore_factory_rules::ports::Approval::None,
                 title: pr.title,
+                opened_at: opened_at(pr.number, pr.created_at.as_deref())?,
                 head_sha: pr.head_ref_oid,
                 head_ref: pr.head_ref_name,
                 base_ref: pr.base_ref_name,

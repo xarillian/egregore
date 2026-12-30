@@ -94,7 +94,33 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
+}
+
+#[test]
+fn upgrading_a_version_7_ledger_adds_the_issues_and_keeps_its_pull_requests() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch(
+            "DROP TABLE issues; ALTER TABLE pull_requests DROP COLUMN opened_at;
+             INSERT INTO pull_requests (repo, number, head_sha, ci, state, updated_at)
+             VALUES ('acme/app', 7, 'abc', 'passed', 'merged', '2026-12-22T20:00:00Z');
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 8;",
+        )
+        .expect("version 7");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    assert!(table_names(&ledger.conn).contains("issues"));
+    let opened_at: Option<String> = ledger
+        .conn
+        .query_row("SELECT opened_at FROM pull_requests WHERE number = 7", [], |r| r.get(0))
+        .expect("the older pull request");
+    assert_eq!(opened_at, None);
 }
 
 #[test]
@@ -119,7 +145,7 @@ fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[test]

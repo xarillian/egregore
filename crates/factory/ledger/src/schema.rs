@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS stop_requests (
 );
 ";
 
-/// State tables added in ledger schema v3, and the step and usage limit tables added in v5. Times are UTC text such as
+/// State tables added in ledger schema v3, the step and usage limit tables added in v5, and the issues added in v8. Times are UTC text such as
 /// `2026-12-22T20:00:00Z`, so they sort and read as written.
 const STATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS runs (
@@ -215,7 +215,19 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     title TEXT,
     url TEXT,
     merged_at TEXT,
+    opened_at TEXT,
     PRIMARY KEY (repo, number)
+);
+
+CREATE TABLE IF NOT EXISTS issues (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, issue)
 );
 
 CREATE TABLE IF NOT EXISTS waits (
@@ -338,7 +350,7 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
         tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
     }
     tx.execute_batch(STATE_SQL).db()?;
-    for column in ["title", "url", "merged_at"] {
+    for column in ["title", "url", "merged_at", "opened_at"] {
         ensure_column(&tx, "pull_requests", column, "TEXT")?;
     }
     if has_legacy_runs {
@@ -346,7 +358,8 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
+                ('ledger', 8, 0)",
         [],
     )
     .db()?;

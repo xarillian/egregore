@@ -11,7 +11,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
-    SentBackBy, StageStore, TrackerIssue,
+    SentBackBy, StageStore, TrackedIssue, TrackerIssue,
 };
 
 use super::ForgejoAdapter;
@@ -75,6 +75,10 @@ impl IssueTracker for StagedForgejoTracker {
             comments: self.inner.issue_comments(number)?,
             open_blockers: self.inner.blocked_by(number)?,
         })
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        self.inner.issues_updated_since(since)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

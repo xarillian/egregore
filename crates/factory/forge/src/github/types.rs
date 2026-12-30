@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::updated_issue::UpdatedIssue;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -820,6 +821,17 @@ pub(super) fn rest_login(actor: Option<GraphQlActor>) -> String {
         None => "ghost".to_owned(),
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesData {
+    pub(super) repository: Option<GraphQlUpdatedIssuesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesRepository {
+    pub(super) issues: Page<UpdatedIssue>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlOpenPrsData {
     pub(super) repository: Option<GraphQlOpenPrsRepository>,
@@ -836,6 +848,8 @@ pub(super) struct GraphQlOpenPrsRepository {
 pub(super) struct GraphQlOpenPr {
     pub(super) number: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) body: String,
     pub(super) head_ref_oid: String,

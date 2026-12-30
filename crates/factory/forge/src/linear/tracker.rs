@@ -6,7 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackedIssue, TrackerIssue,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -145,6 +145,10 @@ impl IssueTracker for LinearAdapter {
             return Ok(BTreeSet::new());
         }
         self.issues_among(issues, &pickup::finished_issues_filter(self.listed_team()?, &numbers))
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        self.issues_updated_since(since)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

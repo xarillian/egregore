@@ -7,13 +7,15 @@ use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
-use egregore_factory_rules::ports::{LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation};
+use egregore_factory_rules::ports::{
+    IssueId, IssueState, LedgerStore as _, Letter, OpenRequest, StateStore as _, TrackedIssue, WaitObservation,
+};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
 use egregore_test_support::TempDatabase;
 use egregore_test_support::git::TempRepo;
 
-use crate::world::{Factory, TestResult, question, red};
+use crate::world::{Factory, TestResult, lock, question, red};
 
 const MANIFEST: &str = "";
 
@@ -729,5 +731,49 @@ fn an_agent_launches_when_the_shared_target_directory_cannot_be_created() -> Tes
     // Assert
     assert!(factory.herdr.agent("implement").is_some());
     assert_eq!(factory.log.with("no space left on device").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_first_pass_reads_every_issue_and_the_next_reads_from_the_newest_recorded_update() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
+    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
+        id: IssueId::GitLab(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Closed,
+        opened_at: 100,
+        closed_at: Some(700),
+        updated_at: 900,
+    }];
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!(*lock(&factory.app.tracker.updates_asked), [None, Some(900)]);
+    let issues = state.query("SELECT repo || issue || ' ' || state FROM issues")?.rows;
+    assert_eq!(issues, [["acme/app#42 closed"]]);
+    Ok(())
+}
+
+#[test]
+fn a_tracker_that_cannot_list_its_updated_issues_is_a_fault_and_the_pass_goes_on() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    *lock(&factory.app.tracker.updates_down) = Some("the tracker is down".to_owned());
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    assert!(factory.herdr.agent("implement").is_some(), "the pass launches the agent");
+    assert_eq!(lock(&factory.other().tracker.updates_asked).len(), 1, "the other project is still read");
+    let faults: Vec<String> =
+        factory.changes()?.into_iter().filter(|change| change.contains("list updated issues")).collect();
+    assert_eq!(faults.len(), 1, "{faults:?}");
     Ok(())
 }

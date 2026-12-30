@@ -3,7 +3,7 @@
 use crate::daemon::work_state::{Step, WaitsOn};
 use crate::error::Result;
 
-use super::{AgentStage, IssueId, RepoId};
+use super::{AgentStage, IssueId, RepoId, TrackedIssue};
 
 /// One committed change to the factory's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,9 @@ pub enum RunWork {
 pub struct PullRequestObservation {
     pub number: u64,
     pub issue: Option<IssueId>,
+    pub title: String,
+    /// Unix epoch seconds, or `None` when the forge gave no time.
+    pub opened_at: Option<u64>,
     pub head_sha: String,
     pub ci: String,
     /// The failed workflow and its run's URL.
@@ -186,6 +189,21 @@ pub trait StateStore {
         closed: &[ClosedObservation],
         at: u64,
     ) -> Result<Vec<Change>>;
+
+    /// Records `issues` as the tracker of `repo` holds them. An issue it recorded before keeps one row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure, after which nothing was written.
+    fn observe_issues(&self, repo: &RepoId, issues: &[TrackedIssue]) -> Result<()>;
+
+    /// Returns the newest update time (Unix epoch seconds) among the recorded issues of `repo`, or `None` before the
+    /// first one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn issues_read_until(&self, repo: &RepoId) -> Result<Option<u64>>;
 
     /// Replaces what waits in `repo`.
     ///

@@ -751,6 +751,14 @@ impl StateStore for Ledger {
         Ok(Vec::new())
     }
 
+    fn observe_issues(&self, _repo: &RepoId, _issues: &[crate::ports::TrackedIssue]) -> Result<()> {
+        Ok(())
+    }
+
+    fn issues_read_until(&self, _repo: &RepoId) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     fn observe_waits(&self, _repo: &RepoId, _waits: &[WaitObservation], _at: u64) -> Result<Vec<Change>> {
         Ok(Vec::new())
     }
