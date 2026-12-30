@@ -32,12 +32,35 @@ const isDismissed = (thread) => thread.dismissed_at !== null && thread.dismissed
 const isAnswered = (thread, held) => thread.unresolved_attachments > 0 && openCount(thread, held) === 0;
 
 export function listedThreads(threads, held) {
-  return threads.filter((thread) => !isDismissed(thread) && !isAnswered(thread, held));
+  return threads.filter((thread) => !thread.reminder && !isDismissed(thread) && !isAnswered(thread, held));
+}
+
+// The threads that a reminder keeps out of the list, and that would be in it otherwise.
+export function remindedThreads(threads, held) {
+  return threads.filter((thread) => thread.reminder && !isDismissed(thread) && !isAnswered(thread, held));
+}
+
+// When a reminder brings its thread back, such as "15:40" or "Tomorrow 9:00".
+export function returnTime({ due_at }, now) {
+  if (due_at === null) return "When something changes";
+  const due = new Date(due_at);
+  const time = `${due.getHours()}:${String(due.getMinutes()).padStart(2, "0")}`;
+  return due.toDateString() === new Date(now).toDateString() ? time : `Tomorrow ${time}`;
+}
+
+// The reminders that can still be undone, by thread, each with the end of its undo time.
+export const undoableReminders = (answers) =>
+  new Map(answers.filter((row) => row.action === "reminder").map((row) => [row.thread, row.undo_until]));
+
+// The thread whose reminder was undone since the read that gave `before`, or null.
+export function undoneReminder(before, after, now) {
+  const undone = [...before].find(([thread, undo_until]) => !after.has(thread) && now < undo_until);
+  return undone ? undone[0] : null;
 }
 
 // How many threads need the operator.
 export function countOf(threads, held) {
-  return threads.filter((thread) => !isDismissed(thread) && openCount(thread, held) > 0).length;
+  return threads.filter((thread) => !thread.reminder && !isDismissed(thread) && openCount(thread, held) > 0).length;
 }
 
 // Whether a read of the Inbox after the answer `row` ended shows a change of its thread. `before` is the thread as

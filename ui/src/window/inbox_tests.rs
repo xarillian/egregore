@@ -1037,6 +1037,168 @@ fn inbox_empty(cx: &mut gpui::TestAppContext) {
     once_counted(cx, "inbox", json!(null));
 }
 
+fn reminder_of(thread: &str, when: &str) -> serde_json::Value {
+    serde_json::json!({ "kind": "reminder", "thread_id": thread, "when": when })
+}
+
+/// Presses and releases `key`, since a button acts on the release.
+fn press_key(cx: &mut gpui::VisualTestContext, key: &str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+}
+
+/// Opens the menu of the current item `id`, and returns where its three entries are.
+fn open_remind_menu(cx: &mut gpui::VisualTestContext, id: &str) -> [gpui::Bounds<gpui::Pixels>; 3] {
+    let button = once_drawn(cx, &format!("remind-{id}")).center();
+    cx.simulate_mouse_move(button, None, gpui::Modifiers::default());
+    cx.simulate_click(button, gpui::Modifiers::default());
+    ["in_an_hour", "tomorrow_morning", "when_something_changes"].map(|when| once_drawn(cx, &format!("remind-{when}")))
+}
+
+#[test]
+fn the_reminder_menu_opens_under_its_button_and_the_keyboard_chooses_an_entry() {
+    with_a_runtime_dir("inbox_remind_keyboard");
+}
+
+#[gpui::test]
+fn inbox_remind_keyboard(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_remind_keyboard") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+
+    // Execute: down to the last entry and past it to the first, then up again to the last.
+    let entries = open_remind_menu(cx, "thr-1");
+    let [button, menu] = ["remind-thr-1", "remind-menu"].map(|id| once_drawn(cx, id));
+    cx.simulate_keystrokes("down down down up d y");
+    tick(cx);
+    let while_open = board_changes(&daemon);
+    press_key(cx, "enter");
+    once_changed(cx, &daemon, 1);
+
+    // Assert
+    assert_eq!((menu.left(), menu.top()), (button.left(), button.bottom() + gpui::px(4.)));
+    assert!(entries[0].bottom() <= entries[1].top() && entries[1].bottom() <= entries[2].top(), "{entries:?}");
+    assert_eq!(while_open, Vec::<serde_json::Value>::new());
+    assert_eq!(board_changes(&daemon), [reminder_of("thr-1", "when_something_changes")]);
+    once(cx, "the engagement", |_| engagements(&daemon).contains(&"thr-1 ReminderSet".to_owned()).then_some(()));
+}
+
+#[test]
+fn escape_a_second_press_and_a_press_elsewhere_close_the_reminder_menu_without_a_change() {
+    with_a_runtime_dir("inbox_remind_closes");
+}
+
+#[gpui::test]
+fn inbox_remind_closes(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_remind_closes") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    let page = once_drawn(cx, "inbox-item").center();
+
+    // Execute: Escape gives the keyboard back to the button, so Enter opens the menu again.
+    open_remind_menu(cx, "thr-1");
+    cx.simulate_keystrokes("escape");
+    once_gone(cx, "remind-menu");
+    press_key(cx, "enter");
+    once_drawn(cx, "remind-menu");
+    click(cx, "remind-thr-1");
+    once_gone(cx, "remind-menu");
+    open_remind_menu(cx, "thr-1");
+    cx.simulate_mouse_move(page, None, gpui::Modifiers::default());
+    cx.simulate_click(page, gpui::Modifiers::default());
+    once_gone(cx, "remind-menu");
+    let unchanged = board_changes(&daemon);
+    cx.simulate_keystrokes("p");
+
+    // Assert: the page has its keys back.
+    assert_eq!(unchanged, Vec::<serde_json::Value>::new());
+    once_drawn(cx, "pinned-thr-1");
+}
+
+#[test]
+fn a_reminder_takes_its_item_out_of_the_list_and_the_count_and_undo_makes_it_the_current_item() {
+    with_a_runtime_dir("inbox_remind_undo");
+}
+
+#[gpui::test]
+fn inbox_remind_undo(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_remind_undo") {
+        return;
+    }
+    // Setup
+    let (view, daemon, cx) = open_inbox(cx, three_notes());
+    once_counted(cx, "inbox", json!(3));
+
+    // Execute and Assert: undone with the key, then with the button of the undo bar.
+    open_remind_menu(cx, "thr-1");
+    click(cx, "remind-tomorrow_morning");
+    once_gone(cx, "row-thr-1");
+    once_current(cx, "thr-2");
+    once_drawn(cx, "reminder-thr-1");
+    once_counted(cx, "inbox", json!(2));
+    cx.simulate_keystrokes("z");
+    once_current(cx, "thr-1");
+    once_gone(cx, "reminders");
+    once_counted(cx, "inbox", json!(3));
+
+    wait_out_the_pause(cx);
+    open_remind_menu(cx, "thr-1");
+    click(cx, "remind-in_an_hour");
+    once_current(cx, "thr-2");
+    let bounds = view.update(cx, |this, _| this.bounds.clone());
+    let bar = once(cx, "the undo bar", |_| {
+        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
+    });
+    let undo = gpui::point(bar.right() - gpui::px(34.), bar.top() + gpui::px(24.));
+    cx.simulate_click(undo, gpui::Modifiers::default());
+    once_current(cx, "thr-1");
+    assert_eq!(
+        board_changes(&daemon),
+        [reminder_of("thr-1", "tomorrow_morning"), json!("undo 1"), reminder_of("thr-1", "in_an_hour"), json!("undo 1")]
+    );
+}
+
+#[test]
+fn show_now_ends_a_reminder_and_makes_its_item_current_and_an_ended_one_returns_by_itself() {
+    with_a_runtime_dir("inbox_show_now");
+}
+
+#[gpui::test]
+fn inbox_show_now(cx: &mut gpui::TestAppContext) {
+    use egregore_client::Reminder;
+    use serde_json::json;
+    if !running_alone("inbox_show_now") {
+        return;
+    }
+    // Setup: every item has a reminder that was set before the window opened.
+    let mut threads = three_notes();
+    for thread in &mut threads {
+        thread.reminder = Some(Reminder { due_at: None });
+    }
+    let (_view, daemon, cx) = open_inbox(cx, threads);
+    let empty = once_drawn(cx, "inbox-empty").size.height;
+    once_counted(cx, "inbox", json!(null));
+
+    // Execute
+    daemon.answers().thread("thr-1").reminder = None;
+    once_current(cx, "thr-1");
+    wait_out_the_pause(cx);
+    click(cx, "show-now-thr-3");
+    once_current(cx, "thr-3");
+
+    // Assert: the row that waits stands under the listed ones.
+    let [last, section] = ["row-thr-3", "reminders"].map(|id| once_drawn(cx, id));
+    assert!(empty > gpui::px(0.) && last.bottom() <= section.top(), "{last:?} {section:?}");
+    assert!(drawn(cx, "reminder-thr-2").is_some());
+    assert_eq!(board_changes(&daemon), [json!("remove_reminder thr-3")]);
+}
+
 /// Serves the items of the page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
 /// so that a screenshot can be compared with the prototype's.
 #[test]
@@ -1104,6 +1266,8 @@ fn serve_the_items_of_the_prototype() {
     let mut fuzz =
         thread("fuzz", "", 185, "Fuzzing ran an hour on 15 targets and found nothing", "No crashes.", vec![]);
     fuzz.author_role = dc::AuthorRole::Archon;
+    let mut reminded = thread("cache", "#531", 90, "Which cache should the window keep?", "", vec![("att-cache", note())]);
+    reminded.reminder = Some(egregore_client::Reminder { due_at: Some(now + 3600) });
     let threads = vec![
         thread(
             "file",
@@ -1125,6 +1289,7 @@ fn serve_the_items_of_the_prototype() {
         ),
         keep,
         fuzz,
+        reminded,
     ];
     let daemon = inbox_daemon(threads);
     let spec_text = "# Update both programs\n\n`egregore update` works on a list of packages, for #547.\n\n## Build\n\n\

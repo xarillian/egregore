@@ -1,4 +1,4 @@
-// The undo bar: one for each reply, answer, or dismissal that egregore's daemon holds, and one for the last change of
+// The undo bar: one for each reply, answer, dismissal, or reminder that egregore's daemon holds, and one for the last change of
 // the daemon itself, with the time left to undo it. An answer that was not applied stays until it is sent again or
 // discarded. A layout floats it with "frame": "none".
 
@@ -8,13 +8,19 @@ import { notify, settings, theme } from "herdr";
 import { daemon, sendAgain, undo, waitingAnswers } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
+const REMINDERS = {
+  in_an_hour: "in an hour",
+  tomorrow_morning: "tomorrow morning",
+  when_something_changes: "when something changes",
+};
 
 function shown(row) {
-  return row.action === "reply" || row.action === "choice" || row.action in VERBS;
+  return row.action === "reply" || row.action === "choice" || row.action === "reminder" || row.action in VERBS;
 }
 
 function label(row) {
   if (row.action === "reply") return row.state === "not_applied" ? `Reply: ${row.title}` : "Sending reply";
+  if (row.action === "reminder") return `Reminder: ${REMINDERS[row.choice]}`;
   return `${row.action === "choice" ? row.choice : VERBS[row.action]}: ${row.title}`;
 }
 

@@ -406,7 +406,18 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             Ok(to_host(&value))
         });
     }
-    for name in ["reply", "answer", "react", "removeReaction", "undo", "sendAgain", "recordEngagement", "setDaemon"] {
+    for name in [
+        "reply",
+        "answer",
+        "react",
+        "removeReaction",
+        "remind",
+        "removeReminder",
+        "undo",
+        "sendAgain",
+        "recordEngagement",
+        "setDaemon",
+    ] {
         let state = state.clone();
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());

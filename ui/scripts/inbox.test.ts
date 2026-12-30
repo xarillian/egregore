@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  openAttachments, openCount, replacementOf, subjectOf,
+  openAttachments, openCount, remindedThreads, replacementOf, returnTime, subjectOf, undoableReminders, undoneReminder,
 } from "../defaults/mods/inbox/items.js";
 
 const thread = (id: string, more = {}) => ({
@@ -37,6 +37,36 @@ test("the count takes the listed threads with an open attachment, and no thread 
   expect(countOf(threads, held())).toBe(2);
   expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")))).toBe(1);
   expect(openCount(threads[1], held(waiting("two", "b")))).toBe(1);
+});
+
+test("a thread with a reminder is in neither the list nor the count, and is among the reminded unless it is answered or dismissed", () => {
+  const reminder = { due_at: null };
+  const threads = [thread("one"), thread("two", { reminder }), thread("gone", { reminder, dismissed_at: 9 })];
+  const reminded = (...rows: ReturnType<typeof waiting>[]) => remindedThreads(threads, held(...rows)).map(({ id }) => id);
+
+  expect(listedThreads(threads, held()).map(({ id }) => id)).toEqual(["one"]);
+  expect(countOf(threads, held())).toBe(1);
+  expect(reminded()).toEqual(["two"]);
+  expect(reminded(waiting("two", "b"))).toEqual([]);
+});
+
+test("a reminder reads as its time today, its time tomorrow, or a change", () => {
+  const now = new Date(2026, 11, 29, 14, 40).getTime();
+  const due = (day: number, hour: number, minute: number) => ({ due_at: new Date(2026, 11, day, hour, minute).getTime() });
+
+  expect(returnTime(due(29, 15, 40), now)).toBe("15:40");
+  expect(returnTime(due(30, 9, 0), now)).toBe("Tomorrow 9:00");
+  expect(returnTime(due(30, 0, 5), now)).toBe("Tomorrow 0:05");
+  expect(returnTime({ due_at: null }, now)).toBe("When something changes");
+});
+
+test("a reminder that goes while it can be undone was undone, and one replaced or past its undo time was not", () => {
+  const rows = (...threads: string[]) => undoableReminders(threads.map((id) => waiting(id, null, { action: "reminder" })));
+
+  expect(undoneReminder(rows("one", "two"), rows("two"), 99)).toBe("one");
+  expect(undoneReminder(rows("one"), rows("one"), 99)).toBe(null);
+  expect(undoneReminder(rows("one"), rows(), 100)).toBe(null);
+  expect(undoableReminders([waiting("one", "a")]).size).toBe(0);
 });
 
 test("an answer past its undo time is held until the board shows its verdict, and one undone before it is not", () => {

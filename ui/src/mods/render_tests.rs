@@ -251,6 +251,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
                 held_row(7, "dismiss", None, "applied", "Old news"),
                 held_row(8, "upvote", None, "applied", "Good news"),
                 held_row(9, "reply", None, "not_applied", "Late reply"),
+                held_row(10, "reminder", Some("tomorrow_morning"), "applied", "Which cache?"),
             ];
             Ok(to_host(&json!({ "running": true, "error": null, "answers": answers })))
         })
@@ -258,6 +259,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("answer", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("react", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("remind", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeReminder", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -1408,6 +1411,7 @@ fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_appl
         "Acknowledge: Disk is full",
         "Clones: Which one?",
         "Dismiss: Old news",
+        "Reminder: tomorrow morning",
         "Not applied. Reply: Late reply",
     ] {
         assert!(tree.contains(label), "no {label}: {tree}");
