@@ -12,8 +12,8 @@ use crate::{
 use capnp::capability::FromClientHook;
 use egregore_client::{
     AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, Result,
-    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
-    rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
+    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_archon_activity, rpc_get_spec,
+    rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
     rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
@@ -79,43 +79,84 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     Ok(Reader { wanted, board_actions, daemon_actions })
 }
 
-/// Reads the daemon's state while a mod wants to know. It reads again after [`READ_EVERY`], when an undo time ends, or
-/// after an action.
+/// Reads the daemon's state and its archons, each while a mod wants to know. It reads again after [`READ_EVERY`], when an
+/// undo time ends, when more is wanted, or after an action.
 async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<Notify>) {
-    let mut swarm = Socket::<sc::swarm_service::Client>::new("swarm");
-    let mut sent = Sent::default();
-    let mut agents = AgentCounts::default();
+    let mut daemon = StateReader::default();
     loop {
-        if wanted.wait_for(|keys| keys.contains(&Key::State)).await.is_err() {
+        let Ok(keys) = wanted.wait_for(|keys| of_the_swarm(keys).next().is_some()).await.map(|keys| keys.clone())
+        else {
             return;
+        };
+        let mut undo_ends = Vec::new();
+        if keys.contains(&Key::State) {
+            undo_ends.extend(daemon.read_polling().await);
         }
-        let read = swarm.call(async |client| rpc_polling_undo(&client).await).await;
-        let undo = read.as_ref().ok().and_then(|(_, undo)| undo.as_ref());
-        let next_round = until_next_round(undo.map(|undo| undo.undo_until_ms), now_ms());
-        match read {
-            Ok((polling, undo)) => {
-                let state = |agents: &AgentCounts| json::daemon_state(polling, agents, undo.as_ref());
-                let stopped = polling == DaemonPollingState::Stopped;
-                if !stopped {
-                    agents = AgentCounts::default();
-                }
-                // Publish the state before the counts, which take the daemon a listing of every terminal.
-                sent.publish(Key::State, Ok(state(&agents)));
-                if stopped {
-                    let counted = swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
-                    // Keep the last counts without an answer. The next read of the state reports a daemon that is gone.
-                    if let Ok(snapshot) = counted {
-                        agents = snapshot.agents;
-                        sent.publish(Key::State, Ok(state(&agents)));
-                    }
-                }
-            }
-            Err(failure) => sent.publish(Key::State, Err(failure)),
+        if keys.contains(&Key::Archons) {
+            undo_ends.extend(daemon.read_archons().await);
         }
         tokio::select! {
+            more = wanted.wait_for(|now| of_the_swarm(now).any(|key| !keys.contains(key))) => if more.is_err() {
+                return;
+            },
             () = performed.notified() => {}
-            () = tokio::time::sleep(next_round) => {}
+            () = tokio::time::sleep(until_next_round(undo_ends, now_ms())) => {}
         }
+    }
+}
+
+/// Returns those of `keys` that `swarm.sock` answers.
+fn of_the_swarm(keys: &BTreeSet<Key>) -> impl Iterator<Item = &Key> {
+    keys.iter().filter(|key| matches!(key, Key::State | Key::Archons))
+}
+
+struct StateReader {
+    swarm: Socket<sc::swarm_service::Client>,
+    sent: Sent,
+    agents: AgentCounts,
+}
+
+impl Default for StateReader {
+    fn default() -> Self {
+        Self { swarm: Socket::new("swarm"), sent: Sent::default(), agents: AgentCounts::default() }
+    }
+}
+
+impl StateReader {
+    /// Publishes the polling state with its counts of agents, and returns when the undo time of its last change ends.
+    async fn read_polling(&mut self) -> Option<u64> {
+        let read = self.swarm.call(async |client| rpc_polling_undo(&client).await).await;
+        let (polling, undo) = match read {
+            Ok(read) => read,
+            Err(failure) => {
+                self.sent.publish(Key::State, Err(failure));
+                return None;
+            }
+        };
+        let state = |agents: &AgentCounts| json::daemon_state(polling, agents, undo.as_ref());
+        let stopped = polling == DaemonPollingState::Stopped;
+        if !stopped {
+            self.agents = AgentCounts::default();
+        }
+        // Publish the state before the counts, which take the daemon a listing of every terminal.
+        self.sent.publish(Key::State, Ok(state(&self.agents)));
+        if stopped {
+            let counted = self.swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
+            // Keep the last counts without an answer. The next read of the state reports a daemon that is gone.
+            if let Ok(snapshot) = counted {
+                self.agents = snapshot.agents;
+                self.sent.publish(Key::State, Ok(state(&self.agents)));
+            }
+        }
+        undo.map(|undo| undo.undo_until_ms)
+    }
+
+    /// Publishes the archons, and returns when the undo time of each change of them ends.
+    async fn read_archons(&mut self) -> Vec<u64> {
+        let read = self.swarm.call(async |client| rpc_archon_activity(&client).await).await;
+        let ends = read.iter().flat_map(|(_, changes)| changes).map(|change| change.undo_until_ms).collect();
+        self.sent.publish(Key::Archons, read.map(|(archons, changes)| json::archons(&archons, &changes)));
+        ends
     }
 }
 
@@ -136,6 +177,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 (
                     _,
                     Key::State
+                    | Key::Archons
                     | Key::Work
                     | Key::WorkItem(_)
                     | Key::Graph(_)
@@ -183,7 +225,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
         let mut newest_merged = None;
         for key in keys {
             let read = match (&key, &silent) {
-                (Key::State | Key::Waiting | Key::Inbox | Key::Thread(_), _) => continue,
+                (Key::State | Key::Archons | Key::Waiting | Key::Inbox | Key::Thread(_), _) => continue,
                 (_, Some(failure)) => Err(Failure::clone(failure)),
                 (Key::Work, None) => factory.call(async |client| work(&client).await).await,
                 (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,

@@ -1,5 +1,5 @@
 /// Makes the calls its `calls` prop names, one after another, and shares what each one gave as `acted`. Shares what the
-/// daemon holds as `waiting`, and its state as `daemon`. As the `toast` of a layout, it shares the notice as `notice`.
+/// daemon holds as `waiting`, its state as `daemon`, and its archons as `archons`. As the `toast` of a layout, it shares the notice as `notice`.
 const ACTION_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
     import * as egregore from "egregore";
@@ -17,6 +17,7 @@ const ACTION_PROBE: &str = r#"
         }
         setShared("waiting", egregore.waitingAnswers());
         setShared("daemon", egregore.daemon());
+        setShared("archons", egregore.archons());
         return div();
       }
       async ask() {
@@ -52,7 +53,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
-            ("undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage", _) => Some(serde_json::json!(asked)),
+            ("undo" | "send_again" | "change_polling" | "undo_polling" | "wake_archon" | "message_archon" | "dismiss_mail" | "undo_archon_change" | "remove_reaction" | "remove_reminder" | "engage", _) => Some(serde_json::json!(asked)),
             _ => None,
         })
         .collect()
@@ -118,6 +119,79 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
             "choice": null, "text": "go", "state": "waiting", "reason": null, "undo_until": undo_until,
             "undo_ms": 8000,
         })
+    );
+}
+
+/// Returns the archon `triage` of a daemon, asleep with one message of the aeon and one wake.
+fn sleeping_archon() -> egregore_client::ArchonActivity {
+    use egregore_client::{ArchonActivity, ArchonMail, ArchonSession, ArchonState, ArchonWake, BatchOutcome, PeerRole, TriggerKind};
+    let mail = ArchonMail {
+        id: "item-1".into(),
+        title: "Read #7".into(),
+        body: "It is about you.".into(),
+        from_role: Some(PeerRole::Aeon),
+        from_id: Some("aeon".into()),
+        source: "peer".into(),
+        arrived_at: 100,
+    };
+    let wake = ArchonWake { fired_at: 90, trigger: TriggerKind::Schedule, outcome: BatchOutcome::RateLimited, tokens: 12 };
+    ArchonActivity {
+        name: "triage".into(),
+        state: ArchonState::Sleeping,
+        session: ArchonSession::Kept,
+        next_wake_at: Some(200),
+        mail: vec![mail],
+        wakes: vec![wake],
+    }
+}
+
+#[test]
+fn an_archon_is_woken_messaged_and_undone_and_what_it_does_is_read_back() {
+    with_a_runtime_dir("mod_changes_archon");
+}
+
+#[gpui::test]
+fn mod_changes_archon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_changes_archon") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    daemon.answers().archons = vec![sleeping_archon()];
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["wakeArchon", "triage"],
+            ["wakeArchon", "triage"],
+            ["messageArchon", "triage", "Look at #7"],
+            ["dismissMail", "triage", "item-1"],
+            ["undo", "archon-2"],
+        ]),
+    );
+    let acted = acted(cx, 5);
+    let read = until(cx, "archons", "/changes/1/id", json!("archon-3"));
+
+    // Assert
+    assert_eq!(acted, ["archon-1", "", "archon-2", "archon-3", ""].map(|id| json!({ "value": if id.is_empty() { json!(null) } else { json!(id) } })));
+    assert_eq!(
+        changes(&daemon),
+        ["wake_archon triage", "wake_archon triage", "message_archon triage Look at #7", "dismiss_mail triage item-1", "undo_archon_change 2"]
+    );
+    let kinds: Vec<_> = read["changes"].as_array().unwrap().iter().map(|change| [&change["kind"], &change["archon"], &change["undo_ms"]]).collect();
+    assert_eq!(kinds, [[&json!("wake"), &json!("triage"), &json!(3_600_000)], [&json!("dismiss"), &json!("triage"), &json!(3_600_000)]]);
+    assert_eq!(
+        read["archons"],
+        json!([{
+            "name": "triage", "state": "sleeping", "has_session": true, "next_wake_at": 200_000,
+            "mail": [{
+                "id": "item-1", "title": "Read #7", "body": "It is about you.", "from_role": "aeon", "from": "aeon",
+                "source": "peer", "arrived_at": 100_000,
+            }],
+            "wakes": [{ "fired_at": 90_000, "trigger": "schedule", "outcome": "rate_limited", "tokens": 12 }],
+        }])
     );
 }
 
@@ -271,10 +345,14 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
+            ["wakeArchon", "triage"],
+            ["messageArchon", "triage", "Hello"],
+            ["dismissMail", "triage", "item-1"],
+            ["undo", "archon-1"],
         ]),
     );
 
-    let acted = acted(cx, 11);
+    let acted = acted(cx, 15);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -305,8 +383,11 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["removeReminder", "thr-1"],
         ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
         ["setDaemon", "stopped"],
+        ["wakeArchon", "triage"],
+        ["messageArchon", "triage", "Hello"],
+        ["dismissMail", "triage", "item-1"],
     ] }));
-    let acted = acted(cx, 6);
+    let acted = acted(cx, 9);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -829,6 +910,39 @@ fn daemon_buttons_no_daemon(cx: &mut gpui::TestAppContext) {
     // Assert
     let notice = until(cx, "notice", "/title", json!("Could not change the daemon"));
     assert!(notice["body"].as_str().unwrap().ends_with(NOT_RUNNING), "{notice}");
+}
+
+#[test]
+fn the_undo_bar_takes_a_message_to_an_archon_back() {
+    with_a_runtime_dir("undo_bar_undoes_message");
+}
+
+#[gpui::test]
+fn undo_bar_undoes_message(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("undo_bar_undoes_message") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    daemon.answers().archons = vec![sleeping_archon()];
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [ { "id": "main", "type": "block",
+            "content": { "mod": "action-probe", "props": { "calls": [["messageArchon", "triage", "Look at #7"]] } } } ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let block = || drawn.borrow().get("float:undo").copied();
+    let bar = wait_for(cx, "the bar", || block().filter(|found| found.size.height == px(62.)));
+
+    // Execute
+    cx.simulate_click(point(bar.right() - px(34.), bar.top() + px(24.)), gpui::Modifiers::default());
+
+    // Assert
+    wait_for(cx, "the bar to go", || block().filter(|found| found.size.height == px(0.)));
+    assert_eq!(changes(&daemon), ["message_archon triage Look at #7", "undo_archon_change 1"]);
 }
 
 #[test]

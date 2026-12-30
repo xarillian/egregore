@@ -3,16 +3,16 @@
 //! that Pause does not wait behind a slow board.
 use super::{
     Act, Failure,
-    json::{daemon_change_id, read_daemon_change_id},
+    json::{archon_change_id, daemon_change_id, read_archon_change_id, read_daemon_change_id},
     reader::Socket,
 };
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind,
-    RemindWhen, Result, ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold,
-    rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_send_again, rpc_undo, rpc_undo_polling,
-    swarm_capnp as sc,
+    RemindWhen, Result, ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_dismiss_mail, rpc_hold,
+    rpc_message_archon, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_send_again, rpc_undo,
+    rpc_undo_archon_change, rpc_undo_polling, rpc_wake_archon, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +43,10 @@ pub(super) struct Engagement {
 pub(super) enum DaemonAction {
     Set(DaemonPollingState),
     Undo(u64),
+    WakeArchon(String),
+    MessageArchon(String, String),
+    DismissMail(String, String),
+    UndoArchonChange(u64),
 }
 
 /// One entry of the `events` argument of the `recordEngagement` function.
@@ -95,12 +99,16 @@ impl TryFrom<Act> for Action {
                 Self::Board(BoardAction::RemoveReminder(ThreadId::parse(&thread).map_err(reason_of)?))
             }
             Act::RecordEngagement { events } => Self::Board(BoardAction::RecordEngagement(engagements(events)?)),
-            Act::Undo { id } => match read_daemon_change_id(&id) {
-                Some(change) => Self::Daemon(DaemonAction::Undo(change)),
-                None => Self::Board(BoardAction::Undo(held_id(&id)?)),
+            Act::Undo { id } => match (read_daemon_change_id(&id), read_archon_change_id(&id)) {
+                (Some(change), _) => Self::Daemon(DaemonAction::Undo(change)),
+                (None, Some(change)) => Self::Daemon(DaemonAction::UndoArchonChange(change)),
+                (None, None) => Self::Board(BoardAction::Undo(held_id(&id)?)),
             },
             Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
             Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
+            Act::WakeArchon { name } => Self::Daemon(DaemonAction::WakeArchon(name)),
+            Act::MessageArchon { name, text } => Self::Daemon(DaemonAction::MessageArchon(name, text)),
+            Act::DismissMail { name, item } => Self::Daemon(DaemonAction::DismissMail(name, item)),
         })
     }
 }
@@ -208,6 +216,14 @@ pub(super) async fn change_daemon(client: &sc::swarm_service::Client, action: &D
             Ok(json!({ "id": id.map(daemon_change_id) }))
         }
         DaemonAction::Undo(id) => rpc_undo_polling(client, *id).await.map(|()| Value::Null),
+        DaemonAction::WakeArchon(name) => Ok(json!(rpc_wake_archon(client, name).await?.map(archon_change_id))),
+        DaemonAction::MessageArchon(name, text) => {
+            Ok(json!(archon_change_id(rpc_message_archon(client, name, text).await?)))
+        }
+        DaemonAction::DismissMail(name, item) => {
+            Ok(json!(archon_change_id(rpc_dismiss_mail(client, name, item).await?)))
+        }
+        DaemonAction::UndoArchonChange(id) => rpc_undo_archon_change(client, *id).await.map(|()| Value::Null),
     }
 }
 
