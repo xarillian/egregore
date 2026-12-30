@@ -142,6 +142,7 @@ mod tests {
             model: "claude-sonnet".into(),
             summary: "cargo is not on PATH in daemon-launched shells".into(),
             hypothesis: hypothesis.map(str::to_owned),
+            reporter: None,
             occurrences: 1,
             github_issue_number: None,
             updated_at: "2026-12-09T00:00:00Z".into(),

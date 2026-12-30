@@ -66,7 +66,7 @@ struct RawProjectConfig {
     triage: Option<RawTriageConfig>,
     /// The project's priorities, and the name of its duplicate label.
     labels: Option<RawLabelNames>,
-    /// Where `egregore snag` files issues met in this repository, and at which priorities.
+    /// Where `egregore snag` files snags about this project, and at which priorities.
     snags: Option<RawSnagsConfig>,
     /// The spec stage that runs before an implementing agent starts.
     spec: Option<RawSpecConfig>,

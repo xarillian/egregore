@@ -28,9 +28,15 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 2. Submit the snag before retrying or working around the issue:
 
 ```sh
-egregore snag --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause>" "<1-2 sentence summary>"
+egregore snag [--project <owner/repo>] --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause>" "<1-2 sentence summary>"
 ```
 
 The report becomes an issue, so write it by `issue-authoring`. The summary states what you observed, such as the command, its output, or the stale line. The hypothesis is your inference and stays labelled as one.
 
-The repository you run it from decides where the issue goes, through the `[snags]` table in its `.agents/egregore.toml`. A repository without that file keeps the snag on this machine. Pass `--project <path>` when the snag belongs to a checkout other than the current directory.
+Report the snag to the project that it is about:
+
+- **The project you work in:** pass no `--project`.
+- **Another project, such as egregore itself:** pass `--project <owner/repo>`, the name of that project in the machine config. If the name is unknown, the command fails and prints the known ones.
+- **No project, such as a rate limit of `gh`:** pass `--no-issue`. The snag stays in the local ledger.
+
+The `[snags]` table in that project's `.agents/egregore.toml` decides where the issue goes. A project without that file keeps its snags in the local ledger.

@@ -37,7 +37,7 @@ egregore replaces `{{name}}` with a value. It leaves a name that it does not kno
 | `snag` | `{{summary}}` | What the reporting agent observed |
 | `snag` | `{{hypothesis}}` | The suspected cause, marked as not verified |
 | `snag` | `{{kind}}` | `repair` or `improvement` |
-| `snag` | `{{repo}}` | The repository the snag was seen in |
+| `snag` | `{{repo}}` | The project that the snag is about |
 | `snag` | `{{model}}` | The model of the reporting agent |
 | `snag` | `{{occurrences}}` | How many times the ledger recorded the snag |
 | `snag` | `{{fingerprint}}` | The ID that the ledger groups repeats of the snag by |
