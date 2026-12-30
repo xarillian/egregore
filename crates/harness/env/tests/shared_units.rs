@@ -5,58 +5,54 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use egregore_harness_env::shared_units::{store_units, take_units};
+use egregore_test_support::compiled_unit::{LOCKFILE, UNIT, has_unit, write_unit};
+use egregore_test_support::git::TempRepo;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A unit of the package `common`, which the worktrees may share.
-const UNIT: &str = "common-0123456789abcdef";
-
-/// A directory below `target/` that holds worktrees and the directory they share, removed when it drops.
-struct Lab {
-    root: PathBuf,
-}
+/// A directory below `target/` that holds worktrees and the directory they share.
+struct Lab(TempRepo);
 
 impl Lab {
     fn new() -> io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!("shared-units-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        TempRepo::below(Path::new(env!("CARGO_TARGET_TMPDIR")), "shared-units").map(Self)
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.0.path.join(relative)
     }
 
     fn shared(&self) -> PathBuf {
-        self.root.join("shared")
+        self.path("shared")
     }
 
     fn write(&self, relative: &str, content: &str) -> io::Result<()> {
-        let path = self.root.join(relative);
-        fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("no parent"))?)?;
-        fs::write(path, content)
+        self.0.write(relative, content)
+    }
+
+    fn commit(&self, directory: &str) -> io::Result<()> {
+        for args in [&["init", "--quiet"][..], &["add", "--all"], &["commit", "--quiet", "--message", "base"]] {
+            self.0.git(&[&["-C", directory], args].concat())?;
+        }
+        Ok(())
+    }
+
+    fn manifest(&self, directory: &str, name: &str, body: &str) -> io::Result<()> {
+        let package = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        self.write(&format!("{directory}/Cargo.toml"), &format!("{package}{body}"))
     }
 
     /// Writes a package named after the last part of `directory`.
     fn package(&self, directory: &str, manifest: &str, source: &str) -> io::Result<()> {
         let name = directory.rsplit('/').next().unwrap_or(directory);
-        let header = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-        self.write(&format!("{directory}/Cargo.toml"), &format!("{header}{manifest}"))?;
+        self.manifest(directory, name, manifest)?;
         self.write(&format!("{directory}/src/lib.rs"), source)
-    }
-
-    fn commit(&self, directory: &str) -> io::Result<()> {
-        let directory = self.root.join(directory);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
-        for args in [&["init", "--quiet"][..], &["add", "--all"], &["commit", "--quiet", "--message", "base"]] {
-            succeed(Command::new("git").args(identity).args(args).current_dir(&directory))?;
-        }
-        Ok(())
     }
 
     /// Writes the dependencies of every worktree: `common`, whose build script writes a file that it includes, and
@@ -80,7 +76,7 @@ impl Lab {
     }
 
     fn git_url(&self, name: &str) -> String {
-        format!("file://{}", self.root.join(name).display())
+        format!("file://{}", self.path(name).display())
     }
 
     /// Writes a worktree whose build script, macro, patched package, and program all say `name`, with a second
@@ -90,11 +86,8 @@ impl Lab {
         let workspace = format!("[workspace]\nmembers = [\"macros\"]\nexclude = [\"patched\", \"window\"]\n{patch}");
         let (common, dependent) = (self.git_dependency("common"), self.git_dependency("dependent"));
         let app = format!("[dependencies]\nmacros = {{ path = \"macros\" }}\n{common}{dependent}{workspace}");
-        self.package(&format!("{name}/app"), &app, "")?;
-        // The package at the root of the worktree is `app`.
-        let root = self.root.join(name);
-        fs::rename(root.join("app/Cargo.toml"), root.join("Cargo.toml"))?;
-        fs::remove_dir_all(root.join("app"))?;
+        self.manifest(name, "app", &app)?;
+        let root = self.path(name);
         let words = "[env!(\"BUILT_IN\"), macros::word!(), dependent::WORD, common::WORD]";
         let program = format!("fn main() {{ println!(\"{name} {{}}\", {words}.join(\" \")); }}\n");
         let test = "#[test] fn a_test() { main(); }\n";
@@ -122,7 +115,7 @@ impl Lab {
 
     fn cargo(&self, workspace: &Path) -> Command {
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.current_dir(workspace).env("CARGO_HOME", self.root.join("cargo-home"));
+        cargo.current_dir(workspace).env("CARGO_HOME", self.path("cargo-home"));
         for inherited in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_TARGET"] {
             cargo.env_remove(inherited);
         }
@@ -140,16 +133,12 @@ impl Lab {
         })
     }
 
-    /// Writes a worktree that has compiled [`UNIT`], as Cargo leaves it, without running Cargo.
+    /// Writes a worktree that has compiled [`UNIT`], without running Cargo.
     fn compiled_worktree(&self, name: &str) -> io::Result<PathBuf> {
-        let lockfile = "[[package]]\nname = \"common\"\nversion = \"0.1.0\"\nsource = \"registry\"\n";
-        self.write(&format!("{name}/Cargo.lock"), lockfile)?;
+        self.write(&format!("{name}/Cargo.lock"), LOCKFILE)?;
         self.commit(name)?;
-        let profile = format!("{name}/target/debug");
-        self.write(&format!("{profile}/.fingerprint/{UNIT}/lib-common"), "0123456789abcdef")?;
-        self.write(&format!("{profile}/.fingerprint/{UNIT}/lib-common.json"), "{}")?;
-        self.write(&format!("{profile}/deps/libcommon-0123456789abcdef.rlib"), "compiled")?;
-        Ok(self.root.join(name))
+        write_unit(&self.path(name))?;
+        Ok(self.path(name))
     }
 
     /// Writes a worktree with the packages of [`Lab::compiled_worktree`] and no `target/`.
@@ -161,12 +150,6 @@ impl Lab {
 
     fn stored_units(&self) -> io::Result<Vec<String>> {
         names(&self.shared().join("store/target/debug/units"))
-    }
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.root));
     }
 }
 
@@ -192,12 +175,6 @@ fn names(directory: &Path) -> io::Result<Vec<String>> {
 
 fn packages(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
-}
-
-fn has_unit(worktree: &Path) -> bool {
-    let profile = worktree.join("target/debug");
-    profile.join(".fingerprint").join(UNIT).join("lib-common").is_file()
-        && fs::read(profile.join("deps/libcommon-0123456789abcdef.rlib")).is_ok_and(|unit| unit == b"compiled")
 }
 
 #[test]
@@ -380,7 +357,7 @@ fn a_project_without_cargo_shares_nothing_and_does_not_fail() -> TestResult {
     lab.write("site/index.html", "")?;
     lab.write("site/target/debug/.fingerprint/note", "")?;
     lab.commit("site")?;
-    let site = lab.root.join("site");
+    let site = lab.path("site");
 
     // Execute
     store_units(&site, &lab.shared())?;

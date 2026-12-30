@@ -15,8 +15,11 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use egregore_contracts::error::{Error, Result};
 
+use crate::environment::{remove_if_present, settle};
 use crate::guardrails::run_git;
 
 const FINGERPRINTS: &str = ".fingerprint";
@@ -27,7 +30,7 @@ const CARGO_LOCK: &str = ".cargo-lock";
 /// The length of the hash that ends a unit's name.
 const HASH_LEN: usize = 16;
 
-/// Lists, in a profile's directory, the units that need no copy to the store.
+/// Lists, in a profile's directory, the units that never go to the store again.
 const SETTLED_UNITS: &str = ".egregore-settled-units";
 /// Holds a fingerprint in a profile's directory until all of it is there.
 const PARTIAL_FINGERPRINT: &str = ".egregore-partial";
@@ -56,13 +59,8 @@ pub fn take_units(worktree: &Path, shared_target: &Path) -> Result<()> {
     expire_store(shared_target)?;
     for workspace in cargo_workspaces(worktree)? {
         let store = workspace.store_in(shared_target);
-        let profiles = profiles_with(&store, UNITS)?;
-        if profiles.is_empty() {
-            continue;
-        }
-        let shareable = workspace.shareable_packages()?;
-        for profile in profiles {
-            take_profile(&store.join(&profile), &workspace.target().join(&profile), &shareable)?;
+        for profile in profiles_with(&store, UNITS)? {
+            take_profile(&workspace, &store.join(&profile), &workspace.target().join(&profile))?;
         }
     }
     Ok(())
@@ -78,14 +76,9 @@ pub fn take_units(worktree: &Path, shared_target: &Path) -> Result<()> {
 pub fn store_units(worktree: &Path, shared_target: &Path) -> Result<()> {
     for workspace in cargo_workspaces(worktree)? {
         let store = workspace.store_in(shared_target);
-        let profiles = profiles_with(&workspace.target(), FINGERPRINTS)?;
-        if profiles.is_empty() {
-            continue;
-        }
-        let shareable = workspace.shareable_packages()?;
-        start_store(shared_target)?;
-        for profile in profiles {
-            store_profile(&workspace.target().join(&profile), &store.join(&profile), &shareable)?;
+        for profile in profiles_with(&workspace.target(), FINGERPRINTS)? {
+            start_store(shared_target)?;
+            store_profile(&workspace, &workspace.target().join(&profile), &store.join(&profile))?;
         }
     }
     Ok(())
@@ -127,46 +120,45 @@ fn cargo_workspaces(worktree: &Path) -> Result<Vec<CargoWorkspace>> {
 /// Returns the packages in `lockfile` that depend on no path package, directly or through others. A package shares its
 /// name's answer with its other versions.
 fn shareable_packages(lockfile: &str) -> std::result::Result<BTreeSet<String>, toml::de::Error> {
-    let lockfile: toml::Table = toml::from_str(lockfile)?;
-    let packages: Vec<LockedPackage<'_>> =
-        lockfile.get("package").and_then(toml::Value::as_array).into_iter().flatten().filter_map(locked).collect();
+    let packages = toml::from_str::<Lockfile>(lockfile)?.package;
     // Cargo records no source for a path package.
     let mut unshared: BTreeSet<&str> =
-        packages.iter().filter(|package| !package.has_source).map(|package| package.name).collect();
+        packages.iter().filter(|package| package.source.is_none()).map(|package| package.name.as_str()).collect();
     loop {
         let dependents: Vec<&str> = packages
             .iter()
-            .filter(|package| !unshared.contains(package.name))
-            .filter(|package| package.dependencies.iter().any(|name| unshared.contains(name)))
-            .map(|package| package.name)
+            .filter(|package| !unshared.contains(package.name.as_str()))
+            .filter(|package| package.dependency_names().any(|name| unshared.contains(name)))
+            .map(|package| package.name.as_str())
             .collect();
         if dependents.is_empty() {
             break;
         }
         unshared.extend(dependents);
     }
-    let names = packages.iter().map(|package| package.name);
+    let names = packages.iter().map(|package| package.name.as_str());
     Ok(names.filter(|name| !unshared.contains(name)).map(str::to_owned).collect())
 }
 
-struct LockedPackage<'a> {
-    name: &'a str,
-    has_source: bool,
-    dependencies: Vec<&'a str>,
+#[derive(Deserialize)]
+struct Lockfile {
+    #[serde(default)]
+    package: Vec<LockedPackage>,
 }
 
-fn locked(package: &toml::Value) -> Option<LockedPackage<'_>> {
-    let dependencies = package.get("dependencies").and_then(toml::Value::as_array);
-    Some(LockedPackage {
-        name: package.get("name")?.as_str()?,
-        has_source: package.get("source").is_some(),
-        // An entry is a name, followed by a version and a source when the name alone is ambiguous.
-        dependencies: dependencies
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.as_str()?.split_whitespace().next())
-            .collect(),
-    })
+#[derive(Deserialize)]
+struct LockedPackage {
+    name: String,
+    source: Option<String>,
+    /// Each entry is a name, followed by a version and a source when the name alone is ambiguous.
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
+impl LockedPackage {
+    fn dependency_names(&self) -> impl Iterator<Item = &str> {
+        self.dependencies.iter().filter_map(|entry| entry.split_whitespace().next())
+    }
 }
 
 /// Returns the profile directories below `target` that hold a `marker` directory, such as `debug` and, for a build
@@ -184,17 +176,22 @@ fn profiles_with(target: &Path, marker: &str) -> Result<Vec<PathBuf>> {
     Ok(profiles)
 }
 
-fn take_profile(stored: &Path, profile: &Path, shareable: &BTreeSet<String>) -> Result<()> {
+fn take_profile(workspace: &CargoWorkspace, stored: &Path, profile: &Path) -> Result<()> {
+    let mut missing = names_in(&stored.join(UNITS))?;
+    missing.retain(|unit| !profile.join(FINGERPRINTS).join(unit).exists());
+    // Reading the lockfile takes longer than the rest of a call that finds nothing to copy.
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let shareable = workspace.shareable_packages()?;
     fs::create_dir_all(profile.join(FINGERPRINTS))?;
     let Some(_building) = lock_out_cargo(profile)? else {
         return Ok(());
     };
     let mut settled = SettledUnits::open(profile)?;
-    for unit in names_in(&stored.join(UNITS))? {
-        if is_shareable(&unit, shareable) && !profile.join(FINGERPRINTS).join(&unit).exists() {
-            take_unit(&stored.join(UNITS).join(&unit), profile, &unit)?;
-            settled.add(&unit)?;
-        }
+    for unit in missing.iter().filter(|unit| is_shareable(unit, &shareable)) {
+        take_unit(&stored.join(UNITS).join(unit), profile, unit)?;
+        settled.add(unit)?;
     }
     Ok(())
 }
@@ -202,8 +199,8 @@ fn take_profile(stored: &Path, profile: &Path, shareable: &BTreeSet<String>) -> 
 /// Copies `unit` into `profile`. Cargo ignores a unit without a fingerprint, so the fingerprint goes in last and whole.
 fn take_unit(stored: &Path, profile: &Path, unit: &str) -> Result<()> {
     let fingerprint = profile.join(PARTIAL_FINGERPRINT);
-    remove_tree(&fingerprint)?;
-    remove_tree(&profile.join(BUILD).join(unit))?;
+    remove_if_present(&fingerprint)?;
+    remove_if_present(&profile.join(BUILD).join(unit))?;
     for part in [DEPS, BUILD] {
         if stored.join(part).is_dir() {
             copy_tree(&stored.join(part), &profile.join(part))?;
@@ -213,55 +210,51 @@ fn take_unit(stored: &Path, profile: &Path, unit: &str) -> Result<()> {
     Ok(fs::rename(&fingerprint, profile.join(FINGERPRINTS).join(unit))?)
 }
 
-fn store_profile(profile: &Path, stored: &Path, shareable: &BTreeSet<String>) -> Result<()> {
-    let mut settled = SettledUnits::open(profile)?;
+fn store_profile(workspace: &CargoWorkspace, profile: &Path, stored: &Path) -> Result<()> {
+    let already_settled = settled_units(profile)?;
     let mut fresh = names_in(&profile.join(FINGERPRINTS))?;
-    fresh.retain(|unit| is_shareable(unit, shareable) && !settled.names.contains(unit));
+    fresh.retain(|unit| !already_settled.contains(unit));
     if fresh.is_empty() {
         return Ok(());
     }
+    let shareable = workspace.shareable_packages()?;
     let Some(_building) = lock_out_cargo(profile)? else {
         return Ok(());
     };
     let artifacts = artifacts_by_hash(&profile.join(DEPS))?;
+    let mut settled = SettledUnits::open(profile)?;
     for unit in fresh {
-        if is_complete(&profile.join(FINGERPRINTS).join(&unit))? {
-            store_unit(profile, stored, &unit, &artifacts)?;
-            settled.add(&unit)?;
+        if is_shareable(&unit, &shareable) {
+            if !is_complete(&profile.join(FINGERPRINTS).join(&unit))? {
+                continue;
+            }
+            let artifacts = hash_of(&unit).and_then(|hash| artifacts.get(hash)).map_or(&[][..], Vec::as_slice);
+            store_unit(profile, stored, &unit, artifacts)?;
         }
+        settled.add(&unit)?;
     }
     Ok(())
 }
 
 /// Copies `unit` to the store under a name of its own, then renames it, so that two worktrees can store it at once.
 /// Leaves out a unit without artifacts, such as documentation.
-fn store_unit(profile: &Path, stored: &Path, unit: &str, artifacts: &HashMap<String, Vec<String>>) -> Result<()> {
+fn store_unit(profile: &Path, stored: &Path, unit: &str, artifacts: &[String]) -> Result<()> {
     let destination = stored.join(UNITS).join(unit);
-    let artifacts = hash_of(unit).and_then(|hash| artifacts.get(hash));
-    if destination.exists() || (artifacts.is_none() && !profile.join(BUILD).join(unit).is_dir()) {
+    if destination.exists() || (artifacts.is_empty() && !profile.join(BUILD).join(unit).is_dir()) {
         return Ok(());
     }
-    let partial = stored.join(PARTIAL_UNITS).join(format!("{unit}.{:x}", RandomState::new().hash_one(unit)));
-    let artifacts = artifacts.into_iter().flatten();
     fs::create_dir_all(stored.join(UNITS))?;
-    let stored = gather_unit(profile, unit, artifacts, &partial).and_then(|()| fs::rename(&partial, &destination));
-    if let Err(err) = stored {
-        remove_tree(&partial)?;
-        // The rename fails when another worktree stored the unit first.
-        if !destination.exists() {
-            return Err(err.into());
-        }
+    // A process ID would not tell two agents apart, because each sandbox counts its own.
+    let partial = stored.join(PARTIAL_UNITS).join(format!("{unit}.{:x}", RandomState::new().hash_one(unit)));
+    let copied = gather_unit(profile, unit, artifacts, &partial).and_then(|()| settle(&partial, &destination));
+    if copied.is_err() {
+        remove_if_present(&partial)?;
     }
-    Ok(())
+    copied
 }
 
 /// Copies every file of `unit` from `profile` into the directory `gathered`.
-fn gather_unit<'a>(
-    profile: &Path,
-    unit: &str,
-    artifacts: impl Iterator<Item = &'a String>,
-    gathered: &Path,
-) -> io::Result<()> {
+fn gather_unit(profile: &Path, unit: &str, artifacts: &[String], gathered: &Path) -> Result<()> {
     fs::create_dir_all(gathered.join(DEPS))?;
     for artifact in artifacts {
         copy_tree(&profile.join(DEPS).join(artifact), &gathered.join(DEPS).join(artifact))?;
@@ -270,7 +263,7 @@ fn gather_unit<'a>(
     if build.is_dir() {
         copy_tree(&build, &gathered.join(BUILD).join(unit))?;
     }
-    copy_tree(&profile.join(FINGERPRINTS).join(unit), &gathered.join(FINGERPRINTS))
+    Ok(copy_tree(&profile.join(FINGERPRINTS).join(unit), &gathered.join(FINGERPRINTS))?)
 }
 
 /// Returns whether Cargo finished the unit with this fingerprint. Cargo empties the hash beside the `.json` file before
@@ -319,22 +312,26 @@ fn lock_out_cargo(profile: &Path) -> Result<Option<File>> {
     }
 }
 
-/// The units of a profile that came from the store or that [`store_units`] has dealt with. A copied unit never goes back
-/// to the store, so a store that was emptied fills only with units that a build still compiles.
-struct SettledUnits {
-    names: BTreeSet<String>,
-    list: File,
-}
+/// The list of a profile's units that never go to the store again: those from the store, those that [`store_units`]
+/// copied, and those that stay in the worktree. A store that was emptied therefore fills only with units that a build
+/// still compiles.
+struct SettledUnits(File);
 
 impl SettledUnits {
     fn open(profile: &Path) -> Result<Self> {
-        let path = profile.join(SETTLED_UNITS);
-        let list = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self { names: fs::read_to_string(&path)?.lines().map(str::to_owned).collect(), list })
+        Ok(Self(OpenOptions::new().create(true).append(true).open(profile.join(SETTLED_UNITS))?))
     }
 
     fn add(&mut self, unit: &str) -> Result<()> {
-        Ok(writeln!(self.list, "{unit}")?)
+        Ok(writeln!(self.0, "{unit}")?)
+    }
+}
+
+/// Returns the units that [`SettledUnits`] lists in `profile`.
+fn settled_units(profile: &Path) -> Result<BTreeSet<String>> {
+    match fs::read_to_string(profile.join(SETTLED_UNITS)) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
+        list => Ok(list?.lines().map(str::to_owned).collect()),
     }
 }
 
@@ -350,14 +347,14 @@ fn start_store(shared_target: &Path) -> Result<()> {
 /// Deletes a store older than [`STORE_LIFETIME`], and what an interrupted deletion left.
 fn expire_store(shared_target: &Path) -> Result<()> {
     let expired = shared_target.join(EXPIRED_STORE);
-    remove_tree(&expired)?;
+    remove_if_present(&expired)?;
     let store = shared_target.join(STORE);
     let Ok(started) = fs::metadata(store.join(STARTED)) else {
         return Ok(());
     };
     if started.modified()?.elapsed().is_ok_and(|age| age > STORE_LIFETIME) {
         fs::rename(&store, &expired)?;
-        remove_tree(&expired)?;
+        remove_if_present(&expired)?;
     }
     Ok(())
 }
@@ -391,13 +388,6 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         copy_tree(&from.join(&name), &to.join(&name))?;
     }
     Ok(())
-}
-
-fn remove_tree(directory: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(directory) {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
 }
 
 #[cfg(test)]

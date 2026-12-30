@@ -26,7 +26,7 @@ until_exists restarted; ask after
 ls -R "$XDG_RUNTIME_DIR" > visible
 "#;
 
-pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
+fn on_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 

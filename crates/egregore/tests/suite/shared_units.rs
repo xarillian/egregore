@@ -1,23 +1,22 @@
 //! Copies compiled dependencies between worktrees through the `start` and `stop` hooks, as each harness runs them.
 
+use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use egregore_contracts::{SHARED_TARGET_ENV, WorktreeManager as _};
+use egregore_harness_env::tool_wrappers::find_program;
 use egregore_swarm_runtime::agent_slice::Shares;
 use egregore_swarm_runtime::sandbox::{AgentRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_test_support::compiled_unit::{LOCKFILE, has_unit, write_unit};
 use egregore_test_support::git::TempRepo;
 
 use crate::isolated;
-use crate::sandbox_restart::on_path;
 
-const UNIT: &str = "serde-0123456789abcdef";
-const LOCKFILE: &str = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry\"\n";
-
-/// Makes a project at `app` whose worktree `one` has compiled [`UNIT`], and whose worktree `two` has compiled nothing.
+/// Makes a project at `app` whose worktree `one` has compiled a dependency, and whose worktree `two` has compiled nothing.
 fn project(prefix: &str) -> io::Result<(TempRepo, [PathBuf; 2])> {
     let home = TempRepo::new(prefix)?;
     home.write("app/.agents/egregore.toml", "default_branch = \"main\"\n")?;
@@ -29,17 +28,9 @@ fn project(prefix: &str) -> io::Result<(TempRepo, [PathBuf; 2])> {
     for worktree in ["one", "two"] {
         git(&["worktree", "add", "--quiet", &format!(".agents/worktrees/{worktree}")])?;
     }
-    let profile = "app/.agents/worktrees/one/target/debug";
-    home.write(&format!("{profile}/.fingerprint/{UNIT}/lib-serde"), "0123456789abcdef")?;
-    home.write(&format!("{profile}/.fingerprint/{UNIT}/lib-serde.json"), "{}")?;
-    home.write(&format!("{profile}/deps/libserde-0123456789abcdef.rlib"), "compiled")?;
     let worktrees = ["one", "two"].map(|name| home.path.join("app/.agents/worktrees").join(name));
+    write_unit(&worktrees[0])?;
     Ok((home, worktrees))
-}
-
-fn has_unit(worktree: &Path) -> bool {
-    worktree.join("target/debug/.fingerprint").join(UNIT).join("lib-serde").is_file()
-        && worktree.join("target/debug/deps/libserde-0123456789abcdef.rlib").is_file()
 }
 
 /// Runs `command` with the payload that a harness sends for a session in `worktree`.
@@ -114,7 +105,7 @@ fn an_agent_starts_and_stops_when_its_dependencies_cannot_be_shared() -> io::Res
 #[test]
 fn a_sandboxed_agent_writes_to_the_shared_directory() -> io::Result<()> {
     // Setup
-    let Some(bwrap) = on_path("bwrap") else {
+    let Some(bwrap) = find_program("bwrap", env::var_os("PATH").as_deref(), None) else {
         return Ok(());
     };
     let (home, [one, two]) = project("units-sandbox")?;
