@@ -292,6 +292,7 @@ fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
         model: "claude-sonnet".into(),
         summary: "hook fails when target directory symlink points outside repo".into(),
         hypothesis: Some("Canonicalize symlink parent before prefix stripping.".into()),
+        reporter: None,
     };
 
     // Execute
@@ -458,6 +459,7 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
             model: "gemini-4-neon".into(),
             summary: "Cache xtask build between review runs".into(),
             hypothesis: None,
+            reporter: None,
         },
     )
     .expect("snag");

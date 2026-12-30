@@ -305,6 +305,8 @@ impl CodeForge for GitLabAdapter {
                 }?;
                 Some(ClosedPullRequest {
                     number: mr.iid,
+                    title: mr.title,
+                    url: self.pull_request_url(mr.iid),
                     head_ref: mr.source_branch,
                     base_ref: mr.target_branch,
                     labels: mr.labels,

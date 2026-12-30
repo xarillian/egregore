@@ -152,10 +152,20 @@ struct WorkItem {
   history @7 :List(WorkChange);
 }
 
-# The issues in the queue and in progress, as the daemon last read them. Both calls fail until it has read its projects.
+struct MergedPullRequest {
+  project @0 :Text;
+  number @1 :UInt64;
+  title @2 :Text;
+  url @3 :Text;
+  mergedAt @4 :UInt64;
+}
+
+# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
+# and `item` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
+  merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
@@ -219,6 +229,30 @@ interface WorktreeDesk {
   create @0 (repo :Text, branch :Text) -> (path :Text);
   # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now.
   openPullRequests @1 () -> (archon :Text, limit :UInt32, open :List(Text));
+}
+
+enum SnagKind {
+  repair @0;
+  improvement @1;
+}
+
+struct SnagReport {
+  kind @0 :SnagKind;
+  summary @1 :Text;
+  model @2 :Text;
+  hasHypothesis @3 :Bool;
+  hypothesis @4 :Text;
+  hasProject @5 :Bool;
+  project @6 :Text;
+  # The repository of the directory that the agent ran the command in. The daemon uses it only for the aeon and archons.
+  here @7 :Text;
+  fileIssue @8 :Bool;
+}
+
+# Records and files the snags of one agent. `recorded` is false when no project was named and the machine config does not
+# list `here`. Nothing has changed then. `hasIssue` is true when the snag has an issue, whichever report filed it.
+interface SnagDesk {
+  report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
 }
 
 interface FactoryService {

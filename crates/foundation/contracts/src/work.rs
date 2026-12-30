@@ -178,6 +178,17 @@ pub struct WorkItem {
     pub history: Vec<WorkChange>,
 }
 
+/// A pull request that merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPullRequest {
+    /// The project's `owner/repo`.
+    pub project: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub merged_at: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Step, WaitsOn};

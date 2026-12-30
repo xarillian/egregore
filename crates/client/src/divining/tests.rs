@@ -18,8 +18,8 @@ use egregore_divining_domain::{
     Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency,
     VerdictKind,
 };
-use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
+use egregore_divining_rank::{FlagState, RankedThread};
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
@@ -90,7 +90,14 @@ fn detail() -> ThreadDetail {
 }
 
 fn ranked() -> RankedThread {
-    RankedThread { summary: summary(), score: 2.5, reasons: vec!["urgent".to_owned()], read_at: Some(7) }
+    RankedThread {
+        summary: summary(),
+        score: 2.5,
+        reasons: vec!["urgent".to_owned()],
+        read_at: Some(7),
+        pinned: FlagState::Present,
+        dismissed_at: Some(8),
+    }
 }
 
 fn verdict() -> AttachmentVerdict {
@@ -413,6 +420,17 @@ impl dc::feed_viewer::Server for FakeBoard {
         Ok(())
     }
 
+    async fn remove_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReactionParams,
+        _results: dc::feed_viewer::RemoveReactionResults,
+    ) -> capnp::Result<()> {
+        let asked = params.get()?;
+        let thread = read_thread_id(asked.get_thread_id()?)?;
+        self.record(format!("remove reaction {thread} {:?}", from_capnp_reaction_kind(asked.get_kind()?)));
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,
@@ -696,6 +714,7 @@ async fn feed_calls_send_reactions_and_engagement() {
             rpc_set_reaction(&service, &on_thread, "operator", ReactionKind::Pin, 42).await.expect("thread");
             let on_message = ReactionTarget::Message(message().id);
             rpc_set_reaction(&service, &on_message, "operator", ReactionKind::Upvote, 43).await.expect("message");
+            rpc_remove_reaction(&service, &thread_id(), ReactionKind::Pin).await.expect("remove");
             rpc_record_engagement(&service, &events).await.expect("record")
         })
         .await;
@@ -707,6 +726,7 @@ async fn feed_calls_send_reactions_and_engagement() {
         [
             "react [thr-1] [] operator Pin 42".to_owned(),
             "react [] [msg-1] operator Upvote 43".to_owned(),
+            "remove reaction thr-1 Pin".to_owned(),
             format!("engagement {opened:?}"),
             format!("engagement {skipped:?}"),
         ]

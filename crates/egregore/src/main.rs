@@ -34,6 +34,8 @@ mod projects;
 mod repeated_failure;
 mod rounds;
 mod rpc;
+mod snag_desk;
+mod snag_filing;
 mod usage_desk;
 mod usage_viewer;
 mod usage_watcher;
