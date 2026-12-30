@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
-    AgentAlarm, ArchonActivity, ArchonMail, ArchonRecord, ArchonSession, ArchonState, ArchonSummary, ArchonWake,
-    AttachPreparation, ItemClosure, MailboxItem, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeBatchRecord,
-    WakeSource,
+    AgentAlarm, AgentLifecycle, ArchonActivity, ArchonMail, ArchonRecord, ArchonSession, ArchonState, ArchonSummary,
+    ArchonWake, AttachPreparation, ItemClosure, MailboxItem, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    WakeBatchRecord, WakeSource,
 };
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
@@ -15,9 +15,6 @@ const SECONDS_PER_DAY: u64 = 86_400;
 
 /// How many wakes of each archon the operator sees.
 const SHOWN_WAKES: usize = 8;
-
-/// The aeon has a row in the store too, and it is not an archon.
-const AEON: &str = "aeon";
 
 /// Callback invoked when `triggerWake` requests an immediate manual wake.
 pub type WakeTriggerHook = Arc<dyn Fn(&str, &str, WakeSource) -> Result<()> + Send + Sync>;
@@ -287,7 +284,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
 
     fn archon_activity(&self, now_epoch_secs: u64) -> Result<Vec<ArchonActivity>> {
         let store = self.lock()?;
-        let archons = store.list_agents()?.into_iter().filter(|row| row.name != AEON);
+        let archons = store.list_agents()?.into_iter().filter(is_archon);
         archons
             .map(|row| {
                 Ok(ArchonActivity {
@@ -304,7 +301,10 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
 
     fn require_archon(&self, agent: &str) -> Result<()> {
         let store = self.lock()?;
-        require_active_agent(&store, agent).map(drop)
+        match active_agent(&store, agent)?.filter(is_archon) {
+            Some(_) => Ok(()),
+            None => Err(Error::Validation(format!("There is no archon `{agent}`."))),
+        }
     }
 
     fn close_item(
@@ -498,6 +498,11 @@ fn active_agent(store: &SwarmStore, agent: &str) -> Result<Option<ArchonRecord>>
 
 fn require_active_agent(store: &SwarmStore, agent: &str) -> Result<ArchonRecord> {
     active_agent(store, agent)?.ok_or_else(|| not_found(agent))
+}
+
+/// Returns whether `row` is an archon and not the aeon, which has a row too.
+fn is_archon(row: &ArchonRecord) -> bool {
+    row.lifecycle == AgentLifecycle::OnDemand
 }
 
 fn not_found(agent: &str) -> Error {
