@@ -5373,10 +5373,16 @@ impl AppWindow {
         }
         if cmd.get("status").is_some() {
             let round = |v: f32| (v as f64 * 100.0).round() / 100.0;
-            let mut errors: Vec<String> = ["settings", "keys", "layout", "programs"]
+            let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(
+                    self.copies
+                        .values()
+                        // The folder's own line gives the reason for all of its copies.
+                        .filter(|c| self.unsupported(&c.inst.name).is_none())
+                        .filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))),
+                )
                 .chain(
                     self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))),
                 )
@@ -5386,9 +5392,6 @@ impl AppWindow {
                     s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))
                 }))
                 .collect();
-            // A shown copy and its folder give the same reason.
-            let mut listed = HashSet::new();
-            errors.retain(|error| listed.insert(error.clone()));
             return json!({
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
@@ -5519,7 +5522,7 @@ impl AppWindow {
             crate::macos::refresh_menus(cx);
         }
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let edited: BTreeSet<String> = changed_mods
+        let mut edited: BTreeSet<String> = changed_mods
             .into_iter()
             .filter(|name| {
                 let Some(folder) = self.folders.get(name) else { return true };
@@ -5549,7 +5552,8 @@ impl AppWindow {
         if retry {
             self.sync(window, cx);
         }
-        let edited = self.keep_unsupported_running(edited);
+        // A mod that the window no longer supports keeps the code that it runs.
+        edited.retain(|name| self.unsupported(name).is_none());
         let Some(runtime) = self.runtime.clone() else { return };
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
@@ -5587,18 +5591,6 @@ impl AppWindow {
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
-    }
-
-    /// Takes the mods that the window no longer supports out of `edited`. Their loaded copies keep the code that they
-    /// run and show the reason.
-    fn keep_unsupported_running(&mut self, edited: BTreeSet<String>) -> BTreeSet<String> {
-        let (unsupported, supported): (BTreeSet<_>, BTreeSet<_>) =
-            edited.into_iter().partition(|name| self.unsupported(name).is_some());
-        let folders = &self.folders;
-        for copy in self.copies.values_mut().filter(|c| unsupported.contains(&c.inst.name)) {
-            copy.error = folders.get(&copy.inst.name).and_then(|folder| folder.api_error.clone());
-        }
-        supported
     }
 
     /// Returns why the window does not support the mod `name`, or `None` when it does.
@@ -5706,8 +5698,6 @@ impl AppWindow {
             .copies
             .iter()
             .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
-            // A load would fail and end the version that still runs.
-            .filter(|(_, c)| c.root.is_none() || self.unsupported(&c.inst.name).is_none())
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {

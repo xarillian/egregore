@@ -9,35 +9,14 @@ import {
   checkKitchenSinkCoverage,
   checkKitchenSinkCoverageSource,
   loadRepoApi,
+  type ModApi,
 } from "./api-lock";
-import { apiVersion, checkApiVersion, describeBreak, loadModApis, type ModApi } from "./api-version";
+import { apiVersion, checkApiVersion, describeBreak } from "./api-version";
 
-const { releasedKit, releasedHerdr, currentKit, currentHerdr, currentEgregore } = loadRepoApi();
+const repo = loadRepoApi();
+const { kit: releasedKit, herdr: releasedHerdr } = repo.released;
+const { kit: currentKit, herdr: currentHerdr, egregore: currentEgregore } = repo.current;
 const currentHost = { herdr: currentHerdr, egregore: currentEgregore };
-const repo = loadModApis();
-
-/** Returns `source` with its only `from` as `to`. */
-function changed(source: string, from: string, to: string): string {
-  expect(source.split(from).length).toBe(2);
-  return source.replace(from, to);
-}
-
-function withKit(api: ModApi, from: string, to: string): ModApi {
-  return { ...api, kit: changed(api.kit, from, to) };
-}
-
-function withHerdr(api: ModApi, from: string, to: string): ModApi {
-  return { ...api, host: { ...api.host, herdr: changed(api.host.herdr, from, to) } };
-}
-
-function withEgregore(api: ModApi, from: string, to: string): ModApi {
-  return { ...api, host: { ...api.host, egregore: changed(api.host.egregore, from, to) } };
-}
-
-function withVersion(api: ModApi, version: number): ModApi {
-  const declared = (n: number) => `export function apiVersion(): ${n};`;
-  return withEgregore(api, declared(apiVersion(api.host.egregore)), declared(version));
-}
 
 /**
  * Explicit allowlist for symbols intentionally not exercised in the headless
@@ -88,30 +67,32 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
 
   // --- Versions ---
 
-  const breaks: [string, ModApi][] = [
-    ["a function removed from egregore", withEgregore(repo.released, "export function daemon()", "export function renamed()")],
-    ["a function removed from herdr", withHerdr(repo.released, "export function spaces()", "export function renamed()")],
-    [
-      "a changed gpui-kit method",
-      withKit(
-        repo.released,
-        "    notify(target?: Entity): void;",
-        "    notify(target: Entity): void;",
-      ),
-    ],
+  const withVersion = (api: ModApi, version: number): ModApi => ({
+    ...api,
+    egregore: api.egregore.replace(/apiVersion\(\): \d+/, `apiVersion(): ${version}`),
+  });
+  // Small declarations: the type check of the real ones takes almost 4 GB of memory.
+  const small: ModApi = {
+    kit: 'declare module "gpui-kit" { export class Context { notify(target?: string): void; } }',
+    herdr: "export function spaces(): string[];",
+    egregore: "export function apiVersion(): 1;\nexport function daemon(): string;",
+  };
+  const breaks: [string, Partial<ModApi>][] = [
+    ["a function removed from egregore", { egregore: "export function apiVersion(): 1;" }],
+    ["a function removed from herdr", { herdr: "" }],
+    ["a changed gpui-kit method", { kit: small.kit.replace("target?", "target") }],
   ];
-  for (const [label, broken] of breaks) {
+  for (const [label, change] of breaks) {
     test(`${label} needs the next version`, () => {
-      const version = apiVersion(repo.released.host.egregore);
-      expect(checkApiVersion(repo.released, broken).ok).toBe(false);
-      expect(checkApiVersion(repo.released, withVersion(broken, version + 1)).ok).toBe(true);
+      const broken = { ...small, ...change };
+      expect(checkApiVersion(small, broken).ok).toBe(false);
+      expect(checkApiVersion(small, withVersion(broken, 2)).ok).toBe(true);
     });
   }
 
   test("a version that does not follow the released one fails and names both", () => {
-    const released = withVersion(repo.released, 3);
     for (const version of [2, 5]) {
-      const report = checkApiVersion(released, withVersion(repo.released, version));
+      const report = checkApiVersion(withVersion(small, 3), withVersion(small, version));
       expect(report.ok).toBe(false);
       expect(report.failures[0].message).toContain("the released version is 3");
       expect(report.failures[0].message).toContain(`not ${version}`);
@@ -119,12 +100,8 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
   });
 
   test("an added function needs no new version", () => {
-    const added = withEgregore(
-      repo.released,
-      "export function daemon()",
-      "export function added(): string;\nexport function daemon()",
-    );
-    expect(checkApiVersion(repo.released, added).failures).toEqual([]);
+    const added = { ...small, egregore: `${small.egregore}\nexport function added(): string;` };
+    expect(checkApiVersion(small, added).failures).toEqual([]);
   });
 
   test("declarations without a version are refused", () => {

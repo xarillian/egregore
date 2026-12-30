@@ -15,29 +15,6 @@ struct Deprecation {
     replacement: String,
 }
 
-/// A line of a mod's script that uses a deprecated function.
-#[derive(Debug, PartialEq)]
-pub(super) struct DeprecatedUse {
-    /// The script, relative to the mod's folder.
-    file: PathBuf,
-    line: usize,
-    module: String,
-    function: String,
-    replacement: String,
-}
-
-impl std::fmt::Display for DeprecatedUse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { file, line, module, function, replacement } = self;
-        write!(
-            f,
-            "{}:{line}: {function} of \"{module}\" is deprecated. {replacement} It works until version {} of the mod API.",
-            file.display(),
-            MOD_API_VERSION + 1
-        )
-    }
-}
-
 /// Returns each export whose doc comment has `@deprecated`. The replacement ends at the next tag.
 fn deprecations(declarations: &str) -> anyhow::Result<Vec<Deprecation>> {
     let documented_export = Regex::new(
@@ -53,51 +30,53 @@ fn deprecations(declarations: &str) -> anyhow::Result<Vec<Deprecation>> {
     Ok(documented_export.captures_iter(declarations).filter_map(deprecation).collect())
 }
 
-/// Returns where the scripts in `dir` use a deprecated function, by file and line. `modules` pairs the name of each
-/// module with its declarations.
+/// Returns a line of text for each place where the scripts in `dir` use a deprecated function, by file and line.
+/// `modules` pairs the name of each module with its declarations.
 ///
 /// It reads the text of a script, so it misses a name that the script builds while it runs.
-pub(super) fn deprecated_uses(dir: &Path, modules: &[(&str, &str)]) -> anyhow::Result<Vec<DeprecatedUse>> {
+pub(super) fn deprecated_uses(dir: &Path, modules: &[(&str, &str)]) -> anyhow::Result<Vec<String>> {
     let mut searches = Vec::new();
     for (module, declarations) in modules {
         let deprecated = deprecations(declarations)?;
         if !deprecated.is_empty() {
-            searches.push((ImportSearch::new(module)?, deprecated));
+            searches.push((module, ImportSearch::new(module)?, deprecated));
         }
     }
     if searches.is_empty() {
         return Ok(Vec::new());
     }
+    let next_version = MOD_API_VERSION + 1;
     let mut uses = Vec::new();
     for script in scripts(dir)? {
         let source = std::fs::read_to_string(&script).with_context(|| format!("read {}", script.display()))?;
-        let file = script.strip_prefix(dir)?;
-        let first = uses.len();
-        for (search, deprecated) in &searches {
+        let file = script.strip_prefix(dir)?.display();
+        let mut found = Vec::new();
+        for (module, search, deprecated) in &searches {
             for Deprecation { function, replacement } in deprecated {
-                uses.extend(search.lines_using(&source, function)?.into_iter().map(|line| DeprecatedUse {
-                    file: file.to_owned(),
-                    line,
-                    module: search.module.clone(),
-                    function: function.clone(),
-                    replacement: replacement.clone(),
+                found.extend(search.lines_using(&source, function)?.into_iter().map(|line| {
+                    let text = format!(
+                        "{file}:{line}: {function} of \"{module}\" is deprecated. {replacement} It works until version \
+                         {next_version} of the mod API."
+                    );
+                    (line, text)
                 }));
             }
         }
-        uses[first..].sort_by_key(|found| found.line);
+        found.sort_by_key(|(line, _)| *line);
+        uses.extend(found.into_iter().map(|(_, text)| text));
     }
     Ok(uses)
 }
 
-/// Returns the `.js` and `.mjs` files below `dir` in order, without hidden ones, symlinks, and `node_modules`.
+/// Returns the `.js` and `.mjs` files below `dir` in order, without symlinks and what is not a mod's own source.
 fn scripts(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_owned()];
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder).with_context(|| format!("read {}", folder.display()))? {
             let entry = entry?;
-            let (path, kind, name) = (entry.path(), entry.file_type()?, entry.file_name());
-            if name.to_string_lossy().starts_with('.') || name == "node_modules" {
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            if !herdr_shell::application_file_counts(path.strip_prefix(dir)?) {
                 continue;
             }
             if kind.is_dir() {
@@ -115,7 +94,6 @@ fn scripts(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 /// Finds the imports of one module in a script.
 struct ImportSearch {
-    module: String,
     /// `import { a, b as c } from` and `export { a } from`.
     named: Regex,
     /// `import * as x from` and `import()`.
@@ -128,7 +106,6 @@ impl ImportSearch {
         let from = format!(r#"["']{}["']"#, regex::escape(module));
         let default = r"(?:[\w$]+\s*,\s*)?";
         Ok(Self {
-            module: module.to_owned(),
             named: Regex::new(&format!(r"\b(?:import|export)\s*{default}\{{(?<names>[^}}]*)\}}\s*from\s*{from}"))?,
             whole: Regex::new(&format!(
                 r"\bimport\s*(?:{default}\*\s*as\s+[\w$]+\s*from\s*{from}|\(\s*{from}\s*[,)])"
@@ -139,6 +116,9 @@ impl ImportSearch {
 
     /// Returns the lines, counted from 1, that take `function` from the module.
     fn lines_using(&self, source: &str, function: &str) -> anyhow::Result<BTreeSet<usize>> {
+        if !source.contains(function) {
+            return Ok(BTreeSet::new());
+        }
         let name = regex::escape(function);
         let imported = Regex::new(&format!(r"(?:^|,)\s*(?<name>{name})\b"))?;
         let mut starts: Vec<usize> = Vec::new();
@@ -280,7 +260,7 @@ export const Stale: { new: () => unknown };
         let uses = deprecated_uses(&folder.0, &[("herdr", HERDR), ("egregore", "export function daemon(): 1;")]);
 
         // Assert
-        let printed: Vec<String> = uses.unwrap().iter().map(|found| found.to_string().replace('\\', "/")).collect();
+        let printed: Vec<String> = uses.unwrap().iter().map(|found| found.replace('\\', "/")).collect();
         let next = MOD_API_VERSION + 1;
         assert_eq!(
             printed,
