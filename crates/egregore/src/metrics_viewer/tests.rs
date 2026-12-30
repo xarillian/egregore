@@ -167,11 +167,12 @@ fn shown(rows: Vec<Vec<MetricsValue>>) -> Vec<Vec<String>> {
     rows.into_iter().map(|row| row.into_iter().map(value).collect()).collect()
 }
 
-fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> =
-        fs::read_dir(dir).expect("directory").map(|entry| entry.expect("entry").path()).collect();
-    files.sort();
-    files
+/// Returns the databases in `dir`, without the `-wal` and `-shm` files that SQLite adds and removes beside each one.
+fn databases_in(dir: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(dir).expect("directory").map(|entry| entry.expect("entry").path());
+    let mut databases: Vec<PathBuf> = files.filter(|file| file.extension().is_some_and(|kind| kind == "db")).collect();
+    databases.sort();
+    databases
 }
 
 #[tokio::test]
@@ -220,8 +221,6 @@ async fn every_statement_but_a_select_is_refused() {
         "SELECT 1 FROM tokens; SELECT 2 FROM tokens".to_owned(),
         "SELECT 1 FROM tokens; DROP TABLE tokens".to_owned(),
     ];
-    machine.query("SELECT 1 FROM tokens").await;
-    let before = files_in(&dir);
 
     // Execute
     let mut refusals = Vec::new();
@@ -233,7 +232,7 @@ async fn every_statement_but_a_select_is_refused() {
     for (statement, refusal) in refusals {
         assert!(refusal.contains("a query is one `select` on the published tables"), "{statement}: {refusal}");
     }
-    assert_eq!(files_in(&dir), before);
+    assert_eq!(databases_in(&dir), [machine.db_path, machine.memory_path]);
 }
 
 #[tokio::test]
