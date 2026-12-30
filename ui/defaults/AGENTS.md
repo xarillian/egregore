@@ -1517,14 +1517,15 @@ functions that change the board write anything.
 - `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
-- `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that egregore
-  reads, its triage rules, lints, instruction files, templates, skills and commands). It is a lot to take on each render, so compare `configRevision()` first, which counts the
-  changes. `previewConfig(changes)` resolves with what
+- `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
+  egregore reads, its triage rules, lints, instruction files, templates, skills and commands). It is a lot to take on
+  each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
   changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
   them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.
   `seen` is the `before` text of each file in the preview, and the save rejects when a file has changed since. Undo a save
-  with `{path, text: before}` for each of its files. These functions concern this computer alone. The shipped
-  `config` mod is the page that uses them.
+  with `{path, text: before}` for each of its files. `projectAt(folder)` resolves with the main checkout of a folder's
+  repository and the name that `[projects]` gives it. These functions concern this computer alone. The shipped `config`
+  mod is the page that uses them.
 - `prompts()` (`prompts`: every prompt egregore sends and every skill it gives its agents; `placeholders`: what each
   `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to

@@ -2,11 +2,16 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Popup, Textarea, TextView } from "gpui-base";
 import { settings } from "herdr";
-import { commandText, dotted, listed, moved, same, tomlText, withEntry, withLevel, withoutEntry, words } from "./values.js";
-import { baselineSkills, baseName } from "./library.js";
+import { commandText, dotted, isUnder, listed, moved, same, tomlText, withEntry, withLevel, withoutEntry, words } from "./values.js";
+import { baselineSkills, baseName, fullPath } from "./library.js";
 
 export const icon = (name, size = 18) => svg(`mods/config/${name}.svg`).size(size).flex_none();
-export const mono = el => el.font_family(settings().font_family ?? "JetBrains Mono");
+let monoFont = "JetBrains Mono";
+// Reads the font once for a draw, because `settings()` converts every setting of the window.
+export function readFont() {
+  monoFont = settings().font_family ?? "JetBrains Mono";
+}
+export const mono = el => el.font_family(monoFont);
 const GOLD = "ring";
 // The width of a digit at the size of the page's text.
 const DIGIT = 8.4;
@@ -217,14 +222,11 @@ export class Controls {
     return el.bg(t.raised).child(div().min_w(0).child(label)).child(this.iconButton(`${id}-remove`, "x", "Remove", remove, { label: `Remove ${label}` }));
   }
 
-  adder(id, { name, hint, add, width = 230 }) {
+  adder(id, { name, hint, add }) {
     const { fields, t } = this.page;
-    const commit = text => {
-      this.page.adding.delete(id);
-      if (text.trim()) add(text.trim());
-    };
+    const commit = text => { if (text.trim()) add(text.trim()); };
     return h_flex().w_full().max_w(420).gap(4)
-      .child(this.text(id, { value: "", placeholder: hint ?? "", commit: (text, cx) => this.page.act(() => commit(text), cx), adds: true }, el => el.flex_1().min_w(Math.min(width, 150))))
+      .child(this.text(id, { value: "", placeholder: hint ?? "", commit: (text, cx) => this.page.act(() => commit(text), cx), adds: true }, el => el.flex_1().min_w(150)))
       .child(this.press(`${id}-add`, () => {}, { label: `Add to ${name}` }).px(10).h(35).flex().items_center().bg(t.raised).text_color(this.color).hover(s => s.bg(t.hover))
         .on_mouse_down("left", (_e, cx) => fields.submit(id, cx)).child("Add"));
   }
@@ -249,7 +251,8 @@ export class Controls {
   }
 
   skills(id, row, list, set, held) {
-    const { v, place } = this.page;
+    const { v, place, parts } = this.page;
+    held = held.filter(path => parts.library.gets(null, row.role, "skills", fullPath(path)));
     const own = baselineSkills(row.role).map(skill => skill.name);
     const got = new Set([...own, ...held.map(baseName), ...list.map(baseName)]);
     const offer = (head, entries) => {
@@ -275,7 +278,7 @@ export class Controls {
     const chips = h_flex().flex_wrap().gap(6).items_center()
       .children([...held, ...global].map(name => this.chip(`${id}-held-${name}`, name, { held: true, title: "From Global" })))
       .children(list.map((name, i) => this.chip(`${id}-${i}`, name, { remove: () => set(list.filter((_, j) => j !== i)) })))
-      .children(own.map(name => this.chip(`${id}-own-${name}`, name, { title: "Set up in this file", remove: () => this.removeServer(place, defined([name])) })));
+      .children(own.map(name => this.chip(`${id}-own-${name}`, name, { title: "Set up in this file", remove: () => v.removeTable(place, defined([name])) })));
     if (ui.server === id) return chips.child(this.newServer(id, defined));
     const options = [...left.map(name => [name, name]), ["+", "New server…"]];
     return chips.child(this.select(`${id}-new`, options, null, name => { if (name === "+") ui.server = id; else set([...list, name]); }, { show: "Add a server", label: "Add an MCP server" }));
@@ -287,18 +290,11 @@ export class Controls {
     const target = v.target(place, key);
     const names = new Set(v.value(place, key) ?? []);
     for (const change of v.changes()) {
-      if (change.path !== target.path || !change.key || !same(change.key.slice(0, 3), target.key)) continue;
+      if (!isUnder(change, target)) continue;
       if (change.value === null) names.delete(change.key[3]);
       else names.add(change.key[3]);
     }
     return [...names];
-  }
-
-  removeServer(place, key) {
-    const { v } = this.page;
-    const { path } = v.target(place, key);
-    for (const [id, change] of v.draft) if (change.path === path && change.key && same(change.key.slice(0, 4), key)) v.drop(id);
-    if ((v.livePlace(place)?.settings[dotted(key.slice(0, 3))]?.value ?? []).includes(key[3])) v.put({ path, key, value: null });
   }
 
   newServer(id, defined) {
@@ -434,15 +430,7 @@ export class Controls {
     const { t, v } = this.page;
     return h_flex().w_full().max_w(860).mt(30).pb(12).border_b_1().border_color(t.border).items_center()
       .child(div().flex_1().text_size(18).font_semibold().child(row.name))
-      .when(row.remove !== undefined, el => el.child(this.iconButton(`remove-${row.name}`, "x", "Remove", () => this.removeTable(row.remove), { label: `Remove ${row.name}` })));
-  }
-
-  // Removes a table of this computer's config, with the changes to its keys.
-  removeTable(key) {
-    const { v } = this.page;
-    const { path } = v.target(null, key);
-    for (const [id, change] of v.draft) if (change.path === path && change.key && same(change.key.slice(0, key.length), key)) v.drop(id);
-    if (Object.entries(v.livePlace(null).settings).some(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`))) v.put({ path, key, value: null });
+      .when(row.remove !== undefined, el => el.child(this.iconButton(`remove-${row.name}`, "x", "Remove", () => v.removeTable(null, row.remove), { label: `Remove ${row.name}` })));
   }
 
   // What a row shows, and how to change it: a setting, a field of a rule file, or a list in a file of its own.
@@ -473,7 +461,6 @@ export class Controls {
   // A harness that the file does not have yet needs both of its slot counts with any other key.
   setting(place, row, value) {
     const { v } = this.page;
-    if (row.slot) return this.slot(row, value);
     v.set(place, row.key, value);
     if (row.key[0] !== "harnesses" || value === null) return;
     for (const key of ["daytime_slots", "nighttime_slots"]) if (v.value(null, ["harnesses", row.key[1], key]) === null) v.set(null, ["harnesses", row.key[1], key], 0);

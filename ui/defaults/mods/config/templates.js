@@ -1,9 +1,9 @@
 // The templates that a person can edit: a project's own, Global's, or the ones egregore ships.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { prompts } from "egregore";
 import { mono } from "./controls.js";
 import { TEMPLATE_NAMES } from "./prompts.js";
+import { shipped } from "./shipped.js";
 
 const SOURCES = { defaults: "From Global", egregore: "From egregore" };
 const HELP = { "comment-signature": "Agents end every comment that they post on an issue or a change with this text. egregore adds a hidden tag after it, to tell an agent's comments from yours. If the text is empty, comments have no visible signature." };
@@ -27,7 +27,7 @@ export class Templates {
       this.page.changed(cx);
     };
     const height = name === "comment-signature" ? SHORT : Math.max(300, this.page.height - 250);
-    const { placeholders } = prompts().templates.find(shipped => shipped.name === name);
+    const { placeholders } = shipped().templates.find(template => template.name === name);
     const notes = [error, v.refusal(path)].filter(Boolean);
     return v_flex().w_full().max_w(860)
       .child(h_flex().w_full().min_h(30).items_center().text_color(t.muted)

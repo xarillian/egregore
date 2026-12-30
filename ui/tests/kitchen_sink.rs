@@ -413,6 +413,11 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
         });
     }
+    let found = state.clone();
+    module = module.async_function("projectAt", move |_| {
+        found.borrow_mut().called.insert("projectAt".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "root": "/app", "project": "acme/app" })))))
+    });
     for name in ["previewConfig", "saveConfig"] {
         let state = state.clone();
         module = module.async_function(name, move |_| {

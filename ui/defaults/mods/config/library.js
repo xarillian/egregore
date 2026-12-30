@@ -1,33 +1,34 @@
 // The skills and commands, with a column for each role whose agents can get them.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { prompts } from "egregore";
 import { home } from "herdr";
 import { ROLES } from "./settings.js";
+import { shipped } from "./shipped.js";
 
 export const baseName = path => path.split(/[/:]/).pop().replace(/\.md$/, "");
-export const baselineSkills = role => prompts().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(role));
+export const baselineSkills = role => shipped().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(role));
 
 // A skill can describe itself at length, and its first sentence says what it is.
 const firstSentence = text => text.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? text;
 // The path of an entry or of a declared folder, in one spelling for both.
-const fullPath = (path, root) => path.startsWith("~/") ? `${home()}${path.slice(1)}` : path.startsWith("/") ? path : `${root ?? ""}/${path}`;
+export const fullPath = (path, root) => path.startsWith("~/") ? `${home()}${path.slice(1)}` : path.startsWith("/") ? path : `${root ?? ""}/${path}`;
 
 export class Library {
   constructor(page) {
     this.page = page;
   }
 
-  declared(place, role, kind) {
+  // The paths that a place declares in one of a role's lists.
+  declared(place, role, key) {
     const { v } = this.page;
-    const root = v.livePlace(place)?.root;
-    const paths = key => (v.value(place, ["agents", role, key]) ?? []).map(path => fullPath(path, root));
-    return { given: paths(kind), left: kind === "skills" ? paths("exclude_skills") : [] };
+    return (v.value(place, ["agents", role, key]) ?? []).map(path => fullPath(path, v.livePlace(place)?.root));
   }
 
-  // Whether a role gets an entry: the entry or its folder is declared, and neither is excluded.
+  // Whether what `place` declares gives a role an entry: the entry or its folder is declared, and neither Global nor the
+  // project on the page excludes it.
   gets(place, role, kind, path) {
-    const { given, left } = this.declared(place, role, kind);
+    const given = this.declared(place, role, kind);
+    const left = kind === "skills" ? [...new Set([null, this.page.place])].flatMap(place => this.declared(place, role, "exclude_skills")) : [];
     const covers = paths => paths.some(folder => folder === path || path.startsWith(`${folder.replace(/\/$/, "")}/`));
     return covers(given) && !covers(left);
   }
@@ -52,7 +53,7 @@ export class Library {
     const { v } = this.page;
     const yours = { name: "Yours", where: `~/.claude/${kind}, ~/.agents/${kind}`, entries: v.livePlace(null)?.[kind] ?? [], place: null };
     const project = { name: "From this project", where: `.agents/${kind}`, entries: v.livePlace(place)?.[kind] ?? [], place };
-    const skills = prompts().prompts.filter(prompt => prompt.reader === "skill").map(({ name, about }) => ({ name, description: about, path: null }));
+    const skills = shipped().prompts.filter(prompt => prompt.reader === "skill").map(({ name, about }) => ({ name, description: about, path: null }));
     return [...(place === null ? [] : [project]), yours, ...(kind === "skills" ? [{ name: "From egregore", where: "", entries: skills, place: null }] : [])]
       .filter(group => group.entries.length);
   }
@@ -61,7 +62,7 @@ export class Library {
     const { t, place, controls, v } = this.page;
     const id = `tick-${kind}-${group.name}-${entry.name}-${role}`;
     const label = `${entry.name}, ${roleName}`;
-    const isBaseline = entry.path === null && prompts().prompts.some(prompt => prompt.reader === "skill" && prompt.name === entry.name && prompt.roles.includes(role));
+    const isBaseline = entry.path === null && baselineSkills(role).some(skill => skill.name === entry.name);
     // What Global gives, and what egregore gives, is not this place's to change.
     const isLocked = entry.path === null || group.place !== place;
     const on = isBaseline || entry.path !== null && this.gets(group.place, role, kind, fullPath(entry.path, v.livePlace(group.place)?.root));

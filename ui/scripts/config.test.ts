@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
-import { HARNESSES, groups, harnessCells, pages, rowsOf, search, slotCells } from "../defaults/mods/config/settings.js";
+import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, arrows, counts, nameOf } from "../defaults/mods/config/steps.js";
-import { Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
+import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
 
 const APP = "acme/app";
 const CONFIG = "/config.toml";
 const MANIFEST = "/app/.agents/egregore.toml";
-const file = (value: unknown) => ({ value, source: "file", allowed: [] });
-const fallback = (value: unknown) => ({ value, source: "egregore", allowed: [] });
+const file = (value: unknown) => ({ value, source: "file" });
+const fallback = (value: unknown) => ({ value, source: "egregore" });
 const place = (project: string | null, path: string, settings: object) => ({
   project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], skills: [], commands: [], servers: [],
 });
@@ -166,6 +166,38 @@ test("every page belongs to one group", () => {
   }
 });
 
+test("removing a table drops the changes in it, and leaves a change only for a table that the file has", () => {
+  const v = values({ "agents.spec.mcp_servers": file(["docs"]) }, { "strata.old.serve": file(["run"]) });
+  v.set(null, ["strata", "old", "stop"], ["kill"]);
+  v.set(null, ["strata", "new", "serve"], ["run"]);
+
+  v.removeTable(null, ["strata", "old"]);
+  v.removeTable(null, ["strata", "new"]);
+  v.removeTable(APP, ["agents", "spec", "mcp_servers", "docs"]);
+  v.load({ places: v.live, error: null });
+
+  expect(v.changes()).toEqual([{ path: CONFIG, key: ["strata", "old"], value: null }, { path: MANIFEST, key: ["agents", "spec", "mcp_servers", "docs"], value: null }]);
+});
+
+test("the lints page warns of a local judge only where CI would ask it, as the project's own file says", () => {
+  const warns = (manifest: object) => pageWarning(values(manifest), APP, "lints") !== null;
+  const inherited = { value: "local", source: "defaults" };
+
+  expect(warns({ "lint.backend": file("local") })).toBe(true);
+  expect(warns({ "classifier.backend": file("local") })).toBe(true);
+  expect(warns({ "lint.backend": file("local"), "lint.run": file("before") })).toBe(false);
+  expect(warns({ "classifier.backend": file("local"), "lint.backend": file("jev") })).toBe(false);
+  expect(warns({ "lint.backend": inherited })).toBe(false);
+});
+
+test("snags for another repository take the priorities that egregore gives every repository", () => {
+  const shown = (target: string) => rowsOf(values({ "snags.target": file(target), "labels.priority": file(["now", "soon", "later"]) }), APP, pages(APP).find(page => page.id === "snags"))
+    .find(row => row.name === "Priority of a repair").def;
+
+  expect(shown("tracker")).toBe("soon");
+  expect(shown("github")).toBe("p1");
+});
+
 type Schema = Record<string, any>;
 
 // Every setting that a schema documents, by dotted key. `<name>` stands for a name that the operator picks, and `[]`
@@ -194,7 +226,20 @@ function schemaKeys(root: Schema) {
   return found;
 }
 
-const schema = async (name: string) => schemaKeys(await Bun.file(new URL(`../../schemas/${name}.schema.json`, import.meta.url)).json());
+const source = (path: string) => Bun.file(new URL(`../../${path}`, import.meta.url));
+const schema = async (name: string) => schemaKeys(await source(`schemas/${name}.schema.json`).json());
+
+test("the page writes the tables that `[defaults]` takes under it, and no others", async () => {
+  const { properties } = await source("schemas/machine.schema.json").json();
+
+  expect([...DEFAULTED].sort()).toEqual(Object.keys(properties.defaults.properties).sort());
+});
+
+test("the page offers the version of Jev that egregore uses without a setting", async () => {
+  const config = await source("crates/config/src/config/mod.rs").text();
+
+  expect(config.match(/DEFAULT_JEV_MODEL: &str = "(.+)"/)?.[1]).toBe(DEFAULT_JEV);
+});
 
 // Configs that bring every conditional row onto a page.
 const VARIANTS = [

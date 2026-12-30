@@ -9,7 +9,7 @@ const attempts = (v, p) => v.value(p, ["ci", "max_repair_attempts"]) ?? 2;
 // `who` acts in the step, `column` and `row` place it, `page` holds its settings, and `prompts` are sent in it.
 export const STEPS = [
   { id: "queue", name: "Queue", who: "egregore", column: 1, row: 0, what: "Issues that match the filter, and issues you add.", isOff: never },
-  { id: "issues", name: "Issue triage", who: "egregore", column: 1, row: 1, what: "Judges whether an issue is clear enough to start.", isOff: (v, p) => judge(v, p, "classifier") === "none", page: "issues", rules: "issues", prompts: ["classify_prompt"] },
+  { id: "issues", name: "Issue triage", who: "egregore", column: 1, row: 1, what: "Judges whether an issue is clear enough to start.", isOff: (v, p) => judge(v, p, "classifier") === "none", page: "issues", prompts: ["classify_prompt"] },
   { id: "backlog", name: "Backlog", who: "you", column: 0, row: 1, what: "Issues here wait for you to mark them ready.", isOff: never },
   { id: "spec", name: "Spec", who: "agent", column: 1, row: 2, what: "An agent reads the issue and the code, and writes a plan.", isOff: noSpec, page: "spec", prompts: ["daemon_spec_prompt", "denied_spec_section", "spec_denied_message"] },
   { id: "specreview", name: "Spec review", who: "aeon", column: 1, row: 3, what: "The aeon approves the spec or sends it back to the agent that wrote it.", isOff: noSpec, prompts: ["spec_review_request_message"] },
@@ -19,9 +19,9 @@ export const STEPS = [
   { id: "pr", name: "Pull request", who: "agent", column: 1, row: 5, what: "The agent opens it and ends its turn.", isOff: never, prompts: ["pr-authoring"] },
   { id: "closed", name: "Closed, not merged", who: "you", column: 0, row: 5, what: "If you close a change without merging it, the issue goes to the backlog.", isOff: never },
   { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 5, what: "An agent merges the target branch in and resolves the conflicts.", isOff: never, prompts: ["conflict_message", "conflict_repair_prompt"] },
-  { id: "ci", name: "CI", who: "egregore", column: 1, row: 6, what: "The project's own checks and its lints.", isOff: never, page: "lints", rules: "lints" },
+  { id: "ci", name: "CI", who: "egregore", column: 1, row: 6, what: "The project's own checks and its lints.", isOff: never, page: "lints" },
   { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: (v, p) => attempts(v, p) === 0, page: "ci", prompts: ["ci_repair_message", "ci_repair_prompt"] },
-  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", rules: "review", prompts: ["classify_prompt"] },
+  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt"] },
   { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: never, prompts: ["verdict_message"] },
   { id: "yours", name: "Review", who: "you", column: 2, row: 7, what: "Changes that review triage holds wait for you.", isOff: never },
   { id: "merge", name: "Merge queue", who: "egregore", column: 1, row: 8, what: "Brings each passing branch up to date, then merges it.", isOff: (v, p) => (v.value(p, ["review", "auto_merge"]) ?? "off") === "off", page: "merge", prompts: ["branch_update_message"] },

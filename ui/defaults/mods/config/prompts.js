@@ -1,8 +1,8 @@
 // What egregore sends to models: its prompts and skills, to read, and what each placeholder in them stands for.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { prompts } from "egregore";
 import { icon, mono } from "./controls.js";
+import { shipped } from "./shipped.js";
 
 const READERS = [["implementation", "Implementing agent"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
   ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
@@ -14,7 +14,7 @@ const uses = (text, name) => text.includes(braces(name));
 
 // The prompts called `names`, each followed by its parts. A part whose prompt is shown is listed under it alone.
 export function withParts(names) {
-  const all = prompts().prompts;
+  const all = shipped().prompts;
   const parts = names.flatMap(name => [name, ...all.filter(prompt => prompt.part_of === name).map(prompt => prompt.name)]);
   const shown = all.filter(prompt => parts.includes(prompt.name));
   return shown.filter(prompt => !parts.includes(prompt.part_of)).sort((a, b) => parts.indexOf(a.name) - parts.indexOf(b.name))
@@ -24,6 +24,13 @@ export function withParts(names) {
 export class Prompts {
   constructor(page) {
     this.page = page;
+    // The names of the prompts that use each placeholder, once the glossary asks.
+    this.users = new Map();
+  }
+
+  usersOf(name) {
+    if (!this.users.has(name)) this.users.set(name, shipped().prompts.filter(prompt => uses(prompt.text, name)).map(prompt => prompt.name));
+    return this.users.get(name);
   }
 
   // One prompt, which opens to show its whole text.
@@ -40,11 +47,11 @@ export class Prompts {
 
   text(prompt) {
     const { t } = this.page;
-    const known = Object.entries(prompts().placeholders).filter(([name]) => uses(prompt.text, name));
+    const used = Object.entries(shipped().placeholders).filter(([name]) => uses(prompt.text, name));
     return v_flex().w_full().mb(12)
       .child(mono(div().id(`text-${prompt.name}`)).tooltip(prompt.source).w_full().px(12).py(10).bg(t.raised).max_h(420).overflow_y_scroll().text_size(13).line_height(1.55)
         .child(prompt.text.trim()))
-      .children(known.map(([name, meaning]) => this.meaning(name, meaning)));
+      .children(used.map(([name, meaning]) => this.meaning(name, meaning)));
   }
 
   // What a placeholder stands for, and the template that fills it.
@@ -64,7 +71,7 @@ export class Prompts {
   draw() {
     const { controls } = this.page;
     return READERS.flatMap(([reader, name]) => {
-      const names = prompts().prompts.filter(prompt => prompt.reader === reader).map(prompt => prompt.name);
+      const names = shipped().prompts.filter(prompt => prompt.reader === reader).map(prompt => prompt.name);
       return names.length ? [controls.heading(name), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
     });
   }
@@ -72,10 +79,10 @@ export class Prompts {
   // Every placeholder, with the prompts that use it.
   glossary() {
     const { t, ui, controls } = this.page;
-    const { prompts: all, templates } = prompts();
+    const { templates } = shipped();
     const placeholders = this.placeholders();
     const used = name => [
-      ...all.filter(prompt => uses(prompt.text, name)).map(prompt => ({ label: prompt.name, open: () => { this.page.go(null, "prompts"); ui.prompt = prompt.name; } })),
+      ...this.usersOf(name).map(prompt => ({ label: prompt, open: () => { this.page.go(null, "prompts"); ui.prompt = prompt; } })),
       ...templates.filter(template => template.placeholders.some(placeholder => placeholder.name === name))
         .map(template => ({ label: `${TEMPLATE_NAMES[template.name]} template`, open: () => this.openTemplate(template.name) })),
     ];
@@ -95,7 +102,7 @@ export class Prompts {
 
   // What each placeholder stands for, in a prompt or else in a template.
   placeholders() {
-    const { placeholders, templates } = prompts();
+    const { placeholders, templates } = shipped();
     const ofTemplates = templates.flatMap(template => template.placeholders.map(({ name, meaning }) => [name, meaning]));
     return Object.fromEntries(Object.entries({ ...Object.fromEntries(ofTemplates), ...placeholders }).sort(([a], [b]) => a < b ? -1 : 1));
   }

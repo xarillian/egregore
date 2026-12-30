@@ -9,6 +9,16 @@ import { mono } from "./controls.js";
 const COMMIT_TIMEOUT = 600000;
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+// Lines of one kind that follow each other, as one block, so that a long change is few elements to draw.
+export function blocks(lines) {
+  const found = [];
+  for (const { kind, text } of lines) {
+    if (found.at(-1)?.kind === kind) found.at(-1).texts.push(text);
+    else found.push({ kind, texts: [text] });
+  }
+  return found;
+}
+
 export class SaveBar {
   constructor(page) {
     this.page = page;
@@ -19,19 +29,32 @@ export class SaveBar {
     this.isWriting = false;
   }
 
-  // Asks what the draft would do. An answer to an older draft is dropped.
+  // Asks what the draft would do. One question is out at a time, and the draft at its answer is the next one, so typing
+  // does not start a check for each key press.
   preview(cx) {
-    const { v } = this.page;
-    if (!v.draft.size) return;
-    const { version } = v;
+    this.isStale = true;
+    if (this.isAsking) return;
+    this.isAsking = true;
     cx.spawn(async cx => {
-      try {
-        if (v.show(await previewConfig(v.changes()), version)) this.previewError = null;
-      } catch (error) {
-        if (version === v.version) this.previewError = error.message;
+      while (this.isStale) {
+        this.isStale = false;
+        await this.ask();
+        cx.notify();
       }
-      cx.notify();
+      this.isAsking = false;
     });
+  }
+
+  async ask() {
+    const { v } = this.page;
+    const { version } = v;
+    this.previewError = null;
+    if (!v.draft.size) return;
+    try {
+      v.show(await previewConfig(v.changes()), version);
+    } catch (error) {
+      if (version === v.version) this.previewError = error.message;
+    }
   }
 
   // Forgets what an earlier save or refusal said.
@@ -114,7 +137,7 @@ export class SaveBar {
     const line = { table: ["  ", el => el.opacity(0.65)], added: ["+ ", el => el.font_semibold()], removed: ["- ", el => el.opacity(0.65).line_through()] };
     return mono(v_flex().id("config-lines").w_full().max_h(Math.max(120, Math.round(this.page.height * 0.4))).overflow_y_scroll().text_size(13).line_height(1.6).pb(10).border_b_1().border_color(t.muted))
       .children(files.map(file => v_flex().w_full().mt(8).child(div().text_size(13).font_semibold().child(file.path))
-        .children(file.lines.map(({ kind, text }) => line[kind][1](div().w_full()).child(`${line[kind][0]}${text}`)))));
+        .children(blocks(file.lines).map(({ kind, texts }) => line[kind][1](div().w_full()).child(texts.map(text => `${line[kind][0]}${text}`).join("\n"))))));
   }
 
   // Why the draft cannot be saved, for reasons that no row on the page shows.

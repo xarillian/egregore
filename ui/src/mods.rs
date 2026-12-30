@@ -186,7 +186,7 @@ pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: 
 }
 
 /// Returns whether egregore installs the mod `name`, rather than the person.
-pub fn is_installed_by_egregore(name: &str) -> bool {
+fn is_installed_by_egregore(name: &str) -> bool {
     DEFAULT_MODS.iter().any(|(path, _)| path.split('/').next() == Some(name))
 }
 
@@ -553,10 +553,14 @@ fn parse_page(source: &std::io::Result<String>, has_view: bool) -> Result<Option
     Ok(Some(page))
 }
 
-/// Returns each mod's page: by order, then name, then mod.
+/// Returns each mod's page: by order, then name, then mod. A page that the person made replaces the ones of the same
+/// name that egregore installs.
 pub fn pages(found: &BTreeMap<String, Found>) -> Vec<(&str, &Page)> {
     let mut pages: Vec<(&str, &Page)> =
         found.iter().filter_map(|(id, found)| Some((id.as_str(), found.page.as_ref()?))).collect();
+    let own: BTreeSet<&str> =
+        pages.iter().filter(|(id, _)| !is_installed_by_egregore(id)).map(|(_, page)| page.name.as_str()).collect();
+    pages.retain(|(id, page)| !is_installed_by_egregore(id) || !own.contains(page.name.as_str()));
     pages.sort_by(|(a_mod, a), (b_mod, b)| {
         a.order.total_cmp(&b.order).then_with(|| (&a.name, a_mod).cmp(&(&b.name, b_mod)))
     });
@@ -1831,6 +1835,7 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
             move |_| Ok(config_revision(&reads))
         })
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .async_function("projectAt", |a| Ok(answered(crate::configs::project_at(a.string(0)?.into()))))
         .async_function("previewConfig", |a| Ok(answered(crate::configs::preview(from_host(a.value(0)?)))))
         .async_function("saveConfig", |a| {
             if checking() {
@@ -3314,6 +3319,24 @@ mod tests {
         std::fs::remove_dir_all(root.join("inbox")).unwrap();
         let left = scan_dir(&root, "", &found);
         assert_eq!(pages(&left).iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["metrics"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_page_of_the_person_replaces_the_shipped_page_of_the_same_name_everywhere() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-own-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, name) in [("config", "Config"), ("my-config", "Config"), ("inbox", "Inbox")] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("main.js"), "export default class {}").unwrap();
+            let manifest = format!(r#"{{"page":{{"name":"{name}","icon":"mods/{id}/{id}.svg"}}}}"#);
+            std::fs::write(root.join(id).join("mod.json"), manifest).unwrap();
+        }
+
+        let found = scan_dir(&root, "", &BTreeMap::new());
+        let shown: Vec<_> = pages(&found).iter().map(|(id, _)| *id).collect();
+
+        assert_eq!(shown, ["my-config", "inbox"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

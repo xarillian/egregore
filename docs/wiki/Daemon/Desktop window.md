@@ -76,6 +76,7 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only functions that 
 |---|---|
 | `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, and templates |
 | `configRevision()` | How many times `configPlaces()` got a new answer |
+| `projectAt(folder)` | The main checkout of a folder's repository, and its name in `[projects]` |
 | `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |
 | `saveConfig(changes, seen)` | Writes the changes, unless a file differs from its text in `seen` |
 | `prompts()` | The prompts, skills, and templates that egregore ships, and what each placeholder means |

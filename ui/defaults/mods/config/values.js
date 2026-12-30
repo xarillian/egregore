@@ -18,13 +18,16 @@ export function steps(key) {
 }
 
 // The tables of a manifest that `[defaults]` in the machine config also takes.
-const DEFAULTED = new Set(["ci", "classifier", "forge", "graph", "lint", "review", "snags", "spec", "triage", "worktree"]);
+export const DEFAULTED = new Set(["ci", "classifier", "forge", "graph", "lint", "review", "snags", "spec", "triage", "worktree"]);
 
 const RULE_KEYS = { issues: "starts_on", review: "merges_on", lints: "merges_on" };
-const RULE_FOLDERS = { issues: ".agents/classifiers/issues", review: ".agents/classifiers/review", lints: ".agents/lints" };
+export const RULE_FOLDERS = { issues: ".agents/classifiers/issues", review: ".agents/classifiers/review", lints: ".agents/lints" };
 
 const idOf = change => "text" in change ? change.path : `${change.path}\n${JSON.stringify(change.key)}`;
 const isText = change => "text" in change;
+// Whether a change writes the table at `key` of the file at `path`, or something in it.
+export const isUnder = (change, { path, key }) => change.path === path && change.key !== undefined && same(change.key.slice(0, key.length), key);
+export const isDocument = path => /\/(AGENTS|CLAUDE)\.md$/.test(path);
 
 export class Values {
   constructor() {
@@ -34,7 +37,7 @@ export class Values {
     this.draft = new Map();
     // The projects that a change adds, as the first preview after it reads them.
     this.added = [];
-    // What the last preview says. Its `ids` are those of the changes that it was asked about.
+    // What the last preview says of the draft at its `version`. Its `ids` are those of the changes.
     this.preview = null;
     this.version = 0;
   }
@@ -44,7 +47,7 @@ export class Values {
     this.live = places;
     this.error = error;
     this.added = this.added.filter(place => !this.live.some(({ project }) => project === place.project));
-    for (const [id, change] of this.draft) if (same(this.onDisk(change), changed(change))) this.draft.delete(id);
+    for (const [id, change] of this.draft) if (same(this.onDisk(change), changed(change))) this.drop(id);
   }
 
   places() {
@@ -73,7 +76,8 @@ export class Values {
     if (!place) return this.ruleValue(this.known().flatMap(place => place.rules).find(rule => rule.path === change.path), change.key);
     if (typeof change.key.at(-1) === "number") return this.entry(place, change.key);
     const setting = place.settings[dotted(change.key)];
-    if (setting?.source !== "file") return null;
+    if (!setting) return tableOnDisk(place, change.key);
+    if (setting.source !== "file") return null;
     return "toml" in change ? tomlText(setting.value) : setting.value;
   }
 
@@ -140,14 +144,13 @@ export class Values {
   // Keeps what `previewConfig` answered, unless the draft has changed since it was asked.
   show(preview, version) {
     if (version !== this.version || !this.draft.size) return false;
-    this.preview = { ...preview, ids: [...this.draft.keys()] };
+    this.preview = { ...preview, version, ids: [...this.draft.keys()] };
     this.added.push(...preview.places.filter(place => !this.known().some(({ project }) => project === place.project)));
     return true;
   }
 
   isPreviewed() {
-    return this.draft.size === 0 || (this.preview !== null && this.preview.ids.length === this.draft.size
-      && [...this.draft.keys()].every((id, i) => id === this.preview.ids[i]));
+    return this.draft.size === 0 || this.preview?.version === this.version;
   }
 
   refusals() {
@@ -180,7 +183,7 @@ export class Values {
     const place = this.place(project);
     const change = this.draft.get(idOf(target));
     const setting = place?.settings[dotted(target.key)];
-    const shown = { ...target, isChanged: change !== undefined, allowed: setting?.allowed ?? [] };
+    const shown = { ...target, isChanged: change !== undefined };
     if (change && changed(change) !== null) return { ...shown, value: changed(change), own: true, fromGlobal: false };
     const isOwn = setting?.source === "file" && !change;
     const fromGlobal = setting?.source === "defaults" && !(inCi && place.ci);
@@ -211,10 +214,17 @@ export class Values {
     const depth = table.length;
     const inPlace = Object.entries(this.place(project)?.settings ?? {})
       .filter(([key, { value }]) => key.startsWith(`${dotted(table)}.`) && value !== null).map(([key]) => steps(key)[depth]);
-    const { path, key } = this.target(project, table);
-    const drafted = this.changes().filter(change => change.path === path && change.key?.length > key.length
-      && same(change.key.slice(0, key.length), key) && changed(change) !== null).map(change => change.key[key.length]);
+    const target = this.target(project, table);
+    const drafted = this.changes().filter(change => isUnder(change, target) && change.key.length > target.key.length && changed(change) !== null)
+      .map(change => change.key[target.key.length]);
     return [...new Set([...inPlace, ...drafted])];
+  }
+
+  // Removes a table with the changes to its keys.
+  removeTable(project, key) {
+    const target = this.target(project, key);
+    for (const [id, change] of this.draft) if (isUnder(change, target)) this.drop(id);
+    this.put({ path: target.path, key: target.key, value: null });
   }
 
   // Role slots ----------------------------------------------------------------
@@ -339,7 +349,7 @@ export class Values {
     if (!place) return [];
     const known = place.documents.map(file => ({ path: file.path, text: this.text(file.path) ?? "" }));
     const added = this.changes().filter(change => isText(change) && change.text !== null && change.path.startsWith(`${place.root}/`)
-      && /\/(AGENTS|CLAUDE)\.md$/.test(change.path) && !known.some(file => file.path === change.path));
+      && isDocument(change.path) && !known.some(file => file.path === change.path));
     return [...known, ...added.map(({ path, text }) => ({ path, text }))];
   }
 
@@ -351,6 +361,14 @@ export class Values {
   setText(path, text) {
     this.put({ path, text });
   }
+}
+
+// The keys that a place's own file sets in the table at `key`, or null for a table that it does not have. An MCP server
+// is known by its name alone.
+function tableOnDisk(place, key) {
+  if (key.at(-2) === "mcp_servers") return place.settings[dotted(key.slice(0, -1))]?.value?.includes(key.at(-1)) ? [] : null;
+  const names = Object.entries(place.settings).filter(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`)).map(([name]) => name);
+  return names.length ? names : null;
 }
 
 // What a change writes, or null for one that removes.
