@@ -1208,7 +1208,8 @@ can break a mod, not when egregore adds or deprecates a function.
   `api_version` is another one. The mod's place and `egregore-ui status` say
   which version the mod needs and which one the window supports, and every other
   mod runs. A mod that is already running keeps its old code, as after any
-  broken save.
+  broken save, until the window restarts its mods because their memory is
+  nearly used up.
 - A mod without `api_version` loads without this check, and fails only where
   it calls something that is gone.
 - `@deprecated` in a `.d.ts` file marks a function that goes away, and says
