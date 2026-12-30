@@ -79,8 +79,8 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only functions that 
 The panel opens by itself for a project that you add. The **General** page also offers it as **Set it up** while the project has no queue filter.
 
 - Each answer is a change in the draft. Only **Save** writes it. You can close the panel at any time and keep the changes.
-- An answered question stays above the current one. After **Discard**, Setup asks again.
-- If you give the priorities new names, the filter gets the names at the same positions.
+- An answered question stays above the current one while its setting has the value of the answer. After **Discard**, Setup asks again.
+- If you give the priorities new names, every setting of the project that names a priority gets the name at the same position: the filter, `snags.repair_priority`, `snags.improvement_priority`, and `review.thorough_priorities`. A position past the end gets the last name.
 - Linear has fixed priorities, so Setup does not ask about them there.
 
 When the panel opens, [[config#Propose|`egregore config propose`]] has an agent read the project and propose answers. The panel marks a proposed answer with a dot and shows the reason below. The agent only proposes: it cannot save, and its sandbox cannot write the project or the machine config ([[Servitor sandbox#The archon sandbox]]). The questions work without it, and the panel says why there are no proposals.
