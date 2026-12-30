@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec, OpenIssueQuestion,
-    OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec,
+    OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -17,6 +17,8 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    /// The requests work waited on, one list for each time they were recorded.
+    pub(crate) blocking: Mutex<Vec<Vec<BlockingRequest>>>,
     issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
     /// Each spec put on the board, on a thread named by its spec id, with what its thread says last.
     spec_threads: Mutex<Vec<(SpecOnBoard, String)>>,
@@ -70,6 +72,11 @@ impl BoardStore for MemorySpecStore {
 
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)
+    }
+
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], _: u64) -> Result<()> {
+        self.blocking.lock().map_err(|e| Error::Database(e.to_string()))?.push(requests.to_vec());
+        Ok(())
     }
 
     fn ask_about_issue(&self, question: &IssueQuestion, _: u64) -> Result<String> {

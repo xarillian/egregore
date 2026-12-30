@@ -31,7 +31,7 @@ impl Reconciler for StackedPullRequests {
 /// base it sits on.
 fn record_intents(project: &ProjectWorld) -> Vec<Intent> {
     let factory = project.factory_pull_requests();
-    let recorded = project.stacked_prs.as_ref().map_or(&[][..], Vec::as_slice);
+    let recorded = project.stacked_prs.as_slice();
     factory
         .iter()
         .filter(|pr| factory.iter().any(|underneath| underneath.head_ref == pr.base_ref))

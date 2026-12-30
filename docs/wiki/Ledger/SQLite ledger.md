@@ -63,7 +63,6 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
 | `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |
 | `snags` | Fingerprinted repair and improvement events, the project each is about, and linked issue numbers. `reporter` names the agent whose socket the snag came through, and is empty for a snag recorded without the daemon. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
-| `digests` | Timestamp and cursor of sent morning digests. |
 | `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, logged CI repair waits, and comment hand-overs, the failed status posts it logged, and when and why it last failed to judge a pull request's head, until that head gets a verdict, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
 | `pull_request_fingerprints` | The [[Fingerprints#Pull request fingerprints|fingerprint]] of each pull request that a repair took and no issue's fingerprint covers, one row per repository and pull request, added in `ledger` schema v6. |
@@ -79,6 +78,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 
 - **Moved to `divining`:** `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore divine migrate` copies historical rows from older databases.
 - **Dropped in `ledger` schema v2:** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns`. The state tables above, added in v3, hold what the daemon observes of agents and pull requests. The rest lives in `InMemorySwarmState` (`crates/swarm/core`) and `InMemoryMirrorStore` (`crates/factory/workflows`).
+- **Left in place:** databases from earlier releases keep `digests`, the times of sent morning digests, and its rows. Nothing reads or writes them, and a new database has no such table.
 - **Runs from before v3** have the outcome `unknown`, because earlier releases never recorded how a run ended. For such a run that was still open, `ended_at` is the time of the upgrade.
 
 ## Metrics
@@ -91,7 +91,6 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 - [[Daemon log and console]]
 - [[divining]]
 - [[Memory data model]]
-- [[Morning digest]]
 - [[Self-repair loops]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]
 - [[Daemon pass]]

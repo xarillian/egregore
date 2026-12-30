@@ -1,8 +1,9 @@
 //! Conversions between [`RankedThread`] and the generated `divining_capnp` builders and readers.
 
 use egregore_contracts::divining_capnp as dc;
-use egregore_contracts::error::Result;
+use egregore_contracts::error::{Error, Result};
 use egregore_contracts::wire::{list_len, read_texts, write_texts};
+use egregore_divining_domain::Reminder;
 use egregore_divining_domain::wire::{read_summary, write_summary};
 
 use crate::{FlagState, RankedThread};
@@ -13,6 +14,12 @@ pub fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
     b.set_read_at(r.read_at.unwrap_or(0));
     b.set_pinned(r.pinned.is_present());
     b.set_dismissed_at(r.dismissed_at.unwrap_or(0));
+    let mut reminder = b.reborrow().init_reminder();
+    match r.reminder {
+        None => reminder.set_none(()),
+        Some(Reminder { due_at: Some(at) }) => reminder.set_due_at(at),
+        Some(Reminder { due_at: None }) => reminder.set_when_something_changes(()),
+    }
     write_texts(b.init_reasons(list_len(r.reasons.len())), &r.reasons);
 }
 
@@ -20,8 +27,7 @@ pub fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) if a field is unreadable, or
-/// [`Error::Validation`](egregore_contracts::Error::Validation) if an identifier is invalid.
+/// Returns [`Error::Ipc`] if a field is unreadable, or [`Error::Validation`] if an identifier is invalid.
 pub fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThread> {
     Ok(RankedThread {
         summary: read_summary(r.get_summary()?)?,
@@ -30,6 +36,11 @@ pub fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThread> {
         read_at: Some(r.get_read_at()).filter(|at| *at > 0),
         pinned: FlagState::from(r.get_pinned()),
         dismissed_at: Some(r.get_dismissed_at()).filter(|at| *at > 0),
+        reminder: match r.get_reminder().which().map_err(|err| Error::Ipc(err.to_string()))? {
+            dc::ranked_thread::reminder::None(()) => None,
+            dc::ranked_thread::reminder::DueAt(at) => Some(Reminder { due_at: Some(at) }),
+            dc::ranked_thread::reminder::WhenSomethingChanges(()) => Some(Reminder { due_at: None }),
+        },
     })
 }
 
@@ -70,9 +81,10 @@ mod properties {
             read_at in prop::option::of(1..u64::MAX),
             pinned in any::<bool>().prop_map(FlagState::from),
             dismissed_at in prop::option::of(1..u64::MAX),
+            reminder in prop::option::of(any::<Option<u64>>().prop_map(|due_at| Reminder { due_at })),
         ) {
             // Setup
-            let sent = RankedThread { summary: summary(), score, reasons, read_at, pinned, dismissed_at };
+            let sent = RankedThread { summary: summary(), score, reasons, read_at, pinned, dismissed_at, reminder };
             let mut message = capnp::message::Builder::new_default();
 
             // Execute

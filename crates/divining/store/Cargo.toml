@@ -9,10 +9,12 @@ egregore-contracts = { workspace = true }
 egregore-divining-domain = { workspace = true }
 egregore-divining-rank = { workspace = true }
 egregore-fulltext = { workspace = true }
+jiff = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+egregore-test-support = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

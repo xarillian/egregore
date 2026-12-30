@@ -31,7 +31,6 @@ The command applies these rewrites:
 | Machine config | `[[harnesses]]` | A `[harnesses.<name>]` table named by the entry's `name`, in the entry's place |
 | Machine config | `[[strata]]` | A `[strata."<model>"]` table named by the entry's `model`, in the entry's place |
 | Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
-| Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
 | Machine config | `worktree_base_dir` | Deleted. No code read it. |
 | Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "aeon"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `aeon` entries yourself. When `aeon` (or legacy `demiurge`) entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Aeon configuration]]. |
 | Machine config | `ci_repair_delay_minutes`, `max_ci_repair_attempts`, and `[demiurge]` `review_passes` and `thorough_priorities` | Moved to `[ci] repair_delay_minutes`, `[ci] max_repair_attempts`, `[review.passes]`, and `[review] thorough_priorities` in every manifest the command migrates. A manifest that already sets the key keeps its own value. A key that set its default is deleted, since every manifest already gets the default. An entry of `thorough_priorities` from `p0` to `p3` becomes the manifest's own name for that priority. Without a manifest to receive a value other than the default, the command refuses the files. `review_passes` goes to the harnesses that the row for a `passes` list names, except those that `[review.passes]` already sets. |
@@ -122,4 +121,4 @@ When no model answers, the command prints the last reason and exits with failure
 - [[Aeon configuration]]
 - [[Usage optimization]]
 - [[Pickup filter]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

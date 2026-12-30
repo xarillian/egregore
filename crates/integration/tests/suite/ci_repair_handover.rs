@@ -11,6 +11,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_test_support::git::git_in;
 
 #[test]
 fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_attempt_cap_across_restart() -> TestResult
@@ -150,12 +151,8 @@ fn a_fingerprinted_pull_request_with_no_checkout_gets_a_worktree_at_its_pushed_h
 
     assert_eq!(summary.repaired_prs, vec![31], "{:?}", factory.log_messages()?);
     let wt = factory.main_checkout.join(".agents/worktrees/pr-31");
-    let in_wt = |args: &[&str]| -> TestResult<String> {
-        let out = std::process::Command::new("git").args(args).current_dir(&wt).output()?;
-        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-    };
-    assert_eq!(in_wt(&["rev-parse", "HEAD"])?, pushed);
-    assert_eq!(in_wt(&["rev-parse", "--abbrev-ref", "@{upstream}"])?, "origin/feature/x");
+    assert_eq!(git_in(&wt, &["rev-parse", "HEAD"])?, pushed);
+    assert_eq!(git_in(&wt, &["rev-parse", "--abbrev-ref", "@{upstream}"])?, "origin/feature/x");
     assert_eq!(LocalWorktreeManager.read_fingerprint(&wt)?, Some(fingerprint.clone()));
     let launches = factory.launches()?;
     assert_eq!(launches.len(), 1, "{launches:?}");
