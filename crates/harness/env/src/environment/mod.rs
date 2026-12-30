@@ -370,14 +370,14 @@ fn environment_root(machine: &Machine, spec: &EnvironmentSpec, harness: HarnessK
     machine.environments.join(&spec.scope_label).join(&spec.profile_label).join(harness.as_str())
 }
 
-/// Moves `staging` to `dir`, or drops it when an identical environment is already there.
-fn settle(staging: &Path, dir: &Path) -> Result<()> {
+/// Moves `staging` to `dir`, or drops it when an identical directory is already there.
+pub(crate) fn settle(staging: &Path, dir: &Path) -> Result<()> {
     if fs::symlink_metadata(dir).is_ok() {
         return remove_if_present(staging);
     }
     match fs::rename(staging, dir) {
         Ok(()) => Ok(()),
-        // Another launch settled the same digest first.
+        // Another process settled an identical directory first.
         Err(_) if fs::symlink_metadata(dir).is_ok() => remove_if_present(staging),
         Err(err) => Err(err.into()),
     }
@@ -442,7 +442,7 @@ fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(fs::remove_dir_all(path)?),
         Ok(_) => Ok(fs::remove_file(path)?),

@@ -408,7 +408,8 @@ pub struct AgentLaunchSpec {
     pub worktree: PathBuf,
     pub branch: String,
     pub prompt: String,
-    pub cargo_target_dir: Option<PathBuf>,
+    /// The directory through which the project's worktrees share compiled dependencies, or `None` when they share none.
+    pub shared_target_dir: Option<PathBuf>,
     pub environment: EnvironmentBundle,
     pub fingerprint: Fingerprint,
     /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
@@ -662,8 +663,13 @@ pub trait WorktreeManager: Sync {
     /// Returns [`crate::error::Error::Git`] if removal fails.
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()>;
 
-    /// Returns the shared Cargo target directory path for `repo_path`.
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf;
+    /// Creates the directory through which the worktrees of `repo_path` share compiled dependencies, and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] or [`crate::error::Error::Io`] if the main checkout cannot be found or
+    /// the directory cannot be created.
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf>;
 
     /// Writes into `worktree` the version at `tip` of each guarded file that the default branch changed and the
     /// worktree's branch did not, so a sandboxed agent can merge `tip`. Nothing is written while a merge is under way or

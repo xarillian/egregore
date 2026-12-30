@@ -77,7 +77,7 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
         masked: Vec::new(),
         home: home.clone(),
     });
-    let room = AgentRoom { worktree: &checkout, checkout: &checkout, cargo_target: None, board_socket: Some(&board) };
+    let room = AgentRoom { worktree: &checkout, checkout: &checkout, shared_target: None, board_socket: Some(&board) };
     let argv = sandbox.wrap(&room).map_err(io::Error::other)?;
 
     // Execute
