@@ -13,6 +13,7 @@ import { Models } from "./models.js";
 import { Prompts } from "./prompts.js";
 import { Rules } from "./rules.js";
 import { SaveBar } from "./savebar.js";
+import { Setup } from "./setup.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
 import { Templates } from "./templates.js";
 import { RULE_FOLDERS, Values, isDocument } from "./values.js";
@@ -30,10 +31,11 @@ export default class Config extends View {
     this.flow = new Flow(this);
     this.parts = { library: new Library(this), harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
     this.savebar = new SaveBar(this);
+    this.setup = new Setup(this);
     this.place = null;
     this.ui = { part: HOME.global, heads: {}, node: null, prompt: null, rule: null, doc: null, template: null, harness: null, server: null, serverError: null, used: new Set(), q: "" };
     this.t = theme();
-    this.mainWidth = 1000;
+    this.width = 1280;
     this.height = 800;
     this.handle = cx.focus_handle();
     this.menuFocus = cx.focus_handle();
@@ -118,13 +120,22 @@ export default class Config extends View {
         const { root, project } = await projectAt(folder);
         this.v.put({ path: this.v.livePlace(null).path, key: ["projects", project, "path"], value: root });
         if (await readTextFile(`${root}/.agents/egregore.toml`) === null) this.v.put({ path: `${root}/.agents/egregore.toml`, text: "" });
+        this.v.adding = project;
         this.changed(cx);
-        this.go(project, HOME.project);
       } catch (error) {
         this.savebar.error = error.message;
       }
       cx.notify();
     });
+  }
+
+  // Shows the project that was added and starts its setup, once a preview or the files on disk have the project.
+  openAdded(cx) {
+    const { adding: project } = this.v;
+    if (project === null || !this.v.place(project)) return;
+    this.v.adding = null;
+    this.go(project, HOME.project);
+    this.setup.open(project, cx);
   }
 
   // Draws --------------------------------------------------------------------
@@ -182,7 +193,8 @@ export default class Config extends View {
     };
     const find = this.controls.text("config-find", { value: ui.q, placeholder: "Search settings", live: true, commit: (text, cx) => { ui.q = text; cx.notify(); } }, el => el.w_full());
     return v_flex().id("config-nav").w(NAV).flex_none().h_full().py(14).border_r_1().border_color(t.border).overflow_y_scroll()
-      .child(div().px(14).pb(10).child(find)).children(groups(place).map(group));
+      .child(div().px(14).pb(10).child(find)).children(groups(place).map(group))
+      .when(place !== null, el => el.child(div().flex_1()).child(this.setup.navButton()));
   }
 
   found() {
@@ -207,14 +219,18 @@ export default class Config extends View {
     const warning = pageWarning(v, place, page.id);
     const own = v.place(place);
     const title = div().text_size(30).line_height(1.2).font_semibold().child(page.title ?? page.name);
-    const alerts = [own?.error, page.id === "project" ? own?.warning : null, warning].filter(Boolean);
+    const isBlocked = page.id === "project" && place !== null && v.isRead(place) && !v.hasOwn(place, ["pickup"]);
+    const alerts = [
+      isBlocked && [`egregore will not start while ${this.shortName(place)} has no queue filter.`, this.setup.isShown() ? null : this.setup.startButton()],
+      own?.error && [own.error], warning && [warning],
+    ].filter(Boolean);
     const drawn = {
       flow: () => this.flow.draw(), agents: () => parts.harnesses.draw(), skills: () => parts.library.draw("skills"), commands: () => parts.library.draw("commands"),
       files: () => parts.documents.draw(), templates: () => parts.templates.draw(), prompts: () => this.prompts.draw(), placeholders: () => this.prompts.glossary(),
     };
     return [
       h_flex().w_full().mb(14).items_center().justify_between().child(title).when(page.id === "flow", el => el.child(this.flow.legend())),
-      ...alerts.map(text => controls.alert(text)),
+      ...alerts.map(([text, action]) => controls.alert(text, action)),
       ...rowsOf(v, place, page, ui).map(row => controls.row(row)),
       ...(drawn[page.id]?.() ?? []),
       ...(page.rules && place !== null ? [parts.rules.draw(page.rules)] : []),
@@ -236,18 +252,21 @@ export default class Config extends View {
     this.followOpen();
     if (!pages(this.place).some(page => page.id === this.ui.part)) this.ui.part = pages(this.place)[0].id;
     this.fields.begin();
-    const { t } = this;
+    this.mainWidth = this.width - NAV - 64 - this.setup.widthBeside();
+    const { t, setup } = this;
     const drawn = v_flex().id("config").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "tab" && !this.byKeyboard) { this.byKeyboard = true; cx.notify(); } })
       .on_mouse_down("left", (_e, cx) => { if (this.byKeyboard) { this.byKeyboard = false; cx.notify(); } })
       .on_size_change(({ width, height }, cx) => {
-        this.mainWidth = width - NAV - 64;
+        this.width = width;
         this.height = height;
         cx.notify();
       })
       .child(this.places())
       .child(h_flex().flex_1().min_h(0).w_full().items_start().child(this.nav())
-        .child(v_flex().id("config-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(this.main())))
+        .child(v_flex().id("config-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(this.main()))
+        .when(setup.isShown() && setup.isBeside(), el => el.child(setup.draw())))
+      .when(setup.isShown() && !setup.isBeside(), el => el.child(setup.draw()))
       .child(this.savebar.draw());
     this.fields.wake?.();
     return drawn;

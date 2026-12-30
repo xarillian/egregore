@@ -122,7 +122,7 @@ mod tests {
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply,
         NewSpec, NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail,
-        ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+        ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
@@ -1273,5 +1273,97 @@ mod tests {
         assert_eq!(d2.summary.title, "Check note");
         assert_eq!(d2.summary.author_id, "legacy");
         assert_eq!(s1.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Revise));
+    }
+
+    fn say(store: &DiviningStore, on: &ThreadId, role: AuthorRole, body: &str) {
+        let reply = NewReply {
+            id: None,
+            thread_id: on.clone(),
+            parent_message_id: None,
+            author_id: role.as_str().to_owned(),
+            author_role: role,
+            body: body.to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&reply).expect("reply");
+    }
+
+    fn replies(events: Vec<ThreadEvent>) -> Vec<String> {
+        let body = |event: ThreadEvent| match event.body {
+            ThreadEventBody::ReplyPosted(reply) => Some(reply.body),
+            ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => None,
+        };
+        events.into_iter().filter_map(body).collect()
+    }
+
+    #[test]
+    fn only_the_operators_replies_with_an_at_sign_name_agents() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+
+        // Execute
+        say(&store, &thread, AuthorRole::Operator, "@aeon first");
+        say(&store, &thread, AuthorRole::Operator, "No one");
+        for role in [AuthorRole::Servitor, AuthorRole::Aeon, AuthorRole::Archon, AuthorRole::Factory] {
+            say(&store, &thread, role, "@issue-5 from an agent");
+        }
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 last");
+
+        // Assert
+        let naming = replies(store.operator_replies_naming_agents().expect("replies"));
+        assert_eq!(naming, ["@aeon first", "@issue-5 last"]);
+    }
+
+    #[test]
+    fn an_upgrade_to_mentions_leaves_out_the_replies_from_before_it_once() {
+        // Setup
+        let path = new_database("mentions-upgrade");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 before");
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "DELETE FROM subscription_checkpoints WHERE consumer = 'mentions';
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 10;",
+            )
+            .expect("make the older database");
+
+        // Execute
+        let upgraded = DiviningStore::open(&path).expect("upgrade");
+        say(&upgraded, &thread, AuthorRole::Operator, "@issue-5 after");
+        let opened_again = DiviningStore::open(&path).expect("open again");
+
+        // Assert
+        assert_eq!(replies(opened_again.operator_replies_naming_agents().expect("replies")), ["@issue-5 after"]);
+    }
+
+    #[test]
+    fn a_reply_by_the_factory_to_a_message_is_no_answer_to_the_threads_author_and_any_other_one_is() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        let mention = NewReply::by_operator(thread.clone(), "@issue-77 look".to_owned(), 1_004);
+        let (mention, _) = store.add_reply(&mention).expect("reply");
+
+        // Execute
+        let notice = NewReply {
+            id: None,
+            thread_id: thread.clone(),
+            parent_message_id: Some(mention.id),
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            body: "No agent is working on #77. The next one gets this reply.".to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&notice).expect("notice");
+        say(&store, &thread, AuthorRole::Factory, "The issue closed.");
+        say(&store, &thread, AuthorRole::System, "Wrote the approved file.");
+
+        // Assert
+        let answers = store.answers_to("servitor-1", Cursor::START).expect("answers");
+        assert_eq!(replies(answers), ["@issue-77 look", "The issue closed.", "Wrote the approved file."]);
     }
 }

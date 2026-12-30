@@ -3,7 +3,8 @@
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
 use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageMove};
-use egregore_factory_rules::daemon::reconciler::VerdictNotice;
+use egregore_factory_rules::daemon::mentions::{MentionNotice, Unheard};
+use egregore_factory_rules::daemon::reconciler::{VerdictNotice, letter_key};
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
@@ -200,6 +201,19 @@ impl Executor<'_> {
             let LintHold { repo, pr_number, description, .. } = hold;
             self.log(&DaemonEvent::LintHoldPosted { repo, pr_number: *pr_number, description })?;
         }
+        Ok(Applied::Done)
+    }
+
+    /// Records a mention of closed work as heard too, so that no agent hears it after the work reopens.
+    pub(super) fn post_mention_notice(&self, notice: &MentionNotice) -> Outcome<Applied> {
+        let MentionNotice { thread, message, .. } = notice;
+        let posted = self.deps.board.post_mention_notice(thread, message, &notice.text(), self.now_epoch_secs);
+        attempt("answer mention on the board", posted)?;
+        if notice.unheard == Unheard::Closed {
+            let heard = letter_key(&notice.work.subject(), &notice.letter);
+            attempt("record board news", self.deps.ledger.record_effect(&heard, self.now_epoch_secs))?;
+        }
+        self.log(&DaemonEvent::MentionNoticePosted { notice })?;
         Ok(Applied::Done)
     }
 

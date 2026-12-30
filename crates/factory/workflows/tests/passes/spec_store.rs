@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec,
-    OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, Mention,
+    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -17,6 +17,9 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    pub(crate) mentions: Mutex<Vec<Mention>>,
+    /// Each notice posted, with its thread.
+    pub(crate) notices: Mutex<Vec<(String, String)>>,
     /// The requests work waited on, one list for each time they were recorded.
     pub(crate) blocking: Mutex<Vec<Vec<BlockingRequest>>>,
     issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
@@ -68,6 +71,16 @@ impl BoardStore for MemorySpecStore {
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>> {
         let letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         Ok(letters.get(agent).cloned().unwrap_or_default())
+    }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(self.mentions.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
+    }
+
+    fn post_mention_notice(&self, thread: &str, _: &str, text: &str, _: u64) -> Result<()> {
+        let mut notices = self.notices.lock().map_err(|e| Error::Database(e.to_string()))?;
+        notices.push((thread.to_owned(), text.to_owned()));
+        Ok(())
     }
 
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
