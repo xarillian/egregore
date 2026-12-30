@@ -180,10 +180,14 @@ impl IssueTracker for GitLabAdapter {
             &[EgregoreLabel::Implementation.name()],
             &[EgregoreLabel::Triage.name(), EgregoreLabel::UnderSpecified.name()],
         )?;
-        match note {
-            Some(note) => self.upsert_feedback_note(iid, &crate::feedback::ready(note)),
-            None => Ok(()),
-        }
+        let note = match note {
+            Some(note) => note,
+            None if matches!(self.triage_feedback(id)?, Some(TriageFeedback::SentBack { .. })) => {
+                crate::feedback::PASSED
+            }
+            None => return Ok(()),
+        };
+        self.upsert_feedback_note(iid, &crate::feedback::ready(note))
     }
 
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
@@ -215,13 +219,10 @@ impl IssueTracker for GitLabAdapter {
         let Some(note) = self.feedback_note(Self::require_gitlab_iid(id)?)? else {
             return Ok(None);
         };
-        let Some((by, reasons)) = crate::feedback::read_sent_back(&note.body) else {
-            return Ok(None);
-        };
         // A later verdict edits the note in place.
         let written_at = note.updated_at.as_deref().unwrap_or(&note.created_at);
-        let sent_back_at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
-        Ok(Some(TriageFeedback { by, reasons, sent_back_at }))
+        let written_at = || crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at);
+        crate::feedback::read_verdict(&note.body, written_at)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

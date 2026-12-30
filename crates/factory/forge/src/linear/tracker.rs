@@ -74,8 +74,9 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let assignee = self.assignee_on_ready(&raw)?;
+        let was_sent_back = matches!(last_verdict(id, &raw)?, Some(TriageFeedback::SentBack { .. }));
         self.update_issue(&raw, &self.states.ready, assignee.as_deref())?;
-        match note {
+        match note.or_else(|| was_sent_back.then_some(crate::feedback::PASSED)) {
             Some(note) => self.create_comment(&raw, note),
             None => Ok(()),
         }
@@ -106,18 +107,7 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
-        let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
-        let mut newest: Option<TriageFeedback> = None;
-        for comment in raw.comments.nodes {
-            let Some((by, reasons)) = crate::feedback::read_sent_back(&comment.body) else {
-                continue;
-            };
-            let sent_back_at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
-            if newest.as_ref().is_none_or(|newest| newest.sent_back_at < sent_back_at) {
-                newest = Some(TriageFeedback { by, reasons, sent_back_at });
-            }
-        }
-        Ok(newest)
+        last_verdict(id, &self.fetch_raw_issue(Self::require_identifier(id)?)?)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
@@ -374,4 +364,14 @@ fn issue_number(id: &IssueId) -> Result<u64> {
     let identifier = LinearAdapter::require_identifier(id)?;
     let number = identifier.rsplit_once('-').and_then(|(_, number)| number.parse().ok());
     number.ok_or_else(|| Error::Tracker(format!("Linear identifier `{identifier}` ends in no issue number")))
+}
+
+/// Returns the newest verdict that a comment on `issue` states. Linear keeps each verdict as a comment of its own.
+fn last_verdict(id: &IssueId, issue: &RawLinearIssue) -> Result<Option<TriageFeedback>> {
+    let verdicts = issue.comments.nodes.iter().map(|comment| {
+        let written_at = || crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at);
+        crate::feedback::read_verdict(&comment.body, written_at)
+    });
+    let verdicts = verdicts.collect::<Result<Vec<_>>>()?;
+    Ok(verdicts.into_iter().flatten().max_by_key(TriageFeedback::at))
 }

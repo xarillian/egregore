@@ -122,13 +122,21 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
-/// What the comment that sent an issue back says.
+/// The last verdict on an issue that a comment on it states. `at` is when the comment was last written (Unix epoch
+/// seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriageFeedback {
-    pub by: SentBackBy,
-    pub reasons: Vec<String>,
-    /// When the comment was last written (Unix epoch seconds).
-    pub sent_back_at: u64,
+pub enum TriageFeedback {
+    Passed { at: u64 },
+    SentBack { by: SentBackBy, reasons: Vec<String>, at: u64 },
+}
+
+impl TriageFeedback {
+    #[must_use]
+    pub const fn at(&self) -> u64 {
+        match self {
+            Self::Passed { at } | Self::SentBack { at, .. } => *at,
+        }
+    }
 }
 
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
@@ -196,7 +204,8 @@ pub trait IssueTracker: Sync {
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
 
     /// Records that `id` passed triage, and posts or updates `note` as its triage feedback when there is one. A tracker
-    /// that stores a ready stage moves the issue there; GitHub leaves it in Todo for the daemon to claim.
+    /// that stores a ready stage moves the issue there; GitHub leaves it in Todo for the daemon to claim. A tracker with
+    /// [`Self::triage_feedback`] also says that an issue passed whose last feedback sent it back.
     ///
     /// # Errors
     ///
@@ -224,7 +233,7 @@ pub trait IssueTracker: Sync {
     /// without regard to case.
     fn under_specified_status(&self) -> &str;
 
-    /// Reads the comment that last sent `id` back, or `None` when it has none.
+    /// Reads the last verdict that a comment on `id` states, or `None` when none does.
     ///
     /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
     ///
