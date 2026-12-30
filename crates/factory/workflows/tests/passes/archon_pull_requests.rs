@@ -10,7 +10,7 @@ use egregore_factory_rules::ports::{
 
 use crate::world::{Factory, TestResult, red};
 
-const HERALD: &str = "[archons.herald]\nimplement_in = [\"acme/app\"]\n";
+pub(crate) const HERALD: &str = "[archons.herald]\nimplement_in = [\"acme/app\"]\n";
 const MANIFEST: &str =
     "[ci]\nmax_repair_attempts = 2\nrepair_delay_minutes = 0\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n";
 const BRANCH: &str = "fix/loader";
@@ -23,7 +23,7 @@ fn herald_fingerprint() -> TestResult<Fingerprint> {
 
 /// Opens a factory where herald's pull request 7 is on [`BRANCH`], checked out in its worktree. The machine config adds
 /// `machine`.
-fn with_pull_request(machine: &str) -> TestResult<Factory> {
+pub(crate) fn with_pull_request(machine: &str) -> TestResult<Factory> {
     let factory = Factory::new(machine, MANIFEST)?;
     let fingerprint = herald_fingerprint()?;
     factory.ledger.record_archon_worktree(&ArchonWorktree {
@@ -50,6 +50,10 @@ fn hold() -> StatusVerdict {
         description: "Classifier held diff".to_owned(),
         source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
     }
+}
+
+fn sent_back() -> StatusVerdict {
+    StatusVerdict { description: "Sent back to the agent: diff (different)".to_owned(), ..hold() }
 }
 
 /// Runs a pass at each of `times`, and returns the text of every message herald got.
@@ -135,9 +139,8 @@ fn a_verdict_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
 fn a_change_that_review_triage_sent_back_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
     // Setup
     let factory = with_pull_request(HERALD)?;
-    let sent_back = StatusVerdict { description: "Sent back to the agent: diff (different)".to_owned(), ..hold() };
     factory.app.forge.finish_ci(&HeadCi::Passed);
-    factory.app.forge.post_review_triage(&sent_back, 900);
+    factory.app.forge.post_review_triage(&sent_back(), 900);
 
     // Execute
     let first = heard_after(&factory, &[1_000])?;
@@ -156,12 +159,32 @@ fn a_change_that_review_triage_sent_back_reaches_the_archon_once_and_starts_no_s
 }
 
 #[test]
+fn an_answer_to_a_sent_back_change_that_ends_as_the_message_says_does_not_come_back_to_the_archon() -> TestResult {
+    // Setup
+    let factory = with_pull_request(HERALD)?;
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    factory.app.forge.post_review_triage(&sent_back(), 900);
+    let told = heard_after(&factory, &[1_000])?;
+    factory.archons.complete_turns();
+    let marker = told.iter().find_map(|text| text.get(text.find("<!--")?..text.find("-->")? + "-->".len()));
+
+    // Execute
+    let answer = format!("The rule is wrong about this change.\n\n{}", marker.ok_or("the message names no marker")?);
+    factory.app.forge.give_feedback(31, 7, &answer, 1_000);
+    let later = heard_after(&factory, &[1_060, 1_120])?;
+
+    // Assert
+    assert_eq!(later, told);
+    Ok(())
+}
+
+#[test]
 fn a_comment_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
     // Setup
     let factory = with_pull_request(HERALD)?;
     // The first pass only starts to watch for comments.
     factory.pass(940)?;
-    factory.app.forge.give_feedback(31, 7, "Please rename `load`.");
+    factory.app.forge.give_feedback(31, 7, "Please rename `load`.", 1_000);
 
     // Execute
     let first = heard_after(&factory, &[1_000])?;

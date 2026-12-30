@@ -1,8 +1,8 @@
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
 
 use egregore_factory_rules::error::Result;
 
-use super::DbResult as _;
+use super::{DbResult as _, write_transaction};
 
 /// Pure-RAM tables retired from SQLite in ledger schema v2.
 pub(crate) const RETIRED_RAM_TABLES: &[&str] = &[
@@ -93,12 +93,6 @@ CREATE TABLE IF NOT EXISTS snags (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
-CREATE TABLE IF NOT EXISTS digests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    sent_at TEXT NOT NULL,
-    cursor_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS daemon_actions (
     kind TEXT NOT NULL,
     subject TEXT NOT NULL,
@@ -185,7 +179,7 @@ CREATE TABLE IF NOT EXISTS stop_requests (
 );
 ";
 
-/// State tables added in ledger schema v3, and the step and usage limit tables added in v5. Times are UTC text such as
+/// State tables added in ledger schema v3, the step and usage limit tables added in v5, and the issues added in v8. Times are UTC text such as
 /// `2026-12-22T20:00:00Z`, so they sort and read as written.
 const STATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS runs (
@@ -206,7 +200,24 @@ CREATE TABLE IF NOT EXISTS runs (
     status_message TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT,
-    outcome TEXT
+    outcome TEXT,
+    fingerprint TEXT,
+    session_id TEXT,
+    transcript TEXT
+);
+
+CREATE TABLE IF NOT EXISTS stalls (
+    run INTEGER PRIMARY KEY REFERENCES runs(id),
+    at TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    next_step TEXT NOT NULL,
+    report TEXT NOT NULL,
+    last_message TEXT,
+    head_sha TEXT,
+    resume_failure TEXT,
+    thread TEXT,
+    outcome TEXT,
+    ended_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pull_requests (
@@ -221,7 +232,24 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     title TEXT,
     url TEXT,
     merged_at TEXT,
+    opened_at TEXT,
     PRIMARY KEY (repo, number)
+);
+
+CREATE TABLE IF NOT EXISTS issues (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, issue)
+);
+
+CREATE TABLE IF NOT EXISTS issue_sources (
+    repo TEXT PRIMARY KEY,
+    source TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS waits (
@@ -334,7 +362,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
 /// Creates the state tables in one transaction, rebuilding a `runs` table that requires an issue number and, since v4,
 /// a `waits` table that names no condition.
 fn add_state_tables(conn: &Connection) -> Result<()> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()?;
+    let tx = write_transaction(conn)?;
     let has_legacy_runs = has_column(&tx, "runs", "issue_number")?;
     if has_legacy_runs {
         tx.execute_batch("ALTER TABLE runs RENAME TO legacy_runs;").db()?;
@@ -344,15 +372,19 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
         tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
     }
     tx.execute_batch(STATE_SQL).db()?;
-    for column in ["title", "url", "merged_at"] {
+    for column in ["title", "url", "merged_at", "opened_at"] {
         ensure_column(&tx, "pull_requests", column, "TEXT")?;
+    }
+    for column in ["fingerprint", "session_id", "transcript"] {
+        ensure_column(&tx, "runs", column, "TEXT")?;
     }
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
+                 ('ledger', 8, 0), ('ledger', 9, 0)",
         [],
     )
     .db()?;

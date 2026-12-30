@@ -27,7 +27,7 @@ mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::{ArchonFolder, ArchonRoom};
+pub use persistent::{ArchonFolder, ArchonRoom, SharedAccess};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -214,7 +214,8 @@ fn resolve_memory_dir_from(
 }
 
 /// Returns where `program` is on `PATH`.
-pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
+#[must_use]
+pub fn on_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 

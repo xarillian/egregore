@@ -4,9 +4,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egregore_contracts::work::{Step, WorkIssue, WorkPullRequest};
+use egregore_contracts::work::{Step, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
-use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
@@ -15,13 +14,11 @@ use egregore_factory_rules::ports::{
     AnswerFrom, BlockingRequest, Checkout, HarnessLauncher as _, LedgerStore, OpenRequest, RequestKind, Stage,
 };
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
+    ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
-use egregore_factory_workflows::work_registry::WorkRegistry;
-use egregore_test_support::temp_socket_dir;
 
+use crate::published::Published;
 use crate::world::{Factory, Inhibitor, TestResult, question, red};
 
 /// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
@@ -31,7 +28,7 @@ fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestRes
 }
 
 /// Runs `drive` as [`driven`] does, with a controller whose passes and observations take `context`.
-fn driven_with(
+pub(crate) fn driven_with(
     factory: &Factory,
     context: &PassContext<'_>,
     drive: impl FnOnce(&mut dyn Controller),
@@ -60,7 +57,6 @@ fn driven_by(
         interval_override: Some(Duration::from_secs(60)),
         poll_step: Duration::from_secs(5),
         now_epoch_secs,
-        connect_digest: || None::<DigestDelivery>,
         stderr: &mut stderr,
     };
     drive(&mut FactoryController::new(&mut projects, &deps, context, options));
@@ -252,7 +248,6 @@ fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
         &factory.deps(),
         &mut inhibitor,
         || 1_000,
-        || None,
         &PassContext::default(),
     )?;
 
@@ -690,12 +685,18 @@ fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResu
     Ok(())
 }
 
-/// A log that pauses the daemon at its first line, which a sweep writes once it asked an agent.
-struct PausesAfterAnAsk<'a>(&'a dyn LedgerStore);
+/// A log that pauses the daemon at each line it records while `is_due` holds.
+struct PausesOnceDue<'a> {
+    ledger: &'a dyn LedgerStore,
+    is_due: &'a dyn Fn() -> bool,
+}
 
-impl DaemonLog for PausesAfterAnAsk<'_> {
+impl DaemonLog for PausesOnceDue<'_> {
     fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
+        if (self.is_due)() {
+            self.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)?;
+        }
+        Ok(())
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -709,14 +710,35 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     let factory = Factory::new("", "")?;
     let agents = implementing(&factory, &[42, 43])?;
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
+    // A sweep writes its first line once it asked an agent.
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &|| true };
 
     // Execute
-    ask_agents_to_stop(&factory.herdr, &factory.ledger, &PausesAfterAnAsk(&factory.ledger), 1_000)?;
+    ask_agents_to_stop(&factory.herdr, &factory.ledger, &log, 1_000)?;
 
     // Assert
     let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
     assert_eq!(sent, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
     assert_eq!(factory.ledger.stop_requests()?, []);
+    Ok(())
+}
+
+#[test]
+fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_agent() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.file(43, "Draw the graph");
+    let has_launched = || !factory.herdr.launched_issues().is_empty();
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &has_launched };
+    let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+    // Execute
+    run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(factory.herdr.launched_issues(), [Some("#42".to_owned())]);
+    assert_eq!(factory.writes().iter().filter(|call| *call == "claim_issue").count(), 1);
     Ok(())
 }
 
@@ -968,42 +990,6 @@ fn resuming_an_agent_that_was_not_asked_to_stop_sends_nothing_and_fails() -> Tes
     Ok(())
 }
 
-/// The registries a daemon publishes to, and the folder it draws its graphs in.
-struct Published {
-    work: WorkRegistry,
-    graphs: GraphRegistry,
-    drawings: PathBuf,
-}
-
-impl Published {
-    fn new(label: &str) -> Self {
-        Self { work: WorkRegistry::new(), graphs: GraphRegistry::new(), drawings: temp_socket_dir(label) }
-    }
-
-    fn context(&self) -> PassContext<'_> {
-        PassContext {
-            graph_dir: Some(&self.drawings),
-            graph_registry: Some(&self.graphs),
-            work_registry: Some(&self.work),
-            ..PassContext::default()
-        }
-    }
-
-    /// Returns each published issue with its title and the names of its conditions.
-    fn issues(&self, polling: DaemonPollingState) -> TestResult<Vec<(String, String, Vec<String>)>> {
-        let issues = self.work.issues(polling).ok_or("nothing was published")?;
-        let read = |issue: WorkIssue| {
-            let names = issue.conditions.into_iter().map(|condition| condition.name).collect();
-            (issue.id, issue.title.unwrap_or_default(), names)
-        };
-        Ok(issues.into_iter().map(read).collect())
-    }
-
-    fn ids(&self) -> TestResult<Vec<String>> {
-        Ok(self.issues(DaemonPollingState::Polling)?.into_iter().map(|(id, ..)| id).collect())
-    }
-}
-
 #[test]
 fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     // Setup
@@ -1029,6 +1015,25 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     assert_eq!(implemented.issue.priority.as_deref(), Some("p1"));
     let stages: Vec<_> = implemented.agents.iter().map(|agent| (agent.stage.as_deref(), &*agent.harness)).collect();
     assert_eq!(stages, [(Some("implement"), "claude")]);
+    Ok(())
+}
+
+#[test]
+fn a_published_issue_has_a_unique_key_only_where_one_system_numbers_issues_and_pull_requests() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.file(41, "Name the store");
+    let published = Published::new("work-unique-keys");
+    let unique = || published.work.issues(DaemonPollingState::Polling).map(|issues| issues[0].unique_key);
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+    let with_gitlab_issues = unique();
+    factory.app.triage_at_pickup();
+    factory.pass_with(1_060, &published.context())?;
+
+    // Assert
+    assert_eq!((with_gitlab_issues, unique()), (Some(false), Some(true)));
     Ok(())
 }
 

@@ -80,7 +80,7 @@ impl ConfigKeys {
         }
     }
 
-    /// Whether a project or the digest needs a key that is missing or locked. False while no daemon runs.
+    /// Whether a project needs a key that is missing or locked. False while no daemon runs.
     pub(crate) fn needs_key(&self) -> bool {
         self.read.as_ref().is_ok_and(|page| page.rows.iter().any(|row| row.state.is_wanting()))
     }

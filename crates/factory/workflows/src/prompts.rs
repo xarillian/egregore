@@ -6,8 +6,9 @@ use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
+use egregore_factory_rules::daemon::stall::earlier_agent_report;
 use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
-use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
+use egregore_factory_rules::ports::{IssueId, JobLog, OpenPullRequest, RepoId, StalledRun};
 use egregore_factory_rules::template::fill;
 use egregore_factory_rules::text::fence_for;
 use egregore_factory_rules::triage::review_rules::sent_back_findings;
@@ -21,11 +22,14 @@ const LINT_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_lint_failure.m
 const SENT_BACK: &str = include_str!("prompts/ci_repair_sent_back.md").trim_ascii_end();
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
+const STALLED_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/stalled_repair_prompt.md");
+const STALLED_AGENT_SECTION: &str = include_str!("prompts/stalled_agent_section.md").trim_ascii_end();
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
 const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md").trim_ascii_end();
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
+const SETUP_PROMPT_TEMPLATE: &str = include_str!("prompts/setup_prompt.md");
 const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
@@ -41,8 +45,35 @@ pub(crate) struct KickoffContext<'a> {
     pub spec_ref: Option<(&'a str, &'a str)>,
     /// Ruling a spec agent answers with a new revision of the spec in `spec_ref`.
     pub denial: Option<&'a SpecDenial>,
+    /// The `## Earlier agent` section of an agent that takes over the work of a stalled one.
+    pub earlier_agent: Option<&'a str>,
     /// What the agent ends each forge comment with.
     pub signature: &'a CommentSignature,
+}
+
+/// What the setup agent gets to know about a project before it reads the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupContext<'a> {
+    pub project: &'a Path,
+    /// The questions as a list, each with its ID and its answers.
+    pub questions: &'a str,
+    pub remotes: &'a str,
+    pub files: &'a str,
+    pub recent_commits: &'a str,
+}
+
+/// Renders the prompt of the agent that proposes answers to the questions of Setup.
+#[must_use]
+pub fn setup_prompt(ctx: &SetupContext<'_>) -> String {
+    let project = ctx.project.display().to_string();
+    let values = [
+        ("project", project.as_str()),
+        ("setup_questions", ctx.questions),
+        ("remotes", ctx.remotes),
+        ("files", ctx.files),
+        ("recent_commits", ctx.recent_commits),
+    ];
+    fill(SETUP_PROMPT_TEMPLATE, &values)
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
@@ -74,7 +105,7 @@ fn render_review_step(step: &str) -> String {
 #[must_use]
 pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_KICKOFF_PROMPT_TEMPLATE, ctx);
-    let mut extras = Vec::new();
+    let mut extras: Vec<String> = ctx.earlier_agent.map(str::to_owned).into_iter().collect();
     if let Some((spec_ref, text)) = ctx.spec_ref {
         extras.push(render_spec_section(spec_ref, text));
     }
@@ -89,9 +120,11 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
 #[must_use]
 pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_SPEC_PROMPT_TEMPLATE, ctx);
+    let mut extras: Vec<String> = ctx.earlier_agent.map(str::to_owned).into_iter().collect();
     if let (Some((spec_ref, spec)), Some(denial)) = (ctx.spec_ref, ctx.denial) {
-        insert_before_issue_description(&mut rendered, &[render_denied_spec_section(spec_ref, spec, denial)]);
+        extras.push(render_denied_spec_section(spec_ref, spec, denial));
     }
+    insert_before_issue_description(&mut rendered, &extras);
     rendered
 }
 
@@ -194,6 +227,38 @@ pub(crate) fn assemble_conflict_repair_prompt(
             ("head_sha", &conflict.head_sha),
             ("default_branch", &conflict.default_branch),
             ("default_tip", &conflict.default_tip),
+        ],
+    )
+}
+
+/// Renders the `## Earlier agent` section for the agent that takes over from `stalled`, with the operator's `note`.
+#[must_use]
+pub(crate) fn render_earlier_agent_section(stalled: &StalledRun, note: Option<&str>) -> String {
+    let note = note.map_or_else(String::new, |note| format!("\n\nThe operator wrote to you:\n\n{note}"));
+    fill(STALLED_AGENT_SECTION, &[("report", &earlier_agent_report(stalled)), ("note", &note)])
+}
+
+/// Assembles the prompt of the agent that continues the repair of `pr` in `repo`, with the `## Earlier agent` section.
+#[must_use]
+pub(crate) fn assemble_stalled_repair_prompt(
+    repo: &RepoId,
+    pr: &OpenPullRequest,
+    earlier_agent: &str,
+    worktree: &Path,
+    signature: &CommentSignature,
+) -> String {
+    fill(
+        STALLED_REPAIR_PROMPT_TEMPLATE,
+        &[
+            ("decisions", DECISIONS_SECTION),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
+            ("agent_marker", &signature.in_code_block()),
+            ("pr_number", &pr.number.to_string()),
+            ("repo", &repo.to_string()),
+            ("worktree", &worktree.display().to_string()),
+            ("branch", &pr.head_ref),
+            ("head_sha", &pr.head_sha),
+            ("earlier_agent", earlier_agent),
         ],
     )
 }
@@ -309,6 +374,7 @@ mod tests {
                 review_passes: &[],
                 spec_ref: None,
                 denial: None,
+                earlier_agent: None,
                 signature: &self.signature,
             }
         }

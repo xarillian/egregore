@@ -508,6 +508,7 @@ pub struct CiConfig {
     /// hands it to an agent to repair.
     pub repair_delay_minutes: u64,
     /// CI repairs, and separately conflict hand-overs, a pull request's head gets before the maintainer takes over.
+    /// Also limits how often review triage sends one pull request back, over all its heads.
     pub max_repair_attempts: u32,
 }
 
@@ -713,4 +714,22 @@ pub struct ProjectConfig {
     pub labels: LabelNames,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,
+}
+
+impl ProjectConfig {
+    /// Returns whether no pull request of the project can have the key of one of its issues.
+    ///
+    /// GitHub and Forgejo number both in one sequence. GitLab numbers each kind by itself, as do a tracker and a forge
+    /// that are different systems. A Linear key such as `OPS-7` is never the number of a pull request.
+    #[must_use]
+    pub const fn has_unique_issue_keys(&self) -> bool {
+        match (self.tracker.kind, self.forge.kind) {
+            (TrackerKind::Linear, _)
+            | (TrackerKind::GitHub, ForgeKind::GitHub)
+            | (TrackerKind::Forgejo, ForgeKind::Forgejo) => true,
+            (TrackerKind::GitHub, ForgeKind::GitLab | ForgeKind::Forgejo)
+            | (TrackerKind::GitLab, ForgeKind::GitHub | ForgeKind::GitLab | ForgeKind::Forgejo)
+            | (TrackerKind::Forgejo, ForgeKind::GitHub | ForgeKind::GitLab) => false,
+        }
+    }
 }

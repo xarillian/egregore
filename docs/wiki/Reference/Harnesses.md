@@ -9,8 +9,18 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
 | `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Aeon]] is `fable`, then `opus`. The environment's `settings.json` holds the [[Secret guard]] hook |
-| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the aeon. The environment's `config/hooks.json` holds the [[Secret guard]] hook |
+| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the aeon. The environment's `config/hooks.json` holds the [[Secret guard]] hook, and `--gemini_dir` makes agy read it (see [[Agent environments#How an Antigravity agent gets its hooks]]) |
 | `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. The environment holds the [[Secret guard]] extension, loaded the same way with `--egregore-bin`. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[strata."<model>"]` table names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
+
+## Resuming a session
+
+After a [[Stall watch#Resuming the session|stall]], Egregore starts the harness again with the ID of the agent's session and an opening message. The session keeps its ID and its transcript.
+
+| Harness | Flags |
+|---|---|
+| `claude` | `--resume <id> <message>` |
+| `antigravity` | `--resume <id> --prompt-interactive <message>` |
+| `pi` | `--session <id> <message>`. `--session-id` would start a new session for an unknown ID |
 
 ## What a harness config sets
 

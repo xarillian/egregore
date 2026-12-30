@@ -7,7 +7,7 @@ use egregore_config::DaemonConfig;
 use egregore_config::persistent::{ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SwarmCapabilityConfig};
 use egregore_config::roles::ArchonModelCandidate;
 use egregore_contracts::usage::AllowanceLimit;
-use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
+use egregore_contracts::{Cooldown, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome, CooldownState,
@@ -27,7 +27,7 @@ const SECONDS_PER_DAY: u64 = 86_400;
 const MAILBOX_RETENTION_SECS: u64 = 14 * SECONDS_PER_DAY;
 const BASE_RETRY_DELAY_SECS: u64 = 300;
 
-/// Converts an `[archons.<name>]` config table into a domain [`ArchonSpec`].
+/// Converts the config of an archon into a domain [`ArchonSpec`].
 #[must_use]
 pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
     let lifecycle = match cfg.lifecycle {
@@ -80,8 +80,8 @@ pub fn grants_from_config(capabilities: &[SwarmCapabilityConfig]) -> SwarmGrants
     }))
 }
 
-/// Ensures every `[archons.<name>]` in `config` has a row in `archons` and an
-/// initial `archon_schedules` cursor when scheduled, preserving existing watermarks across reloads.
+/// Brings the registry in line with `config`: every configured archon has a row in `archons` and, when scheduled, a
+/// cursor in `archon_schedules` that follows its schedule. An archon that left the config is retired. The aeon is not.
 ///
 /// # Errors
 ///
@@ -96,21 +96,52 @@ pub fn sync_archon_registry(
     for cfg in &config.archons {
         let spec = spec_from_config(cfg);
         drop(store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?);
-        if let Some(schedule) = &spec.schedule
-            && store.get_schedule(&spec.name)?.is_none()
-        {
-            let next_due_at = schedule.next_due_at(now_secs, now_secs, tz);
-            store.upsert_schedule(&AgentScheduleState {
-                agent_name: spec.name.clone(),
-                launched_at: now_secs,
-                last_fired_at: None,
-                last_boundary: 0,
-                next_due_at,
-            })?;
-        }
+        sync_schedule_cursor(store, &spec, now_secs, tz)?;
         specs.push(spec);
     }
+    retire_unconfigured_archons(store, config, now_secs)?;
     Ok(specs)
+}
+
+/// Stores the cursor of a new or edited schedule, and forgets the one of a removed schedule.
+fn sync_schedule_cursor(store: &SwarmStore, spec: &ArchonSpec, now_secs: u64, tz: &TimeZone) -> Result<()> {
+    let stored = store.get_schedule(&spec.name)?;
+    let Some(schedule) = &spec.schedule else {
+        return if stored.is_some() { store.forget_schedule(&spec.name) } else { Ok(()) };
+    };
+    let is_new = stored.is_none();
+    let cursor = stored.unwrap_or_else(|| AgentScheduleState {
+        agent_name: spec.name.clone(),
+        launched_at: now_secs,
+        last_fired_at: None,
+        last_boundary: 0,
+        next_due_at: None,
+    });
+    // Every writer of a cursor derives it from the moment of the write, so another result means that the schedule or
+    // the time zone changed.
+    let anchor = cursor.last_fired_at.unwrap_or(cursor.launched_at);
+    let next_due_at = schedule.next_due_at(anchor, anchor, tz);
+    if !is_new && cursor.next_due_at == next_due_at {
+        return Ok(());
+    }
+    // An hour that passed before the edit must not wake the archon, so start the edited schedule now.
+    let edited = if next_due_at.is_some_and(|due| due <= now_secs) {
+        let next_due_at = schedule.next_due_at(now_secs, now_secs, tz);
+        AgentScheduleState { launched_at: now_secs, last_fired_at: None, next_due_at, ..cursor }
+    } else {
+        AgentScheduleState { next_due_at, ..cursor }
+    };
+    store.upsert_schedule(&edited)
+}
+
+fn retire_unconfigured_archons(store: &SwarmStore, config: &DaemonConfig, now_secs: u64) -> Result<()> {
+    let is_configured = |name: &str| config.archons.iter().any(|archon| archon.name == name);
+    for row in store.list_agents()? {
+        if row.lifecycle == AgentLifecycle::OnDemand && !is_configured(&row.name) {
+            store.retire_archon(&row.name, now_secs)?;
+        }
+    }
+    Ok(())
 }
 
 /// Result returned by a [`WakeTurnExecutor`] after delivering one wake envelope.
@@ -520,14 +551,14 @@ fn settle_batch(
         TurnOutcome::RateLimited => {
             let cooldown_until =
                 delivery.rate_limit_resets_at.filter(|&until| until > now_secs).unwrap_or(default_cooldown_end);
-            if let Some(harness) = delivery.harness.as_deref() {
-                if harness == "claude" || delivery.model.as_deref().is_none_or(str::is_empty) {
-                    runtime_state.set_harness_cooldown(harness, cooldown_until)?;
-                } else if let Some(model) = delivery.model.as_deref() {
-                    runtime_state.set_model_cooldown(harness, model, cooldown_until)?;
-                }
+            if let Some(harness) = &delivery.harness {
+                let model = delivery.model.clone().filter(|model| harness != "claude" && !model.is_empty());
+                let cooldown = Cooldown { harness: harness.clone(), model, until: cooldown_until };
+                // The operator can end the harness's cooldown while the turn runs, and the turn's limit is then old.
+                runtime_state.set_cooldown_unless_ended(&cooldown, prepared.fired_at)?;
             }
-            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt)).max(cooldown_until);
+            // Leave out the cooldown's end, since the cooldown itself holds the wake and the operator can end it early.
+            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt));
             let untouched = store.release_untouched_batch_items(batch_id, retry_at, ReofferCountUpdate::Keep)?;
             (BatchOutcome::RateLimited, untouched)
         }
@@ -760,6 +791,123 @@ mod tests {
         // Assert
         let cycle = [TriggerKind::Mailbox, TriggerKind::Retry, TriggerKind::Retry];
         assert_eq!(triggers[..6], [cycle, cycle].concat());
+    }
+
+    #[test]
+    fn an_archon_that_left_the_config_is_not_listed_until_it_returns_with_its_session_and_a_new_schedule() {
+        // Setup
+        let cfg = |text: &str| DaemonConfig::parse(text).expect("cfg");
+        let hourly = cfg("[archons.herald]\nschedule = { every_minutes = 60 }\n[archons.scribe]\n");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let sync = |config: &DaemonConfig, now: u64| {
+            drop(sync_archon_registry(&store, config, now, &TimeZone::UTC).expect("sync"));
+            let listed = store.list_agents().expect("agents").into_iter().map(|row| row.name).collect::<Vec<_>>();
+            (listed, store.get_schedule("herald").expect("schedule").and_then(|cursor| cursor.next_due_at))
+        };
+        let first = sync(&hourly, 1_000);
+        store.set_agent_state("herald", ArchonState::Attached, None, 1_000).expect("state");
+
+        // Execute
+        let left = sync(&cfg("[archons.scribe]\n"), 2_000);
+        let none = sync(&cfg(""), 2_100);
+        let retired = store.get_agent("herald").expect("read").expect("row");
+        let returned = sync(&hourly, 9_000);
+        let row = store.get_agent("herald").expect("read").expect("row");
+
+        // Assert
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(first, (names(&["herald", "scribe"]), Some(4_600)));
+        assert_eq!(left, (names(&["scribe"]), None));
+        assert_eq!(none, (Vec::new(), None));
+        assert_eq!(retired.retired_at, Some(2_000));
+        assert_eq!(returned, (names(&["herald", "scribe"]), Some(12_600)));
+        assert_eq!((row.retired_at, row.state), (None, ArchonState::Attached));
+    }
+
+    #[test]
+    fn the_aeon_is_never_retired() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        drop(store.ensure_agent("aeon", AgentLifecycle::Resident, 100).expect("aeon"));
+
+        // Execute
+        let config = DaemonConfig::parse("").expect("cfg");
+        drop(sync_archon_registry(&store, &config, 200, &TimeZone::UTC).expect("sync"));
+
+        // Assert
+        assert_eq!(store.get_agent("aeon").expect("read").expect("row").retired_at, None);
+    }
+
+    #[test]
+    fn an_edited_schedule_moves_the_next_wake_and_an_unedited_or_removed_one_does_not() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let next_wake = |schedule: &str, now: u64| {
+            let config = DaemonConfig::parse(&["[archons.herald]\n", schedule].concat()).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").map(|cursor| cursor.next_due_at)
+        };
+
+        // Execute
+        let started = next_wake("schedule = { every_minutes = 60 }\n", 1_000);
+        let unedited = next_wake("schedule = { every_minutes = 60 }\n", 2_000);
+        let edited = next_wake("schedule = { every_minutes = 120 }\n", 3_000);
+        let removed = next_wake("", 4_000);
+
+        // Assert
+        assert_eq!(
+            [started, unedited, edited, removed],
+            [Some(Some(4_600)), Some(Some(4_600)), Some(Some(8_200)), None]
+        );
+    }
+
+    #[test]
+    fn a_schedule_edited_to_an_hour_that_already_passed_waits_for_that_hour_of_the_next_day() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let hour = |hour: u64| hour * 3_600;
+        let next_wake = |daily_hour: u64, now: u64| {
+            let text = format!("[archons.herald]\nschedule = {{ daily_hours = [{daily_hour}] }}\n");
+            let config = DaemonConfig::parse(&text).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").and_then(|cursor| cursor.next_due_at)
+        };
+
+        // Execute
+        let started = next_wake(20, hour(8));
+        let edited = next_wake(9, hour(15));
+        let unedited = next_wake(9, hour(16));
+
+        // Assert
+        assert_eq!([started, edited, unedited], [Some(hour(20)), Some(hour(24 + 9)), Some(hour(24 + 9))]);
+    }
+
+    #[test]
+    fn an_edited_schedule_that_is_overdue_stays_due_until_it_fires() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let hour = |hour: u64| hour * 3_600;
+        let next_wake = |daily_hour: u64, now: u64| {
+            let text = format!("[archons.herald]\nschedule = {{ daily_hours = [{daily_hour}] }}\n");
+            let config = DaemonConfig::parse(&text).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").expect("cursor")
+        };
+        let started = next_wake(20, hour(8));
+        let fired = egregore_swarm_core::AgentScheduleState {
+            last_fired_at: Some(hour(20)),
+            next_due_at: Some(hour(44)),
+            ..started
+        };
+        store.upsert_schedule(&fired).expect("fired");
+
+        // Execute
+        let edited = next_wake(9, hour(24 + 15));
+        let overdue = next_wake(9, hour(48 + 10));
+
+        // Assert
+        assert_eq!([edited.next_due_at, overdue.next_due_at], [Some(hour(48 + 9)); 2]);
+        assert_eq!(overdue, edited);
     }
 
     impl WakeTurnExecutor for ScriptedExecutor<'_> {
@@ -1379,20 +1527,7 @@ nighttime_slots = 1
         assert_eq!(agent_after_recover.state, ArchonState::Sleeping);
 
         // Execute 2: settle a rate-limited turn with resets_at = 9_000 and verify claude enters harness cooldown.
-        let rate_limited_delivery = WakeTurnDelivery {
-            session_id: Some("sess-1".to_owned()),
-            terminal_address: None,
-            harness: Some("claude".to_owned()),
-            model: Some("sonnet".to_owned()),
-            usage: TurnUsage::default(),
-            context_tokens: 0,
-            cost_microusd: 0,
-            outcome: TurnOutcome::RateLimited,
-            error_text: Some("five_hour limit".to_owned()),
-            rate_limit_resets_at: Some(9_000),
-            allowance: Vec::new(),
-            handoff_captured: None,
-        };
+        let rate_limited_delivery = rate_limited_turn("claude", "sonnet", 9_000);
         let outcome = router
             .settle_prepared(
                 &store,
@@ -1406,8 +1541,107 @@ nighttime_slots = 1
 
         // Assert
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
-        assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
+        assert!(state.is_harness_in_cooldown("claude", 8_999).expect("cooling until the reported reset"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
+    }
+
+    /// A turn on `harness` and `model` that ended at a usage limit until `resets_at`.
+    fn rate_limited_turn(harness: &str, model: &str, resets_at: u64) -> WakeTurnDelivery {
+        WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some(harness.to_owned()),
+            model: Some(model.to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::RateLimited,
+            error_text: Some("limited".to_owned()),
+            rate_limit_resets_at: Some(resets_at),
+            allowance: Vec::new(),
+            handoff_captured: None,
+        }
+    }
+
+    #[test]
+    fn mail_of_a_rate_limited_turn_waits_out_the_backoff_and_the_cooldown_but_not_the_cooldowns_first_end() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &herald_config(), 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "op-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-1".to_owned()),
+                    reply_channel: None,
+                    title: "Ping".to_owned(),
+                    body: "Please inspect.".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new(TimeZone::UTC);
+        let ready = (SlotAvailability::Open, CooldownState::Ready);
+        let prepared = router.prepare_agent(&store, spec, ready, Some(&candidate("claude")), None, 1_010);
+        let PrepareOutcome::Ready(prepared) = prepared.expect("prepare") else {
+            panic!("expected a ready wake");
+        };
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 9_000 }),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let timing = super::SettleTiming { now_secs: 1_100, default_cooldown_end: 3_000 };
+        let turn = rate_limited_turn("claude", "sonnet", 9_000);
+        drop(router.settle_prepared(&store, spec, &prepared, &turn, &state, timing).expect("settle"));
+        let pending = store.list_pending_items("herald").expect("pending");
+        let cooling = router.route_agent(&store, spec, &state, &mut exec, None, 1_400).expect("while cooling");
+        exec.availability = ready;
+        let ended = router.route_agent(&store, spec, &state, &mut exec, None, 1_401).expect("once ended");
+
+        // Assert
+        assert_eq!(pending.iter().map(|item| item.next_eligible_at).collect::<Vec<_>>(), [1_400]);
+        assert!(matches!(cooling, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }), "{cooling:?}");
+        assert!(matches!(ended, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }), "{ended:?}");
+        assert!(exec.seen_envelopes[0].contains("Please inspect."), "{:?}", exec.seen_envelopes);
+    }
+
+    #[test]
+    fn a_turn_that_started_before_its_harnesss_cooldown_was_ended_starts_no_cooldown() {
+        for (harness, model) in [("claude", "sonnet"), ("pi", "qwen")] {
+            for (ended_at, cools) in [(1_099, true), (1_100, false), (1_250, false)] {
+                // Setup
+                let store = SwarmStore::open_in_memory().expect("store");
+                let (router, spec, prepared) = prepare_on_pi_session(&store, harness);
+                let state = InMemorySwarmState::new();
+                state.set_harness_cooldown(harness, 9_000).expect("cooldown");
+                state.end_cooldowns(harness, ended_at).expect("end");
+
+                // Execute
+                let timing = super::SettleTiming { now_secs: 1_300, default_cooldown_end: 3_000 };
+                let turn = rate_limited_turn(harness, model, 9_000);
+                drop(router.settle_prepared(&store, &spec, &prepared, &turn, &state, timing).expect("settle"));
+
+                // Assert
+                assert_eq!(prepared.fired_at, 1_100);
+                let cooldowns = state.cooldowns(1_300).expect("cooldowns");
+                assert_eq!(!cooldowns.is_empty(), cools, "{harness} ended at {ended_at}: {cooldowns:?}");
+            }
+        }
     }
 
     fn candidate(harness: &str) -> ArchonModelCandidate {
@@ -1660,20 +1894,7 @@ nighttime_slots = 1
         };
 
         // Settle with rate_limit_resets_at == now (not strictly in the future): must use default_cooldown_end.
-        let at_boundary = WakeTurnDelivery {
-            session_id: None,
-            terminal_address: None,
-            harness: Some("pi".to_owned()),
-            model: Some("qwen".to_owned()),
-            usage: TurnUsage::default(),
-            context_tokens: 0,
-            cost_microusd: 0,
-            outcome: TurnOutcome::RateLimited,
-            error_text: Some("limited".to_owned()),
-            rate_limit_resets_at: Some(now),
-            allowance: Vec::new(),
-            handoff_captured: None,
-        };
+        let at_boundary = rate_limited_turn("pi", "qwen", now);
         let default_end = now + 1_800;
         drop(
             router

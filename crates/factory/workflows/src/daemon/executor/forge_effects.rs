@@ -3,7 +3,8 @@
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
 use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageMove};
-use egregore_factory_rules::daemon::reconciler::VerdictNotice;
+use egregore_factory_rules::daemon::mentions::{MentionNotice, Unheard};
+use egregore_factory_rules::daemon::reconciler::{VerdictNotice, letter_key};
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
@@ -203,6 +204,19 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
+    /// Records a mention of closed work as heard too, so that no agent hears it after the work reopens.
+    pub(super) fn post_mention_notice(&self, notice: &MentionNotice) -> Outcome<Applied> {
+        let MentionNotice { thread, message, .. } = notice;
+        let posted = self.deps.board.post_mention_notice(thread, message, &notice.text(), self.now_epoch_secs);
+        attempt("answer mention on the board", posted)?;
+        if notice.unheard == Unheard::Closed {
+            let heard = letter_key(&notice.work.subject(), &notice.letter);
+            attempt("record board news", self.deps.ledger.record_effect(&heard, self.now_epoch_secs))?;
+        }
+        self.log(&DaemonEvent::MentionNoticePosted { notice })?;
+        Ok(Applied::Done)
+    }
+
     pub(super) fn claim_issue(&self, repo: &RepoId, issue_id: &IssueId, overlay: &mut PassOverlay) -> Outcome<Applied> {
         let project = self.project(repo)?;
         let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
@@ -254,8 +268,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and one that fails or waits for
-    /// the operator leaves the queue and frees the slot planned for it.
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and any other
+    /// leaves the queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,
@@ -285,6 +299,10 @@ impl Executor<'_> {
             }
             IssueTriageOutcome::Asked { thread, .. } => {
                 overlay.ask_about_issue(repo, issue_id, thread.clone());
+                Applied::LeftQueue
+            }
+            IssueTriageOutcome::OutsideTriageStage(_) => {
+                overlay.leave_triage_stage(repo, issue_id);
                 Applied::LeftQueue
             }
         };
@@ -324,7 +342,7 @@ impl Executor<'_> {
         why: &str,
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
-        let withdrawn = self.deps.board.withdraw_issue_question(thread, why, self.now_epoch_secs);
+        let withdrawn = self.deps.board.withdraw_question(thread, why, self.now_epoch_secs);
         attempt("withdraw issue question", withdrawn)?;
         overlay.withdraw_question(thread);
         Ok(Applied::Done)

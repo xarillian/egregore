@@ -74,14 +74,12 @@ pub enum KeyLoss {
     Agents,
     Triage,
     Snags,
-    Digest,
 }
 
 /// Who needs a key, and what they lose without it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyNeed {
-    /// `None` for the morning digest.
-    pub project: Option<String>,
+    pub project: String,
     pub loss: KeyLoss,
 }
 

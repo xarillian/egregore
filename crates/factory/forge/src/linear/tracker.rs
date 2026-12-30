@@ -6,7 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -91,17 +91,33 @@ impl IssueTracker for LinearAdapter {
             return Ok(());
         }
 
-        let mut body = if on_fail.moves() {
-            format!("{} moved this issue back to {}. It is not ready for an agent:\n", by.name(), self.states.not_ready)
+        let action = if on_fail.moves() {
+            format!("moved this issue back to {}. It is not ready for an agent", self.states.not_ready)
         } else {
-            format!("{} left this issue in {}. It is not ready for an agent:\n", by.name(), raw.state.name)
+            format!("left this issue in {}. It is not ready for an agent", raw.state.name)
         };
-        for reason in reasons {
-            body.push_str("\n- ");
-            body.push_str(reason);
-        }
+        let mut body = crate::feedback::sent_back_text(by, &action, reasons);
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
         self.create_comment(&raw, &body)
+    }
+
+    fn under_specified_status(&self) -> &str {
+        &self.states.not_ready
+    }
+
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
+        let mut newest: Option<TriageFeedback> = None;
+        for comment in raw.comments.nodes {
+            let Some((by, reasons)) = crate::feedback::read_sent_back(&comment.body) else {
+                continue;
+            };
+            let sent_back_at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
+            if newest.as_ref().is_none_or(|newest| newest.sent_back_at < sent_back_at) {
+                newest = Some(TriageFeedback { by, reasons, sent_back_at });
+            }
+        }
+        Ok(newest)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
@@ -135,15 +151,20 @@ impl IssueTracker for LinearAdapter {
         let Some(filter) = filter else {
             return Ok(BTreeSet::new());
         };
-        let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) { nodes { identifier } }
-            }
-        ";
-        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
-        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
-        // Another team's issue may share a number with one of this team's.
-        Ok(listed.filter(|id| issues.contains(id)).collect())
+        self.issues_among(issues, &filter)
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        // An identifier the operator mistyped can end in a number too large for any issue.
+        let numbers: Vec<u64> = issues.iter().filter_map(|issue| issue_number(issue).ok()).collect();
+        if numbers.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.issues_among(issues, &pickup::finished_issues_filter(self.listed_team()?, &numbers))
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        self.issues_updated_since(since)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -332,6 +353,19 @@ impl LinearAdapter {
         self.team_key
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))
+    }
+
+    /// Returns those of `issues` that match `filter`.
+    fn issues_among(&self, issues: &BTreeSet<IssueId>, filter: &serde_json::Value) -> Result<BTreeSet<IssueId>> {
+        let query = r"
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) { nodes { identifier } }
+            }
+        ";
+        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
+        // Another team's issue may share a number with one of this team's.
+        Ok(listed.filter(|id| issues.contains(id)).collect())
     }
 }
 

@@ -133,7 +133,8 @@ mod tests {
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_bridge::{HerdrBridge, HerdrFocusAction};
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, NewAttachment, NewThread, RequestedFile, ThreadStatus, ThreadSummary, Urgency,
+        AttachmentPayload, AuthorRole, NewAttachment, NewThread, ParentRef, RequestedFile, ThreadStatus, ThreadSummary,
+        Urgency,
     };
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
@@ -172,7 +173,7 @@ mod tests {
             title: "Edit the lockfile".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some("acme/app#421".to_owned()),
+            parent_ref: Some(ParentRef::issue("acme/app", "#421")),
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::FileRequest {

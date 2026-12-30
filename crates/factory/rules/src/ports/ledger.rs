@@ -71,6 +71,13 @@ impl StoredReviewVerdict {
     }
 }
 
+/// The verdict of issue triage that sent an issue back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentBackIssue {
+    pub reasons: Vec<String>,
+    pub recorded_at_epoch_secs: u64,
+}
+
 /// Whether issue triage found an issue ready for an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueReadiness {
@@ -163,18 +170,6 @@ pub struct SnagRecord {
     pub updated_at: String,
 }
 
-/// Aggregate operational metrics included in a morning digest email.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DigestSnapshot {
-    pub since: Option<String>,
-    pub runs_started: u64,
-    pub issue_triages: u64,
-    pub review_triages: u64,
-    pub ci_repairs: u64,
-    pub override_stats: Vec<ClassifierOverrideStat>,
-    pub recent_snags: Vec<SnagRecord>,
-}
-
 /// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
@@ -200,6 +195,14 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
     fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts>;
+
+    /// Returns the issues in `repo` whose newest issue triage verdict sent them back, by
+    /// [`IssueId::telemetry_number`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>>;
 
     /// Records a maintainer override on a previously held commit SHA.
     ///
@@ -435,27 +438,6 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>>;
-
-    /// Returns the timestamp cursor from the last delivered digest, if any.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn last_digest_cursor(&self) -> Result<Option<String>>;
-
-    /// Records delivery of a digest covering events up to `cursor_at`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()>;
-
-    /// Aggregates runs, triages, repairs, classifier overrides, and recent snags since `since_iso`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
 
     /// Returns whether the daemon is set to poll trackers, to stand by paused, or to stand by stopped.
     ///

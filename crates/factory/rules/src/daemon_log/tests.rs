@@ -1,9 +1,10 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
 
-use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, StructuredDaemonLog};
+use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, RefusedArchons, StructuredDaemonLog};
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -20,10 +21,10 @@ use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::ports::StatusSource;
 use crate::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, OpenPullRequest,
-    PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, StepObservation,
-    UsageLimit, UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
+    FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
+    OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StallOutcome, StallRecord,
+    StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -117,6 +118,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
     let not_ready = IssueTriageOutcome::NotReady(labels(&["has 1 entry under Open", "names no file"]));
     let triaged = |on_fail| DaemonEvent::IssueTriaged { repo: &app, issue_id: &ISSUE, outcome: &not_ready, on_fail };
     let asked = |reasons: &[&str]| IssueTriageOutcome::Asked { thread: "thr-7".to_owned(), reasons: labels(reasons) };
+    let outside = IssueTriageOutcome::OutsideTriageStage("has status `In progress`, not `Todo`".to_owned());
     let on_fail = TriageOnFail::Comment;
     let repo = &app;
     let issue_id = &ISSUE;
@@ -149,6 +151,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
         triaged(TriageOnFail::Nothing),
         DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&["scope: 0.60"]), on_fail },
         DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&[]), on_fail },
+        DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outside, on_fail },
         DaemonEvent::IssueUnlisted { repo, issue: "#11" },
         DaemonEvent::IssueResolved { repo, issue_id, episode: 2 },
         DaemonEvent::SpecSubmitted { repo, issue_id, episode: 2, commit: "abc" },
@@ -174,6 +177,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
             "#11 issue triage: not ready, left alone (has 1 entry under Open; names no file) [app]",
             "#11 issue triage: asked the operator in thr-7 (scope: 0.60) [app]",
             "#11 issue triage: asked the operator in thr-7 [app]",
+            "#11 issue triage: not judged (has status `In progress`, not `Todo`) [app]",
             "#11 listing: no longer listed [app]",
             "#11 stage: already solved [app]",
             "#11 spec: submitted (claim episode 2, against abc) [app]",
@@ -396,6 +400,18 @@ fn an_aeon_pause_names_its_harness_when_known_and_when_it_ends() {
 }
 
 #[test]
+fn an_ended_cooldown_names_its_harness_and_the_operator() {
+    // Setup
+    let event = DaemonEvent::CooldownEnded { harness: "claude" };
+
+    // Execute
+    let logged = line(&event);
+
+    // Assert
+    assert_eq!(logged, "claude cooldown: ended (by the operator)");
+}
+
+#[test]
 fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
     // Setup
     let events = [DaemonEvent::PollingStopped { until: 1_800 }, DaemonEvent::PollingRestarted];
@@ -544,6 +560,7 @@ fn board_news_names_its_subject_and_who_heard_it() {
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
@@ -582,7 +599,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
     let error = Error::Config("TOML parse error at line 3".to_owned());
     let reloaded = DaemonEvent::MachineConfigReloaded { config };
     let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
-    let warned = DaemonEvent::MachineConfigWarning { warning: "no Resend key" };
+    let warned = DaemonEvent::MachineConfigWarning { warning: "TYPESAFE_API_KEY is not set" };
 
     // Execute
     let sentences = [line(&reloaded), line(&refused), line(&warned)];
@@ -595,7 +612,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
             "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
             "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
              Configuration error: TOML parse error at line 3",
-            "The reloaded machine config needs attention: no Resend key"
+            "The reloaded machine config needs attention: TYPESAFE_API_KEY is not set"
         ]
     );
     assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
@@ -630,6 +647,32 @@ fn a_key_change_says_what_came_of_it_and_only_a_problem_is_a_warning() {
     );
     let (plain, warning) = (("config", LogTone::Plain), LogTone::Warning);
     assert_eq!(looks, [plain, ("config", warning), ("warning", warning), plain]);
+}
+
+#[test]
+fn a_change_to_a_projects_archons_names_the_project_and_what_became_of_them() {
+    // Setup
+    let error = Error::Config("/work/app/.agents/archons/docs.toml: unknown field `moddel`".to_owned());
+    let reloaded =
+        DaemonEvent::ProjectArchonsReloaded { repo: "acme/app", folder: Path::new("/work/app/.agents/archons") };
+    let refused = |archons| DaemonEvent::ProjectArchonsRefused { repo: "acme/app", error: &error, archons };
+    let events = [reloaded, refused(RefusedArchons::Kept), refused(RefusedArchons::Stopped)];
+
+    // Execute
+    let sentences = events.each_ref().map(line);
+    let tones = events.each_ref().map(|event| verb_and_tone(event).1);
+
+    // Assert
+    let reason = "Configuration error: /work/app/.agents/archons/docs.toml: unknown field `moddel`";
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the archons of acme/app from /work/app/.agents/archons.".to_owned(),
+            format!("Kept the last valid archons of acme/app, because {reason}"),
+            format!("Stopped the archons of acme/app, because {reason}"),
+        ]
+    );
+    assert_eq!(tones, [LogTone::Plain, LogTone::Warning, LogTone::Warning]);
 }
 
 #[test]
@@ -725,6 +768,30 @@ impl Ledger {
 }
 
 impl StateStore for Ledger {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>> {
+        Ok(None)
+    }
+
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_stalls(&self) -> Result<Vec<StalledRun>> {
+        Ok(Vec::new())
+    }
+
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn observe_agents(
         &self,
         _agents: &[AgentObservation],
@@ -763,6 +830,14 @@ impl StateStore for Ledger {
         _at: u64,
     ) -> Result<Vec<Change>> {
         Ok(Vec::new())
+    }
+
+    fn observe_issues(&self, _repo: &RepoId, _source: &str, _issues: &[crate::ports::TrackedIssue]) -> Result<()> {
+        Ok(())
+    }
+
+    fn issues_read_until(&self, _repo: &RepoId, _source: &str) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     fn observe_waits(&self, _repo: &RepoId, _waits: &[WaitObservation], _at: u64) -> Result<Vec<Change>> {
@@ -843,6 +918,7 @@ fn the_log_prints_the_change_the_ledger_committed_under_the_agents_own_name() ->
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute

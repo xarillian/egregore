@@ -9,9 +9,9 @@ use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use super::{
-    AGENTS_SLICE, Agent, BASH_ENV, ScopeLimits, Shares, SliceScopes, StoppedProcesses, bash_env_script, build_jobs,
-    cores_in, cpu_quota, install_bash_env, jobs_within, limit_archon_scopes, memory_of, memory_properties,
-    online_cores, probe, runs_inside, scope_prefix, stopped_in, write_bash_env,
+    AGENTS_SLICE, Agent, BASH_ENV, MemoryStall, ScopeLimits, Shares, SliceScopes, StoppedProcesses, bash_env_script,
+    build_jobs, cores_in, cpu_quota, holds_archon, install_bash_env, jobs_within, limit_archon_scopes, memory_of,
+    memory_properties, online_cores, probe, runs_inside, scope_prefix, stalled_in, stopped_in, write_bash_env,
 };
 use crate::sandbox::SandboxHost;
 use crate::strata::meminfo::mem_total_mib;
@@ -367,6 +367,36 @@ fn a_memory_events_file_without_an_oom_kill_count_is_an_error() {
     fs::remove_dir_all(slice).expect("cleanup");
 }
 
+/// Writes `pressure` as the `memory.pressure` of the control group `dir`.
+fn write_pressure(dir: &Path, pressure: &str) {
+    fs::create_dir_all(dir).expect("control group");
+    fs::write(dir.join("memory.pressure"), pressure).expect("memory.pressure");
+}
+
+#[test]
+fn the_stall_of_a_scope_is_the_total_of_its_full_line_and_a_scope_without_pressure_has_none() {
+    // Setup
+    let slice = temp_socket_dir("slice-pressure");
+    let some = "some avg10=1.00 avg60=0.50 avg300=0.10 total=900\n";
+    write_pressure(&slice.join("held.scope"), &format!("{some}full avg10=0.40 avg60=0.10 avg300=0.00 total=700\n"));
+    write_pressure(&slice.join("nested.slice"), &format!("{some}full avg10=0.00 avg60=0.00 avg300=0.00 total=5\n"));
+    fs::create_dir_all(slice.join("ended.scope")).expect("a scope that ended");
+    let without_full = temp_socket_dir("bad-pressure");
+    write_pressure(&without_full.join("bad.scope"), some);
+
+    // Execute
+    let stalled = stalled_in(&slice).expect("read");
+    let gone = stalled_in(&slice.join("no-such.slice")).expect("read");
+    let unreadable = stalled_in(&without_full);
+
+    // Assert
+    assert_eq!(stalled, [MemoryStall { unit: "held.scope".to_owned(), total_micros: 700 }]);
+    assert_eq!(gone, []);
+    assert!(unreadable.is_err(), "{unreadable:?}");
+    fs::remove_dir_all(slice).expect("cleanup");
+    fs::remove_dir_all(without_full).expect("cleanup");
+}
+
 /// Writes the memory files of the control group `dir`, with 30 bytes of `current` reclaimable.
 fn write_memory(dir: &Path, current: u64, max: &str, oom: u64) {
     fs::create_dir_all(dir).expect("control group");
@@ -590,12 +620,13 @@ proptest! {
         let unit = Agent::Terminal(&name).unit(started);
 
         // Execute
-        let holds = |agent: Agent<'_>| unit.starts_with(&agent.unit_prefix());
+        let holds = |agent: Agent<'_>| agent.holds(&unit);
 
         // Assert
         prop_assert!(holds(Agent::Terminal(&name)));
         prop_assert!(name == other || !holds(Agent::Terminal(&other)), "{}", unit);
         prop_assert!(!holds(Agent::Archon(&other)), "{}", unit);
+        prop_assert!(!holds_archon(&unit) && holds_archon(&Agent::Archon(&name).unit(started)), "{}", unit);
     }
 
     #[test]

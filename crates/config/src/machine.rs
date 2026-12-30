@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -13,6 +13,7 @@ use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
 use crate::aeon::{AeonConfig, InterfaceConfig};
+use crate::archon_files::ArchonFiles;
 use crate::config::ManifestDefaults;
 use crate::context_limit::validate_context_limits;
 use crate::decision::DecisionConfig;
@@ -21,7 +22,10 @@ use crate::error::{Error, Result};
 use crate::keyed::{Keyed, keyed};
 use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
-use crate::persistent::{ArchonConfig, reject_sandbox_profiles};
+use crate::persistent::{
+    ArchonConfig, SwarmCapabilityConfig, is_host_path, reject_sandbox_profiles, validate_custom_archon_name,
+};
+use crate::project_archons::ProjectArchons;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
@@ -72,6 +76,7 @@ pub struct ProjectEntry {
     pub repo: String,
     pub path: PathBuf,
     pub max_concurrent: Option<NonZeroUsize>,
+    pub archons: Vec<ArchonApproval>,
 }
 
 /// Fields under a `[projects."<owner>/<repo>"]` table.
@@ -82,13 +87,68 @@ pub(crate) struct ProjectFields {
     path: PathBuf,
     /// Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them.
     max_concurrent: Option<NonZeroUsize>,
+    /// What the repository's archon files may ask for beyond the project, keyed by the name of the file without
+    /// `.toml`.
+    #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, ArchonApprovalFields>")]
+    archons: Vec<ArchonApproval>,
 }
 
 impl Keyed for ProjectEntry {
     type Fields = ProjectFields;
 
     fn from_keyed(repo: String, fields: ProjectFields) -> Self {
-        Self { repo, path: fields.path, max_concurrent: fields.max_concurrent }
+        Self { repo, path: fields.path, max_concurrent: fields.max_concurrent, archons: fields.archons }
+    }
+}
+
+/// The most that one archon file of a project may ask for beyond the project. It grants nothing by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonApproval {
+    /// The name of the file without `.toml`.
+    pub name: String,
+    pub swarm_grants: Vec<SwarmCapabilityConfig>,
+    pub read_only_paths: Vec<PathBuf>,
+}
+
+/// Fields under a `[projects."<owner>/<repo>".archons.<name>]` table.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArchonApprovalFields {
+    /// Swarm RPC capabilities that the archon's file may list in its `swarm_grants`.
+    #[serde(default)]
+    swarm_grants: Vec<SwarmCapabilityConfig>,
+    /// Host paths outside the checkout, absolute or starting with `~/`, that the archon's file may name in its
+    /// `read_only_paths`. Each covers everything under it.
+    #[serde(default)]
+    read_only_paths: Vec<PathBuf>,
+}
+
+impl Keyed for ArchonApproval {
+    type Fields = ArchonApprovalFields;
+
+    fn from_keyed(name: String, fields: ArchonApprovalFields) -> Self {
+        Self { name, swarm_grants: fields.swarm_grants, read_only_paths: fields.read_only_paths }
+    }
+}
+
+impl ArchonApproval {
+    /// Returns the table that approves what the archon `name` of the project `repo` asks for.
+    pub(crate) fn table(repo: &str, name: &str) -> String {
+        format!("[projects.\"{repo}\".archons.{name}]")
+    }
+
+    fn validate(&self, repo: &str) -> Result<()> {
+        let table = Self::table(repo, &self.name);
+        validate_custom_archon_name(&self.name)
+            .map_err(|err| Error::Config(format!("{table}: {}", err.into_reason())))?;
+        match self.read_only_paths.iter().find(|path| !is_host_path(path)) {
+            Some(relative) => Err(Error::Config(format!(
+                "{table} read_only_paths entry `{}` must be absolute or start with `~/`",
+                relative.display()
+            ))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -146,31 +206,16 @@ impl Keyed for HarnessPoolEntry {
 }
 
 impl HarnessPoolEntry {
+    /// Returns whether the harness has a slot by day or by night. One without any is turned off.
+    #[must_use]
+    pub const fn has_slots(&self) -> bool {
+        crate::roles::has_slots(self.daytime_slots, self.nighttime_slots)
+    }
+
     /// Returns the slot capacity allowed at `hour`.
     #[must_use]
     pub fn slot_limit(&self, schedule: ScheduleConfig, hour: u8) -> usize {
         schedule.slots_at(hour, self.daytime_slots, self.nighttime_slots)
-    }
-}
-
-/// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DigestConfig {
-    /// Sends the morning digest email.
-    #[serde(default = "default_digest_enabled")]
-    pub enabled: bool,
-    /// Local hour (0 to 23) the digest goes out.
-    pub hour: Option<u8>,
-    /// Address the digest goes to.
-    pub to: Option<String>,
-    /// Address the digest comes from.
-    pub from: Option<String>,
-}
-
-impl Default for DigestConfig {
-    fn default() -> Self {
-        Self { enabled: true, hour: None, to: None, from: None }
     }
 }
 
@@ -212,15 +257,20 @@ impl GitHubAppConfig {
     ///
     /// Returns [`Error::Config`] if the path starts with `~/` and `HOME` is unset.
     pub fn resolved_private_key_path(&self) -> Result<PathBuf> {
-        let raw = self.private_key_path.to_string_lossy();
-        if let Some(rest) = raw.strip_prefix("~/") {
-            let home = std::env::var("HOME").map_err(|err| {
-                Error::Config(format!("HOME must be set to expand github_app.private_key_path: {err}"))
-            })?;
-            return Ok(PathBuf::from(home).join(rest));
-        }
-        Ok(self.private_key_path.clone())
+        expand_home(&self.private_key_path, "github_app.private_key_path")
     }
+}
+
+/// Expands a leading `~/` of `path` against `$HOME`, and leaves any other path as given. An error names the setting
+/// `key`.
+pub(crate) fn expand_home(path: &Path, key: &str) -> Result<PathBuf> {
+    let raw = path.to_string_lossy();
+    let Some(rest) = raw.strip_prefix("~/") else {
+        return Ok(path.to_path_buf());
+    };
+    let home =
+        std::env::var("HOME").map_err(|err| Error::Config(format!("HOME must be set to expand {key}: {err}")))?;
+    Ok(PathBuf::from(home).join(rest))
 }
 
 /// Who agents and the daemon act as on forges and trackers, set by `identity` in the machine configuration.
@@ -272,12 +322,13 @@ pub struct DaemonConfig {
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    /// Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the
+    /// operator after the last. At `1`, it asks after the first.
+    #[serde(default = "default_max_session_stalls")]
+    pub max_session_stalls: NonZeroU32,
     /// What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.
     #[serde(default)]
     pub keep_awake: KeepAwake,
-    /// The morning digest email.
-    #[serde(default)]
-    pub digest: DigestConfig,
     /// Local decision models for triage.
     pub decision: Option<DecisionConfig>,
     /// Turns the aeon on and sets its effort and watch interval.
@@ -327,15 +378,58 @@ impl DaemonConfig {
         self.projects.iter().filter(|project| archon.may_change(&project.repo))
     }
 
-    /// Loads and validates daemon configuration from `path`.
+    /// Loads and validates daemon configuration from `path`, with the machine's archon files beside it. It has no
+    /// archon of a project, whose files [`Self::load_with_projects`] adds.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if the file cannot be read or fails validation.
+    /// Returns [`Error::Config`] if a file cannot be read or fails validation.
     pub fn load(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
-        Self::parse(&raw)
+        Self::parse_beside(&raw, &ArchonFiles::beside(path)?)
+    }
+
+    /// Loads `path` as [`Self::load`] does, and adds the archons that each project in `[projects]` defines in its main
+    /// checkout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] as [`Self::load`] does, and when a project's archon file does not load or asks for more
+    /// than the machine config approves.
+    pub fn load_with_projects(path: &Path) -> Result<Self> {
+        let machine = Self::load(path)?;
+        machine.projects.iter().try_fold(machine.clone(), |merged, project| {
+            merged.with_project_archons(ProjectArchons::read(project)?.settle(project)?, path)
+        })
+    }
+
+    /// Returns this config with the settled `archons` of a project added. `path` is the machine config, which errors
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when an archon has the name of another one, or does not fit the harnesses, projects,
+    /// and context limits of this config.
+    pub fn with_project_archons(&self, archons: Vec<ArchonConfig>, path: &Path) -> Result<Self> {
+        if archons.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut merged = self.clone();
+        merged.archons.extend(archons);
+        merged.require_valid_archons(path)?;
+        validate_role_slots(&merged)?;
+        validate_context_limits(&merged)?;
+        Ok(merged)
+    }
+
+    fn require_valid_archons(&self, path: &Path) -> Result<()> {
+        require_unique_names(&self.archons, path)?;
+        for archon in &self.archons {
+            archon.validate()?;
+            require_projects(self, archon)?;
+        }
+        Ok(())
     }
 
     /// Loads `path` as [`Self::load`] does, or returns `None` when no file is there.
@@ -347,12 +441,22 @@ impl DaemonConfig {
         path.is_file().then(|| Self::load(path)).transpose()
     }
 
-    /// Parses and validates TOML daemon configuration.
+    /// Parses and validates TOML daemon configuration that no archon file goes with.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if TOML syntax or validation checks fail.
     pub fn parse(toml_str: &str) -> Result<Self> {
+        Self::parse_beside(toml_str, &ArchonFiles::default())
+    }
+
+    /// Parses and validates TOML daemon configuration together with the archons of `files`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if TOML syntax or validation checks fail, or if a file and a table, or two files,
+    /// define the same archon.
+    pub fn parse_beside(toml_str: &str, files: &ArchonFiles) -> Result<Self> {
         let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
         let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
         reject_removed(ConfigFile::Machine, &table)?;
@@ -362,17 +466,18 @@ impl DaemonConfig {
                 "[aeon] does not accept swarm_grants: the aeon's swarm capability grants are fixed in code".to_owned(),
             ));
         }
-        let config: Self = toml::from_str(toml_str).map_err(invalid)?;
+        let mut config: Self = toml::from_str(toml_str).map_err(invalid)?;
+        config.archons.extend_from_slice(files.archons());
         require_machine_paths(&config.agents)?;
-        for agent in &config.archons {
-            agent.validate()?;
-            require_projects(&config, agent)?;
-        }
+        config.require_valid_archons(files.config())?;
         for role in config.agents.keys() {
             require_known_role(&config, role)?;
         }
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
+            for approval in &project.archons {
+                approval.validate(&project.repo)?;
+            }
         }
         for harness in &config.harnesses {
             if harness.name.trim().is_empty() {
@@ -387,11 +492,6 @@ impl DaemonConfig {
         }
         if config.poll_interval_secs == 0 {
             return Err(Error::Config("poll_interval_secs must be greater than zero".to_owned()));
-        }
-        if let Some(hour) = config.digest.hour
-            && hour >= 24
-        {
-            return Err(Error::Config(format!("digest.hour must be in 0..24, got {hour}")));
         }
         if let Some(decision) = &config.decision {
             decision.validate()?;
@@ -458,15 +558,35 @@ impl DaemonConfig {
     }
 }
 
+/// Refuses two archons of one name, and names the place of each. `path` is the machine config.
+fn require_unique_names(archons: &[ArchonConfig], path: &Path) -> Result<()> {
+    let place = |archon: &ArchonConfig| match archon.path() {
+        Some(file) => file.display().to_string(),
+        None => format!("{} of {}", archon.place(""), path.display()),
+    };
+    let mut named: BTreeMap<&str, &ArchonConfig> = BTreeMap::new();
+    for archon in archons {
+        if let Some(first) = named.insert(&archon.name, archon) {
+            return Err(Error::Config(format!(
+                "archon `{}` is defined twice: in {} and in {}. Remove one of them",
+                archon.name,
+                place(first),
+                place(archon)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Checks that `[projects]` has every project `archon` may change.
 fn require_projects(config: &DaemonConfig, archon: &ArchonConfig) -> Result<()> {
     let is_configured = |repo: &String| config.projects.iter().any(|project| &project.repo == repo);
     match archon.implement_in.iter().find(|repo| !is_configured(repo)) {
         None => Ok(()),
-        Some(missing) => Err(Error::Config(format!(
-            "[archons.{}] implement_in names `{missing}`, which has no [projects.\"{missing}\"] table",
-            archon.name
-        ))),
+        Some(missing) => {
+            Err(archon
+                .refusal("", &format!("implement_in names `{missing}`, which has no [projects.\"{missing}\"] table")))
+        }
     }
 }
 
@@ -486,12 +606,12 @@ const fn default_cooldown_minutes() -> u64 {
     30
 }
 
-const fn default_stall_minutes() -> u64 {
-    DEFAULT_STALL_MINUTES
+const fn default_max_session_stalls() -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(1)
 }
 
-const fn default_digest_enabled() -> bool {
-    true
+const fn default_stall_minutes() -> u64 {
+    DEFAULT_STALL_MINUTES
 }
 
 #[cfg(test)]
@@ -536,6 +656,18 @@ mod tests {
         let expected =
             [Some(KeepAwake::Computer), Some(KeepAwake::Off), Some(KeepAwake::Computer), Some(KeepAwake::Screen), None];
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn max_session_stalls_defaults_to_two_and_refuses_zero() {
+        // Setup
+        let configs = ["", "max_session_stalls = 1", "max_session_stalls = 0"];
+
+        // Execute
+        let read = configs.map(|config| DaemonConfig::parse(config).map(|parsed| parsed.max_session_stalls.get()).ok());
+
+        // Assert
+        assert_eq!(read, [Some(2), Some(1), None]);
     }
 
     #[test]

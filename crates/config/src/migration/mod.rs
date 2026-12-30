@@ -21,17 +21,20 @@ use std::path::PathBuf;
 
 use toml_edit::{DocumentMut, InlineTable, Item, Key, Table, Value};
 
-use crate::config::ProjectConfig;
+use crate::archon_files::ArchonFiles;
+use crate::edit;
 use crate::error::{Error, Result};
-use crate::machine::DaemonConfig;
 
-/// A configuration file that `egregore config migrate` rewrites.
+/// A kind of configuration file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigFile {
     /// The machine config, `~/.config/egregore/config.toml`.
     Machine,
     /// A repository's project manifest, `.agents/egregore.toml`.
     Manifest,
+    /// An archon's own file, `<name>.toml`, on the machine or in a repository. No removed key was ever in one, so there
+    /// is nothing to migrate.
+    Archon,
 }
 
 /// A key or shape that no longer loads, and how `egregore config migrate` rewrites it.
@@ -48,6 +51,8 @@ struct Removal {
 enum Rewrite {
     /// Rewrites the file in place.
     InPlace(fn(&mut DocumentMut) -> Result<Vec<String>>),
+    /// Rewrites the machine config in place, after it loads the file together with the machine's archon files.
+    BesideArchons(fn(&mut DocumentMut, &ArchonFiles) -> Result<Vec<String>>),
     /// Takes entries out of a manifest for the machine config to receive.
     ToMachine(fn(&mut DocumentMut, &mut Vec<agents::MovedPath>) -> Result<Vec<String>>),
     /// Takes keys out of the machine config for every manifest to receive.
@@ -67,12 +72,11 @@ struct Carried {
 /// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
 /// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
 /// machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 33] = [
+const REMOVALS: [Removal; 32] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
     machine::ROUTING,
-    machine::DIGEST_HOUR,
     machine::WORKTREE_BASE_DIR,
     machine::NOTIFY_DISCORD,
     aeon::HARNESS_AND_MODELS,
@@ -159,7 +163,7 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
         None => Ok(()),
         Some((old, Removal { replacement, rewrite, .. })) => {
             let upgrade = match rewrite {
-                Rewrite::InPlace(_) | Rewrite::ToMachine(_) | Rewrite::ToManifests(_) => {
+                Rewrite::InPlace(_) | Rewrite::BesideArchons(_) | Rewrite::ToMachine(_) | Rewrite::ToManifests(_) => {
                     ". Run `egregore config migrate` to rewrite the file"
                 }
                 Rewrite::ByHand => "",
@@ -173,20 +177,20 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
 /// then checks that each result loads. Returns one migration per file, in order. Manifest paths on the machine move
 /// into the machine config, so it must be among `files` when a manifest names one. Review and CI repair settings move
 /// from the machine config into every manifest among `files`, so at least one must be there, and `missing` must be
-/// empty, when the machine config sets one to other than its default.
+/// empty, when the machine config sets one to other than its default. The machine config loads together with `archons`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`], naming the file, when a file is not TOML, when a rewrite cannot carry a value over, or
 /// when a rewritten file still fails to load. Returns it too when a setting moves and a listed project in `missing`
 /// has no manifest to receive it. A failure in one file migrates none, since values may move between them.
-pub fn migrate(files: &[ConfigText<'_>], missing: &[MissingManifest]) -> Result<Vec<Migration>> {
+pub fn migrate(files: &[ConfigText<'_>], missing: &[MissingManifest], archons: &ArchonFiles) -> Result<Vec<Migration>> {
     let mut carried = Carried::default();
     let mut migrations = files
         .iter()
         .map(|config| {
             let mut here = Carried::default();
-            let migration = rewrite_one(config.file, config.text, &mut here).map_err(|err| named(config, err))?;
+            let migration = rewrite_one(config, archons, &mut here).map_err(|err| named(config, err))?;
             carried.paths.extend(here.paths.into_iter().map(|path| path.from(config.name)));
             carried.settings.extend(here.settings.into_iter().map(|setting| setting.from(config.name)));
             Ok(migration)
@@ -217,7 +221,7 @@ pub fn migrate(files: &[ConfigText<'_>], missing: &[MissingManifest]) -> Result<
         .zip(migrations)
         .map(|(config, (document, mut changes))| {
             let text = with_schema_line(config, document.to_string(), &mut changes);
-            still_loads(config.file, &text).map_err(|err| named(config, err))?;
+            still_loads(config.file, &text, archons).map_err(|err| named(config, err))?;
             Ok(Migration { text, changes })
         })
         .collect()
@@ -238,14 +242,19 @@ fn with_schema_line(config: &ConfigText<'_>, migrated: String, changes: &mut Vec
     }
 }
 
-fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(DocumentMut, Vec<String>)> {
+fn rewrite_one(
+    config: &ConfigText<'_>,
+    archons: &ArchonFiles,
+    carried: &mut Carried,
+) -> Result<(DocumentMut, Vec<String>)> {
     let mut document: DocumentMut =
-        text.parse().map_err(|err| Error::Config(format!("cannot migrate a file that is not TOML: {err}")))?;
+        config.text.parse().map_err(|err| Error::Config(format!("cannot migrate a file that is not TOML: {err}")))?;
     let mut changes = Vec::new();
-    for removal in removals(file) {
+    for removal in removals(config.file) {
         if (removal.found)(&parsed(&document)?).is_some() {
             changes.extend(match removal.rewrite {
                 Rewrite::InPlace(rewrite) => rewrite(&mut document)?,
+                Rewrite::BesideArchons(rewrite) => rewrite(&mut document, archons)?,
                 Rewrite::ToMachine(rewrite) => rewrite(&mut document, &mut carried.paths)?,
                 Rewrite::ToManifests(rewrite) => rewrite(&mut document, &mut carried.settings)?,
                 Rewrite::ByHand => Vec::new(),
@@ -268,12 +277,9 @@ pub(super) fn parsed(document: &DocumentMut) -> Result<toml::Table> {
     toml::from_str(&document.to_string()).map_err(|err| Error::Config(format!("a rewrite left invalid TOML: {err}")))
 }
 
-fn still_loads(file: ConfigFile, text: &str) -> Result<()> {
-    let loaded = match file {
-        ConfigFile::Machine => DaemonConfig::parse(text).map(drop),
-        ConfigFile::Manifest => ProjectConfig::parse(text).map(drop),
-    };
-    loaded.map_err(|err| Error::Config(format!("after migrating, the file still does not load: {err}")))
+fn still_loads(file: ConfigFile, text: &str, archons: &ArchonFiles) -> Result<()> {
+    edit::check(file, text, archons)
+        .map_err(|err| Error::Config(format!("after migrating, the file still does not load: {err}")))
 }
 
 /// Renames `old_key` to `new_key` in `table` while keeping the entry's position and comments intact.

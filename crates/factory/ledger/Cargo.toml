@@ -10,5 +10,9 @@ egregore-factory-rules = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+egregore-test-support = { workspace = true }
+proptest = { workspace = true }
+
 [lints]
 workspace = true

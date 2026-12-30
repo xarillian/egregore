@@ -7,12 +7,14 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::types::*;
 use super::*;
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitHubAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -120,6 +122,15 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &crate::feedback::sent_back(by, action, reasons))
     }
 
+    fn under_specified_status(&self) -> &str {
+        IssueStatus::Backlog.name()
+    }
+
+    /// Returns nothing: the daemon triages GitHub issues, so the ledger has the verdict.
+    fn triage_feedback(&self, _id: &IssueId) -> Result<Option<TriageFeedback>> {
+        Ok(None)
+    }
+
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
         self.post_comment(Self::require_github_number(id)?, body)
     }
@@ -154,6 +165,29 @@ impl IssueTracker for GitHubAdapter {
         let transition = self.set_stage(id, to)?;
         self.post_comment(number, note)?;
         Ok(transition)
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let query = r"
+            query($owner: String!, $name: String!, $filter: IssueFilters, $after: String) {
+              repository(owner: $owner, name: $name) {
+                issues(first: 100, after: $after, filterBy: $filter, orderBy: { field: UPDATED_AT, direction: ASC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { number title state createdAt closedAt updatedAt }
+                }
+              }
+            }
+        ";
+        let since = since.map(rfc3339_utc).transpose()?;
+        let variables = serde_json::json!({
+            "owner": self.repo.owner,
+            "name": self.repo.name,
+            "filter": since.map(|since| serde_json::json!({ "since": since })),
+        });
+        let nodes = self.graphql_pages(query, variables, |data: GraphQlUpdatedIssuesData| {
+            data.repository.map(|repository| repository.issues).ok_or_else(|| self.repository_not_found())
+        })?;
+        nodes.into_iter().map(|issue: UpdatedIssue| issue.tracked(IssueId::GitHub)).collect()
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -211,6 +245,19 @@ impl IssueTracker for GitHubAdapter {
             }
         }
         Ok(passing)
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let mut closed = BTreeSet::new();
+        for id in issues {
+            let path = format!("{}/issues/{}", self.repo_path(), Self::require_github_number(id)?);
+            // Read one issue at a time: a GraphQL query for several fails when GitHub does not know one of them.
+            let issue: Option<RestIssueState> = self.rest_get_optional(&path)?;
+            if issue.is_some_and(|issue| issue.state == "closed" && issue.pull_request.is_none()) {
+                closed.insert(id.clone());
+            }
+        }
+        Ok(closed)
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -291,7 +338,7 @@ impl GitHubAdapter {
 pub(super) fn readiness_state(status: Option<&str>) -> IssueReadinessState {
     match status {
         Some(name) if IssueStatus::from_name(name) == Some(IssueStatus::Todo) => IssueReadinessState::ReadyForTriage,
-        Some(name) => IssueReadinessState::Other(format!("has status `{name}`, not `Todo`")),
-        None => IssueReadinessState::Other("has no status, not `Todo`".to_owned()),
+        Some(name) => IssueReadinessState::OutsideTriageStage(format!("has status `{name}`, not `Todo`")),
+        None => IssueReadinessState::OutsideTriageStage("has no status, not `Todo`".to_owned()),
     }
 }

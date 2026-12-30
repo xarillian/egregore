@@ -18,6 +18,7 @@ use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{MessagePurpose, PullRequestEvent, SpecDenial};
+use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
@@ -28,9 +29,18 @@ use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
     FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RefusalCause, RepoId,
-    SpecReviewOutcome, Stage, StatusVerdict,
+    SpecReviewOutcome, Stage, StallOutcome, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
+
+/// What the daemon does with a project's archons after it refuses their files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedArchons {
+    /// The archons from before the change run on.
+    Kept,
+    /// None runs, because the machine config no longer allows the ones from before the change either.
+    Stopped,
+}
 
 #[derive(Debug)]
 pub enum DaemonEvent<'a> {
@@ -101,6 +111,21 @@ pub enum DaemonEvent<'a> {
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    /// The harness could not continue the session of a stalled agent, so a new agent takes the work over.
+    SessionNotResumed {
+        agent: &'a LabelledAgent,
+        reason: &'a str,
+    },
+    /// The daemon asked the operator on the board what becomes of a stalled agent's work.
+    StallAsked {
+        agent: &'a LabelledAgent,
+        thread: &'a str,
+    },
+    /// The work of a stalled agent went on, or no longer needs the agent.
+    StallEnded {
+        agent: &'a LabelledAgent,
+        outcome: StallOutcome,
     },
     /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
     AgentAskedToStop {
@@ -224,6 +249,9 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         description: &'a str,
     },
+    MentionNoticePosted {
+        notice: &'a MentionNotice,
+    },
     IssueSkipped {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -310,6 +338,10 @@ pub enum DaemonEvent<'a> {
         pause: &'a AeonPause,
         /// When the aeon's harness can start agents again: the reset time, or the default cooldown without one.
         cooldown_ends_at: u64,
+    },
+    /// The operator ended the cooldowns of a harness and its models.
+    CooldownEnded {
+        harness: &'a str,
     },
     AeonUnavailable {
         reason: &'a str,
@@ -403,6 +435,17 @@ pub enum DaemonEvent<'a> {
     /// The key that a project waited for arrived.
     ProjectConnected {
         repo: &'a RepoId,
+    },
+    /// The archon files of a project changed between passes, and the daemon now runs the archons they define.
+    ProjectArchonsReloaded {
+        repo: &'a str,
+        folder: &'a Path,
+    },
+    /// The archon files of a project do not load, or ask for more than the machine config approves.
+    ProjectArchonsRefused {
+        repo: &'a str,
+        error: &'a Error,
+        archons: RefusedArchons,
     },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,

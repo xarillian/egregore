@@ -6,7 +6,7 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::wire::{list_len, text_str};
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, PollingUndo,
-    TerminalActivity, TerminalInfo,
+    PressureSpan, TerminalActivity, TerminalInfo,
 };
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
@@ -99,6 +99,7 @@ fn activity_mark() -> ActivityMark {
         status_message: Some("reading".to_owned()),
         foreground: Some("cargo test".to_owned()),
         since: 40,
+        pressure: vec![PressureSpan { from: 50, until: 70 }],
     }
 }
 
@@ -303,6 +304,17 @@ impl sc::daemon_control::Server for FakeSwarm {
     ) -> capnp::Result<()> {
         let agent = text_str(params.get()?.get_agent()?)?;
         self.record(format!("resume_agent {agent}"));
+        Ok(())
+    }
+
+    async fn end_cooldown(
+        self: Rc<Self>,
+        params: sc::daemon_control::EndCooldownParams,
+        mut results: sc::daemon_control::EndCooldownResults,
+    ) -> capnp::Result<()> {
+        let harness = text_str(params.get()?.get_harness()?)?;
+        self.record(format!("end_cooldown {harness}"));
+        results.get().set_ended(harness == "claude");
         Ok(())
     }
 
@@ -626,6 +638,27 @@ async fn the_daemon_control_calls_reach_the_daemon() {
             "request_shutdown"
         ]
     );
+}
+
+#[tokio::test]
+async fn ending_a_cooldown_answers_whether_the_daemon_ended_one() {
+    // Setup
+    let swarm = FakeSwarm::new(Limits::Clear);
+    let service = swarm.client();
+
+    // Execute
+    let ended = LocalSet::new()
+        .run_until(async {
+            [
+                rpc_end_cooldown(&service, "claude").await.expect("claude"),
+                rpc_end_cooldown(&service, "pi").await.expect("pi"),
+            ]
+        })
+        .await;
+
+    // Assert
+    assert_eq!(ended, [true, false]);
+    assert_eq!(*swarm.asked.borrow(), ["end_cooldown claude", "end_cooldown pi"]);
 }
 
 #[tokio::test]

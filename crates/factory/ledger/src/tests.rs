@@ -5,10 +5,9 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState,
-    IssueId, IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, SnagInput, SnagKind,
-    StackedBase, StateStore as _, StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
-    TriageVerdict, TriageVerdictRecord,
+    Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, IssueReadiness,
+    LedgerStore, OverrideRecord, RepoId, Resolution, SnagInput, SnagKind, StackedBase, StatusSource, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -53,6 +52,27 @@ fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upg
 }
 
 #[test]
+fn a_ledger_from_an_earlier_release_keeps_its_digests_rows() {
+    // Setup
+    let fresh = SqliteLedger::open_in_memory().expect("fresh ledger");
+    let earlier = Connection::open_in_memory().expect("earlier ledger");
+    earlier
+        .execute_batch(
+            "CREATE TABLE digests (id INTEGER PRIMARY KEY AUTOINCREMENT, sent_at TEXT NOT NULL, cursor_at TEXT NOT NULL);
+             INSERT INTO digests (sent_at, cursor_at) VALUES ('2026-12-05T13:00:00Z', '2026-12-05T13:00:00Z');",
+        )
+        .expect("digests table");
+
+    // Execute
+    init_schema(&earlier).expect("upgrade");
+
+    // Assert
+    let sent_at: String = earlier.query_row("SELECT sent_at FROM digests", [], |row| row.get(0)).expect("one row");
+    assert_eq!(sent_at, "2026-12-05T13:00:00Z");
+    assert!(!table_names(&fresh.conn).contains("digests"), "a new ledger has no digests table");
+}
+
+#[test]
 fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -74,7 +94,33 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 7);
+    assert_eq!(version, 9);
+}
+
+#[test]
+fn upgrading_a_version_7_ledger_adds_the_issues_and_keeps_its_pull_requests() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch(
+            "DROP TABLE issues; ALTER TABLE pull_requests DROP COLUMN opened_at;
+             INSERT INTO pull_requests (repo, number, head_sha, ci, state, updated_at)
+             VALUES ('acme/app', 7, 'abc', 'passed', 'merged', '2026-12-22T20:00:00Z');
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 8;",
+        )
+        .expect("version 7");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    assert!(table_names(&ledger.conn).contains("issues"));
+    let opened_at: Option<String> = ledger
+        .conn
+        .query_row("SELECT opened_at FROM pull_requests WHERE number = 7", [], |r| r.get(0))
+        .expect("the older pull request");
+    assert_eq!(opened_at, None);
 }
 
 #[test]
@@ -99,7 +145,7 @@ fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 7);
+    assert_eq!(version, 9);
 }
 
 #[test]
@@ -313,6 +359,43 @@ fn the_latest_review_verdict_of_each_head_in_the_repository_comes_back_with_its_
         ]
     );
     assert_eq!(verdicts[&(9, "def".to_owned())].reasons, ["Classifier held panics"]);
+}
+
+fn issue_verdict(repo: &RepoId, number: u64, readiness: IssueReadiness, reasons: &[&str]) -> TriageVerdictRecord {
+    TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Issue { number, readiness },
+        reasons: reasons.iter().map(|reason| (*reason).to_owned()).collect(),
+        classifiers: Vec::new(),
+    }
+}
+
+#[test]
+fn an_issue_counts_as_sent_back_only_while_its_newest_verdict_in_the_repository_says_so() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let elsewhere = RepoId::parse("acme/other").expect("repo");
+    let records = [
+        issue_verdict(&repo, 4, IssueReadiness::Ready, &[]),
+        issue_verdict(&repo, 4, IssueReadiness::NotReady, &["No criteria", "Two features"]),
+        issue_verdict(&repo, 5, IssueReadiness::NotReady, &["No criteria"]),
+        issue_verdict(&repo, 5, IssueReadiness::Ready, &[]),
+        issue_verdict(&elsewhere, 6, IssueReadiness::NotReady, &["No criteria"]),
+        issue_verdict(&elsewhere, 4, IssueReadiness::Ready, &[]),
+        held_review(&repo, "abc", &[]),
+    ];
+    for record in &records {
+        ledger.record_triage_verdict(record).expect("record");
+    }
+
+    // Execute
+    let sent_back = ledger.issues_sent_back(&repo).expect("sent back");
+
+    // Assert
+    let read: Vec<_> = sent_back.iter().map(|(number, issue)| (*number, issue.reasons.join("; "))).collect();
+    assert_eq!(read, [(4, "No criteria; Two features".to_owned())]);
+    assert!(sent_back[&4].recorded_at_epoch_secs > 1_700_000_000, "{sent_back:?}");
 }
 
 #[test]
@@ -558,57 +641,6 @@ fn a_held_review_gives_back_its_classifiers_for_its_head_only() {
 }
 
 #[test]
-fn the_digest_counts_issue_and_review_triages_apart() {
-    // Setup
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let repo = RepoId::parse("acme/app").expect("repo");
-    let judged = |readiness| TriageVerdictRecord {
-        repo: repo.clone(),
-        verdict: TriageVerdict::Issue { number: 4, readiness },
-        reasons: Vec::new(),
-        classifiers: Vec::new(),
-    };
-
-    // Execute
-    ledger.record_triage_verdict(&judged(IssueReadiness::Ready)).expect("ready");
-    ledger.record_triage_verdict(&judged(IssueReadiness::NotReady)).expect("not ready");
-    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("hold");
-    let digest = ledger.digest_snapshot(None).expect("digest");
-
-    // Assert
-    assert_eq!((digest.issue_triages, digest.review_triages), (2, 1));
-}
-
-#[test]
-fn the_digest_counts_runs_started_since_its_cursor() {
-    // Setup
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let run = AgentObservation {
-        repo: RepoId::parse("acme/app").expect("repo"),
-        work: RunWork::Issue("#5".to_owned()),
-        stage: AgentStage::Implement,
-        agent: "gdpn".to_owned(),
-        terminal: "t1".to_owned(),
-        harness: "claude".to_owned(),
-        model: Some("claude-sonnet".to_owned()),
-        effort: Some("high".to_owned()),
-        worktree: "/tmp/wt".to_owned(),
-        branch: Some("egregore/issue-5".to_owned()),
-        state: "working".to_owned(),
-        status_message: None,
-    };
-
-    // Execute
-    // 2026-12-04T09:00:00Z
-    ledger.record_run_start(&run, 1_796_374_800).expect("run");
-    let count_since = |since| ledger.digest_snapshot(Some(since)).expect("digest").runs_started;
-
-    // Assert
-    assert_eq!(count_since("2026-12-04T08:59:59Z"), 1);
-    assert_eq!(count_since("2026-12-04T09:00:01Z"), 0);
-}
-
-#[test]
 fn ci_repair_attempts_count_per_head() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -640,9 +672,11 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::Claim, "claim"),
         (EffectKind::Comment, "comment"),
         (EffectKind::Conflict, "conflict"),
+        (EffectKind::CooldownEnded, "cooldown-ended"),
         (EffectKind::Handover, "handover"),
         (EffectKind::Launch, "launch"),
         (EffectKind::MemoryStop, "memory-stop"),
+        (EffectKind::MentionNotice, "mention-notice"),
         (EffectKind::Merge, "merge"),
         (EffectKind::Nudge, "nudge"),
         (EffectKind::Pause, "pause"),

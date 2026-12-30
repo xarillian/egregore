@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -16,11 +17,12 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat,
-    ClosedObservation, DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
-    PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase,
-    StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
-    UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend,
+    ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore,
+    OverrideRecord, PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SentBackIssue,
+    SnagInput, SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict,
+    StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UsageLimitObservation,
+    WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1060,6 +1062,24 @@ fn unused_ledger_method() -> Error {
 }
 
 impl StateStore for VerdictLedger {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn open_stalls(&self) -> Result<Vec<StalledRun>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
     fn observe_agents(&self, _: &[AgentObservation], _: &[FinishedTerminal], _: u64) -> Result<Vec<Change>, Error> {
         Err(unused_ledger_method())
     }
@@ -1085,6 +1105,17 @@ impl StateStore for VerdictLedger {
         _: &[ClosedObservation],
         _: u64,
     ) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_issues(
+        &self,
+        _: &RepoId,
+        _: &str,
+        _: &[egregore_factory_rules::ports::TrackedIssue],
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn issues_read_until(&self, _: &RepoId, _: &str) -> Result<Option<u64>, Error> {
         Err(unused_ledger_method())
     }
     fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
@@ -1120,6 +1151,10 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn review_verdicts(&self, _repo: &RepoId) -> Result<ReviewVerdicts, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn issues_sent_back(&self, _repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>, Error> {
         Err(unused_ledger_method())
     }
 
@@ -1224,18 +1259,6 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn last_digest_cursor(&self) -> Result<Option<String>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_digest_sent(&self, _sent_at: &str, _cursor_at: &str) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
         Err(unused_ledger_method())
     }
 
@@ -1396,7 +1419,7 @@ fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_n
     let outcome = run_review_triage(&deps, &input).expect("a stale run is not an error");
 
     assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
     assert!(model.requests_seen().is_empty());
 }
@@ -1443,16 +1466,6 @@ fn decide(
     }
 }
 
-/// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
-fn forge_writes(server: &MockServer) -> Vec<String> {
-    server
-        .requests()
-        .into_iter()
-        .filter(|r| r.method != "GET" && !(r.path == "/graphql" && !r.body.contains("mutation")))
-        .map(|r| format!("{} {} {}", r.method, r.path, r.body))
-        .collect()
-}
-
 #[test]
 fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_status() {
     let (repo, _head_sha, server) = auto_merging_pr("review-dry-run-hold", ForgeAnswers::FAILING_CI).expect("fixture");
@@ -1463,7 +1476,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_s
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
     let lines = verdict.lines();
     assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 
@@ -1482,7 +1495,7 @@ fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 

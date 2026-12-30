@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { listedThreads, namesPullRequest, subjectOf } from "../defaults/mods/inbox/items.js";
+import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
-const { placeOf, STEPS } = await load("item", "work.js", "({ placeOf, STEPS })", { listedThreads, namesPullRequest, subjectOf });
+const { placeOf, STEPS } = await load("item", "work.js", "({ placeOf, STEPS })", { listedThreads, subjectOf });
 const {
   emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
 } = await load("home", "queue.js",

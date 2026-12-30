@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use super::{Condition, Repair, Step, WaitsOn, WorkState, issue_of_agent, state_of, work_states};
+use super::{
+    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, issue_of_agent, pull_requests_held_for_operator,
+    state_of, work_states,
+};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, ForgeKind};
 use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
@@ -10,9 +13,9 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
-    WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
+    MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest,
+    SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -470,6 +473,20 @@ fn an_offered_issue_with_an_open_question_waits_on_the_operator_and_takes_no_slo
 }
 
 #[test]
+fn a_listed_issue_that_left_the_triage_stage_in_this_pass_has_no_state_and_is_not_launched() {
+    // Setup
+    let mut scene = Scene::queued();
+    scene.overlay.leave_triage_stage(&repo(), &IssueId::GitHub(5));
+
+    // Execute
+    let (state, launches) = (scene.state_at(NOW), scene.launches());
+
+    // Assert
+    assert_eq!(state, None);
+    assert!(!launches);
+}
+
+#[test]
 fn an_issue_marked_ready_by_someone_else_waits_on_the_operator() {
     let ready = QueuedIssue { stage_actor: Some("mallory".to_owned()), ..issue(5, Stage::Ready) };
     let scene = Scene::of(project(vec![ready]));
@@ -774,6 +791,24 @@ fn a_change_that_review_triage_sent_back_goes_to_an_agent_once_and_then_waits_on
     let reason = "Sent back to the agent: diff (different)".to_owned();
     assert_eq!(due, at(Step::PullRequest, [Condition::AnsweringReview]));
     assert_eq!(left_as_it_is, at(Step::PullRequest, [Condition::HeldByReviewTriage { reason }]));
+}
+
+#[test]
+fn an_agent_told_of_a_sent_back_change_signs_its_comments_with_its_model_and_its_marker() {
+    // Setup
+    let mut implementing = agent("implement", "idle");
+    implementing.labels.insert(MODEL_LABEL.to_owned(), "opus".to_owned());
+    let scene = sent_back().terminal(implementing);
+
+    // Execute
+    let sent = scene.view_at(NOW, |view| CiRepair.reconcile(view));
+
+    // Assert
+    let [Intent { effect: Effect::MessageAgent { purpose, .. }, .. }] = sent.as_slice() else {
+        panic!("one message to the agent: {sent:?}");
+    };
+    let signature = "this text:\n\n```\nWritten by opus.\n\n<!-- egregore:agent issue-5 -->\n```";
+    assert!(purpose.message().ends_with(signature), "{}", purpose.message());
 }
 
 #[test]
@@ -1418,6 +1453,7 @@ fn letter() -> Letter {
         subject: "q-3".to_owned(),
         about: "approved by acme".to_owned(),
         text: "Go ahead.".to_owned(),
+        addressees: BTreeSet::new(),
     }
 }
 
@@ -1871,4 +1907,97 @@ fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() 
     let held = Condition::HeldByLints { reason: "Held for the operator: comments".to_owned() };
     assert_eq!(polling, std::slice::from_ref(&held));
     assert_eq!(paused, [held]);
+}
+
+/// Returns the number and hold of each pull request that waits for the operator in `scene`.
+fn held(scene: &Scene) -> Vec<(u64, PullRequestHold)> {
+    scene.view_at(NOW, |view| {
+        let project = view.project(&repo()).expect("project");
+        let held = pull_requests_held_for_operator(view, project);
+        held.iter().map(|held| (held.pull_request.number, held.hold)).collect()
+    })
+}
+
+#[test]
+fn every_pull_request_that_review_triage_holds_waits_for_the_operator_whether_or_not_it_names_an_issue() {
+    // Setup
+    let of_issue = OpenPullRequest { review_triage: Some(verdict("failure")), ..pull_request() };
+    let second = OpenPullRequest { number: 51, ..of_issue.clone() };
+    let of_no_issue = OpenPullRequest {
+        number: 52,
+        head_ref: "typo".to_owned(),
+        body: String::new(),
+        origin: PullRequestOrigin::Fork,
+        ..of_issue.clone()
+    };
+    let mut scene = Scene::claimed();
+    scene.project.open_prs = Observed::Fresh(vec![of_issue, second, of_no_issue]);
+
+    // Execute
+    let held = held(&scene);
+
+    // Assert
+    assert_eq!(held, [50, 51, 52].map(|number| (number, PullRequestHold::ReviewTriage)));
+}
+
+#[test]
+fn a_change_that_review_triage_sent_back_waits_for_the_operator_only_once_no_agent_takes_it() {
+    // Setup
+    let with_agent = sent_back().agent("implement", "idle");
+    let mut left_as_it_is = sent_back().agent("implement", "idle");
+    left_as_it_is.ledger.sent_back_heads.insert((repo(), 50), BTreeSet::from(["sha-50".to_owned()]));
+    let mut out_of_attempts = sent_back();
+    out_of_attempts.project.ci.max_repair_attempts = 0;
+
+    // Execute
+    let held = [with_agent, left_as_it_is, out_of_attempts].map(|scene| held(&scene));
+
+    // Assert
+    let waits = vec![(50, PullRequestHold::ReviewTriage)];
+    assert_eq!(held, [vec![], waits.clone(), waits]);
+}
+
+#[test]
+fn a_head_that_egregore_updated_after_the_approval_waits_for_the_operator_to_approve_it_again() {
+    // Setup
+    let mut scene = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));
+    scene.ledger.reapproval_heads.insert((repo(), 50, "sha-50".to_owned()));
+
+    // Execute
+    let held = held(&scene);
+
+    // Assert
+    assert_eq!(held, [(50, PullRequestHold::AwaitsReapproval)]);
+}
+
+#[test]
+fn a_pull_request_that_waits_for_anything_but_an_approval_does_not_wait_for_the_operator() {
+    // Setup
+    let held_with_ci =
+        |ci: HeadCi| Scene::with_pull_request(|pr| (pr.ci, pr.review_triage) = (ci, Some(verdict("failure"))));
+    let mut judgement_due = Scene::held_by_triage();
+    let review = HeadReview { release: Some(HoldRelease::Labelled), ..HeadReview::default() };
+    judgement_due.project.head_reviews = Observed::Fresh(BTreeMap::from([(50, review)]));
+    let mut held_by_lints = Scene::with_pull_request(|pr| {
+        let held = ci_verdict("pending", "Held for the operator: comments");
+        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+    });
+    held_by_lints.project.lints = LintRequirement::Required;
+    let scenes = [
+        ("CI runs", held_with_ci(HeadCi::Unfinished)),
+        ("CI failed", held_with_ci(HeadCi::Failed(failure()))),
+        ("review triage is due", awaiting_triage(|_| {})),
+        ("a judgement is due", judgement_due),
+        ("review triage sent it back", sent_back()),
+        ("only its lints hold it", held_by_lints),
+        ("review triage passed it", Scene::with_pull_request(|_| {})),
+    ];
+
+    for (why, scene) in scenes {
+        // Execute
+        let held = held(&scene);
+
+        // Assert
+        assert_eq!(held, [], "{why}");
+    }
 }

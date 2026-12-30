@@ -24,6 +24,7 @@ export const forge = (v, p) => v.value(p, ["forge", "kind"]) ?? "github";
 export const tracker = (v, p) => (p === null ? null : v.value(p, ["tracker", "kind"])) ?? "github";
 export const requestName = (v, p) => forge(v, p) === "gitlab" ? "merge request" : "pull request";
 export const priorities = (v, p) => (p === null ? null : v.value(p, ["labels", "priority"])) ?? PRIORITIES;
+export const priorityNames = (v, p) => isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
 const isLinear = (v, p) => tracker(v, p) === "linear";
 
 // Linear's states have two spellings. The file's own one is the one to change.
@@ -187,7 +188,7 @@ const LINTS = (v, p) => [
 
 function SNAGS(v, p) {
   const to = v.value(p, ["snags", "target"]) ?? "tracker";
-  const names = to === "linear" || to === "tracker" && isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
+  const names = to === "linear" ? LINEAR_PRIORITIES : to === "tracker" ? priorityNames(v, p) : priorities(v, p);
   // The project's file cannot see the priorities of another repository, so egregore counts in its own list there.
   const nth = n => (to === "github" ? PRIORITIES : names)[Math.min(n, names.length - 1)];
   const of = names.map(name => [name, name]);
@@ -210,9 +211,13 @@ function SNAGS(v, p) {
 
 const actsAsApp = v => (v.value(null, ["identity"]) ?? (v.value(null, ["github_app", "app_id"]) ? "servitor" : "operator")) === "servitor";
 
+// A row of its own, because the stall watch in the workflow shows it too.
+export const ASK_AFTER_STALLS = s("Ask after stalls", "max_session_stalls", "num", 2, { least: 1, help: "If an agent stops making progress and a nudge does not help, egregore restarts its session. When the same session has stalled this many times, egregore stops it and asks you how the work goes on." });
+
 const DAEMON = v => [
   s("Poll", "poll_interval_secs", "num", 300, { unit: "s", by: 60, least: 1, help: "The daemon waits this long between checks of your projects. Each check reads the issues, pull requests, and CI, and starts agents for the work that is ready." }),
   s("Harness cooldown", "default_cooldown_minutes", "num", 30, { unit: "min", by: 5, help: "When a harness reaches its usage limit, egregore starts no agents on it until the limit resets. If the harness does not say when that is, egregore waits this long." }),
+  ASK_AFTER_STALLS,
   s("CPU rate limit", "cpu_share", "pct", 0.75, { least: 5, help: "All agents, and the builds and tests that they start, share this part of the CPU of the computer. When they reach it, they run slower. Each agent knows this limit when it starts." }),
   s("Memory rate limit", "memory_share", "pct", 0.5, { least: 10, help: "All agents, and the builds and tests that they start, share this part of the memory of the computer. When they reach it, the system stops a build or test, egregore tells its agent why, and no agent starts until memory is free. Each agent knows this limit when it starts." }),
   s("Keep awake", "keep_awake", "pick", "computer", {
@@ -228,12 +233,6 @@ const DAEMON = v => [
     help: actsAsApp(v) ? "The issues, pull requests, and comments of the daemon and its agents appear under the name of the GitHub App. In Linear, they appear under the name of the Linear app." : "The daemon and its agents use your GitHub and Linear accounts. Their issues, pull requests, and comments appear under your name.",
   }),
   s("Time to undo", "undo_secs", "num", 8, { unit: "s", least: 5, most: 10, help: "The daemon waits this long before it applies an answer that you give in the window, so that you can take it back." }),
-  s("Morning digest", "digest.enabled", "flag", true, { help: "egregore sends you an email each morning about its work." }),
-  ...(v.value(null, ["digest", "enabled"]) === false ? [] : [
-    s("Digest is sent at", "digest.hour", "hour"),
-    s("Digest is sent to", "digest.to", "text"),
-    s("Digest is sent from", "digest.from", "text"),
-  ]),
   s("Terminal opens on", "interface.show", "pick", "daemon", { of: [["daemon", "The daemon"], ["aeon", "The aeon"]], help: "What you see first when you run `egregore` in a terminal." }),
   s("Terminal colors", "interface.interface_mode", "pick", "auto", { of: [["day", "Day"], ["night", "Night"], ["auto", "Like the terminal"]] }),
 ];

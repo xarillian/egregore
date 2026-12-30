@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::daemon::comment_handover::{BranchWork, CommentSignature};
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::failure_streak::repair_starts_at;
 use crate::daemon::implementing_agent::ImplementingAgent;
@@ -8,7 +9,7 @@ use crate::daemon::repair_fingerprint::repair_fingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
-use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::daemon::world::{MODEL_LABEL, ProjectWorld, WorldView};
 use crate::daemon::{CiRepairCandidate, FailedCheck, FailedLints, RepairCause};
 use crate::ports::{CiFailure, CommitStatus, HeadCi, OpenPullRequest, RepoId, StatusVerdict};
 use crate::triage::lints::{LINTS, is_lint_failure};
@@ -28,17 +29,20 @@ impl Reconciler for CiRepair {
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let busy = world.busy_branches();
-        let repairs: Vec<CiRepairCandidate> =
-            world.snapshot.projects.iter().flat_map(|project| due_repairs(world, project, &busy)).collect();
+        let due = |project| due_repairs(world, project, &busy).into_iter().map(move |candidate| (project, candidate));
+        let repairs: Vec<(&ProjectWorld, CiRepairCandidate)> = world.snapshot.projects.iter().flat_map(due).collect();
         let mut ready_messages = Vec::new();
         let mut mail = Vec::new();
         let mut cold_launches = Vec::new();
-        for candidate in repairs {
+        for (project, candidate) in repairs {
             match world.fingerprinted_agent(candidate.fingerprint.as_fingerprint()) {
-                ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
+                ImplementingAgent::Ready(terminal) => ready_messages.push((project, candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
-                ImplementingAgent::Archon(owned) => mail.push((candidate, owned)),
-                ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) | ImplementingAgent::Busy => {}
+                ImplementingAgent::Archon(owned) => mail.push((project, candidate, owned)),
+                ImplementingAgent::Errored(_)
+                | ImplementingAgent::BarredArchon(_)
+                | ImplementingAgent::Stalled(_)
+                | ImplementingAgent::Busy => {}
             }
         }
 
@@ -47,18 +51,20 @@ impl Reconciler for CiRepair {
         let mut messaged_terminals = BTreeSet::new();
         let mut claimed_branches = BTreeSet::new();
 
-        for (candidate, terminal) in ready_messages {
+        for (project, candidate, terminal) in ready_messages {
             if !messaged_terminals.insert(terminal.address.as_str())
                 || !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone()))
             {
                 continue;
             }
-            intents.push(slots.deliver(world, terminal, MessagePurpose::CiRepair(Box::new(candidate))));
+            let model = terminal.labels.get(MODEL_LABEL).map(String::as_str);
+            intents.push(slots.deliver(world, terminal, repair_message(project, candidate, model)));
         }
 
         // An archon owns its branch, so no other candidate claims it.
-        for (candidate, owned) in mail {
-            intents.push(Intent::mail_archon(MessagePurpose::CiRepair(Box::new(candidate)), owned));
+        for (project, candidate, owned) in mail {
+            // Which model the archon wakes on is not known yet.
+            intents.push(Intent::mail_archon(repair_message(project, candidate, None), owned));
         }
 
         for candidate in cold_launches {
@@ -77,6 +83,14 @@ impl Reconciler for CiRepair {
         }
         intents
     }
+}
+
+/// Returns the message that hands `candidate` to the agent on its branch, which runs `model`.
+fn repair_message(project: &ProjectWorld, candidate: CiRepairCandidate, model: Option<&str>) -> MessagePurpose {
+    let issues = project.issues.as_slice();
+    let work = BranchWork::on_branch(&candidate.head_ref, issues, project.tracker, candidate.pr_number);
+    let signature = CommentSignature::new(&project.comment_signature, model, work.marker());
+    MessagePurpose::CiRepair { candidate: Box::new(candidate), signature }
 }
 
 /// CI repair that waits out the project's repair delay.

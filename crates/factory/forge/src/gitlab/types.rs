@@ -4,6 +4,7 @@ use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 
+use super::relations::is_closed;
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
     CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
@@ -141,7 +142,14 @@ pub(super) struct GitLabIssue {
     pub(super) description: Option<String>,
     pub(super) labels: Vec<String>,
     pub(super) issue_type: Option<String>,
+    pub(super) state: Option<String>,
     pub(super) created_at: String,
+}
+
+impl GitLabIssue {
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.as_deref().is_some_and(is_closed)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,8 +164,26 @@ pub(super) struct GitLabNote {
     pub(super) id: u64,
     pub(super) body: String,
     pub(super) created_at: String,
+    #[serde(default)]
+    pub(super) updated_at: Option<String>,
     pub(super) system: bool,
     pub(super) author: GitLabUser,
+}
+
+/// One file of a merge request's diff. GitLab leaves `diff` empty for a file that is too large to show.
+#[derive(Debug, Deserialize)]
+pub(super) struct GitLabFileDiff {
+    pub(super) diff: String,
+    #[serde(default)]
+    collapsed: Option<bool>,
+    #[serde(default)]
+    too_large: Option<bool>,
+}
+
+impl GitLabFileDiff {
+    pub(super) fn is_left_out(&self) -> bool {
+        self.collapsed == Some(true) || self.too_large == Some(true)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -292,6 +318,8 @@ pub(super) struct GitLabBranchMr {
 pub(super) struct GitLabOpenMr {
     pub(super) iid: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     pub(super) sha: String,
     pub(super) source_branch: String,
     #[serde(default)]

@@ -8,10 +8,11 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_factory_rules::ports::ArchonWorktree;
+use egregore_factory_rules::project_archons::require_settled_paths;
 use egregore_swarm_daemon::spec_from_config;
 use egregore_swarm_runtime::agent_slice::{Agent, Shares};
 use egregore_swarm_runtime::git::main_checkout_root;
-use egregore_swarm_runtime::sandbox::{ArchonFolder, ArchonRoom, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{ArchonFolder, ArchonRoom, Sandbox, SandboxHost, SharedAccess};
 
 use crate::persistent_runner::expand_tilde_path;
 
@@ -32,6 +33,7 @@ pub(crate) fn archon_launch(
     host: &SandboxHost,
     worktrees: &[ArchonWorktree],
 ) -> Result<ArchonLaunch> {
+    require_settled_paths(archon)?;
     let host = host.with_machine_config(config);
     let name = &archon.name;
     let mut scope = host.agent_scope(Agent::Archon(name), Shares::of_archon(archon))?;
@@ -55,6 +57,7 @@ pub(crate) fn archon_launch(
     let room = ArchonRoom {
         agent_name: name,
         network: spec_from_config(archon).network,
+        shared_access: SharedAccess::Mounted,
         read_only_paths: &read_only_paths,
         checkouts: &checkouts,
         worktrees: &writable,

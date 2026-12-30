@@ -3,24 +3,29 @@
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
 mod daemon_state;
+mod metrics;
 mod query;
 mod runs;
 mod schema;
 mod snags;
 mod stage_store;
+mod stalls;
 mod state;
 mod triage;
 
+#[cfg(test)]
+mod stalls_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
@@ -28,11 +33,15 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore,
-    OverrideRecord, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
+    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore, OverrideRecord,
+    RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
     TerminalInfo, TriageVerdictRecord,
 };
 
+pub use metrics::{
+    RecordedIssue, RecordedPullRequest, RecordedRun, RecordedSnag, RecordedStay, RecordedUsageLimit, RecordedVerdict,
+    TriageTarget,
+};
 pub use query::{StateReader, Table};
 pub use stage_store::SqliteStageStore;
 
@@ -96,6 +105,12 @@ impl<T> DbResult<T> for rusqlite::Result<T> {
     }
 }
 
+/// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as busy,
+/// without waiting, when another connection writes in between.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()
+}
+
 pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
 }
@@ -127,6 +142,9 @@ impl LedgerStore for SqliteLedger {
     }
     fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts> {
         self.do_review_verdicts(repo)
+    }
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>> {
+        self.do_issues_sent_back(repo)
     }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)
@@ -233,15 +251,6 @@ impl LedgerStore for SqliteLedger {
     }
     fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
         self.do_list_recent_snags(limit)
-    }
-    fn last_digest_cursor(&self) -> Result<Option<String>> {
-        self.do_last_digest_cursor()
-    }
-    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()> {
-        self.do_record_digest_sent(sent_at, cursor_at)
-    }
-    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
-        self.do_digest_snapshot(since_iso)
     }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
         self.load_daemon_polling_state()

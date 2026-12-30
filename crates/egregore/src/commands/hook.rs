@@ -22,12 +22,14 @@ use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
     format_tool_failure_note,
 };
-use egregore_harness_adapters::transcript::{antigravity, quiet_reply, session_start_reply};
+use egregore_harness_adapters::transcript::{antigravity, from_hook, quiet_reply, session_start_reply};
+use egregore_harness_core::transcript::HookSession;
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
 use egregore_harness_env::shared_units::{store_units, take_units};
+use egregore_swarm_core::ReportedSession;
 use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
@@ -35,6 +37,7 @@ use super::listing::entry;
 use super::status_line::draw_status_line;
 use crate::issue_desk::ask_stop_asked;
 use crate::rpc::agent_socket;
+use crate::transcript_desk::report_session;
 use crate::wiring::{body_rules, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
@@ -409,6 +412,9 @@ fn hook_verdict(
     };
 
     let payload = parse_payload(&raw)?;
+    if matches!(event, HookEvent::Start | HookEvent::Secrets) {
+        report_transcript(harness, &payload);
+    }
 
     let directory = extract_hook_directory(harness, &payload);
     // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
@@ -458,6 +464,21 @@ fn hook_verdict(
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Reports the session that `payload` names to the daemon, which reads its transcript to see that the agent acts. It does
+/// nothing outside an agent, or when the payload names no transcript. A failed report goes to stderr, because an error
+/// here would make `secrets` refuse the call.
+fn report_transcript(harness: HarnessKind, payload: &serde_json::Value) {
+    let HookSession { session_id, root_session_id, transcript, .. } = from_hook(harness, payload);
+    let Some(socket) = agent_socket().filter(|_| !transcript.as_os_str().is_empty()) else {
+        return;
+    };
+    let session = ReportedSession { harness, session_id, root_session_id, transcript };
+    if let Err(err) = report_session(&socket, &session) {
+        // The verdict must stand even when stderr takes nothing.
+        drop(writeln!(io::stderr().lock(), "egregore: the session's transcript was not reported: {err}"));
+    }
 }
 
 /// How long `start` copies compiled dependencies. A harness stops the hook after 30 seconds, and a file system that cannot
@@ -561,30 +582,24 @@ fn read_lossily(path: &Path) -> std::io::Result<String> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use egregore_contracts::CiCheck;
     use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
+    use egregore_test_support::git::{TempRepo, git_in};
 
     use super::{
         checks_ci_must_repeat, describe_event, describe_git_hook, filter_reply, herdr_reply, hook_verdict,
         mending_reply,
     };
 
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    /// A git checkout of a project whose agent works in `crates/cli`, removed on drop.
+    /// A git checkout of a project whose agent works in `crates/cli`.
     struct Project {
-        root: PathBuf,
+        checkout: TempRepo,
     }
 
     impl Project {
         fn new(manifest: &str) -> Self {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("egregore-hook-root-{}-{id}", std::process::id()));
-            drop(fs::remove_dir_all(&root));
-            let project = Self { root };
+            let project = Self { checkout: TempRepo::new("hook-root").expect("directory") };
             project.write(".agents/egregore.toml", manifest);
             fs::create_dir_all(project.subdirectory()).expect("subdirectory");
             project.git(&["init", "--quiet"]);
@@ -592,18 +607,15 @@ mod tests {
         }
 
         fn write(&self, relative: &str, content: &str) {
-            let path = self.root.join(relative);
-            fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-            fs::write(path, content).expect("write");
+            self.checkout.write(relative, content).expect("write");
         }
 
         fn subdirectory(&self) -> PathBuf {
-            self.root.join("crates/cli")
+            self.checkout.path.join("crates/cli")
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let output = Command::new("git").args(args).current_dir(&self.root).output().expect("git");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            git_in(&self.checkout.path, args).expect("git")
         }
 
         /// Runs `event` the way Claude Code does from an agent that ran `cd crates/cli`.
@@ -613,12 +625,6 @@ mod tests {
                 payload["tool_input"] = serde_json::json!({ "file_path": path });
             }
             hook_verdict(HarnessKind::Claude, event, Some(payload.to_string()), None, "HEAD").expect("hook runs")
-        }
-    }
-
-    impl Drop for Project {
-        fn drop(&mut self) {
-            drop(fs::remove_dir_all(&self.root));
         }
     }
 
@@ -643,7 +649,7 @@ mod tests {
         project.write(".agents/guardrails", "AGENTS.md\n");
 
         // Execute
-        let verdict = project.hook_from_subdirectory(HookEvent::Guard, Some(&project.root.join("AGENTS.md")));
+        let verdict = project.hook_from_subdirectory(HookEvent::Guard, Some(&project.checkout.path.join("AGENTS.md")));
 
         // Assert
         assert!(matches!(verdict, HookVerdict::Refuse(reason) if reason.contains("AGENTS.md is a guardrail file")));
@@ -697,7 +703,7 @@ mod tests {
         let project = Project::new("");
         project.write("failed.jsonl", r#"{"type":"GENERIC","status":"ERROR","error":"file does not exist"}"#);
         project.write("passed.jsonl", r#"{"type":"GENERIC","status":"DONE","exit_code":0}"#);
-        let after = |transcript| serde_json::json!({ "transcriptPath": project.root.join(transcript) });
+        let after = |transcript| serde_json::json!({ "transcriptPath": project.checkout.path.join(transcript) });
 
         // Execute
         let [claude, agy, pi] =

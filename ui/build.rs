@@ -19,7 +19,7 @@ const SHARED_FILES: [(&str, &str, &[&str]); 4] = [
 ];
 
 /// The files that draw and answer a thread of the Inbox.
-const THREAD_FILES: &[&str] = &["answering.js", "item.js", "items.js"];
+const THREAD_FILES: &[&str] = &["answering.js", "item.js", "items.js", "mentions.js", "picker.js"];
 
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();

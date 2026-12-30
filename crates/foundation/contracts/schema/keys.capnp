@@ -37,14 +37,11 @@ enum KeyLoss {
   agents @0;
   triage @1;
   snags @2;
-  digest @3;
 }
 
 struct KeyNeed {
-  # Unset when the morning digest needs the key.
-  hasProject @0 :Bool;
-  project @1 :Text;
-  loss @2 :KeyLoss;
+  project @0 :Text;
+  loss @1 :KeyLoss;
 }
 
 struct KeyRow {

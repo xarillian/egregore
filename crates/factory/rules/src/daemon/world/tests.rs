@@ -12,11 +12,10 @@ use super::{
 };
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::work_state::Condition;
-use crate::daemon::world::testing::{empty_project, passed_pr};
+use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
-use crate::labels::Priority;
 use crate::ports::{
     AgentLaunchSpec, AgentWork, ArchonWorktree, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability,
     OpenPullRequest, ProjectMirrorState, PullRequestBranchState, PullRequestOrigin, RepoId, StopRequest,
@@ -33,19 +32,9 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> QueuedIssue {
     QueuedIssue {
-        repo: repo("acme/green"),
-        issue_id: IssueId::GitHub(number),
-        stage: Stage::Triage,
-        title: "Work".to_owned(),
-        priority: Priority::Unset,
-        issue_type: None,
         labels: strings(labels),
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
         label_actors,
+        ..queued_issue(repo("acme/green"), IssueId::GitHub(number), Stage::Triage)
     }
 }
 
@@ -230,6 +219,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             .to_environment_bundle(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         },
         "t2".to_owned(),
     );
@@ -274,6 +264,7 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
             .to_environment_bundle(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         },
         "t3".to_owned(),
     );
@@ -622,6 +613,7 @@ proptest! {
                 other @ (ImplementingAgent::Ready(_)
                 | ImplementingAgent::Errored(_)
                 | ImplementingAgent::BarredArchon(_)
+                | ImplementingAgent::Stalled(_)
                 | ImplementingAgent::Absent) => Err(format!("{other:?}")),
             }
         });

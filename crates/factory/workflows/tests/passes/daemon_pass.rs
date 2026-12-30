@@ -1,16 +1,23 @@
 //! What one pass launches, records, and tells the agents.
 
+use std::collections::BTreeSet;
 use std::iter;
 
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
+use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
+use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
-use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
+use egregore_factory_rules::ports::{
+    IssueId, IssueState, IssueTracker as _, LedgerStore as _, Letter, OpenRequest, StateStore as _, TrackedIssue,
+    WaitObservation,
+};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
+use egregore_test_support::TempDatabase;
 use egregore_test_support::git::TempRepo;
 
-use crate::world::{Factory, TestResult, question, red};
+use crate::world::{Factory, TestResult, lock, question, red};
 
 const MANIFEST: &str = "";
 
@@ -23,12 +30,13 @@ fn implementing(machine: &str) -> TestResult<(Factory, String)> {
     Ok((factory, agent))
 }
 
-/// Keeps the ledger of `factory` in a file named after `test`, so the test can read its rows with SQL.
-fn readable_ledger(factory: &mut Factory, test: &str) -> TestResult<StateReader> {
-    let path = std::env::temp_dir().join(format!("egregore-passes-{test}-{}.db", std::process::id()));
-    drop(std::fs::remove_file(&path));
+/// Keeps the ledger of `factory` in a file, so the test can read its rows with SQL. Dropping the returned
+/// path removes the file.
+fn readable_ledger(factory: &mut Factory) -> TestResult<(TempDatabase, StateReader)> {
+    let path = TempDatabase::new("passes")?;
     factory.ledger = SqliteLedger::open(&path)?;
-    Ok(StateReader::open(&path)?)
+    let state = StateReader::open(&path)?;
+    Ok((path, state))
 }
 
 /// Returns each change of step, as `<old>><new> <who it waited on>`.
@@ -42,7 +50,7 @@ fn step_changes(state: &StateReader) -> TestResult<Vec<String>> {
 fn an_issue_followed_from_the_queue_to_its_merge_leaves_one_row_per_change_of_step() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let state = readable_ledger(&mut factory, "steps")?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
 
@@ -78,7 +86,7 @@ fn an_issue_followed_from_the_queue_to_its_merge_leaves_one_row_per_change_of_st
 fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let state = readable_ledger(&mut factory, "unread")?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -131,7 +139,7 @@ fn an_agent_is_told_to_sign_with_the_projects_text_or_the_shipped_one_when_that_
 fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let state = readable_ledger(&mut factory, "merge")?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -157,7 +165,7 @@ fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> T
 fn a_pass_that_cannot_list_closed_pull_requests_keeps_the_step_of_an_issue_whose_pull_request_left() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let state = readable_ledger(&mut factory, "closed-unread")?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -179,7 +187,7 @@ fn a_pass_that_cannot_list_closed_pull_requests_keeps_the_step_of_an_issue_whose
 fn a_run_ends_at_the_time_its_agent_finished() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let state = readable_ledger(&mut factory, "finished")?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
@@ -439,16 +447,18 @@ fn a_pass_at_the_memory_limit_starts_and_tells_no_agent_and_the_next_one_below_i
 }
 
 #[test]
-fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_point_that_is() -> TestResult {
-    // Setup
-    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize)> {
+fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_and_claims_each_issue_whose_agent_started()
+-> TestResult {
+    // Setup: the limit is reached at each point of a pass in turn.
+    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize, usize)> {
         let factory = Factory::new("", MANIFEST)?;
         factory.app.file(42, "Load the manifest");
         factory.app.file(43, "Watch the manifest");
         factory.runtime.read_memory_limit(iter::repeat_n(None, free_reads).chain([Some(1_000)]));
         let launched = factory.pass(1_000)?.launched.len();
+        let claimed = factory.writes().iter().filter(|call| *call == "claim_issue").count();
         let waits = factory.ledger.waits(&factory.app.repo)?;
-        Ok((launched, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
+        Ok((launched, claimed, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
     };
 
     // Execute
@@ -456,7 +466,63 @@ fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_
 
     // Assert
     passes.dedup();
-    assert_eq!(passes, [(0, 2), (1, 1), (2, 0)]);
+    assert_eq!(passes, [(0, 0, 2), (1, 1, 1), (2, 2, 0)]);
+    Ok(())
+}
+
+#[test]
+fn an_issue_whose_agent_launched_and_that_has_no_claim_is_claimed_once_while_that_agent_works() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
+    let writes_before = factory.writes().len();
+
+    // Execute
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    let claims = factory.writes()[writes_before..].iter().filter(|call| *call == "claim_issue").count();
+    assert_eq!(claims, 1);
+    assert!(factory.ledger.is_effect_applied(&claim)?);
+    assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_claim_that_the_tracker_took_and_the_ledger_did_not_is_recorded_by_the_next_pass() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.ledger.is_effect_applied(&claim)?);
+    assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_missing_claim_is_recorded_before_the_same_pass_returns_the_issue() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.abandon_all(1_050);
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let stages: Vec<Stage> = factory.app.tracker.list_open_issues()?.iter().map(|issue| issue.stage).collect();
+    assert_eq!(stages, [Stage::Ready]);
+    assert!(factory.ledger.is_effect_applied(&claim)?);
     Ok(())
 }
 
@@ -530,6 +596,7 @@ fn an_agent_hears_each_letter_once() -> TestResult {
         subject: "q-1".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: text.to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
@@ -604,6 +671,44 @@ fn a_limit_shown_without_its_time_after_the_recorded_reset_cools_nothing_down_un
     assert_eq!(paused, [1_100]);
     assert_eq!(after_reset, paused);
     assert_eq!(after_work.len(), 2, "{after_work:?}");
+    Ok(())
+}
+
+#[test]
+fn an_old_limit_pauses_no_agent_after_the_ledger_holds_the_end_of_its_cooldown_and_a_new_limit_does() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let end = EndedCooldown { ended_at: 1_055, until: 5_000 };
+    factory.ledger.record_effect(&end.key("claude"), end.ended_at)?;
+
+    // Execute
+    factory.herdr.rest_at_limit(&agent, 1_050, Some(5_000));
+    factory.pass(1_060)?;
+    let at_the_old_limit = (factory.runtime.cooldowns(), factory.log.with("usage limit"));
+    factory.herdr.rest_at_limit(&agent, 1_100, Some(6_000));
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(at_the_old_limit, (Vec::new(), Vec::new()));
+    assert_eq!(factory.runtime.cooldowns(), [6_000]);
+    let paused = factory.log.with("usage limit");
+    assert!(matches!(&paused[..], [line] if line.contains("until 6000")), "{paused:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agent_is_not_reported_paused_when_the_operator_ends_the_cooldown_during_the_pass() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.runtime.end_cooldowns_at(1_055);
+
+    // Execute
+    factory.herdr.rest_at_limit(&agent, 1_050, Some(5_000));
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.runtime.cooldowns().is_empty());
+    assert!(factory.log.with("usage limit").is_empty());
     Ok(())
 }
 
@@ -686,5 +791,74 @@ fn an_agent_launches_when_the_shared_target_directory_cannot_be_created() -> Tes
     // Assert
     assert!(factory.herdr.agent("implement").is_some());
     assert_eq!(factory.log.with("no space left on device").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_first_pass_reads_every_issue_and_the_next_reads_from_the_newest_recorded_update() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
+    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
+        id: IssueId::GitLab(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Closed,
+        opened_at: 100,
+        closed_at: Some(700),
+        updated_at: 900,
+    }];
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!(*lock(&factory.app.tracker.updates_asked), [None, Some(900)]);
+    let issues = state.query("SELECT repo || issue || ' ' || state FROM issues")?.rows;
+    assert_eq!(issues, [["acme/app#42 closed"]]);
+    Ok(())
+}
+
+#[test]
+fn a_pass_reads_every_issue_again_after_the_project_moves_to_another_team() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    factory.app.config.tracker.team_key = Some("OPS".to_owned());
+    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
+        id: IssueId::GitLab(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Open,
+        opened_at: 100,
+        closed_at: None,
+        updated_at: 900,
+    }];
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.app.config.tracker.team_key = Some("WEB".to_owned());
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(*lock(&factory.app.tracker.updates_asked), [None, None, Some(900)]);
+    Ok(())
+}
+
+#[test]
+fn a_tracker_that_cannot_list_its_updated_issues_is_a_fault_and_the_pass_goes_on() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    *lock(&factory.app.tracker.updates_down) = Some("the tracker is down".to_owned());
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    assert!(factory.herdr.agent("implement").is_some(), "the pass launches the agent");
+    assert_eq!(lock(&factory.other().tracker.updates_asked).len(), 1, "the other project is still read");
+    let faults: Vec<String> =
+        factory.changes()?.into_iter().filter(|change| change.contains("list updated issues")).collect();
+    assert_eq!(faults.len(), 1, "{faults:?}");
     Ok(())
 }

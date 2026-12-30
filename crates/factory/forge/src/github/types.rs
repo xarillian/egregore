@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::updated_issue::UpdatedIssue;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -285,6 +286,14 @@ pub(super) struct RestSecretName {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct RestIssueState {
+    pub(super) state: String,
+    /// Set when the number names a pull request, which GitHub serves under the same path.
+    #[serde(default)]
+    pub(super) pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct RestIssueComment {
     pub(super) id: u64,
     pub(super) body: String,
@@ -304,6 +313,12 @@ pub(super) struct RestPullRequest {
     pub(super) labels: Vec<NamedNode>,
     #[serde(default)]
     pub(super) auto_merge: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPullRequestSize {
+    pub(super) additions: u64,
+    pub(super) deletions: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -812,6 +827,17 @@ pub(super) fn rest_login(actor: Option<GraphQlActor>) -> String {
         None => "ghost".to_owned(),
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesData {
+    pub(super) repository: Option<GraphQlUpdatedIssuesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesRepository {
+    pub(super) issues: Page<UpdatedIssue>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlOpenPrsData {
     pub(super) repository: Option<GraphQlOpenPrsRepository>,
@@ -828,6 +854,8 @@ pub(super) struct GraphQlOpenPrsRepository {
 pub(super) struct GraphQlOpenPr {
     pub(super) number: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) body: String,
     pub(super) head_ref_oid: String,

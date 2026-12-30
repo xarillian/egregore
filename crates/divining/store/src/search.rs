@@ -6,7 +6,7 @@ use egregore_fulltext::websearch;
 use rusqlite::{Connection, params};
 
 use crate::threads::{THREAD_SUMMARY_SELECT, decode_summary_row, read_summary_row};
-use crate::{DbResult, DiviningStore, sql_limit};
+use crate::{DbResult, DiviningStore, sql_limit, write_transaction};
 
 /// `thread_search` holds one row per thread, so the words of one query can match across the title, the
 /// body, and the discussion of a thread. The discussion is the replies, the attachment text, the
@@ -126,7 +126,7 @@ fn reindex_trigger((name, write, thread_id): (&str, &str, &str)) -> String {
 
 /// Indexes every thread afresh the first time `version` is recorded.
 fn index_existing_threads(conn: &Connection, version: i64) -> Result<()> {
-    let tx = conn.unchecked_transaction().db()?;
+    let tx = write_transaction(conn)?;
     let recorded = tx
         .execute(
             "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)

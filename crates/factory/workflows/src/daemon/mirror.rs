@@ -10,20 +10,21 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
-    pr_subject, reapproval_new_head,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, failed_judgement_key, handover_key,
+    issue_subject, pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
+use egregore_factory_rules::daemon::mentions::{issues_to_look_up, mention_letters, mention_notice_key, subjects_of};
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
+use egregore_factory_rules::daemon::stall::{EndedCooldown, LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
-    FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld,
-    Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
-    WorldView, watched_state,
+    FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MentionedIssue, MergeState, Observed, PassOverlay,
+    ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
+    WorldSnapshot, WorldView, watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -31,9 +32,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
-    HeadCi, IssueId, Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo,
-    WorktreeManager,
+    HeadCi, IssueId, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
+    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer, StalledRun,
+    StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -42,6 +43,7 @@ use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAG
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::cooldown::ended_cooldowns;
 use crate::lint::has_lints_job;
 use crate::triage::review::hold_release;
 
@@ -168,8 +170,13 @@ pub fn observe_world(
 
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
-    let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
+    let mut ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
     let overlay = PassOverlay::default();
+    let addressed =
+        mention_letters(&WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay });
+    for (to, letter) in addressed {
+        ledger.address(to, letter);
+    }
     if resources.includes(Resource::PickupIssues) {
         let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let passing = read_after_ledger(&view, projects, &recorded, deps, policy, read_pickup_issues)?;
@@ -190,6 +197,13 @@ pub fn observe_world(
         let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
         for (world, since) in snapshot.projects.iter_mut().zip(since) {
             world.failing_since = since;
+        }
+    }
+    if resources.includes(Resource::MentionedIssues) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let looked_up = read_after_ledger(&view, projects, &recorded, deps, policy, read_mentioned_issues)?;
+        for (world, looked_up) in snapshot.projects.iter_mut().zip(looked_up) {
+            world.mentioned_issues = looked_up;
         }
     }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
@@ -346,6 +360,27 @@ fn read_failing_since(
         }
     }
     Observed::Fresh(since)
+}
+
+/// Reads whether each issue is closed that the operator mentioned and no agent works on.
+fn read_mentioned_issues(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    _records: &LedgerRecords,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<IssueId, MentionedIssue>> {
+    let mentioned = issues_to_look_up(view, world);
+    if mentioned.is_empty() {
+        return Observed::Skipped;
+    }
+    let looked_up = project.tracker.closed_issues_among(&mentioned).map(|closed| {
+        let state = |issue: &IssueId| {
+            if closed.contains(issue) { MentionedIssue::Closed } else { MentionedIssue::NotClosed }
+        };
+        mentioned.iter().map(|issue| (issue.clone(), state(issue))).collect()
+    });
+    record_slice("check mentioned issues", looked_up, errors)
 }
 
 /// What the ledger holds of one project that its mirror thread reads.
@@ -555,6 +590,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         failing_since: Observed::Skipped,
+        mentioned_issues: Observed::Skipped,
         head_reviews: Observed::Skipped,
         lints: LintRequirement::Required,
         lint_reports: Observed::Skipped,
@@ -856,10 +892,14 @@ fn load_ledger_snapshot(
     let specs_on_board = deps.check(None, "read specs on the board", deps.board.specs_on_board())?;
     let issues = IssueLedger::load(deps, snapshot, &specs_on_board)?;
     let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
+    let MentionLedger { mentions, notices } = MentionLedger::load(deps, snapshot)?;
+    let stalled_runs = deps.check(None, "read open stalls", deps.ledger.open_stalls())?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
         stop_requests: load_stop_requests(deps, &snapshot.terminals)?,
         letters: load_letters(deps, &snapshot.terminals)?,
+        mentions,
+        mention_notices: notices,
         cooling_harnesses: cooldowns.harnesses,
         cooling_models: cooldowns.models,
         memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
@@ -868,6 +908,7 @@ fn load_ledger_snapshot(
         issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
         specs_on_board,
         claim_episodes: issues.claim_episodes,
+        unclaimed_launches: issues.unclaimed_launches,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
         returns: pull_requests.returns,
@@ -877,8 +918,11 @@ fn load_ledger_snapshot(
         pending_branch_updates: pull_requests.pending_branch_updates,
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
+        stall_answers: load_stall_answers(deps, &stalled_runs)?,
+        stalled_runs,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
+        ended_cooldowns: load_ended_cooldowns(deps, &snapshot.terminals)?,
         archon_worktrees: deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?,
         mailed_pull_requests: match deps.archons {
             Some(archons) => deps.check(None, "read archon mailboxes", archons.mailed_pull_requests())?,
@@ -889,6 +933,14 @@ fn load_ledger_snapshot(
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
+}
+
+/// Reads where the question about each of `stalled_runs` stands, by board thread.
+fn load_stall_answers(deps: &DaemonDeps<'_>, stalled_runs: &[StalledRun]) -> Result<BTreeMap<String, StallAnswer>> {
+    let asked = stalled_runs.iter().filter_map(|stalled| stalled.thread.as_ref());
+    let answer =
+        |thread: &String| Ok((thread.clone(), deps.check(None, "read stall answer", deps.board.stall_answer(thread))?));
+    asked.map(answer).collect()
 }
 
 /// Reads the open stop requests of the agents among `terminals`.
@@ -904,16 +956,79 @@ fn load_letters(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTr
     for name in terminals.iter().filter_map(board_name) {
         let mut letters = deps.check(None, "read board news", deps.board.letters_to(name))?;
         if !letters.is_empty() {
-            let heard = deps.ledger.applied_effects(EffectKind::BoardMail, name);
-            let heard: BTreeSet<String> =
-                deps.check(None, "read heard board news", heard)?.into_iter().map(|effect| effect.event).collect();
+            let heard = heard_letters(deps, name)?;
             letters.retain(|letter| !heard.contains(&letter.id));
+        }
+        for letter in &mut letters {
+            letter.addressees.insert(name.to_owned());
         }
         if !letters.is_empty() {
             unheard.insert(name.to_owned(), letters);
         }
     }
     Ok(unheard)
+}
+
+/// Reads the ids of the letters whose hearing is recorded under `addressee`.
+fn heard_letters(deps: &DaemonDeps<'_>, addressee: &str) -> Result<BTreeSet<String>> {
+    let heard = deps.ledger.applied_effects(EffectKind::BoardMail, addressee);
+    Ok(deps.check(None, "read heard board news", heard)?.into_iter().map(|effect| effect.event).collect())
+}
+
+/// The operator's mentions that no agent has heard, and the notices already posted about them.
+#[derive(Default)]
+struct MentionLedger {
+    mentions: Vec<Mention>,
+    notices: BTreeSet<EffectKey>,
+}
+
+impl MentionLedger {
+    /// Reads the mentions, and drops each name that an agent has heard or that reaches no agent the daemon runs.
+    fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Self> {
+        let mut unheard = Self::default();
+        let mut heard = HeardLetters::default();
+        for mut mention in deps.check(None, "read mentions", deps.board.mentions())? {
+            for name in mem::take(&mut mention.names) {
+                let subjects = subjects_of(snapshot, &mention, &name);
+                if subjects.is_empty() || heard.contains_any(deps, &subjects, &mention.letter.id)? {
+                    continue;
+                }
+                unheard.load_notices(deps, &subjects, &mention.letter.id)?;
+                mention.names.insert(name);
+            }
+            if !mention.names.is_empty() {
+                unheard.mentions.push(mention);
+            }
+        }
+        Ok(unheard)
+    }
+
+    fn load_notices(&mut self, deps: &DaemonDeps<'_>, subjects: &[String], letter: &str) -> Result<()> {
+        for key in subjects.iter().map(|subject| mention_notice_key(subject, letter)) {
+            if deps.check(None, "read mention notices", deps.ledger.is_effect_applied(&key))? {
+                self.notices.insert(key);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The ids of the letters heard under each ledger subject, read once for each subject.
+#[derive(Default)]
+struct HeardLetters(BTreeMap<String, BTreeSet<String>>);
+
+impl HeardLetters {
+    fn contains_any(&mut self, deps: &DaemonDeps<'_>, subjects: &[String], letter: &str) -> Result<bool> {
+        for subject in subjects {
+            if !self.0.contains_key(subject) {
+                self.0.insert(subject.clone(), heard_letters(deps, subject)?);
+            }
+            if self.0.get(subject).is_some_and(|heard| heard.contains(letter)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// Reads the fingerprint stored for each issue of every project.
@@ -1033,15 +1148,17 @@ impl PullRequestLedger {
     }
 }
 
-/// What the ledger holds on the issues the projects list: claim episodes and where specs stand.
+/// What the ledger holds on the issues the projects list: claim episodes, launches without a claim, and where specs stand.
 struct IssueLedger {
     claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     spec_stage: SpecStage,
 }
 
 impl IssueLedger {
     fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, specs_on_board: &[SpecOnBoard]) -> Result<Self> {
         let mut claim_episodes = BTreeMap::new();
+        let mut unclaimed_launches = BTreeSet::new();
         let mut spec_stage = SpecStage::default();
         for project in &snapshot.projects {
             let Some(issues) = project.issues.as_ref() else {
@@ -1049,12 +1166,19 @@ impl IssueLedger {
             };
             for issue in issues.iter().filter(|issue| {
                 project.tracker.pickup_stages().contains(&issue.stage)
+                    || issue.stage == Stage::InProgress
                     || specs_on_board.iter().any(|spec| spec.is_about(&project.repo, &issue.issue_id))
             }) {
                 let count =
                     deps.ledger.count_effects(EffectKind::Claim, &issue_subject(&project.repo, &issue.issue_id));
                 let count = deps.check(Some(&project.repo), "count claim effects", count)?;
-                claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
+                let launch = episode_key(EffectKind::Launch, &project.repo, &issue.issue_id, count);
+                let launched = deps.ledger.is_effect_applied(&launch);
+                let key = (project.repo.clone(), issue.issue_id.clone());
+                if deps.check(Some(&project.repo), "read applied effects", launched)? {
+                    unclaimed_launches.insert(key.clone());
+                }
+                claim_episodes.insert(key, count);
             }
             if project.spec_enabled {
                 for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
@@ -1062,7 +1186,7 @@ impl IssueLedger {
                 }
             }
         }
-        Ok(Self { claim_episodes, spec_stage })
+        Ok(Self { claim_episodes, unclaimed_launches, spec_stage })
     }
 }
 
@@ -1206,10 +1330,12 @@ fn delivered_about_spec(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId
     Ok(delivered)
 }
 
-/// Advances the activity marks the last pass saved to what the agent terminals show now.
+/// Advances the activity marks the last pass saved to what the agents show now.
 fn load_activity(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<BTreeMap<String, ActivityMark>> {
     let stored = deps.check(None, "load agent activity", deps.runtime_state.load_agent_activity())?;
-    let advanced = advance_activity(&stored, &snapshot.terminals, snapshot.now_epoch_secs);
+    let readings =
+        deps.check(None, "read agent transcripts and memory pressure", deps.runtime_state.agent_readings())?;
+    let advanced = advance_activity(&stored, &snapshot.terminals, &readings, snapshot.now_epoch_secs);
     Ok(advanced.into_iter().map(|mark| (mark.terminal.clone(), mark)).collect())
 }
 
@@ -1229,6 +1355,22 @@ fn load_usage_limit_pauses(
         }
     }
     Ok(pauses)
+}
+
+/// Reads the ended cooldowns of each harness that an agent among `terminals` runs on.
+fn load_ended_cooldowns(
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+) -> Result<BTreeMap<String, Vec<EndedCooldown>>> {
+    let harnesses: BTreeSet<String> =
+        terminals.iter().filter_map(LabelledAgent::read).map(|agent| agent.harness).collect();
+    harnesses
+        .into_iter()
+        .map(|harness| {
+            let ended = ended_cooldowns(deps, &harness)?;
+            Ok((harness, ended))
+        })
+        .collect()
 }
 
 /// Reads the applied effects of `kind` for each labelled agent, paired with the agent's stall subject.

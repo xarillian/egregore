@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL, REPO_LABEL, STAGE_LABEL};
@@ -124,6 +125,12 @@ impl Factory {
         })
     }
 
+    /// Restarts the daemon, which keeps only its ledger, its board, and the agents' terminals.
+    pub(crate) fn restart(&mut self) {
+        self.runtime = Runtime::default();
+        self.mirrors = InMemoryMirrorStore::new();
+    }
+
     pub(crate) fn projects(&self) -> [ProjectHandle<'_>; 2] {
         [self.app.handle(), self.other.handle()]
     }
@@ -198,7 +205,7 @@ pub(crate) struct Project {
     pub(crate) repo: RepoId,
     /// Checkout the daemon reads lints from. No directory is there unless a test makes one.
     pub(crate) path: PathBuf,
-    config: ProjectConfig,
+    pub(crate) config: ProjectConfig,
     pub(crate) tracker: Tracker,
     pub(crate) forge: Forge,
 }
@@ -228,6 +235,8 @@ impl Project {
                 origin: Mutex::new(PullRequestOrigin::SameRepository),
                 auto_merge: Mutex::new(AutoMerge::Off),
                 status_poster: Mutex::new(Err("no test expects this status".to_owned())),
+                size: Mutex::new(Ok(None)),
+                size_reads: Mutex::default(),
             },
             repo,
         })
@@ -258,7 +267,10 @@ impl Project {
     pub(crate) fn file(&self, number: u64, title: &str) {
         lock(&self.tracker.issues).push(QueuedIssue {
             repo: self.repo.clone(),
-            issue_id: IssueId::GitLab(number),
+            issue_id: match self.config.tracker.kind {
+                TrackerKind::GitHub => IssueId::GitHub(number),
+                TrackerKind::GitLab | TrackerKind::Forgejo | TrackerKind::Linear => IssueId::GitLab(number),
+            },
             stage: Stage::Ready,
             title: title.to_owned(),
             priority: Priority::Position(1),
@@ -276,6 +288,7 @@ impl Project {
     /// Opens a pull request for `issue` whose CI still runs.
     pub(crate) fn open_pull_request(&self, number: u64, issue: u64) {
         lock(&self.forge.open).push(OpenPullRequest {
+            opened_at: None,
             lints: None,
             number,
             title: "Load the manifest".to_owned(),
@@ -356,14 +369,46 @@ pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
     /// The comments on every issue alike.
     pub(crate) comments: Mutex<Vec<IssueComment>>,
+    /// The feedback of triage on every issue alike, or the error every read of it answers with.
+    pub(crate) triage_feedback: Mutex<Option<std::result::Result<TriageFeedback, String>>>,
+    feedback_reads: Mutex<usize>,
     writes: Journal,
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
+    closed: Mutex<BTreeSet<IssueId>>,
+    /// How many times the daemon asked which issues are closed.
+    lookups: Mutex<usize>,
+    /// The error every such question answers with, while set.
+    lookup_down: Mutex<Option<String>>,
+    /// What every read of the updated issues answers with.
+    pub(crate) updated: Mutex<Vec<TrackedIssue>>,
+    /// The time each read of the updated issues asked for, oldest first.
+    pub(crate) updates_asked: Mutex<Vec<Option<u64>>>,
+    /// The error every read of the updated issues answers with, while set.
+    pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
 }
 
 impl Tracker {
+    /// Closes issue `number`, which leaves the open listing.
+    pub(crate) fn close(&self, number: u64) {
+        self.remove(number);
+        lock(&self.closed).insert(IssueId::GitLab(number));
+    }
+
+    pub(crate) fn reopen(&self, number: u64) {
+        lock(&self.closed).remove(&IssueId::GitLab(number));
+    }
+
+    pub(crate) fn fail_lookups_with(&self, error: Option<&str>) {
+        *lock(&self.lookup_down) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn lookups(&self) -> usize {
+        *lock(&self.lookups)
+    }
+
     /// Leaves open issue `number` out of every listing.
     pub(crate) fn unlist(&self, number: u64) {
         *lock(&self.unlisted) = Some(IssueId::GitLab(number));
@@ -374,13 +419,17 @@ impl Tracker {
     }
 
     pub(crate) fn change(&self, number: u64, change: impl FnOnce(&mut QueuedIssue)) {
-        if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
+        if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id.telemetry_number() == number) {
             change(issue);
         }
     }
 
     pub(crate) fn remove(&self, number: u64) {
-        lock(&self.issues).retain(|issue| issue.issue_id != IssueId::GitLab(number));
+        lock(&self.issues).retain(|issue| issue.issue_id.telemetry_number() != number);
+    }
+
+    pub(crate) fn feedback_reads(&self) -> usize {
+        *lock(&self.feedback_reads)
     }
 }
 
@@ -396,7 +445,7 @@ impl IssueTracker for Tracker {
             readiness_state: match issue.stage {
                 Stage::Triage => IssueReadinessState::ReadyForTriage,
                 Stage::UnderSpecified | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed => {
-                    IssueReadinessState::Other(format!("is at {}", issue.stage.as_str()))
+                    IssueReadinessState::OutsideTriageStage(format!("is at {}", issue.stage.as_str()))
                 }
             },
             labels: issue.labels.clone(),
@@ -418,9 +467,23 @@ impl IssueTracker for Tracker {
             }
         }
     }
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        lock(&self.updates_asked).push(since);
+        match &*lock(&self.updates_down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.updated).clone()),
+        }
+    }
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
+    }
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        *lock(&self.lookups) += 1;
+        match &*lock(&self.lookup_down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.closed).intersection(issues).cloned().collect()),
+        }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
@@ -436,12 +499,20 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, &format!("mark_ready {id}"));
         Ok(())
     }
-    fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused_write(&self.writes, "drop_claim")
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        wrote(&self.writes, &format!("drop_claim {id}: {note}"));
+        self.set_stage(id, Stage::UnderSpecified).map(drop)
     }
     fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
         wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
         Ok(())
+    }
+    fn under_specified_status(&self) -> &str {
+        Stage::UnderSpecified.as_str()
+    }
+    fn triage_feedback(&self, _: &IssueId) -> Result<Option<TriageFeedback>> {
+        *lock(&self.feedback_reads) += 1;
+        lock(&self.triage_feedback).clone().transpose().map_err(Error::Tracker)
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_issue")
@@ -468,8 +539,12 @@ impl IssueTracker for Tracker {
             .map(|issue| RelatedIssue {
                 key: issue.issue_id.to_string(),
                 title: issue.title.clone(),
-                status: "Ready".to_owned(),
-                progress: Progress::NotStarted,
+                status: issue.stage.as_str().to_owned(),
+                progress: match issue.stage {
+                    Stage::Triage | Stage::UnderSpecified | Stage::Ready => Progress::NotStarted,
+                    Stage::InProgress | Stage::InReview => Progress::Started,
+                    Stage::Closed => Progress::Finished,
+                },
                 membership: Membership::Inside,
                 url: Some(format!("https://tracker.example/{}/{}", issue.repo, issue.issue_id)),
                 blocked_by: Vec::new(),
@@ -505,6 +580,9 @@ pub(crate) struct Forge {
     auto_merge: Mutex<AutoMerge>,
     /// The login that posts commit statuses, or the error every post answers with.
     status_poster: Mutex<std::result::Result<String, String>>,
+    /// The size of every pull request alike, or the error every read of it answers with.
+    size: Mutex<std::result::Result<Option<LinesChanged>, String>>,
+    size_reads: Mutex<usize>,
 }
 
 impl Forge {
@@ -592,6 +670,16 @@ impl Forge {
         lock(&self.open).iter_mut().for_each(|pr| pr.approval = Approval::Maintainer);
     }
 
+    /// Answers each read of a pull request's size with `size`.
+    pub(crate) fn measure(&self, size: std::result::Result<Option<LinesChanged>, &str>) {
+        *lock(&self.size) = size.map_err(str::to_owned);
+    }
+
+    /// Returns how many times the size of a pull request was read.
+    pub(crate) fn size_reads(&self) -> usize {
+        *lock(&self.size_reads)
+    }
+
     /// Leaves `body` as a comment `author` posted.
     pub(crate) fn comment(&self, author: &str, body: &str) {
         let mut comments = lock(&self.reports);
@@ -599,8 +687,9 @@ impl Forge {
         comments.push(ReportComment { id, author: author.to_owned(), body: body.to_owned() });
     }
 
-    /// Leaves `body` as the maintainer's comment `id` on pull request `number`, for the agent that opened it.
-    pub(crate) fn give_feedback(&self, id: u64, number: u64, body: &str) {
+    /// Leaves `body` as the comment `id` that the maintainer wrote at `at` on pull request `number`, for the agent that
+    /// opened it.
+    pub(crate) fn give_feedback(&self, id: u64, number: u64, body: &str, at: u64) {
         lock(&self.feedback).push(ForgeComment {
             id,
             kind: CommentKind::Comment,
@@ -609,7 +698,7 @@ impl Forge {
             author_can_write: true,
             body: body.to_owned(),
             url: String::new(),
-            created_at_epoch_secs: 1_000,
+            created_at_epoch_secs: at,
             location: None,
         });
     }
@@ -713,6 +802,10 @@ impl CodeForge for Forge {
             labels: pr.labels.clone(),
             auto_merge_enabled: *lock(&self.auto_merge) != AutoMerge::Off,
         })
+    }
+    fn pull_request_size(&self, _: u64) -> Result<Option<LinesChanged>> {
+        *lock(&self.size_reads) += 1;
+        lock(&self.size).clone().map_err(Error::Forge)
     }
     fn find_open_pr_for_commit(&self, _: &str) -> Result<Option<u64>> {
         unused()
@@ -869,6 +962,13 @@ pub(crate) struct Herdr {
     finished: Mutex<Vec<(String, u64)>>,
     /// The issue each agent was launched for, oldest first.
     issues: Mutex<Vec<Option<String>>>,
+    launches: Mutex<Vec<AgentLaunchSpec>>,
+    /// The last message of every session, while set.
+    last_message: Mutex<Option<String>>,
+    /// Why no session can be resumed, while set.
+    resume_failure: Mutex<Option<String>>,
+    /// Why every launch is refused, if it is.
+    launch_refusal: Mutex<Option<String>>,
     journal: Journal,
 }
 
@@ -908,6 +1008,17 @@ impl Herdr {
         drop(self.open("bystander", Path::new("/"), "", labels));
     }
 
+    /// Opens a working agent named `name` that carries `fingerprint` in `repo`.
+    pub(crate) fn seed_carrier(&self, name: &str, repo: &RepoId, fingerprint: &Fingerprint) {
+        let labels = [
+            (HARNESS_LABEL, "claude".to_owned()),
+            (REPO_LABEL, repo.to_string()),
+            (FINGERPRINT_LABEL, fingerprint.to_string()),
+        ];
+        let labels = labels.map(|(label, value)| (label.to_owned(), value)).into();
+        drop(self.open(name, Path::new("/"), "", labels));
+    }
+
     /// Refuses each message to the agent named `agent`, or takes every message again for `None`.
     pub(crate) fn refuse_sends_to(&self, agent: Option<&str>) {
         *lock(&self.refusing) = agent.map(|name| format!("t-{name}"));
@@ -939,6 +1050,26 @@ impl Herdr {
     /// Returns the issue each agent was launched for, oldest first.
     pub(crate) fn launched_issues(&self) -> Vec<Option<String>> {
         lock(&self.issues).clone()
+    }
+
+    /// Returns every launch asked for, refused ones included, oldest first.
+    pub(crate) fn launches(&self) -> Vec<AgentLaunchSpec> {
+        lock(&self.launches).clone()
+    }
+
+    /// Ends the transcript of every session with `message`.
+    pub(crate) fn say_last(&self, message: &str) {
+        *lock(&self.last_message) = Some(message.to_owned());
+    }
+
+    /// Refuses every new session at a usage limit, because of `reason`, and leaves the terminal that shows it.
+    pub(crate) fn refuse_launches(&self, reason: &str) {
+        *lock(&self.launch_refusal) = Some(reason.to_owned());
+    }
+
+    /// Refuses to resume any session, because of `reason`.
+    pub(crate) fn refuse_resumes(&self, reason: &str) {
+        *lock(&self.resume_failure) = Some(reason.to_owned());
     }
 
     /// Returns the prompts agents were launched with, oldest first.
@@ -995,6 +1126,10 @@ impl HarnessLauncher for Herdr {
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
         lock(&self.issues).push(spec.issue.clone());
+        lock(&self.launches).push(spec.clone());
+        if let Some(reason) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
+            return Ok(LaunchOutcome::NotResumed { reason });
+        }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -1002,7 +1137,12 @@ impl HarnessLauncher for Herdr {
             (FINGERPRINT_LABEL, spec.fingerprint.to_string()),
         ];
         let labels = labels.map(|(label, value)| (label.to_owned(), value)).into_iter();
-        Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
+        let opened =
+            self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
+        Ok(match lock(&self.launch_refusal).clone() {
+            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            None => opened,
+        })
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push("launch aeon".to_owned());
@@ -1024,6 +1164,10 @@ impl HarnessLauncher for Herdr {
     fn finished_at(&self, address: &str) -> Result<Option<u64>> {
         Ok(lock(&self.finished).iter().find(|(terminal, _)| terminal == address).map(|(_, at)| *at))
     }
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+        Ok(lock(&self.last_message).clone())
+    }
+
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         *lock(&self.named) += 1;
         Ok(Vec::new())
@@ -1130,6 +1274,7 @@ impl WorktreeManager for Worktrees {
 pub(crate) struct Archons {
     journal: Journal,
     queued: Mutex<Vec<PullRequestMail>>,
+    letters: Mutex<Vec<(String, Letter)>>,
     unfinished: Mutex<BTreeSet<(RepoId, u64)>>,
     occupied: Mutex<BTreeSet<String>>,
 }
@@ -1138,6 +1283,11 @@ impl Archons {
     /// Returns every message queued so far, oldest first.
     pub(crate) fn queued(&self) -> Vec<PullRequestMail> {
         lock(&self.queued).clone()
+    }
+
+    /// Returns every letter queued so far with the archon it is for, oldest first.
+    pub(crate) fn letters(&self) -> Vec<(String, Letter)> {
+        lock(&self.letters).clone()
     }
 
     /// Has every archon complete a turn on all of its mail.
@@ -1165,6 +1315,10 @@ impl ArchonMailbox for Archons {
         }
         Ok(())
     }
+    fn queue_letter(&self, archon: &str, letter: &Letter, _: u64) -> Result<()> {
+        lock(&self.letters).push((archon.to_owned(), letter.clone()));
+        Ok(())
+    }
     fn mailed_pull_requests(&self) -> Result<BTreeSet<(RepoId, u64)>> {
         Ok(lock(&self.unfinished).clone())
     }
@@ -1188,12 +1342,21 @@ pub(crate) struct Runtime {
     cooldowns: Mutex<Vec<u64>>,
     /// The cooldowns already running when a pass starts.
     cooling: Mutex<Vec<Cooldown>>,
+    /// When the operator ended every cooldown, in a moment that a pass can have read the ledger before.
+    cooldowns_ended_at: Mutex<Option<u64>>,
     /// What each coming read of the memory limit answers. The last one stays.
     memory_limit: Mutex<VecDeque<Option<u64>>>,
+    /// The session each agent reported, by terminal name.
+    sessions: Mutex<BTreeMap<String, AgentSession>>,
     down: Mutex<Option<String>>,
 }
 
 impl Runtime {
+    /// Reports that the agent named `agent` runs in `session`.
+    pub(crate) fn report_session(&self, agent: &str, session: &AgentSession) {
+        lock(&self.sessions).insert(agent.to_owned(), session.clone());
+    }
+
     /// Fails every pass with `error` once it has listed the terminals, until given `None`.
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
@@ -1207,6 +1370,11 @@ impl Runtime {
     /// Cools `harness` down until `until`.
     pub(crate) fn cool(&self, harness: &str, until: u64) {
         lock(&self.cooling).push(Cooldown { harness: harness.to_owned(), model: None, until });
+    }
+
+    /// Refuses the cooldowns of limits that showed at or before `at`.
+    pub(crate) fn end_cooldowns_at(&self, at: u64) {
+        *lock(&self.cooldowns_ended_at) = Some(at);
     }
 
     /// Answers the coming reads of the memory limit with `readings`, and every read after them with the last one.
@@ -1228,6 +1396,9 @@ impl SwarmRuntimeState for Runtime {
     fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
         *lock(&self.marks) = marks.to_vec();
         Ok(())
+    }
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(AgentReadings { sessions: lock(&self.sessions).clone(), ..AgentReadings::default() })
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))
@@ -1251,7 +1422,17 @@ impl SwarmRuntimeState for Runtime {
     fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
         Ok(lock(&self.cooling).clone())
     }
-    fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
+    fn end_cooldowns(&self, _: &str, _: u64) -> Result<Vec<Cooldown>> {
+        unused()
+    }
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at: u64) -> Result<bool> {
+        if lock(&self.cooldowns_ended_at).is_some_and(|ended_at| limited_at <= ended_at) {
+            return Ok(false);
+        }
+        self.set_harness_cooldown(&cooldown.harness, cooldown.until)?;
+        Ok(true)
+    }
+    fn set_aeon_limit(&self, _: &str, _: Option<&str>, _: u64) -> Result<()> {
         unused()
     }
     fn launch_stop(&self, _: u64) -> Result<Option<u64>> {

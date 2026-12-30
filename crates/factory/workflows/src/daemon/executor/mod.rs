@@ -16,6 +16,7 @@ use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 mod forge_effects;
 mod launch;
 mod review_effects;
+mod stall_effects;
 mod worktree_effects;
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
@@ -31,7 +32,7 @@ enum Round {
     Settled,
     /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
     Replan,
-    /// Issue triage sent an issue back or asked the operator about it, so the reconciler plans again to offer its slot to the next one.
+    /// An issue left the queue in issue triage, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
     /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
@@ -42,7 +43,7 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
-    /// Issue triage sent the issue back or asked the operator about it.
+    /// Issue triage sent the issue back, asked the operator about it, or found it outside the triage stage.
     LeftQueue,
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
@@ -84,7 +85,7 @@ impl Executor<'_> {
                     Round::Settled => break,
                     Round::Replan if replans_left == 0 => break,
                     Round::Replan => replans_left -= 1,
-                    // Each issue sent back or asked about leaves the forecast and counts toward the triage cap, so this ends.
+                    // Each issue that leaves the queue leaves the forecast and counts toward the triage cap, so this ends.
                     Round::SlotFreed => {}
                     Round::Paused => break 'reconcilers,
                 }
@@ -109,7 +110,9 @@ impl Executor<'_> {
             if skipped_scopes.contains(&scope) {
                 continue;
             }
-            if self.paused()? {
+            // The issue's agent has started, and it cannot submit its work until the ledger has the claim.
+            let is_claim = matches!(intent.effect, Effect::ClaimIssue { .. });
+            if !is_claim && self.paused()? {
                 return Ok(Round::Paused);
             }
             if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
@@ -178,6 +181,8 @@ impl Executor<'_> {
                 };
                 self.post_lint_hold(&hold)?
             }
+            Effect::MailLetter { archon, letter } => self.mail_letter(&intent.repo, archon, letter)?,
+            Effect::PostMentionNotice(notice) => self.post_mention_notice(notice)?,
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
                 Applied::Done
@@ -189,7 +194,14 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
-            Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
+            Effect::StopAgent(report) => self.stop_agent(report, overlay, summary)?,
+            Effect::AskAboutStall { stalled, question } => {
+                self.ask_about_stall(stalled, question, snapshot, overlay)?
+            }
+            Effect::EndStall(stalled) => self.withdraw_stall(stalled, snapshot, overlay)?,
+            Effect::SendBackStalled { stalled, issue_id, note } => {
+                self.send_back_stalled(stalled, issue_id, note, snapshot, overlay)?
+            }
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::RecheckIssueQuestion { issue_id, thread } => {
@@ -277,9 +289,9 @@ impl Executor<'_> {
     }
 }
 
-/// Returns whether `effect` starts an agent, messages one, or claims an issue for one about to start.
+/// Returns whether `effect` starts an agent or messages one.
 const fn reaches_an_agent(effect: &Effect) -> bool {
-    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. } | Effect::ClaimIssue { .. })
+    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. })
 }
 
 #[cfg(test)]

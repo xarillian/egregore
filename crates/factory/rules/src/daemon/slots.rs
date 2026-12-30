@@ -9,12 +9,13 @@ use crate::aeon::is_aeon_terminal;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::{PoolEntry, Role};
+use crate::daemon::stall::{StallFollowUp, StalledWork, follow_up};
 use crate::daemon::work_state::Condition;
 use crate::daemon::world::MODEL_LABEL;
 use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, full_project_limit, harness_hold};
 use crate::fingerprint::Fingerprint;
-use crate::ports::{ArchonWorktree, RepoId, TerminalInfo};
+use crate::ports::{ArchonWorktree, Checkout, RepoId, StalledRun, TerminalInfo};
 
 /// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
 /// launches.
@@ -217,6 +218,11 @@ impl Slots {
         fingerprint: &Fingerprint,
         branch: &str,
     ) -> HandOverState {
+        if let ImplementingAgent::Stalled(stalled) = world.fingerprinted_agent(fingerprint)
+            && let Some(hold) = self.stall_hold(world, stalled)
+        {
+            return HandOverState::Held(hold);
+        }
         let hold = match reach(world, repo, fingerprint, branch) {
             Err(hold) => Some(hold),
             Ok(None) => return HandOverState::Underway,
@@ -246,17 +252,65 @@ impl Slots {
         Ok(entry)
     }
 
+    /// Holds a slot for the session of `stalled` on its own harness, on the entry that runs its model where the pool still
+    /// has one. A session never moves to another harness.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the session waits, as [`Slots::take`] does, naming only the entries of its harness.
+    pub(crate) fn take_for_session(
+        &mut self,
+        world: &WorldView<'_>,
+        stalled: &StalledRun,
+    ) -> Result<PoolEntry, Condition> {
+        let index = self.session_entry(world, stalled)?;
+        let entry = self.entries[index].entry.clone();
+        self.hold(SlotClaim::Held, &entry.harness, Some(index), Some(&stalled.run.repo));
+        Ok(entry)
+    }
+
+    fn session_entry(&self, world: &WorldView<'_>, stalled: &StalledRun) -> Result<usize, Condition> {
+        let run = &stalled.run;
+        let role = Role::of_stage(run.stage);
+        self.check_launch(world, &run.repo)?;
+        let on_harness = |entry: &PoolEntry| entry.harness == run.harness;
+        let on_model = |entry: &PoolEntry| on_harness(entry) && run.model.as_ref() == Some(&entry.model);
+        let has_model = self.entries.iter().any(|used| used.entry.role == role && on_model(&used.entry));
+        self.pick_among(world.config, role, world.snapshot.current_hour, |entry| {
+            if has_model { on_model(entry) } else { on_harness(entry) }
+        })
+    }
+
+    /// Returns why the follow-up of `stalled` waits for a slot or its checkout, taking nothing.
+    pub(crate) fn stall_hold<'a>(&self, world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<Condition> {
+        match follow_up(world, stalled)? {
+            StallFollowUp::Resume(..) => self.session_entry(world, stalled).err(),
+            StallFollowUp::Replace(work, _) => {
+                let checkout = replacement_checkout(world, stalled, work).err();
+                checkout.or_else(|| self.launch_hold(world, Role::of_stage(stalled.run.stage), &stalled.run.repo))
+            }
+            StallFollowUp::End
+            | StallFollowUp::WaitForOperator
+            | StallFollowUp::Ask(_)
+            | StallFollowUp::SendBack(..) => None,
+        }
+    }
+
     /// Returns why [`Slots::take`] would refuse work in `repo` for `role`, taking nothing.
     pub(crate) fn launch_hold(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Option<Condition> {
         self.launch_entry(world, role, repo).err()
     }
 
     fn launch_entry(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<usize, Condition> {
-        self.check_memory_limit()?;
-        if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
-            return Err(Condition::ProjectFull { limit });
-        }
+        self.check_launch(world, repo)?;
         self.pick_index(world.config, role, world.snapshot.current_hour)
+    }
+
+    /// Returns why no agent may start in `repo`, whatever slots are free.
+    fn check_launch(&self, world: &WorldView<'_>, repo: &RepoId) -> Result<(), Condition> {
+        self.check_memory_limit()?;
+        full_project_limit(world.config, &self.repo_counts, repo)
+            .map_or(Ok(()), |limit| Err(Condition::ProjectFull { limit }))
     }
 
     /// Returns the first entry in `role`'s pool that can take work at `hour`, holding nothing.
@@ -281,8 +335,19 @@ impl Slots {
     }
 
     fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, Condition> {
+        self.pick_among(config, role, hour, |_| true)
+    }
+
+    fn pick_among(
+        &self,
+        config: &DaemonConfig,
+        role: Role,
+        hour: u8,
+        takes: impl Fn(&PoolEntry) -> bool,
+    ) -> Result<usize, Condition> {
         let mut skipped = Vec::new();
-        for (index, used) in self.entries.iter().enumerate().filter(|(_, used)| used.entry.role == role) {
+        let of_role = |(_, used): &(usize, &EntryUse)| used.entry.role == role && takes(&used.entry);
+        for (index, used) in self.entries.iter().enumerate().filter(of_role) {
             match self.entry_hold(config, used, hour) {
                 None => return Ok(index),
                 Some(reason) => skipped.push(SkippedEntry { entry: used.entry.label(), reason }),
@@ -354,8 +419,8 @@ pub(crate) enum Reach<'a> {
 ///
 /// # Errors
 ///
-/// Returns why no agent can take it: one stopped on an error, the branch is checked out without the fingerprint, or the
-/// archon that owns it may no longer change `repo`.
+/// Returns why no agent can take it: one stopped on an error, the operator decides about a stalled one, the branch is
+/// checked out without the fingerprint, or the archon that owns it may no longer change `repo`.
 pub(crate) fn reach<'a>(
     world: &WorldView<'a>,
     repo: &RepoId,
@@ -371,8 +436,31 @@ pub(crate) fn reach<'a>(
         ImplementingAgent::Errored(terminal) => return Err(Condition::agent_errored(world, terminal)),
         ImplementingAgent::Archon(owned) => Some(Reach::Mail(owned)),
         ImplementingAgent::BarredArchon(owned) => return Err(Condition::barred_archon(owned)),
+        ImplementingAgent::Stalled(stalled) => match world.stall_with_operator(stalled) {
+            Some(hold) => return Err(hold),
+            None => None,
+        },
         ImplementingAgent::Busy => None,
     })
+}
+
+/// Returns the checkout in which a new agent takes over the work of `stalled`. An issue's agent opens or reuses the
+/// issue's own worktree instead, and gets none here.
+///
+/// # Errors
+///
+/// Returns why no agent may start, as [`WorldView::launch_checkout`] does.
+pub(crate) fn replacement_checkout<'a>(
+    world: &WorldView<'a>,
+    stalled: &StalledRun,
+    work: StalledWork<'_>,
+) -> Result<Option<&'a Checkout>, Condition> {
+    match (work, &stalled.run.fingerprint) {
+        (StalledWork::PullRequest(pr), Some(fingerprint)) => {
+            world.launch_checkout(&stalled.run.repo, fingerprint, &pr.head_ref)
+        }
+        (StalledWork::PullRequest(_) | StalledWork::Issue(_), _) => Ok(None),
+    }
 }
 
 /// Where work for the agent on a branch stands.
@@ -568,7 +656,7 @@ mod tests {
     use crate::daemon::roles::Role;
     use crate::daemon::stall::LabelledAgent;
     use crate::daemon::work_state::{Condition, WaitsOn};
-    use crate::daemon::world::testing::empty_project;
+    use crate::daemon::world::testing::{empty_project, queued_issue};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
         STAGE_LABEL, WorldDiff, WorldSnapshot, WorldView,
@@ -954,19 +1042,8 @@ nighttime_slots = 1
 
     fn ready(number: u64) -> QueuedIssue {
         QueuedIssue {
-            repo: green(),
-            issue_id: IssueId::GitHub(number),
-            stage: TrackerKind::GitHub.pickup_stage(),
-            title: format!("Issue {number}"),
             priority: Priority::Position(2),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
+            ..queued_issue(green(), IssueId::GitHub(number), TrackerKind::GitHub.pickup_stage())
         }
     }
 

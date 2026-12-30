@@ -99,8 +99,8 @@ impl DiviningStore {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Database`] on SQLite failure. A board that refuses the answer is not an error: see
-    /// [`Application::Refused`].
+    /// Returns [`Error::Database`] on SQLite failure. A waiting answer then still waits, so the caller can try again.
+    /// A board that refuses the answer is not an error: see [`Application::Refused`].
     pub fn apply_held(&self, id: u64, now_ms: u64) -> Result<Application> {
         let tx = write_transaction(&self.conn)?;
         let Some(held) = read_held(&tx, id)?.filter(|held| held.state != HeldState::NotApplied) else {
@@ -124,9 +124,8 @@ impl DiviningStore {
                 tx.commit().db()?;
                 Ok(Application::Written(written))
             }
-            Err(err) => {
+            Err(Error::Validation(reason)) => {
                 drop(tx);
-                let reason = refusal(&err);
                 self.conn
                     .execute(
                         "UPDATE held_answers SET state = 'not_applied', reason = ?2 WHERE id = ?1",
@@ -135,6 +134,7 @@ impl DiviningStore {
                     .db()?;
                 Ok(Application::Refused { thread_id: held.thread_id, reason })
             }
+            Err(err) => Err(err),
         }
     }
 
@@ -324,11 +324,6 @@ fn refuse_second_answer(conn: &Connection, action: &HeldAction) -> Result<()> {
     }
 }
 
-/// Returns why the board refused a write, without the kind of error.
-fn refusal(err: &Error) -> String {
-    if let Error::Validation(reason) = err { reason.clone() } else { err.to_string() }
-}
-
 /// A `held_answers` row to insert.
 struct NewRow<'a> {
     thread_id: &'a ThreadId,
@@ -356,7 +351,7 @@ fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result
     to_u64(conn.last_insert_rowid(), "held_answers.id")
 }
 
-fn undo_until(period: UndoPeriod) -> Result<i64> {
+pub(crate) fn undo_until(period: UndoPeriod) -> Result<i64> {
     to_i64(period.now_ms.saturating_add(period.undo_ms), "undo_until_ms")
 }
 
@@ -406,6 +401,7 @@ fn decode_row(row: RawRow) -> Result<HeldAnswer> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use egregore_contracts::error::Error;
     use egregore_contracts::ids::ThreadId;
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewReply, NewSpec, NewVerdict,
@@ -577,6 +573,40 @@ mod tests {
         assert_eq!((held[0].state, &held[0].reason), (HeldState::NotApplied, &reason));
         assert!(again.is_err());
         assert_eq!(board_of(&store, &thread.summary.id).0.attachments[0].verdict, Some(given));
+    }
+
+    /// Creates a trigger that fails every `statement`, such as `INSERT ON thread_events`, as a full disk would.
+    fn fail_each(store: &DiviningStore, statement: &str) {
+        let trigger =
+            format!("CREATE TRIGGER fail_apply BEFORE {statement} BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        store.conn.execute_batch(&trigger).expect("trigger");
+    }
+
+    fn end_failures(store: &DiviningStore) {
+        store.conn.execute_batch("DROP TRIGGER fail_apply").expect("drop");
+    }
+
+    #[test]
+    fn an_answer_that_a_database_error_kept_off_the_board_still_waits_and_is_written_by_the_next_apply() {
+        for statement in ["INSERT ON thread_events", "DELETE ON held_answers"] {
+            // Setup
+            let store = DiviningStore::open_in_memory().expect("store");
+            let thread = post(&store, file_request());
+            let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
+            let before = (board_of(&store, &thread.summary.id), store.held_answers().expect("held"));
+
+            // Execute
+            fail_each(&store, statement);
+            let failed = store.apply_held(id, 20_000_000);
+            let after = (board_of(&store, &thread.summary.id), store.held_answers().expect("held"));
+            end_failures(&store);
+            let retried = store.apply_held(id, 30_000_000);
+
+            // Assert
+            assert!(matches!(failed, Err(Error::Database(_))), "{statement}: {failed:?}");
+            assert_eq!(after, before, "{statement}");
+            assert!(matches!(retried, Ok(Application::Written(_))), "{statement}: {retried:?}");
+        }
     }
 
     #[test]
@@ -787,11 +817,10 @@ mod tests {
 
         // Assert
         assert_eq!(other.held_answers().expect("held")[0].state, HeldState::Waiting);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
-    fn a_database_from_before_held_answers_gets_the_table() {
+    fn a_database_from_before_held_answers_gets_that_table_and_the_work_reactions() {
         // Setup
         let path = new_database("held-upgrade");
         {
@@ -799,6 +828,7 @@ mod tests {
             let old = Connection::open(&path).expect("raw connection");
             old.execute_batch(
                 "DROP TABLE held_answers;
+                 DROP TABLE work_reactions;
                  DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 8;",
             )
             .expect("make the older database");
@@ -813,7 +843,8 @@ mod tests {
 
         // Assert
         assert_eq!(upgraded.held_answers().expect("held"), []);
-        assert_eq!(version, 9);
+        assert_eq!(upgraded.work_reactions().expect("reactions"), []);
+        assert_eq!(version, 12);
         drop(std::fs::remove_file(&path));
     }
 
@@ -920,6 +951,7 @@ mod tests {
         Hold(Asked),
         Undo(Index),
         Apply(Index),
+        FailToApply(Index),
         SendAgain(Index),
         Restart,
     }
@@ -941,6 +973,7 @@ mod tests {
             4 => asked().prop_map(Step::Hold),
             2 => any::<Index>().prop_map(Step::Undo),
             3 => any::<Index>().prop_map(Step::Apply),
+            2 => any::<Index>().prop_map(Step::FailToApply),
             2 => any::<Index>().prop_map(Step::SendAgain),
             2 => Just(Step::Restart),
         ]
@@ -1009,6 +1042,21 @@ mod tests {
                     fate @ (Fate::NotApplied | Fate::Written | Fate::Undone | Fate::Kept) => fate,
                 };
             }
+            Step::FailToApply(index) if !entries.is_empty() => {
+                let entry = index.get_mut(entries);
+                fail_each(store, "INSERT ON thread_events");
+                let applied = store.apply_held(entry.id, 20_000_000);
+                end_failures(store);
+                if entry.fate == Fate::Waiting {
+                    assert!(matches!(applied, Err(Error::Database(_))), "apply {:?}: {applied:?}", entry.action);
+                } else {
+                    assert_eq!(applied.expect("apply"), Application::Gone);
+                }
+                // The end of a reaction's undo time writes nothing to `thread_events`, so it succeeds.
+                if entry.fate == Fate::Reacted {
+                    entry.fate = Fate::Kept;
+                }
+            }
             Step::SendAgain(index) if !entries.is_empty() => {
                 // Pick an answer that was not applied when there is one, or else anything, which is refused.
                 let lost: Vec<usize> = (0..entries.len()).filter(|at| entries[*at].fate == Fate::NotApplied).collect();
@@ -1030,7 +1078,7 @@ mod tests {
                     };
                 }
             }
-            Step::Undo(_) | Step::Apply(_) | Step::SendAgain(_) => {}
+            Step::Undo(_) | Step::Apply(_) | Step::FailToApply(_) | Step::SendAgain(_) => {}
         }
     }
 

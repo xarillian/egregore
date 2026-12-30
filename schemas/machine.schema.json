@@ -196,7 +196,7 @@
     "archons": {
       "additionalProperties": {
         "additionalProperties": false,
-        "description": "Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
+        "description": "Settings of one archon: a `[archons.<name>]` table of the machine config, or a file `<name>.toml` in the machine's\n`archons/` folder or a project's `.agents/archons/`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
         "properties": {
           "agent_wakes_per_day": {
             "default": 20,
@@ -228,6 +228,13 @@
             "default": "",
             "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
             "type": "string"
+          },
+          "harness": {
+            "description": "Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override\nit. Without either, the archon runs on every harness in turn.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "idle_ttl_secs": {
             "default": 3000,
@@ -269,6 +276,13 @@
               "null"
             ]
           },
+          "model": {
+            "description": "Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without\nit, the harness's `default_model`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "network": {
             "description": "Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.",
             "oneOf": [
@@ -292,7 +306,7 @@
             "type": "integer"
           },
           "prompt_file": {
-            "description": "Optional path to a markdown file supplying the archon's standing system prompt.",
+            "description": "Optional path to a markdown file supplying the archon's standing system prompt. In an archon's own file, a\nrelative path starts at the folder of that file.",
             "type": [
               "string",
               "null"
@@ -300,7 +314,7 @@
           },
           "read_only_paths": {
             "default": [],
-            "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.",
+            "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.\nIn a project's archon file, a relative path starts at the checkout, and without any entry the archon reads the\ncheckout.",
             "items": {
               "type": "string"
             },
@@ -574,11 +588,11 @@
       "properties": {
         "ci": {
           "additionalProperties": false,
-          "description": "When and how often the daemon repairs failed CI.",
+          "description": "When and how often the daemon hands a pull request to an agent for repair.",
           "properties": {
             "max_repair_attempts": {
               "default": 2,
-              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.",
+              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.\nAlso limits how often review triage sends one pull request back, over all its heads.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -1336,42 +1350,6 @@
       },
       "type": "object"
     },
-    "digest": {
-      "additionalProperties": false,
-      "description": "The morning digest email.",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Sends the morning digest email.",
-          "type": "boolean"
-        },
-        "from": {
-          "description": "Address the digest comes from.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "hour": {
-          "description": "Local hour (0 to 23) the digest goes out.",
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "to": {
-          "description": "Address the digest goes to.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "github_app": {
       "additionalProperties": false,
       "description": "The GitHub App that agents act as when the machine runs as the servitor.",
@@ -1534,6 +1512,13 @@
         }
       ]
     },
+    "max_session_stalls": {
+      "default": 2,
+      "description": "Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the\noperator after the last. At `1`, it asks after the first.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
     "memory_share": {
       "default": 0.5,
       "description": "Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.\nAt the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux.",
@@ -1582,6 +1567,59 @@
         "additionalProperties": false,
         "description": "Fields under a `[projects.\"<owner>/<repo>\"]` table.",
         "properties": {
+          "archons": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "description": "Fields under a `[projects.\"<owner>/<repo>\".archons.<name>]` table.",
+              "properties": {
+                "read_only_paths": {
+                  "default": [],
+                  "description": "Host paths outside the checkout, absolute or starting with `~/`, that the archon's file may name in its\n`read_only_paths`. Each covers everything under it.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "swarm_grants": {
+                  "description": "Swarm RPC capabilities that the archon's file may list in its `swarm_grants`.",
+                  "items": {
+                    "description": "Individual RPC capability granted on a persistent agent's attenuated `swarm` socket.",
+                    "oneOf": [
+                      {
+                        "const": "observe",
+                        "description": "Read live snapshots and archon status summaries.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "logs",
+                        "description": "Read recent and live daemon log records.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "daemon_control",
+                        "description": "Pause, resume, and request shutdown of the daemon.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "swarm_control",
+                        "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "mailbox_ingress",
+                        "description": "Enqueue items into archon mailboxes.",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "description": "What the repository's archon files may ask for beyond the project, keyed by the name of the file without\n`.toml`.",
+            "type": "object"
+          },
           "max_concurrent": {
             "description": "Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them.",
             "format": "uint",

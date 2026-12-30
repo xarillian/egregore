@@ -1,6 +1,7 @@
 //! Adapter construction and configuration loading shared across CLI commands.
 
 use std::env;
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,8 +9,8 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use egregore_contracts::ContextLimit;
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
+use egregore_contracts::{AgentSession, ContextLimit};
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -18,6 +19,7 @@ use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitH
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::LinearAdapter;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
     TrackerConfig, TrackerKind,
@@ -33,8 +35,8 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope, machine_templates_dir};
 use egregore_factory_workflows::daemon::{OwnedProject, PolledProject, WaitingProject};
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_adapters::transcript::activity::last_message;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::launch::LaunchSpec;
 use egregore_harness_env::environment::Machine;
@@ -43,13 +45,12 @@ use egregore_harness_env::identity::{
     egregore_credential_helper,
 };
 use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
-use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::git::{LocalGit, checkout_root, main_checkout_root};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
 
-use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_key, require_secret, secret};
+use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_key, require_secret};
 use crate::needed_secrets::{project_needs, why_it_waits};
 use crate::projects::{ProjectScope, chosen_projects};
 
@@ -76,6 +77,11 @@ pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonCon
     DaemonConfig::load(&daemon_config_path(config_path)?)
 }
 
+/// Loads the machine config with the archons that each of its projects defines.
+pub(crate) fn load_daemon_config_with_projects(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    DaemonConfig::load_with_projects(&daemon_config_path(config_path)?)
+}
+
 /// Returns `path`, or else where the machine config lives by default.
 pub(crate) fn daemon_config_path(path: Option<&Path>) -> Result<PathBuf> {
     path.map_or_else(DaemonConfig::default_path, |path| Ok(path.to_path_buf()))
@@ -91,6 +97,26 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
         return Ok(Some(DaemonConfig::load(p)?));
     }
     DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
+}
+
+/// Loads the machine config with each archon whose file loads, and names on stderr why another does not. A running
+/// daemon goes on without the archons of a broken file, so a command about that daemon must too.
+pub(crate) fn load_daemon_config_with_valid_archons(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    let path = daemon_config_path(config_path)?;
+    let text =
+        fs::read_to_string(&path).map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
+    let checked = CheckedArchons::read(&path, &text);
+    for error in checked.files.iter().filter_map(|file| file.archon.as_ref().err()) {
+        writeln!(io::stderr().lock(), "Left out an archon: {error}")?;
+    }
+    checked.config
+}
+
+/// Loads the config as [`load_daemon_config_with_valid_archons`] does, or returns `None` when `path` names no file and
+/// none is at the default path.
+pub(crate) fn load_optional_daemon_config_with_valid_archons(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+    let is_expected = path.is_some() || DaemonConfig::default_path()?.is_file();
+    is_expected.then(|| load_daemon_config_with_valid_archons(path)).transpose()
 }
 
 /// Returns the file whose `[defaults]` manifests run over: the machine config at `config`, or else the file the daemon
@@ -376,6 +402,14 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
         usage_limit_on_screen(screen, rested_at, &self.zone)
     }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        let AgentSession { harness, transcript, .. } = session;
+        let harness = HarnessKind::named(harness)
+            .ok_or_else(|| Error::Validation(format!("`{harness}` is no harness that Egregore knows")))?;
+        last_message(harness, transcript)
+            .map_err(|err| Error::Config(format!("the transcript {} was not read: {err}", transcript.display())))
+    }
 }
 
 /// Returns a Herdr launcher for read-only status checks (supports usage-limit screen parsing without launching).
@@ -647,38 +681,6 @@ pub(crate) fn lint_fallback<'a>(
     }
 }
 
-pub(crate) fn digest_addresses(
-    daemon_cfg: Option<&DaemonConfig>,
-    to: Option<String>,
-    from: Option<String>,
-) -> (Option<String>, String) {
-    let recipient = to
-        .or_else(|| daemon_cfg.and_then(|c| c.digest.to.clone()))
-        .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
-        .filter(|s| !s.trim().is_empty());
-    let sender = from
-        .or_else(|| daemon_cfg.and_then(|c| c.digest.from.clone()))
-        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
-    (recipient, sender)
-}
-
-/// Returns how the digest is sent, or `None` when no Resend key or recipient is set.
-pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
-    let api_key = match secret(Secret::ResendApiKey) {
-        Ok(key) => key?,
-        Err(err) => {
-            drop(writeln!(io::stderr().lock(), "warning: the digest cannot be sent: {err}"));
-            return None;
-        }
-    };
-    let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
-        return None;
-    };
-    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from, extra_sections: Vec::new() })
-}
-
 /// Returns where to look for the templates of the project on `forge` whose checkout contains `path`, and for this
 /// machine's.
 pub(crate) fn template_scope(path: &Path, forge: ForgeKind) -> Result<TemplateScope> {
@@ -762,6 +764,7 @@ mod tests {
             environment: environment.clone(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -832,6 +835,7 @@ mod tests {
             context_limit: ContextLimit::Default,
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),

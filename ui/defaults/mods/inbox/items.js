@@ -50,9 +50,60 @@ export function returnTime({ due_at }, now) {
   return due.toDateString() === new Date(now).toDateString() ? time : `Tomorrow ${time}`;
 }
 
-// How many threads need the operator.
-export function countOf(threads, held) {
-  return listedThreads(threads, held).filter((thread) => openCount(thread, held) > 0).length;
+// The pull requests and issues of `workForOperator()` that the operator has not dismissed.
+export const listedWork = (work) => work.filter(({ dismissed }) => !dismissed);
+
+// What is pinned stands above the rest. Among equals, work stands below a thread that asks or is urgent, and above one
+// that is only to read.
+function standsBelow(work, thread) {
+  if (work.pinned !== thread.pinned) return thread.pinned;
+  return thread.unresolved_attachments > 0 || thread.urgency !== "normal";
+}
+
+// The listed threads with the listed work among them, each piece ahead of the first thread it stands above. The threads
+// keep their order, and so does the work of equal pins.
+export function placeWork(threads, work) {
+  const waiting = [...work].sort((one, other) => other.pinned - one.pinned);
+  const take = (count) => waiting.splice(0, count).map((work) => ({ id: work.id, work }));
+  const placed = threads.flatMap((thread) => {
+    const below = waiting.findIndex((work) => standsBelow(work, thread));
+    return [...take(below < 0 ? waiting.length : below), { id: thread.id, thread }];
+  });
+  return [...placed, ...take(waiting.length)];
+}
+
+// How many threads and pieces of work need the operator.
+export function countOf(threads, held, work) {
+  const asking = listedThreads(threads, held).filter((thread) => openCount(thread, held) > 0);
+  return asking.length + listedWork(work).length;
+}
+
+const HOLDS = {
+  review_triage: "Review triage held this change for you. CI passes.",
+  awaits_reapproval: "egregore updated this change after you approved it, so it needs your approval again. CI passes.",
+};
+const UNDER_SPECIFIED = "Issue triage marked this issue under-specified, so no agent started on it.";
+
+// Why a pull request or an issue waits for the operator.
+export const workText = ({ hold }) => HOLDS[hold] ?? UNDER_SPECIFIED;
+
+export const openText = ({ kind }) => (kind === "held_pull_request" ? "Open pull request" : "Open issue");
+
+// The reasons as a Markdown list. A reason of several lines stays one entry.
+export const reasonList = (reasons) => reasons.map((reason) => `- ${reason.replaceAll("\n", "\n  ")}`).join("\n");
+
+// QuickJS ignores the grouping of `toLocaleString`.
+const grouped = (count) => String(count).replace(/\B(?=(\d{3})+$)/g, ",");
+
+export const sizeText = ({ added, removed }) => ({ added: `+${grouped(added)}`, removed: `\u2212${grouped(removed)}` });
+
+// The newest action that can still be undone: an answer the daemon holds, or a pin or a dismissal of work. `answers` are
+// ordered from the oldest to the newest.
+export function newestUndo(answers, work, now) {
+  const undoable = [...answers.filter(({ state }) => state !== "not_applied"), ...work.flatMap(({ undo }) => undo ?? [])]
+    .filter(({ undo_until }) => undo_until > now);
+  const startOf = ({ undo_until, undo_ms }) => undo_until - undo_ms;
+  return undoable.reduce((newest, row) => (newest && startOf(newest) > startOf(row) ? newest : row), null);
 }
 
 // Whether a read of the Inbox after the answer `row` ended shows a change of its thread. `before` is the thread as
@@ -102,24 +153,19 @@ export function bodyOf(thread, info) {
 
 const specOf = (info) => info?.attachments.find(({ kind }) => kind === "spec_draft");
 
-// The issue or pull request a thread is about: its project, and its key such as "#12".
+// The issue or pull request a thread is about: its project, its key such as "#12", and which of the two it is, or null
+// when that is not known.
 export function subjectOf(thread, info) {
   const spec = specOf(info);
-  if (spec) return { project: spec.repo, issue: spec.issue };
+  if (spec) return { project: spec.repo, issue: spec.issue, kind: "issue" };
   const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
-  return issue ? { project, issue } : null;
+  return issue ? { project, issue, kind: thread.parent_kind ?? null } : null;
 }
 
-// Whether a thread names a pull request in the form in which others name an issue: one by the factory that asks about
-// neither the spec of an issue nor whether to start one.
-export const namesPullRequest = (thread, info) =>
-  thread.author_role === "factory" && !info?.attachments.some(({ kind }) => kind === "spec_draft" || kind === "poll");
-
-// The issue pages that a thread links its issue numbers to. One that names a pull request links none, because on GitLab
-// an issue can have the same number.
-export function pagesFor(thread, info, pages) {
-  if (namesPullRequest(thread, info)) return new Map();
-  return pages.get(subjectOf(thread, info)?.project) ?? new Map();
+// The issue pages that a thread about `subject` links its issue numbers to. Unless that is an issue, a number in the
+// thread can be that of a pull request, so it links only the issues in `uniquePages`, whose numbers no pull request has.
+export function pagesFor(subject, pages, uniquePages) {
+  return (subject?.kind === "issue" ? pages : uniquePages).get(subject?.project) ?? new Map();
 }
 
 // The web page of each issue that the factory lists, by the issue's key, for each project.
@@ -135,7 +181,9 @@ export function issuePages(issues) {
 
 const CODE = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[\s\S]*?[^`]\3(?!`))/m;
 const LINK = /!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>\s]+>|https?:\/\/\S+/;
-const PARTS = new RegExp(`${CODE.source}|${LINK.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
+// Code and links, which keep the text that they quote.
+export const QUOTED = new RegExp(`${CODE.source}|${LINK.source}`);
+const PARTS = new RegExp(`${QUOTED.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
 
 // Links each issue number that has a page. Code and links stay as they are.
 export function linkIssues(markdown, pages) {

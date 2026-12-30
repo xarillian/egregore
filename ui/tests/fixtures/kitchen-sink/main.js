@@ -137,10 +137,10 @@ import {
   watchFolder,
 } from "herdr";
 import {
-  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, remind, removeReminder, undo, sendAgain,
-  recordEngagement, setDaemon,
-  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts,
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
+  setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
+  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, queryMetrics,
+  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
 class ChildCard extends View {
@@ -444,6 +444,7 @@ export default class KitchenSink extends View {
     void configPlaces();
     void configRevision();
     void needsKey();
+    void apiVersion();
     void prompts();
     void daemon();
     void inbox();
@@ -453,6 +454,8 @@ export default class KitchenSink extends View {
     void workItem("acme/app#4");
     void graph("acme/app");
     void mergedPullRequests(1);
+    void workForOperator();
+    void mentionNames();
     void usage();
     void terminalRows("t1", 0, 5);
     void focused();
@@ -510,8 +513,11 @@ export default class KitchenSink extends View {
       await removeReaction("thr-1", "pin");
       await remind("thr-1", "tomorrow_morning");
       await removeReminder("thr-1");
+      await reactToWork({ id: "issue:acme/app#4", revision: "1" }, "pin");
+      await removeWorkReaction("issue:acme/app#4", "pin");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
+      await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

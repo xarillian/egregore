@@ -19,7 +19,10 @@ use std::time::{Duration, SystemTime};
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
+mod api_version;
+mod deprecations;
 mod embedded_terminals;
+use api_version::MOD_API_VERSION;
 pub(crate) use embedded_terminals::{embedded_terminals, set_embedded_view};
 #[cfg(test)]
 mod lifecycle_tests;
@@ -79,8 +82,9 @@ pub fn mods_dir() -> PathBuf {
 }
 
 const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
+const MOD_API_CHANGELOG: &str = include_str!("../defaults/mod-api-changelog.md");
 
-/// Writes the agent guide and API types, and installs or updates the default
+/// Writes the agent guide, the API types, and their changelog, and installs or updates the default
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
@@ -103,6 +107,7 @@ pub fn write_workspace() -> std::io::Result<()> {
     }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
+    write_if_changed(&dir.join("mod-api-changelog.md"), MOD_API_CHANGELOG)?;
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
     if std::fs::read_to_string(dir.join("CLAUDE.md")).is_ok_and(|s| s == "@AGENTS.md\n") {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
@@ -568,12 +573,15 @@ fn parse_page(source: &std::io::Result<String>, has_view: bool) -> Result<Option
 }
 
 /// Returns each mod's page: by order, then name, then mod. A page that the person made replaces the ones of the same
-/// name that egregore installs.
+/// name that egregore installs, unless the window does not support the version that it needs.
 pub fn pages(found: &BTreeMap<String, Found>) -> Vec<(&str, &Page)> {
     let mut pages: Vec<(&str, &Page)> =
         found.iter().filter_map(|(id, found)| Some((id.as_str(), found.page.as_ref()?))).collect();
-    let own: BTreeSet<&str> =
-        pages.iter().filter(|(id, _)| !is_installed_by_egregore(id)).map(|(_, page)| page.name.as_str()).collect();
+    let own: BTreeSet<&str> = pages
+        .iter()
+        .filter(|(id, _)| !is_installed_by_egregore(id) && found[*id].api_error.is_none())
+        .map(|(_, page)| page.name.as_str())
+        .collect();
     pages.retain(|(id, page)| !is_installed_by_egregore(id) || !own.contains(page.name.as_str()));
     pages.sort_by(|(a_mod, a), (b_mod, b)| {
         a.order.total_cmp(&b.order).then_with(|| (&a.name, a_mod).cmp(&(&b.name, b_mod)))
@@ -590,6 +598,15 @@ pub struct Found {
     pub link_rules: Rc<[links::Rule]>,
     pub stamp: SystemTime,
     pub manifest_error: Option<String>,
+    /// Why the window does not load the mod: it needs another version of the mod API.
+    pub api_error: Option<String>,
+}
+
+impl Found {
+    /// Returns the folder to run the mod from, or the reason that the window does not run it.
+    pub fn runnable_dir(&self) -> Result<&Path, &str> {
+        self.api_error.as_deref().map_or(Ok(&self.dir), Err)
+    }
 }
 
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
@@ -631,6 +648,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 Err(error) => (None, Some(error)),
             };
             let manifest_error = manifest_error.or(page_error);
+            let api_error = api_version::check_api_version(&source).err();
             if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
                 return None;
             }
@@ -641,7 +659,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 .filter_map(|f| f.metadata().ok()?.modified().ok())
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((id, Found { dir, hint, page, has_view, link_rules, stamp, manifest_error }))
+            Some((id, Found { dir, hint, page, has_view, link_rules, stamp, manifest_error, api_error }))
         })
         .collect()
 }
@@ -1375,7 +1393,7 @@ fn daemon_action(
             Some(machine) => {
                 daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
             }
-            None if checking() => daemon::rejected("A check changes nothing in the daemon or on the board."),
+            None if checking() => daemon::rejected(act.refused_in_check()),
             None => daemon::perform(act),
         };
         Ok(Box::pin(async move {
@@ -1551,6 +1569,15 @@ fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array)
         .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
         .unwrap_or_default()
+}
+
+/// Returns the text option `key`, or an error for a value of another type, which must not read as a missing one.
+fn text_option(options: Option<&HostValue>, key: &str) -> Result<Option<String>, HostError> {
+    match options.and_then(|options| options.get(key)) {
+        None | Some(HostValue::Null) => Ok(None),
+        Some(HostValue::Str(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(HostError::new(format!("`{key}` must be a string"))),
+    }
 }
 
 fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
@@ -1912,6 +1939,7 @@ fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModul
 
 fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
     HostModule::new("egregore")
+        .function("apiVersion", |_| Ok(to_host(&json!(MOD_API_VERSION))))
         .function("resolvedConfig", {
             let reads = reads.clone();
             move |a| Ok(resolved_config(&reads, a.string(0)?))
@@ -1953,6 +1981,8 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
         .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
+        .function("workForOperator", daemon_reader(reads.clone(), machine.clone(), daemon::Key::ForOperator))
+        .function("mentionNames", daemon_reader(reads.clone(), machine.clone(), daemon::Key::MentionNames))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",
@@ -1990,6 +2020,18 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             daemon_action(machine.clone(), |a| Ok(daemon::Act::RemoveReminder { thread: a.string(0)?.to_owned() })),
         )
         .async_function(
+            "reactToWork",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::ReactToWork { work: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "removeWorkReaction",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::RemoveWorkReaction { work: a.string(0)?.to_owned(), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
             "recordEngagement",
             daemon_action(machine.clone(), |a| Ok(daemon::Act::RecordEngagement { events: from_host(a.value(0)?) })),
         )
@@ -2003,7 +2045,14 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         )
         .async_function(
             "setDaemon",
-            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "queryMetrics",
+            daemon_action(machine, |a| {
+                let (since, project) = (text_option(a.get(1), "since")?, text_option(a.get(1), "project")?);
+                Ok(daemon::Act::QueryMetrics { sql: a.string(0)?.to_owned(), since, project })
+            }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
         .declarations(EGREGORE_DECLARATIONS)
@@ -2400,7 +2449,18 @@ pub fn handle_link(
     }
 }
 
-pub fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
+/// Checks what `egregore-ui check` can tell from a mod's files, and prints each deprecated function that it uses.
+/// Returns whether the mod handles links. Fails when the window would not load the mod.
+pub fn check_folder(dir: &Path) -> anyhow::Result<bool> {
+    api_version::check_api_version(&std::fs::read_to_string(dir.join("mod.json"))).map_err(anyhow::Error::msg)?;
+    let modules = [("herdr", DECLARATIONS), ("egregore", EGREGORE_DECLARATIONS)];
+    for deprecated in deprecations::deprecated_uses(dir, &modules)? {
+        eprintln!("{deprecated}");
+    }
+    check_link_mod(dir)
+}
+
+fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
     let has_link = dir.join("link.js").is_file();
     let standalone = has_link && !dir.join("main.js").is_file();
     let source = std::fs::read_to_string(dir.join("mod.json"));
@@ -3485,6 +3545,52 @@ mod tests {
     }
 
     #[test]
+    fn a_page_for_an_unsupported_version_does_not_hide_the_shipped_one() {
+        // Setup
+        let root = std::env::temp_dir().join(format!("egregore-ui-unsupported-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, version) in [("config", MOD_API_VERSION), ("my-config", MOD_API_VERSION + 1)] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("main.js"), "export default class {}").unwrap();
+            let manifest = json!({ "api_version": version, "page": { "name": "Config", "icon": "i.svg" } });
+            std::fs::write(root.join(id).join("mod.json"), manifest.to_string()).unwrap();
+        }
+
+        // Execute
+        let found = scan_dir(&root, "", &BTreeMap::new());
+
+        // Assert
+        let shown: Vec<_> = pages(&found).iter().map(|(id, _)| *id).collect();
+        assert_eq!(shown, ["config", "my-config"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_fails_on_an_unsupported_version_and_passes_a_mod_that_names_none() {
+        // Setup
+        let dir = crate::test_tmp().join(format!("egregore-ui-check-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
+        let check = |manifest: Value| {
+            std::fs::write(dir.join("mod.json"), manifest.to_string()).unwrap();
+            check_folder(&dir)
+        };
+        let newer = MOD_API_VERSION + 1;
+
+        // Execute
+        let unsupported = check(json!({ "api_version": newer })).unwrap_err().to_string();
+        let supported = check(json!({ "api_version": MOD_API_VERSION }));
+        let unnamed = check(json!({}));
+
+        // Assert
+        let expected =
+            format!("needs version {newer} of the mod API, and this window supports version {MOD_API_VERSION}");
+        assert!(unsupported.contains(&expected), "{unsupported}");
+        assert!(supported.unwrap() && unnamed.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_page_without_an_icon_or_a_view_is_reported_and_the_rest_of_mod_json_applies() {
         let root = std::env::temp_dir().join(format!("egregore-ui-bad-page-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3670,6 +3776,7 @@ mod tests {
                     let found = Found {
                         dir: PathBuf::new(), hint: Hint::default(), page: Some(page), has_view: true,
                         link_rules: Rc::default(), stamp: std::time::SystemTime::UNIX_EPOCH, manifest_error: None,
+                        api_error: None,
                     };
                     (folder, found)
                 });

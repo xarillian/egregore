@@ -11,7 +11,6 @@ pub(super) fn label(name: &str) -> &str {
         "LINEAR_CLIENT_SECRET" => "Linear app secret",
         "LINEAR_API_KEY" => "Linear",
         "GH_TOKEN" => "GitHub",
-        "RESEND_API_KEY" => "Resend",
         name => name,
     }
 }
@@ -77,7 +76,7 @@ pub(super) fn projects(page: &KeyPage, row: &KeyRow) -> Vec<String> {
 fn projects_that(page: &KeyPage, row: &KeyRow, is_wanted: impl Fn(KeyLoss) -> bool) -> Vec<String> {
     let mut names = Vec::new();
     for need in row.needs.iter().filter(|need| is_wanted(need.loss)) {
-        let Some(name) = need.project.as_ref().map(|project| short_name(page, project)) else { continue };
+        let name = short_name(page, &need.project);
         if !names.contains(&name) {
             names.push(name);
         }
@@ -87,7 +86,7 @@ fn projects_that(page: &KeyPage, row: &KeyRow, is_wanted: impl Fn(KeyLoss) -> bo
 
 fn short_name(page: &KeyPage, project: &str) -> String {
     let last = |project: &str| project.rsplit('/').next().unwrap_or(project).to_owned();
-    let mut all = page.rows.iter().flat_map(|row| &row.needs).filter_map(|need| need.project.as_deref());
+    let mut all = page.rows.iter().flat_map(|row| &row.needs).map(|need| need.project.as_str());
     let is_shared = all.any(|other| other != project && last(other) == last(project));
     if is_shared { project.to_owned() } else { last(project) }
 }
@@ -98,7 +97,6 @@ pub(super) fn request(page: &KeyPage, manager: PasswordManager) -> (Vec<String>,
     let needs = locked.iter().map(|row| {
         let key = label(&row.name);
         match projects(page, row).as_slice() {
-            [] => format!("The morning digest needs the {key} key."),
             [project] => format!("{project} needs the {key} key."),
             projects => format!("{} need the {key} key.", projects.join(" and ")),
         }
@@ -109,7 +107,7 @@ pub(super) fn request(page: &KeyPage, manager: PasswordManager) -> (Vec<String>,
             losses.push(format!("egregore uses the {} key {place}", label(&row.name)));
             continue;
         }
-        for loss in [KeyLoss::Triage, KeyLoss::Agents, KeyLoss::Snags, KeyLoss::Digest] {
+        for loss in [KeyLoss::Triage, KeyLoss::Agents, KeyLoss::Snags] {
             if row.needs.iter().any(|need| need.loss == loss) {
                 let stops = without(loss, &projects_that(page, row, |own| own == loss).join(" and "));
                 if !losses.contains(&stops) {
@@ -136,7 +134,6 @@ fn without(loss: KeyLoss, projects: &str) -> String {
         KeyLoss::Triage => format!("Jev cannot judge the work in {projects}"),
         KeyLoss::Agents => format!("agents cannot work on {projects}"),
         KeyLoss::Snags => format!("agents' snags are not filed for {projects}"),
-        KeyLoss::Digest => "no digest is emailed".to_owned(),
     }
 }
 
@@ -145,8 +142,8 @@ mod tests {
     use super::{is_stored, locked_in, override_note, request};
     use egregore_client::{KeyLoss, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, PasswordManager};
 
-    fn locked(name: &str, needs: &[(Option<&str>, KeyLoss)]) -> KeyRow {
-        let needs = needs.iter().map(|(project, loss)| KeyNeed { project: project.map(str::to_owned), loss: *loss });
+    fn locked(name: &str, needs: &[(&str, KeyLoss)]) -> KeyRow {
+        let needs = needs.iter().map(|(project, loss)| KeyNeed { project: (*project).to_owned(), loss: *loss });
         let source = KeySource::Reference { manager: PasswordManager::Bitwarden, text: "bw://entry".into() };
         KeyRow {
             name: name.into(),
@@ -163,9 +160,8 @@ mod tests {
     fn the_request_names_each_key_who_needs_it_and_what_stops_without_it() {
         // Setup
         let rows = vec![
-            locked("TYPESAFE_API_KEY", &[(Some("acme/app"), KeyLoss::Triage), (Some("acme/web"), KeyLoss::Triage)]),
-            locked("FORGEJO_TOKEN", &[(Some("acme/web"), KeyLoss::Agents), (Some("other/web"), KeyLoss::Snags)]),
-            locked("RESEND_API_KEY", &[(None, KeyLoss::Digest)]),
+            locked("TYPESAFE_API_KEY", &[("acme/app", KeyLoss::Triage), ("acme/web", KeyLoss::Triage)]),
+            locked("FORGEJO_TOKEN", &[("acme/web", KeyLoss::Agents), ("other/web", KeyLoss::Snags)]),
         ];
         let page = KeyPage { rows, ..KeyPage::default() };
 
@@ -173,18 +169,11 @@ mod tests {
         let (needs, skipped) = request(&page, PasswordManager::Bitwarden);
 
         // Assert
-        assert_eq!(
-            needs,
-            [
-                "app and acme/web need the Jev key.",
-                "acme/web and other/web need the Forgejo key.",
-                "The morning digest needs the Resend key.",
-            ]
-        );
+        assert_eq!(needs, ["app and acme/web need the Jev key.", "acme/web and other/web need the Forgejo key.",]);
         assert_eq!(
             skipped,
             "If you skip, Jev cannot judge the work in app and acme/web, and agents cannot work on acme/web, and \
-             agents' snags are not filed for other/web, and no digest is emailed. You can unlock it later in Config, \
+             agents' snags are not filed for other/web. You can unlock it later in Config, \
              under Keys."
         );
     }
@@ -195,7 +184,7 @@ mod tests {
         let row = KeyRow {
             state: KeyState::Set,
             source: Some(KeySource::GhLogin),
-            ..locked("GH_TOKEN", &[(Some("acme/app"), KeyLoss::Agents)])
+            ..locked("GH_TOKEN", &[("acme/app", KeyLoss::Agents)])
         };
         let page = KeyPage { rows: vec![row.clone()], ..KeyPage::default() };
 

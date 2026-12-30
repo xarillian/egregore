@@ -6,9 +6,9 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, Message,
-    NewAttachment, NewReply, NewThread, NewVerdict, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
-    ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
-    validate_resolver_for_kind, validate_verdict_for_kind,
+    NewAttachment, NewReply, NewThread, NewVerdict, ParentKind, ParentRef, ReactionKind, ReactionTarget, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags,
+    validate_author_tags, validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter};
@@ -19,6 +19,10 @@ use crate::reminders::{end_reminder_on_change, end_reminders_on_older_versions};
 use crate::specs::{check_postable, settle_from_verdict};
 use crate::tags::{SetBy, insert_tags};
 use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64, write_transaction};
+
+/// The `subscription_checkpoints` consumer whose cursor stands before the first reply that delivers its `@` mentions. It
+/// never moves.
+pub(crate) const OPERATOR_MENTIONS: &str = "mentions";
 
 impl DiviningStore {
     /// Creates `slug` if absent and returns the resulting [`Board`].
@@ -82,6 +86,7 @@ impl DiviningStore {
         }
         validate_author_tags(&request.tags)?;
         let created_at = to_i64(request.created_at, "created_at")?;
+        let parent = request.parent_ref.as_ref();
 
         let tx = write_transaction(&self.conn)?;
         for att in &request.attachments {
@@ -102,9 +107,9 @@ impl DiviningStore {
         .db()?;
         tx.execute(
             "INSERT INTO threads
-             (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref,
+             (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref, parent_kind,
               created_at, updated_at, last_activity_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?9, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?10, ?10)",
             params![
                 thread_id.as_str(),
                 request.board_id.as_str(),
@@ -113,7 +118,8 @@ impl DiviningStore {
                 title,
                 request.body.trim(),
                 request.urgency.as_str(),
-                request.parent_ref.as_deref(),
+                parent.map(|parent| &parent.name),
+                parent.and_then(ParentRef::kind_name),
                 created_at,
             ],
         )
@@ -125,7 +131,7 @@ impl DiviningStore {
         }
         insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
         insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
-        raise_question(&tx, request.parent_ref.as_deref(), thread_id.as_str())?;
+        raise_question(&tx, parent.map(|parent| parent.name.as_str()), thread_id.as_str())?;
         if request.author_role == AuthorRole::Operator {
             mark_read(&tx, thread_id.as_str(), created_at)?;
         }
@@ -277,23 +283,24 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
     pub fn events_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<ThreadEvent>> {
-        self.read_events(cursor, limit, None)
+        self.read_events(cursor, limit, EventScope::All)
     }
 
-    /// Reads events with `seq > cursor`, on the threads `started_by` started when it names someone.
-    fn read_events(&self, cursor: Cursor, limit: u32, started_by: Option<&str>) -> Result<Vec<ThreadEvent>> {
+    /// Reads the events in `scope` with `seq > cursor`.
+    fn read_events(&self, cursor: Cursor, limit: u32, scope: EventScope<'_>) -> Result<Vec<ThreadEvent>> {
+        let (condition, value) = scope.condition();
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT seq, thread_id, event_kind, message_id, attachment_id, created_at
                  FROM thread_events
-                 WHERE seq > ?1 AND (?3 IS NULL OR thread_id IN (SELECT id FROM threads WHERE author_id = ?3))
+                 WHERE seq > ?1 AND {condition}
                  ORDER BY seq ASC
-                 LIMIT ?2",
-            )
+                 LIMIT ?2"
+            ))
             .db()?;
         let rows = stmt
-            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit), started_by], |r| {
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit), value], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -342,19 +349,33 @@ impl DiviningStore {
         Ok(events)
     }
 
-    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first.
+    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first. Leaves out each notice
+    /// that a mention reached no agent.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
     pub fn answers_to(&self, author_id: &str, cursor: Cursor) -> Result<Vec<ThreadEvent>> {
-        let mut said = self.read_events(cursor, 0, Some(author_id))?;
+        let mut said = self.read_events(cursor, 0, EventScope::OnThreadsBy(author_id))?;
         said.retain(|event| match &event.body {
             ThreadEventBody::ThreadPosted(_) => false,
-            ThreadEventBody::ReplyPosted(reply) => reply.author_id != author_id,
+            ThreadEventBody::ReplyPosted(reply) => {
+                reply.author_id != author_id && !is_mention_notice(reply.author_role, reply.parent_message_id.as_ref())
+            }
             ThreadEventBody::AttachmentResolved(verdict) => verdict.actor_id != author_id,
         });
         Ok(said)
+    }
+
+    /// Reads the operator's replies that hold an `@`, oldest first. Leaves out replies posted before the upgrade that
+    /// began to deliver mentions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn operator_replies_naming_agents(&self) -> Result<Vec<ThreadEvent>> {
+        let since = self.subscription_checkpoint(OPERATOR_MENTIONS)?;
+        self.read_events(since, 0, EventScope::OperatorRepliesWithAt)
     }
 
     /// Reads verdicts with `seq > cursor`, each with the thread its attachment belongs to, for durable subscriber
@@ -638,6 +659,31 @@ impl DiviningStore {
     }
 }
 
+/// Which thread events a read returns.
+#[derive(Debug, Clone, Copy)]
+enum EventScope<'a> {
+    All,
+    /// The events on the threads this author started.
+    OnThreadsBy(&'a str),
+    /// The operator's replies with an `@` in the text.
+    OperatorRepliesWithAt,
+}
+
+impl<'a> EventScope<'a> {
+    /// Returns the SQL condition, and the value of its `?3`.
+    const fn condition(self) -> (&'static str, Option<&'a str>) {
+        match self {
+            Self::All => ("?3 IS NULL", None),
+            Self::OnThreadsBy(author) => ("thread_id IN (SELECT id FROM threads WHERE author_id = ?3)", Some(author)),
+            Self::OperatorRepliesWithAt => (
+                "event_kind = 'reply_posted'
+                 AND message_id IN (SELECT id FROM messages WHERE author_role = ?3 AND instr(body, '@') > 0)",
+                Some(AuthorRole::Operator.as_str()),
+            ),
+        }
+    }
+}
+
 pub(crate) fn thread_exists(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
     let found: Option<i64> = conn
         .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
@@ -653,6 +699,12 @@ pub(crate) fn attachment_thread_id(conn: &Connection, attachment_id: &Attachment
         .optional()
         .db()?;
     raw.map(|s| ThreadId::parse(&s)).transpose()
+}
+
+/// Returns whether a reply tells the operator that their mention reached no agent. Only these replies by the factory
+/// answer a message, and they are news to no one else.
+fn is_mention_notice(author_role: AuthorRole, answered: Option<&MessageId>) -> bool {
+    author_role == AuthorRole::Factory && answered.is_some()
 }
 
 /// Writes `request` as [`DiviningStore::add_reply`] does, in the transaction `conn` holds.
@@ -690,7 +742,7 @@ pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Mes
     .db()?;
     if request.author_role == AuthorRole::Operator {
         mark_read(conn, request.thread_id.as_str(), created_at)?;
-    } else {
+    } else if !is_mention_notice(request.author_role, request.parent_message_id.as_ref()) {
         end_reminder_on_change(conn, &request.thread_id)?;
     }
     conn.execute(
@@ -911,7 +963,8 @@ SELECT
     (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id),
     (SELECT COUNT(*) FROM attachments a LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
      WHERE a.thread_id = t.id AND v.attachment_id IS NULL),
-    (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id)
+    (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id),
+    t.parent_kind
 FROM threads t";
 
 type RawSummaryRow = (
@@ -929,6 +982,7 @@ type RawSummaryRow = (
     i64,
     i64,
     i64,
+    Option<String>,
     Option<String>,
 );
 
@@ -949,10 +1003,12 @@ pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
+        r.get(15)?,
     ))
 }
 
 pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
+    let parent_kind = row.15.as_deref().map(ParentKind::parse).transpose()?;
     Ok(ThreadSummary {
         tags: sorted_tags(row.14.as_deref()),
         id: ThreadId::parse(&row.0)?,
@@ -963,7 +1019,7 @@ pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
         body: row.5,
         status: ThreadStatus::parse(&row.6)?,
         urgency: Urgency::parse(&row.7)?,
-        parent_ref: row.8,
+        parent_ref: row.8.map(|name| ParentRef { name, kind: parent_kind }),
         created_at: to_u64(row.9, "created_at")?,
         updated_at: to_u64(row.10, "updated_at")?,
         last_activity_at: to_u64(row.11, "last_activity_at")?,

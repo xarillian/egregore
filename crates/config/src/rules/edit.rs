@@ -198,38 +198,62 @@ fn rewritten(old: &[String], indent: usize, value: &Value, style: TextStyle) -> 
     {
         return Some([vec![first.clone()], items].concat());
     }
-    let is_block_text = header.starts_with(['>', '|']);
+    let is_block_text = opens_block_text(header);
     // An emptied list has no item left for its comments to belong to.
     let is_emptied = matches!(value, Value::Sequence(items) if items.is_empty());
-    if !is_block_text && !is_emptied && rest.iter().any(|line| !split_comment(line).1.is_empty()) {
+    if !is_block_text && !is_emptied && has_comment(rest) {
         return None;
     }
     Some(written(&format!("{key}:"), comment, value, indent, style))
 }
 
-/// Returns the lines of a block list that held the lines `old`, with `items` in it. A list that keeps its length keeps
-/// the comments of each item. Otherwise the comments of the items that stay are kept.
+/// Returns the lines of a block list that held the lines `old`, with `items` in it. An item that stays keeps its
+/// comments, and so does one whose value changes in place. Comments below the last item stay at the end.
+///
+/// Returns `None` when `old` is no block list, or when a comment inside an item that changes would go.
 fn rewritten_items(old: &[String], items: &[Value]) -> Option<Vec<String>> {
-    let mut items_of_old = old_items(old)?;
-    let same_length = items_of_old.len() == items.len();
-    let indent = items_of_old.first().map_or(INDENT, |item| item.indent);
+    let OldList { indent, items: old, foot } = old_list(old)?;
+    let keeps_length = old.len() == items.len();
+    let indent = " ".repeat(indent);
+    let mut left: Vec<Option<OldItem>> = old.into_iter().map(Some).collect();
+    let unchanged: Vec<Option<OldItem>> = items.iter().map(|item| take_equal(&mut left, item)).collect();
     let mut lines = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let kept = if same_length { Some(index) } else { items_of_old.iter().position(|old| old.value == *item) };
-        let Some(old) = kept.and_then(|index| items_of_old.get_mut(index)) else {
-            lines.push(format!("{}- {}", " ".repeat(indent), flow(item)));
+    for ((index, item), unchanged) in items.iter().enumerate().zip(unchanged) {
+        if let Some(old) = unchanged {
+            lines.extend(old.above.into_iter().chain(old.lines));
             continue;
-        };
-        lines.append(&mut old.above);
-        if old.value == *item {
-            lines.append(&mut old.lines);
-        } else {
-            lines.push(format!("{}- {}{}", " ".repeat(indent), flow(item), old.comment));
         }
-        // An equal item later in the list gets a line of its own.
-        old.value = Value::Null;
+        let changed = left.get_mut(index).filter(|_| keeps_length).and_then(Option::take);
+        if changed.as_ref().is_some_and(OldItem::has_comment_below_its_first_line) {
+            return None;
+        }
+        let (above, comment) = changed.map(|old| (old.above, old.comment)).unwrap_or_default();
+        lines.extend(above);
+        lines.push(format!("{indent}- {}{comment}", flow(item)));
     }
+    lines.extend(foot);
     Some(lines)
+}
+
+/// Takes the first of `items` that holds `value`.
+fn take_equal(items: &mut [Option<OldItem>], value: &Value) -> Option<OldItem> {
+    items.iter_mut().find(|item| item.as_ref().is_some_and(|item| item.value == *value))?.take()
+}
+
+/// Returns whether `value` starts a text in which a `#` is no comment.
+fn opens_block_text(value: &str) -> bool {
+    value.trim_start().starts_with(['>', '|'])
+}
+
+fn has_comment(lines: &[String]) -> bool {
+    lines.iter().any(|line| !split_comment(line).1.is_empty())
+}
+
+struct OldList {
+    indent: usize,
+    items: Vec<OldItem>,
+    /// The comments below the last item.
+    foot: Vec<String>,
 }
 
 /// One item of a block list, with the comments above it.
@@ -239,21 +263,40 @@ struct OldItem {
     lines: Vec<String>,
     /// The comment that ends its first line, with the spaces before it.
     comment: String,
-    indent: usize,
     value: Value,
 }
 
-fn old_items(lines: &[String]) -> Option<Vec<OldItem>> {
+impl OldItem {
+    fn has_comment_below_its_first_line(&self) -> bool {
+        !self.is_block_text() && self.lines.get(1..).is_some_and(has_comment)
+    }
+
+    /// Returns whether `line`, which follows the item's lines, belongs to its block text, where a `#` starts no
+    /// comment.
+    fn has_block_text_line(&self, line: &str) -> bool {
+        let first_of_text = self.lines.iter().skip(1).find(|line| !line.trim().is_empty());
+        let dash = self.lines.first().map_or(0, |line| indentation(line));
+        let least = first_of_text.map_or(dash + 1, |line| indentation(line));
+        self.is_block_text() && !line.trim().is_empty() && indentation(line) >= least
+    }
+
+    fn is_block_text(&self) -> bool {
+        self.lines.first().and_then(|line| line.trim_start().strip_prefix('-')).is_some_and(opens_block_text)
+    }
+}
+
+fn old_list(lines: &[String]) -> Option<OldList> {
     let indent = lines.iter().find(|line| !is_blank_or_comment(line)).map(|line| indentation(line))?;
     let mut items: Vec<OldItem> = Vec::new();
     let mut above = Vec::new();
     for line in lines {
-        if is_blank_or_comment(line) {
+        let is_text = items.last().is_some_and(|item| item.has_block_text_line(line));
+        if is_blank_or_comment(line) && !is_text {
             above.push(line.clone());
         } else if indentation(line) == indent && line.trim_start().starts_with('-') {
             let comment = split_comment(line).1.to_owned();
             let above = std::mem::take(&mut above);
-            items.push(OldItem { above, lines: vec![line.clone()], comment, indent, value: Value::Null });
+            items.push(OldItem { above, lines: vec![line.clone()], comment, value: Value::Null });
         } else {
             let item = items.last_mut()?;
             item.lines.append(&mut above);
@@ -264,7 +307,7 @@ fn old_items(lines: &[String]) -> Option<Vec<OldItem>> {
         let parsed: Vec<Value> = serde_yaml_ng::from_str(&item.lines.join("\n")).ok()?;
         item.value = parsed.into_iter().next()?;
     }
-    Some(items)
+    Some(OldList { indent, items, foot: above })
 }
 
 /// Returns the lines of the entry `key`, whose first line ends with `comment`.

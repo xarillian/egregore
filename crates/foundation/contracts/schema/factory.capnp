@@ -86,7 +86,8 @@ struct WorkIssue {
   conditions @8 :List(WorkCondition);
   hasUrl @9 :Bool;
   url @10 :Text;
-  labels @11 :List(Text);
+  uniqueKey @11 :Bool; # whether no pull request of the project can have the key `issue`
+  labels @12 :List(Text);
 }
 
 struct WorkPullRequest {
@@ -179,12 +180,77 @@ struct MergedPullRequest {
   mergedAt @4 :UInt64;
 }
 
-# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
-# and `item` fail until it has read its projects.
+enum PullRequestHold {
+  reviewTriage @0;
+  awaitsReapproval @1;
+}
+
+struct LinesChanged {
+  added @0 :UInt64;
+  removed @1 :UInt64;
+}
+
+struct HeldPullRequest {
+  hold @0 :PullRequestHold;
+  hasSize @1 :Bool;
+  size @2 :LinesChanged;
+}
+
+enum WorkReactionKind {
+  pin @0;
+  dismiss @1;
+}
+
+struct WorkReactionUndo {
+  id @0 :UInt64;
+  kind @1 :WorkReactionKind;
+  undoUntilMs @2 :UInt64;
+  undoMs @3 :UInt64;
+}
+
+struct WorkForOperator {
+  id @0 :Text;
+  project @1 :Text;
+  key @2 :Text;
+  title @3 :Text;
+  hasUrl @4 :Bool;
+  url @5 :Text;
+  ask :union {
+    heldPullRequest @6 :HeldPullRequest;
+    underSpecifiedIssue @7 :Void;
+  }
+  reasons @8 :List(Text);
+  revision @9 :Text;
+  pinned @10 :Bool;
+  dismissed @11 :Bool;
+  hasUndo @12 :Bool;
+  undo @13 :WorkReactionUndo;
+}
+
+enum MentionKind {
+  aeon @0;
+  agent @1;
+  archon @2;
+}
+
+# A name the operator can type after `@` in a reply.
+struct MentionName {
+  name @0 :Text;
+  kind @1 :MentionKind;
+  about @2 :Text;
+  hasProject @3 :Bool;
+  project @4 :Text;
+}
+
+# The issues in the queue and in progress, as the daemon last read them, what it saw merge, the newest first, and what
+# waits for the operator. `work`, `item`, and `forOperator` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
   merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
+  mentionNames @3 () -> (names :List(MentionName));
+  # Held pull requests, then under-specified issues, with the dismissed ones.
+  forOperator @4 () -> (work :List(WorkForOperator));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
@@ -242,12 +308,20 @@ interface UsageDesk {
   report @0 (limits :List(AllowanceLimit)) -> ();
 }
 
+# Takes the sessions that one agent runs, so that the daemon can read when each last got an entry.
+interface TranscriptDesk {
+  # `transcript` is the absolute path of the session's transcript, which may not exist yet. `rootSessionId` is the session
+  # that started this one as a subagent, or empty when the agent runs it directly.
+  report @0 (harness :Text, sessionId :Text, transcript :Text, rootSessionId :Text) -> ();
+}
+
 # Makes the worktrees of one archon. Its socket names the archon, so no call does.
 interface WorktreeDesk {
   # Makes a worktree of `repo` on the new branch `branch`. The archon can write to it from its next turn on.
   create @0 (repo :Text, branch :Text) -> (path :Text);
-  # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now.
-  openPullRequests @1 () -> (archon :Text, limit :UInt32, open :List(Text));
+  # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now. Refuses a
+  # `branch` of `repo` that the archon has no worktree of. `place` is the table or file that sets `limit`.
+  openPullRequests @1 (repo :Text, branch :Text) -> (archon :Text, limit :UInt32, open :List(Text), place :Text);
 }
 
 enum SnagKind {
@@ -274,8 +348,44 @@ interface SnagDesk {
   report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
 }
 
+# One value of an answer to a metrics query.
+struct MetricsValue {
+  union {
+    null @0 :Void;
+    integer @1 :Int64;
+    real @2 :Float64;
+    text @3 :Text;
+  }
+}
+
+struct MetricsRow {
+  values @0 :List(MetricsValue);
+}
+
+struct MetricsAnswer {
+  columns @0 :List(Text);
+  rows @1 :List(MetricsRow);
+  # Whether the row limit or the size limit left rows out.
+  cutShort @2 :Bool;
+}
+
+struct MetricsQuery {
+  sql @0 :Text;
+  hasSince @1 :Bool;
+  # A calendar day, as `YYYY-MM-DD`.
+  since @2 :Text;
+  hasProject @3 :Bool;
+  project @4 :Text;
+}
+
+# Runs one read-only `select` over the published tables.
+interface MetricsViewer {
+  query @0 (query :MetricsQuery) -> (answer :MetricsAnswer);
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);
   usageViewer @2 () -> (viewer :UsageViewer);
+  metricsViewer @3 () -> (viewer :MetricsViewer);
 }

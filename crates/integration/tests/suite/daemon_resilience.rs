@@ -2,15 +2,15 @@ use crate::support;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
-use egregore_contracts::{Slept, SwarmRuntimeState};
+use egregore_contracts::{Cooldown, Slept, SwarmRuntimeState};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
@@ -21,15 +21,15 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId, KeepAwake,
-    LaunchOutcome, LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity,
-    TerminalInfo, WorktreeManager,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome,
+    LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo,
+    WorktreeManager,
 };
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ProjectHandle, WaitOptions, WakeReason,
-    regina_hour, run_once, wait_for_next_pass,
+    run_once, wait_for_next_pass,
 };
-use egregore_factory_workflows::digest::{DigestDelivery, send_due_digest};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -90,12 +90,11 @@ fn active_terminal() -> TerminalInfo {
 const EIGHT: u64 = 1_796_652_000;
 
 /// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
-fn loop_options<N, D, W>(now_epoch_secs: N, connect_digest: D, stderr: W) -> ControllerOptions<N, D, W> {
+fn loop_options<N, W>(now_epoch_secs: N, stderr: W) -> ControllerOptions<N, W> {
     ControllerOptions {
         interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         now_epoch_secs,
-        connect_digest,
         stderr,
     }
 }
@@ -107,13 +106,12 @@ fn run_passes(
     inhibitor: &mut dyn SleepInhibitor,
     passes: usize,
     mut sleep_fn: impl FnMut(Duration),
-    connect_digest: impl FnMut() -> Option<DigestDelivery>,
 ) -> Vec<u8> {
     let slept = Cell::new(0);
     let mut stderr = Vec::new();
     let mut roster = FixedRoster { config, projects };
     let context = PassContext::default();
-    let options = loop_options(|| EIGHT + slept.get(), connect_digest, &mut stderr);
+    let options = loop_options(|| EIGHT + slept.get(), &mut stderr);
     // The loop asks before each pass and after it, so the last pass is the one whose second answer is no.
     let mut asked = 0;
     let supervised = {
@@ -276,6 +274,10 @@ impl HarnessLauncher for FaultyLauncher {
         Ok(None)
     }
 
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         if self.fail_tab_naming {
             return Err(Error::Config("invalid `egregore-ui ls` output".to_owned()));
@@ -307,6 +309,9 @@ impl SwarmRuntimeState for FaultySwarmState {
     fn save_agent_activity(&self, marks: &[egregore_contracts::ActivityMark]) -> Result<()> {
         self.inner.save_agent_activity(marks)
     }
+    fn agent_readings(&self) -> Result<egregore_contracts::AgentReadings> {
+        self.inner.agent_readings()
+    }
     fn replace_held_messages(
         &self,
         repo: &RepoId,
@@ -334,11 +339,20 @@ impl SwarmRuntimeState for FaultySwarmState {
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
         self.inner.set_model_cooldown(harness, model, until_epoch_secs)
     }
-    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<egregore_contracts::Cooldown>> {
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
         self.inner.cooldowns(now_epoch_secs)
     }
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.inner.set_aeon_limit(terminal, until_epoch_secs)
+
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        self.inner.end_cooldowns(harness, ended_at_epoch_secs)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        self.inner.set_cooldown_unless_ended(cooldown, limited_at_epoch_secs)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_aeon_limit(terminal, harness, until_epoch_secs)
     }
     fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
         self.inner.launch_stop(now_epoch_secs)
@@ -382,21 +396,6 @@ impl egregore_factory_rules::ports::MirrorStore for FaultyMirrorStore {
     }
     fn open_pull_request_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<u64>> {
         self.inner.open_pull_request_on_branch(repo, branch)
-    }
-}
-
-struct ToggleEmailSender {
-    fail: Arc<AtomicBool>,
-    sent: Arc<Mutex<Vec<DigestEmail>>>,
-}
-
-impl EmailSender for ToggleEmailSender {
-    fn send(&self, email: &DigestEmail) -> Result<()> {
-        if self.fail.load(Ordering::Relaxed) {
-            return Err(Error::Http("resend 503".to_owned()));
-        }
-        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(email.clone());
-        Ok(())
     }
 }
 
@@ -572,7 +571,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {}, || None);
+    let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {});
 
     assert!(stderr.is_empty());
     let messages = logged_messages(&work_good.path).expect("daemon log");
@@ -654,7 +653,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     };
     let mut inhibitor_release = FakeInhibitor::held();
     let mut sleeps = Vec::new();
-    run_passes(&cfg, &projects, &deps_release, &mut inhibitor_release, 2, |d| sleeps.push(d), || None);
+    run_passes(&cfg, &projects, &deps_release, &mut inhibitor_release, 2, |d| sleeps.push(d));
     assert!(!inhibitor_release.is_active(), "released on 0 active terminals after pass 1 failure");
     assert_eq!(sleeps, vec![Duration::from_secs(300)]);
     let msgs = log_release.messages();
@@ -682,7 +681,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         machine_templates: None,
     };
     let mut inhibitor_hold = FakeInhibitor::idle();
-    run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
+    run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {});
     assert_eq!(inhibitor_hold.held, Some(KeepAwake::Screen), "a failed pass holds what keep_awake names");
 
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
@@ -705,7 +704,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         machine_templates: None,
     };
     let mut inhibitor_unchanged = FakeInhibitor::held();
-    run_passes(&cfg, &[], &deps_flaky, &mut inhibitor_unchanged, 2, |_| {}, || None);
+    run_passes(&cfg, &[], &deps_flaky, &mut inhibitor_unchanged, 2, |_| {});
     assert!(!inhibitor_unchanged.is_active(), "pass 2 released inhibitor once hc recovered");
     // Pass 1 fails list_terminals once and skips recovery re-query; pass 2 calls it once and recovers.
     assert_eq!(launcher_flaky.list_calls.load(Ordering::Relaxed), 2);
@@ -749,7 +748,7 @@ fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
     };
     let mut inhibitor = FakeInhibitor::held();
 
-    run_passes(&cfg, &[], &deps, &mut inhibitor, 3, |_| {}, || None);
+    run_passes(&cfg, &[], &deps, &mut inhibitor, 3, |_| {});
 
     let messages = log.messages();
     let warnings: Vec<&String> = messages.iter().filter(|m| m.contains("which egregore does not know")).collect();
@@ -768,8 +767,8 @@ fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
 }
 
 #[test]
-fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
-    let cfg = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\nto = \"dev@example.com\"\n").expect("cfg");
+fn loop_survives_a_sleep_inhibitor_that_fails_on_every_pass() {
+    let cfg = DaemonConfig::parse("").expect("cfg");
     let wt_mgr = LocalWorktreeManager;
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -792,101 +791,13 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
     };
 
     let mut inhibitor = FakeInhibitor::failing();
-    let fail_send = Arc::new(AtomicBool::new(true));
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    assert_eq!(regina_hour(EIGHT), 8);
 
-    let stderr = run_passes(
-        &cfg,
-        &[],
-        &deps,
-        &mut inhibitor,
-        2,
-        |_| fail_send.store(false, Ordering::Relaxed),
-        || {
-            Some(DigestDelivery {
-                sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
-                to: "dev@example.com".to_owned(),
-                from: "egregore@resend.dev".to_owned(),
-                extra_sections: Vec::new(),
-            })
-        },
-    );
+    let stderr = run_passes(&cfg, &[], &deps, &mut inhibitor, 2, |_| {});
 
     assert!(stderr.is_empty());
     let msgs = log.messages();
     assert!(msgs.iter().any(|m| m.starts_with("hold sleep inhibitor") && m.contains(" fault: ")), "{msgs:?}");
-    assert!(msgs.iter().any(|m| m.starts_with("send digest") && m.contains(" fault: ")), "{msgs:?}");
     assert_eq!(msgs.iter().filter(|m| m.starts_with("Pass complete in ")).count(), 2, "{msgs:?}");
-    assert_eq!(sent.lock().expect("lock").len(), 1);
-    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-07T14:05:00Z"));
-}
-
-#[test]
-fn send_due_digest_skips_connect_when_not_due_and_retries_after_send_failure() {
-    let disabled = DaemonConfig::parse("[digest]\nenabled = false\nhour = 8\n").expect("cfg");
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let connect_called = Cell::new(false);
-    let res = send_due_digest(&disabled, &ledger, 8, 1_796_601_600, || {
-        connect_called.set(true);
-        None
-    })
-    .expect("disabled");
-    assert!(res.is_none());
-    assert!(!connect_called.get());
-
-    let enabled = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\n").expect("cfg");
-    assert!(
-        send_due_digest(&enabled, &ledger, 9, 1_796_601_600, || {
-            connect_called.set(true);
-            None
-        })
-        .expect("wrong hour")
-        .is_none()
-    );
-    assert!(!connect_called.get());
-
-    assert!(
-        send_due_digest(&enabled, &ledger, 8, 1_796_601_600, || {
-            connect_called.set(true);
-            None
-        })
-        .expect("no creds")
-        .is_none()
-    );
-    assert!(connect_called.get());
-
-    let fail = Arc::new(AtomicBool::new(true));
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let make_delivery = || {
-        Some(DigestDelivery {
-            sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail), sent: Arc::clone(&sent) }),
-            to: "dev@example.com".to_owned(),
-            from: "egregore@resend.dev".to_owned(),
-            extra_sections: Vec::new(),
-        })
-    };
-
-    let err = send_due_digest(&enabled, &ledger, 8, 1_796_601_600, make_delivery).expect_err("send fails");
-    assert!(err.to_string().contains("resend 503"), "{err}");
-    assert_eq!(ledger.last_digest_cursor().expect("cursor"), None);
-
-    fail.store(false, Ordering::Relaxed);
-    let delivered =
-        send_due_digest(&enabled, &ledger, 8, 1_796_601_660, make_delivery).expect("retry succeeds").expect("email");
-    assert_eq!(delivered.to, "dev@example.com");
-    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-07T00:01:00Z"));
-
-    let reconnect = Cell::new(false);
-    assert!(
-        send_due_digest(&enabled, &ledger, 8, 1_796_601_720, || {
-            reconnect.set(true);
-            None
-        })
-        .expect("already sent today")
-        .is_none()
-    );
-    assert!(!reconnect.get());
 }
 
 #[test]
@@ -944,8 +855,8 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
     let mut sleeps_2 = Vec::new();
 
     // Execute
-    run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d), || None);
-    run_passes(&cfg_plain, &[], &deps_2, &mut inhibitor_2, 2, |d| sleeps_2.push(d), || None);
+    run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d));
+    run_passes(&cfg_plain, &[], &deps_2, &mut inhibitor_2, 2, |d| sleeps_2.push(d));
 
     // Assert
     let msgs_1 = log_1.messages();
@@ -1064,7 +975,7 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let stderr = run_passes(&cfg, &[], &deps, &mut inhibitor, 2, |_| {}, || None);
+    let stderr = run_passes(&cfg, &[], &deps, &mut inhibitor, 2, |_| {});
 
     let stderr_text = String::from_utf8_lossy(&stderr);
     assert!(stderr_text.contains("Daemon log write failed:"), "{stderr_text}");
@@ -1074,21 +985,12 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
 }
 
 #[test]
-fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest() {
-    let cfg = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\nto = \"dev@example.com\"\n").expect("cfg");
+fn a_failed_tab_naming_is_logged_without_failing_the_pass() {
+    let cfg = DaemonConfig::parse("").expect("cfg");
     let wt_mgr = LocalWorktreeManager;
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]).failing_tab_naming();
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let mut inhibitor = FakeInhibitor::idle();
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let digest = || {
-        Some(DigestDelivery {
-            sender: Box::new(ToggleEmailSender { fail: Arc::new(AtomicBool::new(false)), sent: Arc::clone(&sent) }),
-            to: "dev@example.com".to_owned(),
-            from: "egregore@resend.dev".to_owned(),
-            extra_sections: Vec::new(),
-        })
-    };
     let once_log = RecordingLog::new();
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -1107,8 +1009,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         machine_templates: None,
     };
 
-    run_once(&cfg, &[], &once_deps, &mut inhibitor, || EIGHT, digest, &PassContext::default())
-        .expect("once pass succeeds");
+    run_once(&cfg, &[], &once_deps, &mut inhibitor, || EIGHT, &PassContext::default()).expect("once pass succeeds");
 
     let once_msgs = once_log.messages();
     assert!(
@@ -1116,7 +1017,6 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         "{once_msgs:?}"
     );
     assert!(once_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{once_msgs:?}");
-    assert_eq!(sent.lock().expect("lock").len(), 1, "the digest still goes out");
 
     let loop_log = RecordingLog::new();
     let loop_ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -1137,7 +1037,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         machine_templates: None,
     };
 
-    let stderr = run_passes(&cfg, &[], &loop_deps, &mut inhibitor, 1, |_| {}, || None);
+    let stderr = run_passes(&cfg, &[], &loop_deps, &mut inhibitor, 1, |_| {});
 
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     let loop_msgs = loop_log.messages();
@@ -1146,8 +1046,8 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
 }
 
 #[test]
-fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
-    let cfg = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\nto = \"dev@example.com\"\n").expect("cfg");
+fn once_mode_exits_non_zero_on_pass_or_sleep_inhibitor_failure() {
+    let cfg = DaemonConfig::parse("").expect("cfg");
     let wt_mgr = LocalWorktreeManager;
     let launcher = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc missing")))]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -1170,17 +1070,17 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || EIGHT, || None, &PassContext::default())
-        .expect_err("once fails on pass");
+    let err =
+        run_once(&cfg, &[], &deps, &mut inhibitor, || EIGHT, &PassContext::default()).expect_err("once fails on pass");
     assert!(err.to_string().contains("hc missing"), "{err}");
     let msgs = log.messages();
     assert!(msgs.iter().any(|m| m == "Pass failed in 0s."), "{msgs:?}");
 
     let launcher_ok = FaultyLauncher::new(vec![Ok(Vec::new())]);
-    let log_digest = RecordingLog::new();
+    let log_inhibitor = RecordingLog::new();
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
-    let deps_digest = DaemonDeps {
+    let deps_inhibitor = DaemonDeps {
         worktrees: &wt_mgr,
         launcher: &launcher_ok,
         ledger: &ledger,
@@ -1188,35 +1088,22 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
         board: support::spec_store::empty_specs(),
-        log: &log_digest,
+        log: &log_inhibitor,
         decision_model: &|_| Ok(None),
         review: None,
         archons: None,
         machine_templates: None,
     };
-    let fail_send = Arc::new(AtomicBool::new(true));
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let err_digest = run_once(
-        &cfg,
-        &[],
-        &deps_digest,
-        &mut inhibitor,
-        || EIGHT,
-        || {
-            Some(DigestDelivery {
-                sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
-                to: "dev@example.com".to_owned(),
-                from: "egregore@resend.dev".to_owned(),
-                extra_sections: Vec::new(),
-            })
-        },
-        &PassContext::default(),
-    )
-    .expect_err("once fails on digest");
-    assert!(err_digest.to_string().contains("resend 503"), "{err_digest}");
-    let digest_msgs = log_digest.messages();
-    assert!(digest_msgs.iter().any(|m| m.starts_with("send digest") && m.contains(" fault: ")), "{digest_msgs:?}");
-    assert!(digest_msgs.iter().any(|m| m == "Pass failed in 0s."), "{digest_msgs:?}");
+    let err_inhibitor =
+        run_once(&cfg, &[], &deps_inhibitor, &mut FakeInhibitor::failing(), || EIGHT, &PassContext::default())
+            .expect_err("once fails on the sleep inhibitor");
+    assert!(err_inhibitor.to_string().contains("systemd-inhibit release failed"), "{err_inhibitor}");
+    let inhibitor_msgs = log_inhibitor.messages();
+    assert!(
+        inhibitor_msgs.iter().any(|m| m.starts_with("hold sleep inhibitor") && m.contains(" fault: ")),
+        "{inhibitor_msgs:?}"
+    );
+    assert!(inhibitor_msgs.iter().any(|m| m == "Pass failed in 0s."), "{inhibitor_msgs:?}");
 }
 
 /// Runs `passes` passes of a daemon with no projects whose launcher lists `terminals` in turn, and returns the lines
@@ -1240,7 +1127,7 @@ fn lines_logged_over(passes: usize, terminals: Vec<Result<Vec<TerminalInfo>>>) -
         archons: None,
         machine_templates: None,
     };
-    let stderr = run_passes(&config, &[], &deps, &mut FakeInhibitor::idle(), passes, |_| {}, || None);
+    let stderr = run_passes(&config, &[], &deps, &mut FakeInhibitor::idle(), passes, |_| {});
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     Ok(log.messages().into_iter().filter(|line| !line.starts_with("Pass ")).collect())
 }
@@ -1338,7 +1225,7 @@ impl ClockedLoop {
         let clock = Cell::new(start);
         let mut roster = FixedRoster { config, projects: &[] };
         let context = PassContext::default();
-        let options = loop_options(|| clock.get(), || None, std::io::sink());
+        let options = loop_options(|| clock.get(), std::io::sink());
         let mut factory = FactoryController::new(&mut roster, &deps, &context, options);
         run_supervision_loop(
             &mut factory,
@@ -1475,6 +1362,30 @@ fn a_resume_during_a_stop_runs_one_pass_and_stops_again() {
     let next = format!("Next pass by <{until}>.");
     let stopped = stopped_until(until);
     assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped, RESTARTED, "Pass started", &next, &stopped]);
+}
+
+#[test]
+fn a_cooldown_that_the_operator_ends_during_a_stop_starts_a_pass_at_once_and_no_other_stop() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let ended_at = EIGHT + 60;
+
+    // Execute
+    daemon
+        .run(EIGHT, ended_at + 300, |swarm, ledger, sleep| {
+            if sleep == 2 {
+                assert!(end_cooldown(swarm, ledger, &RecordingLog::new(), "claude", ended_at).expect("end"));
+                swarm.request_pass().expect("request");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let (before, after) = (format!("Next pass by <{until}>."), format!("Next pass by <{}>.", ended_at + 300));
+    let stopped = stopped_until(until);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &before, &stopped, RESTARTED, "Pass started", &after]);
+    assert_eq!(daemon.swarm.launch_stop(ended_at).expect("stop"), None);
 }
 
 #[test]

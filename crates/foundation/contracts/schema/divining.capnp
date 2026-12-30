@@ -26,6 +26,13 @@ enum Urgency {
   urgent @2;
 }
 
+# What a thread's `parentRef` names. A peer from before this enum reads as `unknown`.
+enum ParentKind {
+  unknown @0;
+  issue @1;
+  pullRequest @2;
+}
+
 enum AttachmentKind {
   fileRequest @0;
   specDraft @1;
@@ -118,6 +125,7 @@ struct ThreadSummary {
   replyCount @12 :UInt32;
   unresolvedAttachments @13 :UInt32;
   tags @14 :List(Text);
+  parentKind @15 :ParentKind;
 }
 
 struct ThreadDetail {
@@ -177,6 +185,7 @@ struct NewThreadRequest {
   attachments @8 :List(NewAttachment);
   createdAt @9 :UInt64;
   tags @10 :List(Text);
+  parentKind @11 :ParentKind;
 }
 
 struct ThreadEvent {
@@ -300,6 +309,10 @@ interface FeedViewer {
   waitingAnswers @11 () -> (answers :List(HeldAnswer));
   removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
   removeReminder @13 (threadId :Common.ThreadId) -> ();
+  # `work` and `revision` are those of a `Factory.WorkForOperator`.
+  reactToWork @14 (work :Text, revision :Text, kind :Factory.WorkReactionKind) -> (id :UInt64);
+  undoWorkReaction @15 (id :UInt64) -> ();
+  removeWorkReaction @16 (work :Text, kind :Factory.WorkReactionKind) -> ();
 }
 
 interface DiviningService {
@@ -312,4 +325,5 @@ interface DiviningService {
   usageDesk @6 () -> (desk :Factory.UsageDesk);
   snagDesk @7 () -> (desk :Factory.SnagDesk);
   worktreeDesk @8 () -> (desk :Factory.WorktreeDesk);
+  transcriptDesk @9 () -> (desk :Factory.TranscriptDesk);
 }

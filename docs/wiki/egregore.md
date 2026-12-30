@@ -27,7 +27,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]], [[spec submit]] |
 | Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[divine]], [[Daemon interface]] |
-| Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
+| Tables or tuning data | [[SQLite ledger]] |
 | How agents remember across sessions | [[oneironautics]], [[Searching the log]], [[memory CLI]], [[Dreams and notes]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
 | What a term means | [[Glossary]] |
@@ -113,7 +113,7 @@ One note per `egregore` command.
 - [[verify]]: Runs the project's `verify_cmd`, as the `stop` hook and CI do.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
-- [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks, the digest, and tuning metrics.
+- [[sync, diagnose, tally]]: Label and ruleset reconciliation, repository health checks, and tuning metrics.
 - [[spec submit]]: How a spec agent stores a spec in `egregore.db` (`specs` table) or hands the issue back as blocked, and how a reviewer rules on a spec.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
 - [[divine]]: How servitors ask for approvals and answers, the aeon posts decisions, and the operator reads and rules on the board (`egregore divine`).
@@ -144,7 +144,7 @@ What the daemon does for each stage of an agent's work.
 - [[Comment hand-over]]: How a new comment on a pull request or issue reaches the agent working on it.
 - [[Stacked pull requests]]: How the daemon moves a pull request stacked on another when the one underneath merges or closes.
 - [[Spec stage]]: The optional stage where a spec agent saves a spec in `egregore.db` before implementation starts.
-- [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, then stops it.
+- [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, resumes its session, and asks the operator after repeated stalls.
 - [[Already-solved issues]]: The check an implementing agent makes before changing anything, and what follows when every criterion already holds.
 
 ### Aeon
@@ -184,5 +184,5 @@ The standalone memory binary that gives agents recall across sessions.
 What Egregore stores durably in `egregore.db`, and how it reports it.
 
 - [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how `/mend` reviews them.
+- [[Published tables]]: The tables that a mod queries with `queryMetrics`, their names and gaps, and the limits of a query.
 - [[SQLite ledger]]: The durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
-- [[Morning digest]]: The daily email of activity, factory tuning, and recent snags.

@@ -43,6 +43,7 @@ pub enum Resource {
     LintReports,
     PickupIssues,
     FailingSince,
+    MentionedIssues,
 }
 
 /// Resource slices requested when refreshing the central mirrors.
@@ -66,6 +67,7 @@ impl ResourceSet {
         Resource::LintReports,
         Resource::PickupIssues,
         Resource::FailingSince,
+        Resource::MentionedIssues,
     ]);
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -121,6 +123,14 @@ impl<T> Observed<T> {
     }
 }
 
+impl<T> Observed<Vec<T>> {
+    /// Returns the observed items, and none when this slice was not read.
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        self.as_ref().map_or(&[][..], Vec::as_slice)
+    }
+}
+
 /// Managed worktree with the pull request state of its branch and whether dirty files exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeState {
@@ -172,6 +182,14 @@ pub struct HeadReview {
     pub release: Option<HoldRelease>,
 }
 
+/// What the tracker says of an issue the operator mentioned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionedIssue {
+    Closed,
+    /// Open, or unknown to the tracker.
+    NotClosed,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
@@ -181,7 +199,7 @@ pub struct ProjectWorld {
     /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
     /// machine's `[aeon]` to it.
     pub spec_approval: SpecApproval,
-    /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
+    /// When and how often the daemon hands a pull request to an agent for repair, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
@@ -221,6 +239,9 @@ pub struct ProjectWorld {
     /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
     /// wait out the repair delay and its runs could be read.
     pub failing_since: Observed<BTreeMap<u64, u64>>,
+    /// Whether each issue that the operator mentioned is closed, for the issues that no agent works on and the open listing
+    /// leaves out, read after the ledger.
+    pub mentioned_issues: Observed<BTreeMap<IssueId, MentionedIssue>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
@@ -252,13 +273,19 @@ impl ProjectWorld {
         self.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue_id)
     }
 
+    /// Returns the open pull request `number` names.
+    #[must_use]
+    pub fn open_pull_request(&self, number: u64) -> Option<&OpenPullRequest> {
+        self.open_prs.as_ref()?.iter().find(|pr| pr.number == number)
+    }
+
     /// Returns the open pull requests whose head branch has a managed worktree.
     #[must_use]
     pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
         let Some(open_prs) = self.open_prs.as_ref() else {
             return Vec::new();
         };
-        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        let worktrees = self.worktrees.as_slice();
         open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
     }
 }

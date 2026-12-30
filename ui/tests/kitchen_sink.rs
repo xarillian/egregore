@@ -384,6 +384,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("configPlaces", json!({ "places": [], "error": null })),
         ("configRevision", json!(0)),
         ("needsKey", json!(false)),
+        ("apiVersion", json!(1)),
         ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (
             "daemon",
@@ -396,6 +397,8 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("workItem", json!({ "running": true, "error": null, "item": null })),
         ("graph", json!({ "running": true, "error": null, "graph": null })),
         ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
+        ("workForOperator", json!({ "running": true, "error": null, "work": [] })),
+        ("mentionNames", json!({ "running": true, "error": null, "names": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
@@ -420,6 +423,8 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "removeReaction",
         "remind",
         "removeReminder",
+        "reactToWork",
+        "removeWorkReaction",
         "undo",
         "sendAgain",
         "recordEngagement",
@@ -441,6 +446,11 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     module = module.async_function("projectAt", move |_| {
         found.borrow_mut().called.insert("projectAt".into());
         Ok(std::future::ready(Ok(to_host(&json!({ "root": "/app", "project": "acme/app" })))))
+    });
+    let queried = state.clone();
+    module = module.async_function("queryMetrics", move |_| {
+        queried.borrow_mut().called.insert("queryMetrics".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "columns": ["n"], "rows": [[1]], "cut_short": false })))))
     });
     for name in ["previewConfig", "saveConfig"] {
         let state = state.clone();

@@ -261,7 +261,7 @@ mod tests {
     use egregore_factory_rules::error::Result;
     use egregore_swarm_daemon::AeonEvent;
     use egregore_swarm_runtime::herdr::HerdrAdapter;
-    use egregore_test_support::write_executable;
+    use egregore_test_support::{TempDatabase, write_executable};
 
     use super::{focus_shown_pane, record_aeon_event};
 
@@ -311,8 +311,7 @@ mod tests {
     #[test]
     fn an_aeon_model_refused_at_its_usage_limit_stores_the_limit_without_a_reset_time() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-aeon-limit-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = TempDatabase::new("aeon-limit").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let refused = AeonEvent::ModelRateLimited {
             harness: "claude",
@@ -329,6 +328,5 @@ mod tests {
             .and_then(|state| state.query("SELECT at, harness, resets_at FROM usage_limits"))
             .expect("usage limits");
         assert_eq!(limits.rows, [["2026-12-22T20:00:00Z", "claude", ""]]);
-        drop(std::fs::remove_file(&path));
     }
 }

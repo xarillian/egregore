@@ -16,7 +16,7 @@ mod tests;
 
 pub use blocking::blocking_requests;
 pub use condition::{Condition, Repair, WaitsOn};
-pub use egregore_contracts::work::Step;
+pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +37,7 @@ use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentStage, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, SpecVerdict, TerminalInfo,
+    RequestKind, SpecReview, TerminalInfo,
 };
 use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
@@ -110,10 +110,8 @@ fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fing
     if let Some((issue, _)) = world.fingerprint_owner(repo, fingerprint) {
         return Some(issue.clone());
     }
-    let mut stored = world.ledger.pull_request_fingerprints.iter();
-    let ((_, number), _) = stored.find(|((of, _), own)| of == repo && *own == fingerprint)?;
     let project = world.project(repo)?;
-    let pr = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number)?;
+    let pr = project.open_pull_request(world.pull_request_of_fingerprint(repo, fingerprint)?)?;
     issue_of_pull_request(world, project, pr)
 }
 
@@ -233,7 +231,9 @@ impl<'p, 'w> Pass<'p, 'w> {
         let listed = project.listed_issue(issue);
         let claimed_now = world.is_issue_claimed(repo, issue);
         let claimed = claimed_now || listed.is_some_and(|listed| listed.stage.is_claimed());
-        let queued = listed.filter(|_| !claimed && !issues.underway.contains(issue));
+        // The snapshot still lists the stage that the issue left, so only the next pass can say where it is.
+        let left_queue = world.has_left_triage_stage(repo, issue);
+        let queued = listed.filter(|_| !claimed && !left_queue && !issues.underway.contains(issue));
         let mut pull_request = None;
         let (step, mut waits) = if let Some(queued) = queued {
             (Step::Queued, self.queued_waits(project, queued))
@@ -276,13 +276,16 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
     fn agent_waits(&self, issues: &ProjectIssues<'_>, issue: &IssueId, working: Condition) -> Vec<Wait> {
         let world = self.world;
+        if let Some(wait) = self.issue_stall_wait(&issues.project.repo, issue) {
+            return vec![wait];
+        }
         let agents = issue_agents(world, &issues.project.repo, issue);
         match classify_agents(agents, |terminal| world.is_terminal_busy(terminal)) {
             ImplementingAgent::Busy => {
                 vec![self.work_wait(issue_agents(world, &issues.project.repo, issue), working)]
             }
             ImplementingAgent::Errored(agent) => vec![Wait::Now(Condition::agent_errored(world, agent))],
-            ImplementingAgent::Archon(_) => vec![Wait::Now(working)],
+            ImplementingAgent::Archon(_) | ImplementingAgent::Stalled(_) => vec![Wait::Now(working)],
             ImplementingAgent::BarredArchon(owned) => vec![Wait::Now(Condition::barred_archon(owned))],
             ImplementingAgent::Absent => {
                 let launch = self.comment_launch(issues, issue, working);
@@ -294,6 +297,35 @@ impl<'p, 'w> Pass<'p, 'w> {
                 let due = commented || !world.letters_for(agent).is_empty();
                 vec![if due { self.delivery_wait(agent, working) } else { Wait::Now(working) }]
             }
+        }
+    }
+
+    fn issue_stall_wait(&self, repo: &RepoId, issue: &IssueId) -> Option<Wait> {
+        self.stall_wait(self.world.issue_fingerprint(repo, issue)?)
+    }
+
+    /// Returns the wait of the work carrying `fingerprint` once its agent stalled: for the operator, or for the session or
+    /// the new agent that goes on with it. `None` when nothing stalled, or another agent already took the work over.
+    fn stall_wait(&self, fingerprint: &Fingerprint) -> Option<Wait> {
+        let world = self.world;
+        match world.fingerprinted_agent(fingerprint) {
+            ImplementingAgent::Stalled(stalled) => Some(world.stall_with_operator(stalled).map_or_else(
+                || {
+                    let working = Condition::working_at(stalled.run.stage);
+                    Wait::unless_held(self.slots.stall_hold(world, stalled), Some(working))
+                },
+                Wait::Now,
+            )),
+            // An agent that this pass stopped has no terminal left, and its follow-up starts in the next pass.
+            ImplementingAgent::Busy if world.live_agents_with(fingerprint).next().is_none() => {
+                world.stall_hold(fingerprint).map(|stall| Wait::Now(stall.condition(world)))
+            }
+            ImplementingAgent::Busy
+            | ImplementingAgent::Ready(_)
+            | ImplementingAgent::Errored(_)
+            | ImplementingAgent::Archon(_)
+            | ImplementingAgent::BarredArchon(_)
+            | ImplementingAgent::Absent => None,
         }
     }
 
@@ -334,11 +366,14 @@ impl<'p, 'w> Pass<'p, 'w> {
 
     fn spec_state(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> (Step, Vec<Wait>) {
         let world = self.world;
-        let denied = matches!(&spec.review, SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied);
+        let denied = spec.denied_ruling().is_some();
         let step = if denied { Step::Spec } else { Step::SpecReview };
         let spec_agents: Vec<&TerminalInfo> = world.agents_on(repo, issue, AgentStage::Spec).collect();
         if spec_agents.iter().any(|terminal| world.is_terminal_busy(terminal)) {
             return (step, vec![self.work_wait(spec_agents, Condition::WritingSpec)]);
+        }
+        if let Some(wait) = self.issue_stall_wait(repo, issue) {
+            return (step, vec![wait]);
         }
         let waits = match handover_fingerprint(world, repo, issue, &spec_agents) {
             Err(hold) => vec![Wait::Now(hold)],
@@ -420,7 +455,11 @@ impl<'p, 'w> Pass<'p, 'w> {
             HandOverState::Due => Wait::Due(Some(working)),
             HandOverState::Held(hold) => Wait::Now(hold),
         };
-        let mut waits = Vec::new();
+        let of_pull_request = world.pr_fingerprint(repo, pr);
+        let of_issue = world.issue_fingerprint(repo, issue).filter(|carried| of_pull_request != Some(*carried));
+        let mut waits: Vec<Wait> =
+            of_pull_request.into_iter().chain(of_issue).filter_map(|carried| self.stall_wait(carried)).collect();
+        let has_stalled = !waits.is_empty();
         let repair_due = ci_repair(world, project, pr, &self.busy_branches);
         match &pr.ci {
             // Failed lints are repaired without waiting for a CI run that goes again.
@@ -458,11 +497,14 @@ impl<'p, 'w> Pass<'p, 'w> {
         let stuck = agent.and_then(|agent| match agent {
             ImplementingAgent::Errored(agent) => Some(Condition::agent_errored(world, agent)),
             // Comment hand-over starts an agent for a new comment. Nothing starts one for a thread it already handled.
-            ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads => Some(Condition::no_agent(world)),
+            ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads && !has_stalled => {
+                Some(Condition::no_agent(world))
+            }
             ImplementingAgent::Absent
             | ImplementingAgent::Ready(_)
             | ImplementingAgent::Archon(_)
             | ImplementingAgent::BarredArchon(_)
+            | ImplementingAgent::Stalled(_)
             | ImplementingAgent::Busy => None,
         });
         if let Some(stuck) = stuck {
@@ -472,15 +514,15 @@ impl<'p, 'w> Pass<'p, 'w> {
             waits.push(Wait::Now(stuck));
         }
         waits.extend(self.due_message_wait(project, pr));
-        if is_triage_due(project, pr) {
-            start_triage(&mut waits, |run| {
+        match due_triage(project, pr) {
+            Some(DueTriage::Run) => start_triage(&mut waits, |run| {
                 matches!(run, Condition::ReviewTriage | Condition::Lints).then(|| run.clone())
-            });
-        } else if judgement_due(project, pr).is_some() {
-            start_triage(&mut waits, |held| {
+            }),
+            Some(DueTriage::Judgement) => start_triage(&mut waits, |held| {
                 matches!(held, Condition::ReviewTriage | Condition::HeldByReviewTriage { .. })
                     .then_some(Condition::ReviewTriage)
-            });
+            }),
+            None => {}
         }
         // The hand-over of a submitted spec goes on whatever its issue's pull request waits for.
         let spec_waits =
@@ -511,10 +553,27 @@ impl<'p, 'w> Pass<'p, 'w> {
             | ImplementingAgent::Archon(_)
             | ImplementingAgent::BarredArchon(_)
             | ImplementingAgent::Busy
+            | ImplementingAgent::Stalled(_)
             | ImplementingAgent::Errored(_)
             | ImplementingAgent::Absent => None,
         }
     }
+}
+
+/// Review triage that the daemon has yet to start on a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DueTriage {
+    /// A run in the project's CI.
+    Run,
+    /// The daemon's own judgement.
+    Judgement,
+}
+
+fn due_triage(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<DueTriage> {
+    if is_triage_due(project, pr) {
+        return Some(DueTriage::Run);
+    }
+    judgement_due(project, pr).map(|_| DueTriage::Judgement)
 }
 
 /// Marks as due the review triage that the daemon has to start. `started` returns what a condition becomes once triage
@@ -576,9 +635,10 @@ fn owes_spec(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
 
 /// Returns the spec no implementing agent has taken over. One launched earlier in this pass takes it over.
 fn standing_spec<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> Option<&'a SubmittedSpec> {
+    let spec = world.awaiting_handover(repo, issue)?;
     let mut implementers = world.agents_on(repo, issue, AgentStage::Implement);
     let taken = implementers.any(|agent| world.was_launched_this_pass(&agent.address));
-    world.awaiting_handover(repo, issue).filter(|_| !taken)
+    (!taken).then_some(spec)
 }
 
 /// Returns the issue the open pull request `pr` in `project` belongs to.
@@ -596,7 +656,7 @@ fn owner(
     body: &str,
     head_ref: &str,
 ) -> Option<IssueId> {
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     fingerprint
         .and_then(|fingerprint| world.fingerprint_owner(&project.repo, fingerprint))
         .map(|(issue, _)| issue.clone())
@@ -605,13 +665,13 @@ fn owner(
 }
 
 /// Returns the issues whose pull request merged, as the closed pull requests and the worktrees show.
-fn merged_issues(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+pub(crate) fn merged_issues(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
     let closed = project.closed_prs.as_ref().into_iter().flatten().filter(|pr| pr.merged);
     let closed = closed.filter_map(|pr| {
         let fingerprint = Fingerprint::in_body(&pr.body);
         owner(world, project, fingerprint.as_ref(), &pr.body, &pr.head_ref)
     });
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     let worktrees = project.worktrees.as_ref().into_iter().flatten();
     let worktrees = worktrees
         .filter(|state| state.pull_request == PullRequestBranchState::Merged)
@@ -661,6 +721,49 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
         })
         .map(Wait::Now)
         .collect()
+}
+
+/// An open pull request that waits for the operator to approve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldPullRequest<'a> {
+    pub pull_request: &'a OpenPullRequest,
+    pub hold: PullRequestHold,
+}
+
+/// Returns each open pull request of `project` that is held for the operator, whether or not it belongs to an issue.
+///
+/// Includes one that review triage sent back to an agent which no longer takes it. Leaves out one that only its lints
+/// hold, since that hold has a thread on the board.
+#[must_use]
+pub fn pull_requests_held_for_operator<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+) -> Vec<HeldPullRequest<'a>> {
+    let busy_branches = world.busy_branches();
+    let open_prs = project.open_prs.as_slice();
+    open_prs
+        .iter()
+        .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
+        .filter_map(|pr| {
+            let waits = passed_waits(world, project, pr);
+            let unrepaired = ci_repair(world, project, pr, &busy_branches).and_then(Result::err);
+            let hold = waits.iter().filter_map(Wait::condition).chain(&unrepaired).find_map(operator_hold)?;
+            Some(HeldPullRequest { pull_request: pr, hold })
+        })
+        .collect()
+}
+
+const fn operator_hold(condition: &Condition) -> Option<PullRequestHold> {
+    if matches!(
+        condition,
+        Condition::HeldByReviewTriage { .. } | Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. }
+    ) {
+        Some(PullRequestHold::ReviewTriage)
+    } else if matches!(condition, Condition::AwaitsReapproval) {
+        Some(PullRequestHold::AwaitsReapproval)
+    } else {
+        None
+    }
 }
 
 /// Returns what `pr`'s lints wait for, or `None` when they hold nothing up or CI repair takes their failure.

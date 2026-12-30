@@ -81,8 +81,13 @@ impl ResumeWork {
             | Effect::NotifyReapprovalNeeded { .. }
             // A lint hold on the board tells the operator of it and moves no step.
             | Effect::PostLintHold { .. }
+            | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_)
+            | Effect::AskAboutStall { .. }
+            | Effect::EndStall(_)
+            | Effect::SendBackStalled { .. }
             | Effect::RecordUsageLimit(_) => {}
         }
     }
@@ -100,7 +105,7 @@ impl ResumeWork {
                     .find(|listed| listed.address == terminal && !world.is_terminal_busy(listed));
                 self.issues.extend(resting.and_then(|agent| issue_of_agent(world, agent)));
             }
-            MessagePurpose::CiRepair(_)
+            MessagePurpose::CiRepair { .. }
             | MessagePurpose::Conflict(_)
             | MessagePurpose::SpecReview(_)
             | MessagePurpose::SpecDenied(_)

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::Value;
 
-use crate::error::Result;
+use crate::archon_files::{ArchonFiles, MachineText};
+use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
 use crate::schema::{Field, checkout_fields, fields};
@@ -40,8 +41,10 @@ impl SettingsFile {
 
     /// Reads the manifest at `path` over the `[defaults]` of the machine config at `machine`.
     fn read_manifest(path: &Path, machine: Option<&Path>) -> Result<Self> {
-        let machine = machine.map(fs::read_to_string).transpose()?;
-        let fields = checkout_fields(path, &fs::read_to_string(path)?, machine.as_deref())?;
+        let machine = machine.map(|path| Ok::<_, Error>((fs::read_to_string(path)?, ArchonFiles::beside(path)?)));
+        let machine = machine.transpose()?;
+        let machine = machine.as_ref().map(|(text, archons)| MachineText { text, archons });
+        let fields = checkout_fields(path, &fs::read_to_string(path)?, machine)?;
         Ok(Self { file: ConfigFile::Manifest, path: path.to_path_buf(), fields })
     }
 }

@@ -4,19 +4,20 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState, issue_of_pull_request};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, is_busy_status,
+    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, fingerprint_of, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
+    AgentObservation, AgentSession, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
     PullRequestObservation, RepoId, RunWork, StepObservation, StopProgress, TerminalInfo, WaitObservation,
 };
 
-use super::{DaemonDeps, PassSummary};
+use super::{DaemonDeps, PassSummary, ProjectHandle};
 
 /// Records the agents and pull requests a pass observed, then logs each change and each label change.
 ///
@@ -26,8 +27,9 @@ use super::{DaemonDeps, PassSummary};
 pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
     let WorldView { snapshot, diff, ledger, .. } = *view;
     let at = snapshot.now_epoch_secs;
+    let sessions = deps.check(None, "read agent sessions", deps.runtime_state.agent_readings())?.sessions;
     let agents: Vec<AgentObservation> =
-        snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
+        snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger, &sessions)).collect();
     let finished = finished_terminals(deps, snapshot)?;
     let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, at))?;
     log_changes(deps.log, &changes)?;
@@ -177,7 +179,11 @@ fn log_labels(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
 /// The state of an agent at rest until someone answers what it asked.
 const BLOCKED: &str = "blocked";
 
-fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<AgentObservation> {
+fn observed_agent(
+    terminal: &TerminalInfo,
+    ledger: &LedgerSnapshot,
+    sessions: &BTreeMap<String, AgentSession>,
+) -> Option<AgentObservation> {
     let agent = LabelledAgent::read(terminal)?;
     let waits_on = board_name(terminal)
         .filter(|_| !is_busy_status(&terminal.status_state))
@@ -203,7 +209,32 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
         branch: None,
         state,
         status_message,
+        fingerprint: fingerprint_of(terminal),
+        session: terminal.name.as_ref().and_then(|name| sessions.get(name)).cloned(),
     })
+}
+
+/// Records the issues that each project's tracker updated since the last read. A tracker that cannot be read is logged
+/// and read again in the next pass, since only the published tables hold these issues.
+pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>]) -> Result<()> {
+    for ProjectHandle { repo, tracker, config, .. } in projects {
+        let source = issue_source(config);
+        let read_until =
+            deps.check(Some(repo), "read recorded issues", deps.ledger.issues_read_until(repo, &source))?;
+        let updated = tracker.list_issues_updated_since(read_until);
+        if let Some(issues) = deps.tolerate(Some(repo), "list updated issues", updated)? {
+            deps.check(Some(repo), "record issues", deps.ledger.observe_issues(repo, &source, &issues))?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns what decides which issues a project's tracker lists, so that a change to it reads every issue again.
+fn issue_source(config: &ProjectConfig) -> String {
+    let tracker = &config.tracker;
+    let project = config.pickup.as_ref().and_then(|pickup| pickup.project());
+    let scope = [tracker.host.as_deref(), tracker.team_key.as_deref(), project];
+    scope.into_iter().flatten().fold(tracker.kind.as_str().to_owned(), |source, part| format!("{source}, {part}"))
 }
 
 fn observed_pull_requests(
@@ -213,6 +244,8 @@ fn observed_pull_requests(
     let open = project.open_prs.as_ref().into_iter().flatten().map(|pr| PullRequestObservation {
         number: pr.number,
         issue: issue_of_pull_request(view, project, pr),
+        title: pr.title.clone(),
+        opened_at: pr.opened_at,
         head_sha: pr.head_sha.clone(),
         ci: pr.ci.summary().describe().to_owned(),
         ci_run: match &pr.ci {

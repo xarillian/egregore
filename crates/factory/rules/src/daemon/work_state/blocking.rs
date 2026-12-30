@@ -2,29 +2,38 @@
 
 use std::collections::BTreeMap;
 
-use super::{Condition, WorkState};
+use super::{Condition, WorkState, standing_spec};
+use crate::daemon::reconciler::review_hold;
+use crate::daemon::world::WorldView;
 use crate::ports::{AnswerFrom, BlockingRequest, IssueId, OpenRequest, RepoId, RequestKind};
 
 /// Returns the requests to the operator that hold an issue in `states`. It reads what holds the work while the daemon
-/// polls, so pausing the daemon changes none of them. A state names only the oldest open request of an agent, so this
-/// takes the others of that agent from `open_requests`.
+/// polls, so pausing the daemon changes none of them.
+///
+/// A state names only the oldest open request of an agent, so this takes the others of that agent from the ledger. It
+/// takes the specs from there too, because a state leaves out a spec with the operator while the spec's agent works.
 #[must_use]
 pub fn blocking_requests(
+    world: &WorldView<'_>,
     states: &BTreeMap<(RepoId, IssueId), WorkState>,
-    open_requests: &[OpenRequest],
 ) -> Vec<BlockingRequest> {
-    states
-        .iter()
-        .flat_map(|((repo, issue), state)| {
-            state.conditions.iter().flat_map(move |condition| {
-                if let Condition::Question { id, .. } | Condition::FileRequest { id, .. } = condition {
-                    requests_beside(id, open_requests)
-                } else {
-                    issue_request(repo, issue, state, condition).into_iter().collect()
-                }
-            })
-        })
-        .collect()
+    let mut blocking = Vec::new();
+    for ((repo, issue), state) in states {
+        for condition in &state.conditions {
+            if let Condition::Question { id, .. } | Condition::FileRequest { id, .. } = condition {
+                blocking.extend(requests_beside(id, &world.ledger.open_requests));
+            } else {
+                blocking.extend(issue_request(repo, state, condition));
+            }
+        }
+        blocking.extend(spec_with_operator(world, repo, issue));
+    }
+    blocking
+}
+
+fn spec_with_operator(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> Option<BlockingRequest> {
+    let hold = review_hold(world, repo, standing_spec(world, repo, issue)?)?;
+    (hold == Condition::SpecWithOperator).then(|| BlockingRequest::Spec { repo: repo.clone(), issue: issue.clone() })
 }
 
 /// Returns each request to the operator from the agent that asked for `id`, that one included.
@@ -43,14 +52,11 @@ fn request_to_operator(request: &OpenRequest) -> Option<BlockingRequest> {
     }
 }
 
-/// Returns the request behind `condition` when the issue itself waits on the operator: to start, or for its spec or its
-/// lints.
-fn issue_request(repo: &RepoId, issue: &IssueId, state: &WorkState, condition: &Condition) -> Option<BlockingRequest> {
-    if let Condition::StartWithOperator { thread } = condition {
+/// Returns the request behind `condition` when the issue itself waits on the operator: to start, or for its stalled
+/// agent or its lints.
+fn issue_request(repo: &RepoId, state: &WorkState, condition: &Condition) -> Option<BlockingRequest> {
+    if let Condition::StartWithOperator { thread } | Condition::StalledWithOperator { thread } = condition {
         return Some(BlockingRequest::Thread(thread.clone()));
-    }
-    if matches!(condition, Condition::SpecWithOperator) {
-        return Some(BlockingRequest::Spec { repo: repo.clone(), issue: issue.clone() });
     }
     let pull_request = state.pull_request.filter(|_| matches!(condition, Condition::HeldByLints { .. }))?;
     Some(BlockingRequest::LintHold { repo: repo.clone(), pull_request })
@@ -58,11 +64,30 @@ fn issue_request(repo: &RepoId, issue: &IssueId, state: &WorkState, condition: &
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use egregore_contracts::SpecReview;
 
     use super::super::Step;
     use super::*;
+    use crate::daemon::DaemonConfig;
+    use crate::daemon::world::{LedgerSnapshot, PassOverlay, SubmittedSpec, WorldDiff, WorldSnapshot};
     use crate::ports::AskedQuestion;
+
+    fn blocking(ledger: &LedgerSnapshot, states: &BTreeMap<(RepoId, IssueId), WorkState>) -> Vec<BlockingRequest> {
+        let config = DaemonConfig::parse("[aeon]\n").expect("config");
+        let snapshot =
+            WorldSnapshot { projects: Vec::new(), terminals: Vec::new(), current_hour: 0, now_epoch_secs: 1 };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        blocking_requests(
+            &WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger, overlay: &overlay },
+            states,
+        )
+    }
+
+    fn submitted(review: SpecReview) -> SubmittedSpec {
+        SubmittedSpec { episode: 0, revision: 1, review, delivered: BTreeSet::new() }
+    }
 
     fn asked(id: &str, agent: &str, kind: RequestKind) -> OpenRequest {
         OpenRequest { id: id.to_owned(), agent: agent.to_owned(), asked_at: 1, kind }
@@ -90,7 +115,7 @@ mod tests {
             pull_request: Some(70),
         };
         let approval = || RequestKind::Approval { title: "Bump ureq".to_owned() };
-        let open_requests = [
+        let open_requests = vec![
             asked("q-1", "first", question(AnswerFrom::Aeon)),
             asked("q-2", "first", question(AnswerFrom::Operator)),
             asked("thr-3", "second", approval()),
@@ -121,8 +146,11 @@ mod tests {
             ),
         ]);
 
+        let awaiting_handover = BTreeMap::from([((repo.clone(), issue(3)), submitted(SpecReview::WithOperator))]);
+        let ledger = LedgerSnapshot { open_requests, awaiting_handover, ..LedgerSnapshot::default() };
+
         // Execute
-        let blocking = blocking_requests(&states, &open_requests);
+        let blocking = blocking(&ledger, &states);
 
         // Assert
         assert_eq!(
@@ -136,5 +164,30 @@ mod tests {
                 BlockingRequest::Thread("thr-6".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_spec_with_the_operator_blocks_while_its_agent_works_again_and_one_with_the_aeon_does_not() {
+        // Setup
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let [with_operator, with_aeon] = [1, 2].map(|number| (repo.clone(), IssueId::GitHub(number)));
+        let writing = WorkState {
+            step: Step::SpecReview,
+            conditions: vec![Condition::WritingSpec],
+            standby_conditions: vec![Condition::WritingSpec],
+            pull_request: None,
+        };
+        let states = BTreeMap::from([(with_operator.clone(), writing.clone()), (with_aeon.clone(), writing)]);
+        let awaiting_handover = BTreeMap::from([
+            (with_operator, submitted(SpecReview::WithOperator)),
+            (with_aeon, submitted(SpecReview::WithAeon)),
+        ]);
+        let ledger = LedgerSnapshot { awaiting_handover, ..LedgerSnapshot::default() };
+
+        // Execute
+        let blocking = blocking(&ledger, &states);
+
+        // Assert
+        assert_eq!(blocking, [BlockingRequest::Spec { repo, issue: IssueId::GitHub(1) }]);
     }
 }

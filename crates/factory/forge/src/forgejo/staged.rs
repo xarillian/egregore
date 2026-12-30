@@ -11,7 +11,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
-    SentBackBy, StageStore, TrackerIssue,
+    SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::ForgejoAdapter;
@@ -54,7 +54,7 @@ impl IssueTracker for StagedForgejoTracker {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
         let number = ForgejoAdapter::require_number(id)?;
         let raw = self.inner.issue(number)?;
-        let stage = self.stage_of(&self.recorded()?, number);
+        let stage = if raw.is_closed() { Stage::Closed } else { self.stage_of(&self.recorded()?, number) };
         let readiness_state = match stage {
             Stage::Triage => IssueReadinessState::ReadyForTriage,
             Stage::UnderSpecified => outside_triage(Stage::UnderSpecified),
@@ -75,6 +75,10 @@ impl IssueTracker for StagedForgejoTracker {
             comments: self.inner.issue_comments(number)?,
             open_blockers: self.inner.blocked_by(number)?,
         })
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        self.inner.issues_updated_since(since)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -110,6 +114,17 @@ impl IssueTracker for StagedForgejoTracker {
             .filter(|issue| wanted.contains(&issue.number) && admits(issue, pickup, &daemon, maintainer, labels))
             .map(|issue| IssueId::Forgejo(issue.number))
             .collect())
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let mut closed = BTreeSet::new();
+        for id in issues {
+            let issue = self.inner.known_issue(ForgejoAdapter::require_number(id)?)?;
+            if issue.is_some_and(|issue| issue.is_closed() && issue.pull_request.is_none()) {
+                closed.insert(id.clone());
+            }
+        }
+        Ok(closed)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -165,6 +180,15 @@ impl IssueTracker for StagedForgejoTracker {
         }
         let body = crate::feedback::sent_back(by, "moved this issue back for refinement", reasons);
         self.inner.upsert_feedback_note(number, &body)
+    }
+
+    fn under_specified_status(&self) -> &str {
+        Stage::UnderSpecified.as_str()
+    }
+
+    /// Returns nothing: the daemon triages Forgejo issues, so the ledger has the verdict.
+    fn triage_feedback(&self, _id: &IssueId) -> Result<Option<TriageFeedback>> {
+        Ok(None)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

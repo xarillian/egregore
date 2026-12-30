@@ -1,5 +1,5 @@
 ---
-summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, and prints their keys, values, and schemas.
+summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, prints their keys, values, and schemas, and has an agent propose a project's settings.
 tags: [egregore/commands]
 ---
 # config
@@ -7,8 +7,9 @@ tags: [egregore/commands]
 Usage:
 - `egregore config migrate [--write] [--config <path>] [--manifest <path>]`
 - `egregore config show [<prefix>] [--config <path>] [--manifest <path>]`
-- `egregore config schema <machine|manifest>`
+- `egregore config schema <machine|manifest|archon>`
 - `egregore config explain <key> [--config <path>] [--manifest <path>]`
+- `egregore config propose <folder> --questions <json> [--config <path>]`
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml`, the `.agents/egregore.toml` of the checkout that holds the current directory, and the `.agents/egregore.toml` of each project the machine config lists. `--config` and `--manifest` name other files. The command leaves rewritten manifests uncommitted.
 
@@ -30,7 +31,6 @@ The command applies these rewrites:
 | Machine config | `[[harnesses]]` | A `[harnesses.<name>]` table named by the entry's `name`, in the entry's place |
 | Machine config | `[[strata]]` | A `[strata."<model>"]` table named by the entry's `model`, in the entry's place |
 | Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
-| Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
 | Machine config | `worktree_base_dir` | Deleted. No code read it. |
 | Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "aeon"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `aeon` entries yourself. When `aeon` (or legacy `demiurge`) entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Aeon configuration]]. |
 | Machine config | `ci_repair_delay_minutes`, `max_ci_repair_attempts`, and `[demiurge]` `review_passes` and `thorough_priorities` | Moved to `[ci] repair_delay_minutes`, `[ci] max_repair_attempts`, `[review.passes]`, and `[review] thorough_priorities` in every manifest the command migrates. A manifest that already sets the key keeps its own value. A key that set its default is deleted, since every manifest already gets the default. An entry of `thorough_priorities` from `p0` to `p3` becomes the manifest's own name for that priority. Without a manifest to receive a value other than the default, the command refuses the files. `review_passes` goes to the harnesses that the row for a `passes` list names, except those that `[review.passes]` already sets. |
@@ -60,6 +60,8 @@ The daemon reads keyed tables in file order. The order of the `[harnesses.<name>
 
 `egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when no file sets it. A manifest key that the project inherits names its line in the machine config, under `[defaults]`. In a sandbox, `show` and `explain` read the `[defaults]` from the file that `EGREGORE_MANIFEST_DEFAULTS` names (see [[Servitor sandbox]]), and name its line. When the machine config does not load, the manifest keys are shown without defaults and a note says why. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
 
+The command also prints the [[Archons|archon]] files. The keys of a machine file start with `machine.archons.<name>.`, and those of a project file with `project.archons.<full name>.`. A default that depends on the project, such as `read_only_paths`, prints as the daemon applies it. A file that does not load gets a `#` line with the reason, and the other files still print.
+
 ```text
 $ egregore config show aeon
 # machine config: /home/maintainer/.config/egregore/config.toml
@@ -69,9 +71,9 @@ machine.aeon.watch_minutes = 15                                     # default
 resolved.roles.aeon[0] = antigravity/gemini-4-neon-low, effort low  # ~/.config/egregore/config.toml:51
 ```
 
-A prefix keeps the keys whose dotted segments start with it, so `aeon` matches `aeon.effort` but not `aeon_x`. A prefix that starts with `machine.`, `manifest.`, or `resolved.` matches only that namespace. Without a namespace, the prefix matches keys in all three. When no key matches, the command exits with failure.
+A prefix keeps the keys whose dotted segments start with it, so `aeon` matches `aeon.effort` but not `aeon_x`. A prefix that starts with `machine.`, `project.`, `manifest.`, or `resolved.` matches only that namespace. Without a namespace, the prefix matches keys in all of them. When no key matches, the command exits with failure.
 
-The `resolved.roles` lines give each role's pool after harness defaults apply: harness and model, effort, and daytime and nighttime slots. An entry from `[[role_slots]]` names the entry's line. A role without entries draws from every harness, and each of those entries names its `[harnesses.<name>]` table. The aeon's lines give its model chain. A prefix that names a role, such as `aeon`, also prints that role's pool.
+The `resolved.roles` lines give each role's pool after harness defaults apply: harness and model, effort, and daytime and nighttime slots. An entry from `[[role_slots]]` names the entry's line. A role without entries draws from every harness, and each of those entries names its `[harnesses.<name>]` table. The aeon's lines give its model chain, and so do an archon's, which name the `harness` line of the archon when that chose the harness. A prefix that names a role or an archon, such as `aeon`, also prints its pool.
 
 A key under a table the file leaves out prints its default, with two exceptions:
 
@@ -82,7 +84,7 @@ The command reads the machine config even when it does not load, such as before 
 
 ## Schema and explain
 
-`egregore config schema machine` and `egregore config schema manifest` print the JSON Schema of each file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. A default that holds for only one forge or tracker kind, such as the GitLab host or a Linear state, is not a schema default. The key's description gives it instead. The repository commits the output as `schemas/machine.schema.json` and `schemas/manifest.schema.json`, and a unit test fails when either file is stale.
+`egregore config schema machine`, `egregore config schema manifest`, and `egregore config schema archon` print the JSON Schema of each kind of file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. A default that holds for only one forge or tracker kind, such as the GitLab host or a Linear state, is not a schema default. The key's description gives it instead. The repository commits the output as `schemas/machine.schema.json`, `schemas/manifest.schema.json`, and `schemas/archon.schema.json`, and a unit test fails when one of them is stale.
 
 `egregore config explain <key>` prints a key's description, type, default, and allowed values, then those of every key under it. Write the key as dotted TOML, such as `aeon.watch_minutes` or `projects."owner/repo".path`. A key the file chooses, such as the repository under `[projects]`, matches any name. A list entry's key matches with or without its `[]`, so `role_slots.role` and `role_slots[].role` name the same key. A table lists its keys, so `explain review` prints every key of `[review]`, and `explain projects."owner/repo"` prints every key of a project. When both files have the key, as `agents.spec.skills` is, the command prints both. When no key of either file starts with the given segments, the command exits with failure.
 
@@ -92,9 +94,28 @@ Below each key's description, `explain` prints the value in force and its source
 In force: review.max_diff_lines = 800  # ~/.config/egregore/config.toml:12
 ```
 
+For a key of an archon, write `archons.<name>.<key>`, whichever file defines the archon.
+
 A key that no file sets and that has no default, or a file that does not load, gets a line that says why there is no value. The documentation still prints.
 
 [[Machine config]] and [[Project manifest]] list every key in a table generated from the same schema.
+
+## Propose
+
+`egregore config propose <folder>` starts an agent that reads the project at `<folder>` and proposes answers to questions about its settings. The Setup panel of [[Desktop window#Setup]] runs it. The command writes no setting. The folder must be in a Git repository, and the project does not have to be in the machine config.
+
+```text
+$ egregore config propose . --questions '[{"id": "tracker", "question": "Where do its issues live?", "answers": ["GitHub", "Linear"]}]'
+{"proposals":[{"id":"tracker","answer":"GitHub","reason":"The origin remote is on github.com."}]}
+```
+
+A question that the project shows no evidence for has no proposal. The command drops a proposal that it cannot read, one for a question that you did not ask, one whose answer is not in `answers`, and every proposal after the first for one question.
+
+- **Input:** the agent gets the remotes without their user information, the first 400 tracked files, and the last 30 commits. It reads the project's files itself. All of it goes to the provider of the model.
+- **Model:** the command tries the `spec` entries of the role pool in order, without those that have no slots by day or by night. It moves to the next entry after an error, a refusal, or a rate limit. The run takes no slot. All entries together have 4 minutes. A second run on the same machine waits for the first one within its own 4 minutes, because both use the folder `archons/setup.agent`.
+- **Sandbox:** the project is read-only, and the agent has no board. See [[Servitor sandbox#The archon sandbox]].
+
+When no model answers, the command prints the last reason and exits with failure.
 
 ## See also
 
@@ -104,4 +125,4 @@ A key that no file sets and that has no default, or a file that does not load, g
 - [[Aeon configuration]]
 - [[Usage optimization]]
 - [[Pickup filter]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

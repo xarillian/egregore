@@ -23,34 +23,32 @@ use super::{
     launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_observation, run_recorded_pass,
     update_sleep_inhibitor, wait_for_next_pass,
 };
-use crate::digest::{DigestDelivery, send_due_digest};
 use crate::stop::ask_agents_to_stop;
 
-/// Timing, clock, digest, and stderr hooks for [`FactoryController`].
-pub struct ControllerOptions<N, D, W> {
+/// Timing, clock, and stderr hooks for [`FactoryController`].
+pub struct ControllerOptions<N, W> {
     /// Time between passes in place of the machine config's `poll_interval_secs`.
     pub interval_override: Option<Duration>,
     pub poll_step: Duration,
     pub now_epoch_secs: N,
-    pub connect_digest: D,
     /// Receives the failures the daemon log itself cannot record.
     pub stderr: W,
 }
 
-impl<N, D, W> ControllerOptions<N, D, W> {
+impl<N, W> ControllerOptions<N, W> {
     fn interval(&self, config: &DaemonConfig) -> Duration {
         self.interval_override.unwrap_or_else(|| Duration::from_secs(config.poll_interval_secs))
     }
 }
 
 /// Runs best-effort factory passes over `projects`, bringing them and their machine config up to date before each
-/// pass. A failed pass, observation, sleep inhibitor, digest, or log write is logged, falling back to `stderr` when the
+/// pass. A failed pass, observation, sleep inhibitor, or log write is logged, falling back to `stderr` when the
 /// log fails, and the next pass runs on schedule.
-pub struct FactoryController<'a, N, D, W> {
+pub struct FactoryController<'a, N, W> {
     projects: &'a mut dyn ProjectRoster,
     deps: &'a DaemonDeps<'a>,
     context: &'a PassContext<'a>,
-    options: ControllerOptions<N, D, W>,
+    options: ControllerOptions<N, W>,
     /// Agent runs active after the last pass. A rest wakes early when one of them ends.
     active_runs: usize,
     /// Start of the last pass. A fault not seen since then has cleared, which leaves out neither the failures of a rest
@@ -67,7 +65,7 @@ pub struct FactoryController<'a, N, D, W> {
     next_stop_sweep_at: u64,
 }
 
-impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
+impl<N, W> fmt::Debug for ControllerOptions<N, W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ControllerOptions")
             .field("interval_override", &self.interval_override)
@@ -76,7 +74,7 @@ impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
     }
 }
 
-impl<N, D, W> fmt::Debug for FactoryController<'_, N, D, W> {
+impl<N, W> fmt::Debug for FactoryController<'_, N, W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FactoryController")
             .field("options", &self.options)
@@ -86,13 +84,13 @@ impl<N, D, W> fmt::Debug for FactoryController<'_, N, D, W> {
     }
 }
 
-impl<'a, N, D, W> FactoryController<'a, N, D, W> {
+impl<'a, N, W> FactoryController<'a, N, W> {
     /// Builds a controller for `projects` that has not run a pass yet.
     pub fn new(
         projects: &'a mut dyn ProjectRoster,
         deps: &'a DaemonDeps<'a>,
         context: &'a PassContext<'a>,
-        options: ControllerOptions<N, D, W>,
+        options: ControllerOptions<N, W>,
     ) -> Self {
         Self {
             projects,
@@ -109,7 +107,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
     }
 }
 
-impl<N, D, W> FactoryController<'_, N, D, W>
+impl<N, W> FactoryController<'_, N, W>
 where
     N: FnMut() -> u64,
     W: Write,
@@ -232,16 +230,16 @@ where
     }
 }
 
-/// Advances the saved activity marks to what `terminals` show at `now`.
+/// Advances the saved activity marks to what `terminals` and the agents' readings show at `now`.
 fn sample_activity(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo], now: u64) -> Result<()> {
     let stored = deps.runtime_state.load_agent_activity()?;
-    deps.runtime_state.save_agent_activity(&advance_activity(&stored, terminals, now))
+    let readings = deps.runtime_state.agent_readings()?;
+    deps.runtime_state.save_agent_activity(&advance_activity(&stored, terminals, &readings, now))
 }
 
-impl<N, D, W> Controller for FactoryController<'_, N, D, W>
+impl<N, W> Controller for FactoryController<'_, N, W>
 where
     N: FnMut() -> u64,
-    D: FnMut() -> Option<DigestDelivery>,
     W: Write,
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
@@ -267,9 +265,6 @@ where
                 }
                 if let Err(err) = update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs) {
                     log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
-                }
-                if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
-                    log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
                 }
                 if let Err(err) = clear_faults(deps, *last_pass_at, started_at) {
                     log_loop_failure(deps.log, &mut options.stderr, "clear faults", &err);
@@ -624,7 +619,6 @@ mod tests {
             interval_override,
             poll_step: Duration::ZERO,
             now_epoch_secs: (),
-            connect_digest: (),
             stderr: (),
         };
 

@@ -1,4 +1,5 @@
 use crate::support;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -21,12 +22,15 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     IssueId, IssueTracker, KeepAwake, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor,
-    WorktreeManager,
+    StallAnswer, WorktreeManager,
 };
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
-use egregore_swarm_core::InMemorySwarmState;
+use egregore_harness_adapters::transcript::activity::SessionReader;
+use egregore_harness_core::HarnessKind;
+use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
@@ -148,17 +152,27 @@ impl Factory {
         self.work.write(&format!("get-{address}.json"), &detail.to_string())
     }
 
+    /// Shows the implementing agent `t-impl` on `harness` as Herdr reports it from the sandbox: `working` since an hour
+    /// before `T0`, with no status message and `bwrap` in its foreground.
+    fn show_working_agent_without_status(&self, harness: HarnessKind) -> std::io::Result<()> {
+        self.show_agent("t-impl", "implement", "working", "", &["bwrap"])?;
+        let mut listed = self.read_json("terminals.json")?;
+        listed["terminals"][0]["labels"]["egregore.harness"] = harness.as_str().into();
+        self.work.write("terminals.json", &listed.to_string())
+    }
+
+    fn read_json(&self, name: &str) -> std::io::Result<serde_json::Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(self.work.path.join(name))?)?)
+    }
+
     /// Lists a second agent, at `address`, that shows what the one listed at `of` does.
     fn show_copy_of_agent(&self, of: &str, address: &str) -> std::io::Result<()> {
-        let read = |name: &str| -> std::io::Result<serde_json::Value> {
-            Ok(serde_json::from_str(&std::fs::read_to_string(self.work.path.join(name))?)?)
-        };
-        let mut listed = read("terminals.json")?;
+        let mut listed = self.read_json("terminals.json")?;
         let mut copy = listed["terminals"][0].clone();
         copy["address"] = address.into();
         copy["name"] = address.into();
         listed["terminals"] = serde_json::json!([listed["terminals"][0], copy]);
-        let mut detail = read(&format!("get-{of}.json"))?;
+        let mut detail = self.read_json(&format!("get-{of}.json"))?;
         detail["address"] = address.into();
         self.work.write("terminals.json", &listed.to_string())?;
         self.work.write(&format!("get-{address}.json"), &detail.to_string())
@@ -166,12 +180,17 @@ impl Factory {
 
     /// Shows the aeon at rest since an hour before `T0`, carrying `labels`, with `screen` on its screen.
     fn show_resting_aeon(&self, labels: &serde_json::Value, screen: &str) -> std::io::Result<()> {
+        self.show_resting_aeon_since(T0 - 3_600, labels, screen)
+    }
+
+    /// Shows the aeon as [`Self::show_resting_aeon`] does, at rest since `rested_at` (Unix epoch seconds).
+    fn show_resting_aeon_since(&self, rested_at: u64, labels: &serde_json::Value, screen: &str) -> std::io::Result<()> {
         let listed = serde_json::json!({ "terminals": [{
             "address": "t-aeon", "name": "aeon", "cwd": self.work.path.display().to_string(), "status": "done",
             "labels": labels
         }] });
         let detail = serde_json::json!({
-            "address": "t-aeon", "parent": null, "status_ms": (T0 - 3_600) * 1_000,
+            "address": "t-aeon", "parent": null, "status_ms": rested_at * 1_000,
             "status": { "state": "done", "msg": "Waiting" }, "labels": {}
         });
         self.work.write("terminals.json", &listed.to_string())?;
@@ -201,6 +220,17 @@ impl Factory {
             machine_templates: None,
         };
         run_pass(&config, &[], &deps, 14, at, &PassContext::default())
+    }
+
+    /// Where [`with_recording_pass`] keeps its ledger.
+    fn ledger_path(&self) -> PathBuf {
+        self.work.path.join("ledger.db")
+    }
+
+    /// Ends claude's cooldown at `at` as `egregore daemon end-cooldown claude` does, and returns whether one ran.
+    fn end_claudes_cooldown(&self, swarm: &InMemorySwarmState, at: u64) -> Result<bool> {
+        let ledger = SqliteLedger::open(&self.ledger_path())?;
+        end_cooldown(swarm, &ledger, &daemon_log_in(&self.work.path)?, "claude", at)
     }
 
     fn aeon_pause_lines(&self) -> std::io::Result<Vec<String>> {
@@ -473,7 +503,7 @@ fn with_recording_pass(
     }];
     let (config, launcher) = (factory.daemon_config()?, factory.launcher());
     let log = daemon_log_in(&factory.work.path)?;
-    let ledger_path = factory.work.path.join("ledger.db");
+    let ledger_path = factory.ledger_path();
     let ledger = SqliteLedger::open(&ledger_path)?;
     ledger.record_fingerprint(&repo, &IssueId::GitHub(21), &factory.fingerprint)?;
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -560,7 +590,7 @@ fn an_agent_that_does_not_start_in_time_stores_no_usage_limit() {
 }
 
 #[test]
-fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported() {
+fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_replaced_and_released_only_when_the_operator_says_so() {
     let factory = Factory::new("stall-stop", "default_branch = \"main\"\n").expect("factory");
     let head = factory.work.git(&["rev-parse", "egregore/issue-21"]).expect("head");
     let issue = Issue::claimed("");
@@ -577,7 +607,8 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     }];
     let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
     let log = daemon_log_in(&factory.work.path).expect("daemon log");
-    let ledger_path = factory.work.path.join("ledger.db");
+    let ledger_path = factory.ledger_path();
+    let board = MemorySpecStore::new();
     let mut inhibitor = RecordingInhibitor::default();
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -589,7 +620,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
-            board: support::spec_store::empty_specs(),
+            board: &board,
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
@@ -597,7 +628,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             machine_templates: None,
         };
         let summary =
-            run_once(&config, &projects, &deps, &mut inhibitor, || at, || None, &PassContext::default()).expect("pass");
+            run_once(&config, &projects, &deps, &mut inhibitor, || at, &PassContext::default()).expect("pass");
         assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
         summary
     };
@@ -614,7 +645,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
-            board: support::spec_store::empty_specs(),
+            board: &board,
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
@@ -658,11 +689,45 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
         "{nudged_line}"
     );
 
-    // Still stuck a window after the nudge: the daemon stops the agent, releases the issue, and reports.
+    // Still stuck a window after the nudge: the daemon stops the agent, and the issue keeps its status.
     let stopped = pass(&ledger, T0 + 62 * MINUTE);
 
     assert_eq!((stopped.stopped.as_slice(), stopped.active_runs), (&["t-impl".to_owned()][..], 0));
     assert_eq!(factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"]);
+    assert!(support::github_status_moves(&server.requests()).is_empty());
+    let messages = factory.daemon_messages().expect("daemon log");
+    let stop_line = "#21/t-impl watch: stopped (working 1h2m on the same status ";
+    assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
+
+    // The agent reported no session, so a new agent takes the work over in the same worktree.
+    let replaced = pass(&ledger, T0 + 63 * MINUTE);
+
+    assert_eq!(replaced.launched.len(), 1, "{replaced:?}");
+    let runs = factory.runs().expect("runs");
+    let [run] = runs.as_slice() else { panic!("one run: {runs:?}") };
+    assert!(run.contains("## Earlier agent") && !run.contains("--resume"), "{run}");
+    assert!(run.contains(&factory.worktree.display().to_string()), "{run}");
+
+    // The new agent stalls too, which makes two in a row, and the operator sends the issue back.
+    factory
+        .show_agent_since(
+            T0 + 63 * MINUTE,
+            "t-new",
+            "implement",
+            "working",
+            "Running tests",
+            &["cargo", "test", "--workspace"],
+        )
+        .expect("agent");
+    for minutes in [64, 95, 126, 127] {
+        pass(&ledger, T0 + minutes * MINUTE);
+    }
+    assert_eq!(board.stall_questions().expect("questions").len(), 1);
+    assert!(support::github_status_moves(&server.requests()).is_empty());
+    let answer = StallAnswer::HandBack { note: String::new(), at: T0 + 128 * MINUTE };
+    board.answer_stall_questions(&answer).expect("answer");
+    pass(&ledger, T0 + 129 * MINUTE);
+
     assert_eq!(support::github_status_moves(&server.requests()), [(21, "Backlog".to_owned())]);
     let comments = issue.lock().unwrap_or_else(PoisonError::into_inner).comments.clone();
     let [comment] = comments.as_slice() else { panic!("one comment: {comments:?}") };
@@ -678,16 +743,43 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     ] {
         assert!(comment.contains(part), "{part} in {comment}");
     }
-    let messages = factory.daemon_messages().expect("daemon log");
-    let stop_line = "#21/t-impl watch: stopped (working 1h2m on the same status ";
-    assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
 
     // The released issue sits in Backlog, and comment handover reads the report as the stopped agent's own, so nothing
     // picks the issue up until the maintainer moves it back to Todo.
-    let after = pass(&ledger, T0 + 70 * MINUTE);
+    let after = pass(&ledger, T0 + 140 * MINUTE);
 
     assert!(after.launched.is_empty(), "{after:?}");
-    assert!(factory.runs().expect("runs").is_empty());
+    assert_eq!(factory.runs().expect("runs").len(), 1);
+}
+
+#[test]
+fn a_stalled_agent_continues_its_session_unless_its_harness_left_the_pool() {
+    with_long_turn("stall-resume", |turn, pass| {
+        // Setup
+        let harness = turn.session.harness;
+        pass(T0).expect("pass");
+        pass(T0 + 30 * MINUTE).expect("pass");
+        turn.receive_nudge(T0 + 30 * MINUTE).expect("transcript");
+
+        // Execute
+        let stopped = pass(T0 + 60 * MINUTE).expect("pass");
+        pass(T0 + 61 * MINUTE).expect("pass");
+
+        // Assert
+        assert_eq!(stopped.stopped, ["t-impl"], "{harness:?}");
+        let runs = turn.factory.runs().expect("runs");
+        let [run] = runs.as_slice() else { panic!("{harness:?}: one run: {runs:?}") };
+        // Only claude is in the pool of the machine config.
+        let is_in_pool = harness == HarnessKind::Claude;
+        assert_eq!(
+            run.contains("--resume\ns1\nEgregore stall watch: the daemon closed"),
+            is_in_pool,
+            "{harness:?}: {run}"
+        );
+        assert_eq!(run.contains("## Earlier agent"), !is_in_pool, "{harness:?}: {run}");
+        assert!(run.contains("egregore.stage=implement"), "{harness:?}: {run}");
+    })
+    .expect("factory pass");
 }
 
 #[test]
@@ -745,6 +837,7 @@ fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
         subject: "thr-7".to_owned(),
         about: "a decline verdict from operator".to_owned(),
         text: "operator answered thread thr-7 with decline.".to_owned(),
+        addressees: BTreeSet::new(),
     };
     store.send_letter("t-impl", verdict).expect("verdict");
     pass(T0 + 301 * MINUTE);
@@ -1041,6 +1134,127 @@ fn an_agent_that_works_after_the_reset_and_reaches_a_limit_without_a_time_cools_
     .expect("paused factory");
 }
 
+#[test]
+fn after_the_operator_ends_a_cooldown_an_agents_old_notice_does_not_cool_its_harness_down_again() {
+    with_paused_factory("stall-end-cooldown", |paused| {
+        // Setup
+        let ended_at = T0 + MINUTE;
+        assert!(paused.factory.end_claudes_cooldown(paused.swarm, ended_at).expect("end"));
+
+        // Execute
+        let same_rest = (paused.pass)(T0 + 2 * MINUTE).expect("pass in the same rest");
+        paused.show_agent("working", T0 + 3 * MINUTE).expect("agent");
+        (paused.pass)(T0 + 4 * MINUTE).expect("pass while it works");
+        paused.show_agent("done", T0 + 5 * MINUTE).expect("agent");
+        let later_rest = (paused.pass)(T0 + 6 * MINUTE).expect("pass in a later rest");
+
+        // Assert
+        for summary in [same_rest, later_rest] {
+            assert!(summary.rate_limited_harnesses.is_empty(), "{summary:?}");
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{summary:?}");
+        }
+        assert!(!paused.cools_down_at(ended_at).expect("cooldown"));
+        assert_eq!(paused.pause_lines().expect("daemon log"), 1);
+        let messages = paused.factory.daemon_messages().expect("daemon log");
+        let ends = messages.iter().filter(|line| *line == "claude cooldown: ended (by the operator)");
+        assert_eq!(ends.count(), 1, "{messages:?}");
+    })
+    .expect("paused factory");
+}
+
+#[test]
+fn after_the_operator_ends_a_cooldown_a_notice_with_another_reset_time_cools_the_harness_down() {
+    with_paused_factory("stall-limited-anew", |paused| {
+        // Setup
+        assert!(paused.factory.end_claudes_cooldown(paused.swarm, T0 + MINUTE).expect("end"));
+        paused.show_agent("done", T0 + 5 * MINUTE).expect("agent");
+        paused.show_screen(&PAUSED_SCREEN.replace("7pm", "9pm")).expect("screen");
+
+        // Execute
+        let limited_again = (paused.pass)(T0 + 6 * MINUTE).expect("pass");
+
+        // Assert
+        assert_eq!(limited_again.rate_limited_harnesses, ["claude"]);
+        assert_eq!(paused.swarm.cooldowns(T0).expect("cooldowns"), [cooldown(RESET + 120 * MINUTE)]);
+        assert_eq!(paused.pause_lines().expect("daemon log"), 2);
+    })
+    .expect("paused factory");
+}
+
+#[test]
+fn after_the_operator_ends_a_cooldown_the_aeons_old_notice_starts_none_even_in_a_restarted_daemon() {
+    // Setup
+    let factory = Factory::new("aeon-end-cooldown", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open(&factory.ledger_path()).expect("ledger");
+    let (running, restarted) = (InMemorySwarmState::new(), InMemorySwarmState::new());
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.aeon-harness": "claude" });
+    factory.show_resting_aeon(&labels, PAUSED_SCREEN).expect("aeon");
+    factory.aeon_pass(&ledger, &running, T0).expect("first pass");
+    let cooled = running.cooldowns(T0).expect("cooldowns");
+
+    // Execute
+    assert!(factory.end_claudes_cooldown(&running, T0 + MINUTE).expect("end"));
+    for swarm in [&running, &restarted] {
+        factory.aeon_pass(&ledger, swarm, T0 + 2 * MINUTE).expect("pass in the same rest");
+    }
+    factory.show_resting_aeon_since(T0 + 3 * MINUTE, &labels, PAUSED_SCREEN).expect("aeon");
+    for swarm in [&running, &restarted] {
+        factory.aeon_pass(&ledger, swarm, T0 + 4 * MINUTE).expect("pass in a later rest");
+    }
+
+    // Assert
+    assert_eq!(cooled, [cooldown(RESET)]);
+    for swarm in [&running, &restarted] {
+        assert_eq!(swarm.cooldowns(T0).expect("cooldowns"), []);
+        assert_eq!(swarm.aeon_limit("t-aeon", T0).expect("aeon limit"), None);
+    }
+    assert_eq!(factory.aeon_pause_lines().expect("log").len(), 1);
+}
+
+#[test]
+fn once_the_operator_ends_a_cooldown_the_next_pass_sends_the_message_it_held() {
+    // Setup
+    let factory = Factory::new("end-cooldown-message", "default_branch = \"main\"\n").expect("factory");
+    with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
+        factory.show_agent("t-impl", "implement", "done", "Waiting", &["claude"])?;
+        swarm.set_harness_cooldown("claude", RESET)?;
+        pass(T0)?;
+        let held = pass(T0 + 31 * MINUTE)?;
+
+        // Execute
+        assert!(factory.end_claudes_cooldown(swarm, T0 + 32 * MINUTE)?);
+        let sent = pass(T0 + 33 * MINUTE)?;
+
+        // Assert
+        assert!(held.nudged.is_empty() && !held.held_messages.is_empty(), "{held:?}");
+        assert_eq!(sent.nudged, ["t-impl"]);
+        assert!(sent.held_messages.is_empty(), "{sent:?}");
+        Ok(())
+    })
+    .expect("recording pass");
+}
+
+#[test]
+fn once_the_operator_ends_a_cooldown_the_next_pass_launches_an_agent_for_a_ready_issue() {
+    // Setup
+    let factory = Factory::new("end-cooldown-launch", "default_branch = \"main\"\n").expect("factory");
+    let issue = Issue::claimed("");
+    issue.lock().unwrap_or_else(PoisonError::into_inner).status = "Todo".to_owned();
+    with_recording_pass(&factory, &issue, |pass, swarm, _| {
+        swarm.set_harness_cooldown("claude", RESET)?;
+        let held = pass(T0)?;
+
+        // Execute
+        assert!(factory.end_claudes_cooldown(swarm, T0 + MINUTE)?);
+        let launched = pass(T0 + 2 * MINUTE)?;
+
+        // Assert
+        assert_eq!((held.launched.len(), launched.launched.len()), (0, 1), "{launched:?}");
+        Ok(())
+    })
+    .expect("recording pass");
+}
+
 fn note_body(req: &RecordedRequest) -> Option<String> {
     written_field(req, "/body")
 }
@@ -1099,4 +1313,130 @@ fn a_linear_claim_is_dropped_by_moving_the_issue_to_the_not_ready_state_with_a_c
     assert!(requests.iter().any(|r| r.body.contains("issueUpdate") && r.body.contains("st-not-ready")), "moved back");
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
     assert_eq!(written_field(comment, "/variables/body").as_deref(), Some("Egregore stopped the agent."));
+}
+
+/// The implementing agent `t-impl` on one harness, which works through one turn. It shows no status message, and its
+/// foreground command stays `bwrap`, so only its transcript tells whether it acts.
+struct LongTurn<'a> {
+    factory: &'a Factory,
+    swarm: &'a InMemorySwarmState,
+    session: ReportedSession,
+}
+
+impl LongTurn<'_> {
+    /// Adds `record` to the transcript.
+    fn write(&self, record: &serde_json::Value) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut transcript = std::fs::OpenOptions::new().create(true).append(true).open(&self.session.transcript)?;
+        writeln!(transcript, "{record}")
+    }
+
+    /// Adds a tool call at `at`, as the harness writes it.
+    fn call_a_tool(&self, at: u64) -> std::io::Result<()> {
+        let at = rfc3339_utc(at).map_err(std::io::Error::other)?;
+        self.write(&match self.session.harness {
+            HarnessKind::Claude => serde_json::json!({ "type": "assistant", "timestamp": at, "message": {
+                "role": "assistant", "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": {} }]
+            } }),
+            HarnessKind::Antigravity => serde_json::json!({
+                "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": at,
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            }),
+            HarnessKind::Pi => serde_json::json!({ "type": "message", "timestamp": at, "message": {
+                "role": "assistant", "content": [{ "type": "toolCall", "id": "1", "name": "bash", "arguments": {} }]
+            } }),
+        })
+    }
+
+    /// Adds the record of a nudge that arrived at `at`, as the harness writes it.
+    fn receive_nudge(&self, at: u64) -> std::io::Result<()> {
+        let at = rfc3339_utc(at).map_err(std::io::Error::other)?;
+        let nudge = "Egregore stall watch: you are the implementing agent";
+        self.write(&match self.session.harness {
+            HarnessKind::Claude => {
+                serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": nudge })
+            }
+            HarnessKind::Antigravity => serde_json::json!({
+                "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": at, "content": nudge
+            }),
+            HarnessKind::Pi => serde_json::json!({ "type": "message", "timestamp": at, "message": {
+                "role": "user", "content": [{ "type": "text", "text": nudge }]
+            } }),
+        })
+    }
+
+    /// Reads the transcript as the daemon's watcher does between two passes.
+    fn read_transcript(&self) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let ReportedSession { harness, session_id, transcript, .. } = &self.session;
+        let newest = SessionReader::default().newest_entry_at(*harness, transcript, session_id);
+        newest.read?;
+        if let Some(at) = newest.at {
+            self.swarm.record_entry("t-impl", &self.session, at)?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs `test` over an agent of each harness that starts its turn at `T0`, with a pass that reads the transcript first.
+fn with_long_turn(
+    prefix: &str,
+    test: impl Fn(&LongTurn<'_>, &dyn Fn(u64) -> std::result::Result<PassSummary, Box<dyn std::error::Error>>),
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for harness in HarnessKind::ALL {
+        let factory = Factory::new(&format!("{prefix}-{}", harness.as_str()), "default_branch = \"main\"\n")?;
+        with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
+            factory.show_working_agent_without_status(harness)?;
+            let transcript = factory.work.path.join("s1.jsonl");
+            let session =
+                ReportedSession { harness, session_id: "s1".to_owned(), root_session_id: "s1".to_owned(), transcript };
+            swarm.report_session("t-impl", session.clone())?;
+            let turn = LongTurn { factory: &factory, swarm, session };
+            turn.call_a_tool(T0)?;
+            test(&turn, &|at| {
+                turn.read_transcript()?;
+                Ok(pass(at)?)
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_acts_through_a_turn_of_three_hours_is_neither_nudged_nor_stopped_on_any_harness() {
+    with_long_turn("stall-long-turn", |turn, pass| {
+        let harness = turn.session.harness;
+        for minutes in (0..=180).step_by(10) {
+            if minutes % 20 == 0 {
+                turn.call_a_tool(T0 + minutes * MINUTE).expect("transcript");
+            }
+
+            let summary = pass(T0 + minutes * MINUTE).expect("pass");
+
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{harness:?} at {minutes}m: {summary:?}");
+        }
+        assert!(turn.factory.sends().expect("sends").is_empty(), "{harness:?}");
+    })
+    .expect("factory pass");
+}
+
+#[test]
+fn an_agent_silent_through_its_turn_is_nudged_and_then_stopped_on_any_harness() {
+    with_long_turn("stall-silent-turn", |turn, pass| {
+        let harness = turn.session.harness;
+        let before_window = [0, 29].map(|minutes| pass(T0 + minutes * MINUTE).expect("pass"));
+        let nudged = pass(T0 + 30 * MINUTE).expect("pass");
+        turn.receive_nudge(T0 + 30 * MINUTE).expect("transcript");
+        let after_nudge = [31, 59].map(|minutes| pass(T0 + minutes * MINUTE).expect("pass"));
+
+        let stopped = pass(T0 + 60 * MINUTE).expect("pass");
+
+        for summary in before_window.iter().chain(&after_nudge) {
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{harness:?}: {summary:?}");
+        }
+        assert_eq!((nudged.nudged.as_slice(), nudged.stopped.len()), (&["t-impl".to_owned()][..], 0), "{harness:?}");
+        assert_eq!(stopped.stopped, ["t-impl"], "{harness:?}");
+        assert_eq!(turn.factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"], "{harness:?}");
+    })
+    .expect("factory pass");
 }

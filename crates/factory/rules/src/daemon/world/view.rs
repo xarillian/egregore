@@ -6,14 +6,15 @@ use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
-use crate::daemon::stall::RecordedPause;
+use crate::daemon::stall::{EndedCooldown, RecordedPause, StallFollowUp, follow_up};
 use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
-    OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview, StatusVerdict,
-    StopRequest, TerminalActivity, TerminalInfo,
+    Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview,
+    SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::*;
@@ -30,6 +31,15 @@ pub struct SubmittedSpec {
 }
 
 impl SubmittedSpec {
+    /// Returns the ruling that denied this revision, or `None` when it has another ruling or none.
+    #[must_use]
+    pub fn denied_ruling(&self) -> Option<&SpecRuling> {
+        match &self.review {
+            SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied => Some(ruling),
+            SpecReview::Ruled(_) | SpecReview::WithAeon | SpecReview::WithOperator => None,
+        }
+    }
+
     /// Returns whether this revision was denied and a spec agent has the reason.
     #[must_use]
     pub fn is_returned(&self) -> bool {
@@ -60,8 +70,11 @@ pub struct LedgerSnapshot {
     pub issue_questions: Vec<OpenIssueQuestion>,
     /// Specs the operator has not ruled on.
     pub specs_on_board: Vec<SpecOnBoard>,
-    /// How often the daemon claimed each listed issue that it could pick up or that has a spec on the board.
+    /// How often the daemon claimed each listed issue that it could pick up, that is in progress, or that has a spec on the
+    /// board.
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    /// Issues among `claim_episodes` that the daemon launched an agent for and did not claim yet.
+    pub unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
@@ -84,10 +97,16 @@ pub struct LedgerSnapshot {
     pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
     /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
     pub activity: BTreeMap<String, ActivityMark>,
+    /// Runs the daemon stopped for a stall and whose work has no agent yet, oldest first.
+    pub stalled_runs: Vec<StalledRun>,
+    /// Where the question about each of `stalled_runs` stands, by board thread.
+    pub stall_answers: BTreeMap<String, StallAnswer>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
     /// Usage-limit pauses recorded with a reset time, by stall subject.
     pub usage_limit_pauses: BTreeMap<String, Vec<RecordedPause>>,
+    /// Cooldowns that the operator ended early, by harness.
+    pub ended_cooldowns: BTreeMap<String, Vec<EndedCooldown>>,
 
     /// Approvals and questions no one has answered, oldest first.
     pub open_requests: Vec<OpenRequest>,
@@ -95,6 +114,10 @@ pub struct LedgerSnapshot {
     pub stop_requests: Vec<StopRequest>,
     /// News from the board each live agent has not heard, by its board name.
     pub letters: BTreeMap<String, Vec<Letter>>,
+    /// The operator's mentions, each with the names no agent has heard it under.
+    pub mentions: Vec<Mention>,
+    /// Keys of the notices already posted about `mentions`.
+    pub mention_notices: BTreeSet<EffectKey>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
@@ -115,6 +138,16 @@ impl LedgerSnapshot {
     pub fn open_request_of(&self, agent: &str) -> Option<&OpenRequest> {
         self.open_requests.iter().find(|request| request.agent == agent)
     }
+
+    /// Adds `letter` to the news waiting for the agent named `to`. A letter that already waits there gains the addressees
+    /// instead, so the agent reads it once.
+    pub fn address(&mut self, to: String, letter: Letter) {
+        let waiting = self.letters.entry(to).or_default();
+        match waiting.iter_mut().find(|earlier| earlier.id == letter.id) {
+            Some(earlier) => earlier.addressees.extend(letter.addressees),
+            None => waiting.push(letter),
+        }
+    }
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -132,6 +165,8 @@ pub struct PassOverlay {
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
+    /// Listed issues that issue triage found outside the triage stage in this pass, so it did not judge them.
+    pub left_triage_stage: BTreeSet<(RepoId, IssueId)>,
     /// Board threads on which this pass asked the operator whether to start an offered issue.
     pub asked_issues: BTreeMap<(RepoId, IssueId), String>,
     /// Board threads of the issue questions this pass withdrew.
@@ -146,6 +181,34 @@ pub struct PassOverlay {
     pub minted: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Pull requests whose archon got mail in this pass.
     pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
+    /// Terminals of the agents this pass stopped for a stall.
+    pub stalled_terminals: BTreeSet<String>,
+    /// How each stall that this pass ended did, by run.
+    pub ended_stalls: BTreeMap<u64, StallOutcome>,
+    /// Board threads on which this pass asked the operator about a stall, by run.
+    pub asked_stalls: BTreeMap<u64, String>,
+    /// Harnesses of the runs whose session this pass could not resume, by run.
+    pub failed_resumes: BTreeMap<u64, String>,
+}
+
+/// What holds the work of an agent that the daemon stopped for a stall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StallHold<'a> {
+    /// The stall waits for its follow-up.
+    Open(&'a StalledRun),
+    /// The agent was stopped, or its work sent back, in this pass. The next pass decides what follows.
+    Settling(AgentStage),
+}
+
+impl StallHold<'_> {
+    /// Returns what the work waits for: the operator, or the agent that goes on with it.
+    pub(crate) fn condition(self, world: &WorldView<'_>) -> Condition {
+        let (stage, with_operator) = match self {
+            Self::Open(stalled) => (stalled.run.stage, world.stall_with_operator(stalled)),
+            Self::Settling(stage) => (stage, None),
+        };
+        with_operator.unwrap_or_else(|| Condition::working_at(stage))
+    }
 }
 
 impl PassOverlay {
@@ -232,10 +295,16 @@ impl PassOverlay {
         self.sent_back.insert((repo.clone(), issue_id.clone()));
     }
 
-    /// Counts the issues issue triage judged in this pass, whichever way the verdict went.
+    /// Records that issue triage found `issue_id` in `repo` outside the triage stage in this pass.
+    pub fn leave_triage_stage(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.left_triage_stage.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Counts the issues issue triage read in this pass: those it judged, whichever way the verdict went, and those it
+    /// found outside the triage stage.
     #[must_use]
-    pub fn judged_issues(&self) -> usize {
-        self.passed_triage.len() + self.sent_back.len() + self.asked_issues.len()
+    pub fn triaged_issues(&self) -> usize {
+        self.passed_triage.len() + self.sent_back.len() + self.asked_issues.len() + self.left_triage_stage.len()
     }
 
     /// Records that this pass asked the operator on `thread` whether to start `issue_id` in `repo`.
@@ -274,6 +343,27 @@ impl PassOverlay {
     /// as busy.
     pub fn mail_pull_request(&mut self, repo: &RepoId, pr_number: u64) {
         self.mailed_pull_requests.insert((repo.clone(), pr_number));
+    }
+
+    /// Records that this pass stopped the stalled agent in the terminal at `address`.
+    pub fn stop_stalled(&mut self, address: &str) {
+        self.killed_terminals.insert(address.to_owned());
+        self.stalled_terminals.insert(address.to_owned());
+    }
+
+    /// Records how the stall of `run` ended in this pass.
+    pub fn end_stall(&mut self, run: u64, outcome: StallOutcome) {
+        self.ended_stalls.insert(run, outcome);
+    }
+
+    /// Records that this pass asked the operator in `thread` about the stall of `run`.
+    pub fn ask_about_stall(&mut self, run: u64, thread: String) {
+        self.asked_stalls.insert(run, thread);
+    }
+
+    /// Records that `harness` could not resume the session of `run` in this pass.
+    pub fn fail_resume(&mut self, run: u64, harness: &str) {
+        self.failed_resumes.insert(run, harness.to_owned());
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.
@@ -418,6 +508,12 @@ impl<'a> WorldView<'a> {
         self.ledger.pull_request_fingerprints.get(&(repo.clone(), number))
     }
 
+    /// Returns the number of the pull request in `repo` that `fingerprint` is stored for itself.
+    pub(crate) fn pull_request_of_fingerprint(&self, repo: &RepoId, fingerprint: &Fingerprint) -> Option<u64> {
+        let mut stored = self.ledger.pull_request_fingerprints.iter();
+        stored.find(|((of, _), own)| of == repo && *own == fingerprint).map(|((_, number), _)| *number)
+    }
+
     /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
     /// requests may. One from a fork never counts, or anyone could copy a marker and stop the work on `pr`.
     pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {
@@ -473,25 +569,84 @@ impl<'a> WorldView<'a> {
         })
     }
 
+    /// Returns the stalls that wait for their follow-up, less those that ended earlier in this pass.
+    pub(crate) fn open_stalls(&self) -> impl Iterator<Item = &'a StalledRun> {
+        let ended = &self.overlay.ended_stalls;
+        self.ledger.stalled_runs.iter().filter(|stalled| !ended.contains_key(&stalled.id))
+    }
+
+    /// Returns what holds the work carrying `fingerprint` because its agent stalled. A stall whose work no longer needs
+    /// the agent holds nothing.
+    pub(crate) fn stall_hold(&self, fingerprint: &Fingerprint) -> Option<StallHold<'a>> {
+        let mut of_work =
+            self.ledger.stalled_runs.iter().filter(|stalled| stalled.run.fingerprint.as_ref() == Some(fingerprint));
+        let of_stall = of_work.find_map(|stalled| match self.overlay.ended_stalls.get(&stalled.id) {
+            None => (follow_up(self, stalled) != Some(StallFollowUp::End)).then_some(StallHold::Open(stalled)),
+            Some(StallOutcome::SentBack) => Some(StallHold::Settling(stalled.run.stage)),
+            Some(StallOutcome::Resumed | StallOutcome::Replaced | StallOutcome::Withdrawn) => None,
+        });
+        of_stall.or_else(|| {
+            let stopped = self.snapshot.terminals.iter().find(|terminal| {
+                self.overlay.stalled_terminals.contains(&terminal.address)
+                    && fingerprint_of(terminal).as_ref() == Some(fingerprint)
+            })?;
+            AgentStage::from_label(stopped.labels.get(STAGE_LABEL)?).map(StallHold::Settling)
+        })
+    }
+
+    /// Returns the board thread that asks the operator about `stalled`.
+    pub(crate) fn stall_thread(&self, stalled: &'a StalledRun) -> Option<&'a str> {
+        stalled.thread.as_ref().or_else(|| self.overlay.asked_stalls.get(&stalled.id)).map(String::as_str)
+    }
+
+    /// Returns the operator's answer about `stalled`, or `None` while the operator was not asked.
+    pub(crate) fn stall_answer(&self, stalled: &'a StalledRun) -> Option<&'a StallAnswer> {
+        let thread = self.stall_thread(stalled)?;
+        Some(self.ledger.stall_answers.get(thread).unwrap_or(&StallAnswer::Unanswered))
+    }
+
+    /// Returns the wait of `stalled` on the operator, who has yet to answer about it or keeps its pull request.
+    pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
+        let thread = self.stall_thread(stalled)?;
+        match self.stall_answer(stalled)? {
+            StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
+            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => Some(Condition::LeftToOperator),
+            StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
+        }
+    }
+
     /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy. A branch that an
-    /// archon owns never has another agent.
+    /// archon owns never has another agent. An open stall holds the work while no agent but the stalled one carries it.
     #[must_use]
     pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
         if let Some(owned) = self.ledger.archon_worktrees.iter().find(|owned| owned.fingerprint == *fingerprint) {
             return self.owning_archon(owned);
         }
-        classify_agents(self.live_agents_with(fingerprint), |t| self.is_terminal_busy(t))
+        let hold = self.stall_hold(fingerprint);
+        let others = self
+            .live_agents_with(fingerprint)
+            .filter(|terminal| !matches!(hold, Some(StallHold::Open(stalled)) if stalled.ran_in(terminal)));
+        match (classify_agents(others, |t| self.is_terminal_busy(t)), hold) {
+            (ImplementingAgent::Absent, Some(StallHold::Open(stalled))) => ImplementingAgent::Stalled(stalled),
+            (ImplementingAgent::Absent, Some(StallHold::Settling(_))) => ImplementingAgent::Busy,
+            (agent, _) => agent,
+        }
     }
 
     fn owning_archon(&self, owned: &'a ArchonWorktree) -> ImplementingAgent<'a> {
-        let configured = self.config.archons.iter().find(|archon| archon.name == owned.archon);
-        if !configured.is_some_and(|archon| archon.may_change(&owned.repo.to_string())) {
+        if self.is_barred(owned) {
             ImplementingAgent::BarredArchon(owned)
         } else if self.has_open_mail(owned) {
             ImplementingAgent::Busy
         } else {
             ImplementingAgent::Archon(owned)
         }
+    }
+
+    /// Returns whether the archon of `owned` left the machine config, or may no longer change the project.
+    pub(crate) fn is_barred(&self, owned: &ArchonWorktree) -> bool {
+        let configured = self.config.archons.iter().find(|archon| archon.name == owned.archon);
+        !configured.is_some_and(|archon| archon.may_change(&owned.repo.to_string()))
     }
 
     /// Returns whether the archon that owns the branch of `owned` has mail on its pull request that it has not finished.
@@ -609,6 +764,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn was_sent_back(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.overlay.sent_back.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether issue triage found `issue_id` in `repo` outside the triage stage earlier in this pass.
+    #[must_use]
+    pub fn has_left_triage_stage(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.left_triage_stage.contains(&(repo.clone(), issue_id.clone()))
     }
 
     /// Returns the board thread that asks the operator whether to start `issue_id` in `repo`, while it has no answer.
@@ -735,6 +896,15 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
+    }
+
+    /// Returns whether a live agent works on `issue_id` in `repo` that the daemon launched without claiming the issue.
+    #[must_use]
+    pub(crate) fn has_agent_without_claim(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.ledger.unclaimed_launches.contains(&(repo.clone(), issue_id.clone()))
+            && self
+                .issue_fingerprint(repo, issue_id)
+                .is_some_and(|fingerprint| self.live_agents_with(fingerprint).next().is_some())
     }
 
     /// Returns the episode that the latest claim of `(repo, issue_id)` started, or `None` before the first claim.
