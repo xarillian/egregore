@@ -8,22 +8,14 @@ use std::path::{Path, PathBuf};
 use egregore_contracts::error::{Error, Result};
 use tokio::net::{UnixListener, UnixStream};
 
-/// Kernel-reported credentials of a connected Unix domain socket peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PeerCredentials {
-    pub uid: u32,
-    pub gid: u32,
-    pub pid: Option<i32>,
-}
-
-/// Checks that `peer.uid` matches `expected_uid`.
+/// Checks that the peer's UID `peer_uid` matches `expected_uid`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Ipc`] when the peer UID does not match `expected_uid`.
-pub fn verify_same_uid(peer: PeerCredentials, expected_uid: u32) -> Result<()> {
-    if peer.uid != expected_uid {
-        return Err(Error::Ipc(format!("rejected peer UID {}, because only UID {expected_uid} may connect", peer.uid)));
+pub fn verify_same_uid(peer_uid: u32, expected_uid: u32) -> Result<()> {
+    if peer_uid != expected_uid {
+        return Err(Error::Ipc(format!("rejected peer UID {peer_uid}, because only UID {expected_uid} may connect")));
     }
     Ok(())
 }
@@ -69,12 +61,10 @@ impl PrivateUnixListener {
     ///
     /// Returns [`Error::Io`] if accepting or reading peer credentials fails, or [`Error::Ipc`] if
     /// the peer UID does not match the socket's owner.
-    pub async fn accept_verified(&self) -> Result<(UnixStream, PeerCredentials)> {
+    pub async fn accept_verified(&self) -> Result<UnixStream> {
         let (stream, _addr) = self.listener.accept().await?;
-        let cred = stream.peer_cred()?;
-        let peer = PeerCredentials { uid: cred.uid(), gid: cred.gid(), pid: cred.pid() };
-        verify_same_uid(peer, self.owner_uid)?;
-        Ok((stream, peer))
+        verify_same_uid(stream.peer_cred()?.uid(), self.owner_uid)?;
+        Ok(stream)
     }
 }
 
@@ -93,17 +83,13 @@ mod tests {
     use egregore_contracts::error::Error;
     use egregore_test_support::temp_socket_dir;
 
-    use super::{PeerCredentials, PrivateUnixListener, verify_same_uid};
+    use super::{PrivateUnixListener, verify_same_uid};
 
     #[test]
     fn verify_same_uid_accepts_matching_and_rejects_mismatched_uid() {
-        // Setup
-        let matching = PeerCredentials { uid: 1000, gid: 1000, pid: Some(42) };
-        let mismatched = PeerCredentials { uid: 1001, gid: 1001, pid: None };
-
         // Execute / Assert
-        assert!(verify_same_uid(matching, 1000).is_ok());
-        assert!(matches!(verify_same_uid(mismatched, 1000), Err(Error::Ipc(_))));
+        assert!(verify_same_uid(1000, 1000).is_ok());
+        assert!(matches!(verify_same_uid(1001, 1000), Err(Error::Ipc(_))));
     }
 
     #[tokio::test]

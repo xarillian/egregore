@@ -64,7 +64,7 @@ fn serve(desk: Arc<KeyDesk>, socket: &Path, ready: &mpsc::Sender<Result<()>>, st
             Err(err) => return drop(ready.send(Err(err))),
         };
         let client: key_desk::Client = capnp_rpc::new_client(KeyDeskServer(desk));
-        let server = spawn_uds_server(listener, move |_peer| client.clone().client);
+        let server = spawn_uds_server(listener, move || client.clone().client);
         drop(ready.send(Ok(())));
         drop(stopped.await);
         server.shutdown().await;

@@ -826,7 +826,7 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 /// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| {
+    Ok(spawn_uds_server(listener, move || {
         let client: sc::swarm_service::Client =
             capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None });
         client.client
@@ -844,7 +844,7 @@ pub fn spawn_agent_swarm_uds_server(
     identity: AgentSwarmIdentity,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| {
+    Ok(spawn_uds_server(listener, move || {
         let client: sc::swarm_service::Client =
             capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: Some(identity.clone()) });
         client.client
