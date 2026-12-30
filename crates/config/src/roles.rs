@@ -14,7 +14,7 @@ use crate::machine::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
 use crate::persistent::{ArchonConfig, validate_project_archon_name};
 use crate::project_archons::names_archon_of;
 use crate::stage::AgentStage;
-use egregore_contracts::{ContextLimit, TerminalInfo};
+use egregore_contracts::{ContextLimit, HookProfile, TerminalInfo};
 use egregore_contracts::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
 
 /// Kind of work an agent launches for. Each role draws its slots from its own pool.
@@ -65,6 +65,16 @@ impl Role {
     #[must_use]
     pub const fn is_archon(&self) -> bool {
         matches!(self, Self::Aeon | Self::Archon(_))
+    }
+
+    /// Returns which of egregore's hooks an agent of this role runs.
+    #[must_use]
+    pub const fn hook_profile(&self) -> HookProfile {
+        match self {
+            Self::Spec | Self::Implementation => HookProfile::TaskBranch,
+            Self::Aeon => HookProfile::Aeon,
+            Self::Archon(_) => HookProfile::Archon,
+        }
     }
 
     /// Returns the role `terminal` launched with, read from its stage label, or `None` for a terminal the daemon did

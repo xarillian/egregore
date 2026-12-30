@@ -13,7 +13,7 @@ pub use egregore_contracts::declared_env::{
     DeclaredEnvironment as RoleEnvironment, DeclaredPath, EXCLUDE_SKILLS, EmbeddedSkill, EmbeddedSkillFile, McpServer,
     PI_EXTENSIONS, PathKind, PiEnvironment, SKILLS, is_machine_path, resolve_manifest_path,
 };
-use egregore_contracts::swarm::{EnvironmentBundle, HookProfile, SubagentAccess};
+use egregore_contracts::swarm::{EnvironmentBundle, SubagentAccess};
 
 use crate::error::{Error, Result};
 use crate::roles::Role;
@@ -164,10 +164,10 @@ impl AgentEnvironment {
             Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
             Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),
         };
-        let (hook_profile, subagent_access, include_code_intelligence) = match &self.role {
-            Role::Spec | Role::Implementation => (HookProfile::TaskBranch, SubagentAccess::Unavailable, true),
-            Role::Aeon => (HookProfile::Archon, SubagentAccess::Herdr, false),
-            Role::Archon(_) => (HookProfile::Archon, SubagentAccess::Unavailable, false),
+        let (subagent_access, include_code_intelligence) = match &self.role {
+            Role::Spec | Role::Implementation => (SubagentAccess::Unavailable, true),
+            Role::Aeon => (SubagentAccess::Herdr, false),
+            Role::Archon(_) => (SubagentAccess::Unavailable, false),
         };
         EnvironmentBundle {
             scope_label,
@@ -176,7 +176,7 @@ impl AgentEnvironment {
             declared: self.declared.clone(),
             baseline_skills: baseline_skills(&self.role),
             include_code_intelligence,
-            hook_profile,
+            hook_profile: self.role.hook_profile(),
             subagent_access,
             claude_disallowed_tools,
             pi_excluded_tools,

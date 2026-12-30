@@ -7,12 +7,12 @@ use egregore_harness_core::environment::{CodeIntelligence, Compaction, Environme
 use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
-/// Returns the hook events an agent launched with `profile` runs. Archons skip task-branch start, guard,
-/// and stop hooks.
+/// Returns the hook events an agent launched with `profile` runs.
 #[must_use]
 pub fn hook_events(profile: HookProfile) -> Vec<HookEvent> {
     match profile {
-        HookProfile::Archon => vec![HookEvent::Secrets, HookEvent::Filter],
+        HookProfile::Aeon => vec![HookEvent::Secrets, HookEvent::Filter],
+        HookProfile::Archon => vec![HookEvent::Start, HookEvent::Secrets, HookEvent::Filter],
         HookProfile::TaskBranch => {
             vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
         }
@@ -129,15 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn archon_hook_profile_omits_task_branch_hooks() {
-        // Setup
-        let task_branch_hooks = [HookEvent::Start, HookEvent::Guard, HookEvent::Stop];
-
+    fn only_a_task_branch_has_the_guard_and_stop_gates_and_the_aeon_also_goes_without_start() {
         // Execute
-        let [archon, task] = [HookProfile::Archon, HookProfile::TaskBranch].map(hook_events);
+        let [aeon, archon, task] = [HookProfile::Aeon, HookProfile::Archon, HookProfile::TaskBranch].map(hook_events);
 
         // Assert
-        assert_eq!(archon, [HookEvent::Secrets, HookEvent::Filter]);
+        assert_eq!(aeon, [HookEvent::Secrets, HookEvent::Filter]);
+        assert_eq!(archon, [HookEvent::Start, HookEvent::Secrets, HookEvent::Filter]);
+        let task_branch_hooks = [HookEvent::Guard, HookEvent::Stop];
         assert!(archon.iter().chain(&task_branch_hooks).all(|event| task.contains(event)));
     }
 }
