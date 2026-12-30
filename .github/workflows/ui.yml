@@ -8,7 +8,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   changes:
@@ -36,7 +36,8 @@ jobs:
   test:
     name: Test on ${{ matrix.runner }}
     needs: changes
-    if: needs.changes.outputs.window == 'true'
+    # A dispatched run saves the caches of its branch, so it tests the window whether or not the window changed.
+    if: needs.changes.outputs.window == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -51,9 +52,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            .
-            ui
+          workspaces: ui
+          shared-key: ui
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Install the Linux packages
         if: runner.os == 'Linux'
