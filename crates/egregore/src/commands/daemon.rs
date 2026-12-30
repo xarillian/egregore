@@ -603,16 +603,8 @@ fn run_foreground(
                 log: deps.log,
             };
             drop(persistent_runner.tick(services, now)?);
-            let once_result = run_once(
-                &daemon_cfg,
-                &projects.handles(),
-                &deps,
-                &mut inhibitor,
-                now_epoch_secs,
-                || live.digest_delivery(),
-                &context,
-            )
-            .map(drop);
+            let once_result =
+                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
             let drained = persistent_runner.drain_in_flight(services, now_epoch_secs).map(drop);
             persistent_runner.shutdown();
             // A `--once` run has no loop to ask working agents to stop. Ask after the drain, since a Stop can arrive
@@ -675,13 +667,8 @@ fn run_foreground(
             } else {
                 LoopErrors::Console(io::stderr())
             };
-            let options = ControllerOptions {
-                interval_override,
-                poll_step: Duration::from_secs(30),
-                now_epoch_secs,
-                connect_digest: || live.digest_delivery(),
-                stderr,
-            };
+            let options =
+                ControllerOptions { interval_override, poll_step: Duration::from_secs(30), now_epoch_secs, stderr };
             let factory = FactoryController::new(&mut projects, &deps, &context, options);
             let mut controller = SwarmAeonController {
                 factory,
