@@ -79,6 +79,7 @@ impl ResourceSet {
         Resource::FailedRuns,
         Resource::PickupIssues,
         Resource::FailingSince,
+        Resource::MentionedIssues,
     ]);
 
     /// Returns whether `resource` is included in this refresh set.
