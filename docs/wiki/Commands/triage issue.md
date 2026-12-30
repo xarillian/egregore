@@ -22,7 +22,7 @@ When the classifiers lead to different results, the strictest one applies, so an
 
 ## Ask the operator
 
-For the result `ask`, triage puts a poll on the [[divining|board]] with the reasons and two answers, `Start it` and `Send it back`. Only the operator's answer counts.
+For the result `ask`, triage puts a poll on the [[divining|board]] with the reasons and two answers, `Start it` and `Send it back`. Only the operator's answer counts. An acknowledgement, or an answer in other words, sends the issue back with what the operator wrote.
 
 - **While it waits:** the issue stays in Todo, holds no slot, and has the condition `start_with_operator` in [[state]] and in the Inbox. The question is stored in `egregore.db`, so a restart of the daemon neither loses it nor asks again.
 - **Start it:** the daemon starts the issue as soon as it has a slot, without judging it again.

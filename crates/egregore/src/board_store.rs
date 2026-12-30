@@ -150,15 +150,18 @@ fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
     })
 }
 
-/// Returns what the operator answered on `thread`. Another author's verdict withdraws the question.
+/// Returns what the operator answered on `thread`. Only [`START`] starts the issue, so an acknowledgement or an answer in
+/// the operator's own words sends it back with what they wrote. Another author's verdict withdraws the question.
 fn answer_on(thread: &ThreadDetail) -> IssueAnswer {
     let verdict = thread.attachments.iter().find_map(|attachment| attachment.verdict.as_ref());
     match verdict {
         None if thread.summary.status == ThreadStatus::Open => IssueAnswer::Unanswered,
         Some(verdict) if verdict.actor_role == AuthorRole::Operator => match verdict.choice.as_deref() {
             Some(START) => IssueAnswer::Start,
-            Some(SEND_BACK) => IssueAnswer::SendBack { note: verdict.note.clone() },
-            Some(_) | None => IssueAnswer::Withdrawn,
+            choice @ (Some(_) | None) => {
+                let own_words = choice.filter(|choice| *choice != SEND_BACK).unwrap_or("");
+                IssueAnswer::SendBack { note: format!("{own_words} {}", verdict.note).trim().to_owned() }
+            }
         },
         Some(_) | None => IssueAnswer::Withdrawn,
     }
@@ -390,6 +393,24 @@ mod tests {
         assert_eq!(answers, [IssueAnswer::Start, returned, IssueAnswer::Unanswered]);
         let open = OpenIssueQuestion { thread: waiting, repo: "acme/app".to_owned(), issue: "#9".to_owned() };
         assert_eq!(specs.open_issue_questions().expect("open questions"), [open]);
+    }
+
+    #[test]
+    fn an_issue_question_acknowledged_or_answered_in_other_words_sends_the_issue_back_with_them() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let acknowledged = ask(&specs, 7);
+        let in_other_words = ask(&specs, 8);
+        let posted = specs.with_store(|store| store.get_thread(&ThreadId::parse(&acknowledged)?));
+
+        // Execute
+        rule(&specs, &posted.expect("read").expect("posted"), VerdictKind::Ack, "Not now.");
+        answer(&specs, &in_other_words, AuthorRole::Operator, "Split it first", "It is two issues.");
+        let answers = [&acknowledged, &in_other_words].map(|thread| specs.issue_answer(thread).expect("answer"));
+
+        // Assert
+        let sent_back = |note: &str| IssueAnswer::SendBack { note: note.to_owned() };
+        assert_eq!(answers, [sent_back("Not now."), sent_back("Split it first It is two issues.")]);
     }
 
     #[test]
