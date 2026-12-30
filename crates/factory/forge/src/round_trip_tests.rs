@@ -302,8 +302,7 @@ fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs()
     assert_eq!(on_forgejo, [Some("2026-12-07T09:00:00Z".to_owned()), None]);
 }
 
-/// A listed pull request whose posted `Review triage` status did not pass, so the listing on GitLab and Forgejo read no
-/// threads.
+/// A listed pull request that could not merge, so the listing on GitLab and Forgejo read no threads.
 fn listed(number: u64) -> OpenPullRequest {
     OpenPullRequest {
         opened_at: None,
@@ -335,15 +334,17 @@ fn every_forge_tells_whether_a_listed_pull_request_has_an_unresolved_thread() {
         ("/api/v4/projects/acme%2Fapp/merge_requests/7/discussions", RESOLVED),
         ("/api/v4/projects/acme%2Fapp/merge_requests/8/discussions", UNRESOLVED),
         (
-            "/api/v1/repos/acme/app/pulls/7/comments",
+            "/api/v1/repos/acme/app/pulls/7/reviews/1/comments",
             r#"[{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":{"login":"dev"}}]"#,
         ),
         (
-            "/api/v1/repos/acme/app/pulls/8/comments",
+            "/api/v1/repos/acme/app/pulls/8/reviews/2/comments",
             r#"[{"id":2,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":null}]"#,
         ),
+        ("/api/v1/repos/acme/app/pulls/7/reviews", r#"[{"id":1,"state":"COMMENT"}]"#),
+        ("/api/v1/repos/acme/app/pulls/8/reviews", r#"[{"id":2,"state":"COMMENT"}]"#),
     ]);
     let base = server.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");

@@ -82,6 +82,33 @@ fn a_closed_issue_without_a_recorded_stage_is_outside_the_triage_stage() {
 }
 
 #[test]
+fn only_an_open_dependency_blocks_an_issue() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => {
+            let closed = ISSUE.replace(r#""number":7"#, r#""number":5"#).replace("open", "closed");
+            let open = ISSUE.replace(r#""number":7"#, r#""number":6"#);
+            (200, format!("[{closed},{open}]"))
+        }
+        ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
+        ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let tracker = tracker(&server).expect("tracker");
+
+    // Execute
+    let queued = tracker.list_open_issues().expect("queued issues");
+    let issue = tracker.get_issue(&IssueId::Forgejo(7)).expect("issue");
+
+    // Assert
+    assert_eq!(queued[0].open_blockers, ["#6"]);
+    assert_eq!(issue.open_blockers, ["#6"]);
+}
+
+#[test]
 fn a_reported_snag_is_recorded_as_under_specified() {
     // Setup
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
@@ -266,6 +293,7 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
             (200, r#"{"workflow_runs":[]}"#.to_owned())
         }
         ("GET", "/api/v1/repos/acme/app/pulls/9/reviews?limit=50&page=1") => (200, reviews.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/pulls/9/reviews/1/comments") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
