@@ -16,4 +16,4 @@ A passing `verify` records the content of the worktree, so `stop` skips the comm
 
 - [[hook]]
 - [[Project manifest]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

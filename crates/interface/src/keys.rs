@@ -3,7 +3,7 @@
 use egregore_contracts::DaemonPollingState;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 
-use crate::board::{BoardAttachmentKind, Panel};
+use crate::board::{BoardAttachmentKind, BoardRemindWhen, Panel};
 use crate::draft::Caret;
 use crate::graph::GraphDir;
 use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
@@ -19,6 +19,7 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         Prompt::ConfirmQuit => return Some(Action::Cancel),
         _ if interrupt => return Some(Action::AskQuit),
         Prompt::Writing(_) | Prompt::Denying(_) => return writing(key.code),
+        Prompt::Reminding { .. } => return reminding(key.code),
         Prompt::None => {}
     }
     if model.phase != Phase::Running {
@@ -51,7 +52,7 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (Panel::Graph, _, KeyCode::Char('0') | KeyCode::Home) => Some(Action::GraphResetView),
         (Panel::Board, _, KeyCode::Char('d')) => Some(Action::DismissThread),
         (Panel::Board, _, KeyCode::Char('u')) => Some(Action::UpvoteThread),
-        (Panel::Board, _, KeyCode::Char('s')) => Some(Action::SnoozeThread),
+        (Panel::Board, _, KeyCode::Char('s')) => Some(Action::AskRemindWhen),
         (Panel::Board, false, KeyCode::Enter) => Some(Action::OpenSelectedThread),
         (Panel::Board, true, KeyCode::Char('t')) => Some(Action::WriteReply),
         (Panel::Board, true, KeyCode::Char('y')) => Some(Action::Approve),
@@ -98,6 +99,20 @@ fn scroll(code: KeyCode) -> Option<Scroll> {
     ]
     .into_iter()
     .find_map(|(key, way)| (key == code).then_some(way))
+}
+
+/// The choices of the reminder prompt: the key, what it says, and when the thread comes back.
+pub(crate) const REMINDER_CHOICES: [(char, &str, BoardRemindWhen); 3] = [
+    ('1', "in an hour", BoardRemindWhen::InAnHour),
+    ('2', "tomorrow", BoardRemindWhen::TomorrowMorning),
+    ('3', "on a change", BoardRemindWhen::WhenSomethingChanges),
+];
+
+fn reminding(code: KeyCode) -> Option<Action> {
+    if code == KeyCode::Esc {
+        return Some(Action::Cancel);
+    }
+    REMINDER_CHOICES.iter().find_map(|(key, _, when)| (KeyCode::Char(*key) == code).then_some(Action::Remind(*when)))
 }
 
 fn writing(code: KeyCode) -> Option<Action> {
@@ -164,7 +179,7 @@ mod tests {
     use egregore_contracts::DaemonPollingState;
 
     use super::{HINTS_WIDTH, action, hints, wheel};
-    use crate::board::Panel;
+    use crate::board::{BoardRemindWhen, Panel};
     use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 
     fn hints_width(model: &Model) -> usize {
@@ -175,6 +190,28 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_reminder_prompt_takes_its_three_choices_and_esc_and_no_other_key() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        model.panel = Panel::Board;
+        model.prompt = Prompt::Reminding { thread_id: "thr-1".to_owned(), board_id: "acme".to_owned() };
+        let keys = ['1', '2', '3', '4', 'd', 's', 'q'].map(KeyCode::Char);
+
+        // Execute
+        let actions = keys.map(|code| action(&model, key(code)));
+        let cancelled = action(&model, key(KeyCode::Esc));
+
+        // Assert
+        let [hour, tomorrow, change, others @ ..] = actions;
+        assert_eq!(hour, Some(Action::Remind(BoardRemindWhen::InAnHour)));
+        assert_eq!(tomorrow, Some(Action::Remind(BoardRemindWhen::TomorrowMorning)));
+        assert_eq!(change, Some(Action::Remind(BoardRemindWhen::WhenSomethingChanges)));
+        assert_eq!(others, [None, None, None, None]);
+        assert_eq!(cancelled, Some(Action::Cancel));
     }
 
     #[test]
@@ -418,7 +455,7 @@ mod tests {
         model.panel = Panel::Board;
         assert_eq!(action(&model, key(KeyCode::Enter)), Some(Action::OpenSelectedThread));
         assert_eq!(action(&model, key(KeyCode::Char('u'))), Some(Action::UpvoteThread));
-        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::SnoozeThread));
+        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::AskRemindWhen));
         assert_eq!(action(&model, key(KeyCode::Char('y'))), None);
 
         // Board detail (open thread) + hints for each attachment kind
@@ -448,7 +485,7 @@ mod tests {
         assert_eq!(action(&model, key(KeyCode::Char('t'))), Some(Action::WriteReply));
         assert_eq!(action(&model, key(KeyCode::Char('d'))), Some(Action::DismissThread));
         assert_eq!(action(&model, key(KeyCode::Char('u'))), Some(Action::UpvoteThread));
-        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::SnoozeThread));
+        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::AskRemindWhen));
         assert_eq!(action(&model, key(KeyCode::Char('y'))), Some(Action::Approve));
         assert_eq!(action(&model, key(KeyCode::Char('n'))), Some(Action::Refuse));
         assert_eq!(action(&model, key(KeyCode::Char('e'))), Some(Action::Revise));

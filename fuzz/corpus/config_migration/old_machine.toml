@@ -1,5 +1,4 @@
 poll_interval_secs = 300
-digest_hour = 6
 
 [[projects]]
 repo = "owner/name"

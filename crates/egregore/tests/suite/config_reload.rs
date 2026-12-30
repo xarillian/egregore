@@ -49,6 +49,22 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
 }
 
 #[test]
+fn an_edited_config_that_adds_a_project_warns_about_its_missing_optional_secret() -> io::Result<()> {
+    // Setup
+    let mut daemon = Daemon::new("reload")?;
+    let billing = daemon.home.join("billing");
+    write_gitlab_project(&billing, "jev")?;
+    daemon.start("")?;
+
+    // Execute
+    daemon.write(&format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", billing.display()))?;
+
+    // Assert
+    let warning = "acme/billing triages with Jev, but its triage will fail: TYPESAFE_API_KEY is not set";
+    daemon.wait_for_lines(warning, 1)
+}
+
+#[test]
 fn an_edited_manifest_that_turns_on_jev_warns_that_the_daemon_did_not_read_its_key() -> io::Result<()> {
     // Setup
     let mut daemon = Daemon::new("reload")?;

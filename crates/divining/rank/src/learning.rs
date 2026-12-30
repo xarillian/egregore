@@ -76,7 +76,7 @@ impl Engagement<'_> {
             EngagementKind::DwellSample => (seconds(self.event.dwell_ms) / 10.0).min(2.0),
             EngagementKind::ScrollSkip => -0.5,
             EngagementKind::ThreadDismissed => -1.5,
-            EngagementKind::ThreadSnoozed => -0.75,
+            EngagementKind::ReminderSet => -0.75,
             EngagementKind::FeedImpression => 0.0,
         }
     }
@@ -178,9 +178,6 @@ fn learn_habits(draft: &mut Draft, telling: &[Engagement<'_>]) {
     if share_of(&[EngagementKind::ThreadDismissed]) > 0.25 {
         draft.scale("dismiss_penalty", |w| &mut w.dismiss_penalty, GROW, &(60.0..=200.0), SMALLEST_CHANGE);
     }
-    if share_of(&[EngagementKind::ThreadSnoozed]) > 0.20 {
-        draft.scale("snooze_penalty", |w| &mut w.snooze_penalty, GROW, &(30.0..=120.0), SMALLEST_CHANGE);
-    }
 }
 
 /// Favours fresh threads more when the operator answers within half an hour, and lets threads age slower when they
@@ -223,7 +220,7 @@ fn is_telling(event: &EngagementEvent) -> bool {
         | EngagementKind::ReplySent
         | EngagementKind::ReactionSet
         | EngagementKind::ThreadDismissed
-        | EngagementKind::ThreadSnoozed => true,
+        | EngagementKind::ReminderSet => true,
     }
 }
 
@@ -371,7 +368,6 @@ mod tests {
         let habits = [
             (EngagementKind::ScrollSkip, "skip_penalty"),
             (EngagementKind::ThreadDismissed, "dismiss_penalty"),
-            (EngagementKind::ThreadSnoozed, "snooze_penalty"),
             (EngagementKind::ThreadOpened, "open_boost"),
         ];
 
@@ -459,7 +455,6 @@ mod tests {
             (EngagementKind::ScrollSkip, 9, 11, "skip_penalty"),
             (EngagementKind::ThreadOpened, 3, 2, "open_boost"),
             (EngagementKind::ThreadDismissed, 2, 6, "dismiss_penalty"),
-            (EngagementKind::ThreadSnoozed, 1, 4, "snooze_penalty"),
         ];
         let habit = |kind, times, others| {
             let mut events = engage("t", 7_200, &vec![kind; times]);
@@ -482,7 +477,7 @@ mod tests {
     fn every_way_of_turning_away_from_urgent_threads_lowers_their_weight() {
         // Setup
         let threads = BTreeMap::from([thread("t", "alice", Urgency::Urgent)]);
-        let turning_away = [EngagementKind::ScrollSkip, EngagementKind::ThreadDismissed, EngagementKind::ThreadSnoozed];
+        let turning_away = [EngagementKind::ScrollSkip, EngagementKind::ThreadDismissed, EngagementKind::ReminderSet];
 
         // Execute
         let learned = turning_away
@@ -498,11 +493,11 @@ mod tests {
     fn an_urgency_moves_only_when_the_operator_clearly_leans_one_way() {
         // Setup
         let threads = BTreeMap::from([thread("t", "alice", Urgency::Urgent)]);
-        let mix = |welcomed, skipped, dismissed, snoozed| {
+        let mix = |welcomed, skipped, dismissed, reminded| {
             let mut events = engage("t", 60, &vec![EngagementKind::ReactionSet; welcomed]);
             events.extend(engage("t", 60, &vec![EngagementKind::ScrollSkip; skipped]));
             events.extend(engage("t", 60, &vec![EngagementKind::ThreadDismissed; dismissed]));
-            events.extend(engage("t", 60, &vec![EngagementKind::ThreadSnoozed; snoozed]));
+            events.extend(engage("t", 60, &vec![EngagementKind::ReminderSet; reminded]));
             changes(&RankWeights::default(), &events, &threads)
         };
 
@@ -587,7 +582,7 @@ mod properties {
             EngagementKind::ReactionSet,
             EngagementKind::ScrollSkip,
             EngagementKind::ThreadDismissed,
-            EngagementKind::ThreadSnoozed,
+            EngagementKind::ReminderSet,
         ]);
         let event = (prop::sample::select(vec!["urgent", "normal"]), kind, 0_u64..20_000)
             .prop_map(|(thread, kind, delay)| event(thread, kind, delay));

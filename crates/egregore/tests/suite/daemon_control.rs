@@ -552,7 +552,6 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
         .output()?;
     let alarm_list = isolated::egregore(&home).args(["archon", "alarm", "--agent", "herald", "list"]).output()?;
     let tailed = isolated::egregore(&home).args(["archon", "tail", "herald", "--limit", "5"]).output()?;
-    let briefed = isolated::egregore(&home).args(["brief", "--ledger", &db_path.display().to_string()]).output()?;
 
     // Assert
     assert!(enq.status.success(), "{}", String::from_utf8_lossy(&enq.stderr));
@@ -582,10 +581,6 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     assert!(String::from_utf8_lossy(&alarm_list.stdout).contains("check deploy"));
     assert!(tailed.status.success(), "{}", String::from_utf8_lossy(&tailed.stderr));
     assert!(String::from_utf8_lossy(&tailed.stdout).contains("herald completed a turn."));
-    assert!(briefed.status.success(), "{}", String::from_utf8_lossy(&briefed.stderr));
-    let brief_out = String::from_utf8_lossy(&briefed.stdout);
-    assert!(brief_out.contains("Subject: Egregore Digest"), "{brief_out}");
-    assert!(brief_out.contains("herald"), "{brief_out}");
 
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
