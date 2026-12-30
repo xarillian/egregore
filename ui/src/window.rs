@@ -4,6 +4,7 @@
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
 
+use crate::config_keys::{self, ConfigKeys};
 use crate::configs;
 use crate::hc::Core;
 mod corners;
@@ -652,6 +653,7 @@ pub struct AppWindow {
     /// The window's logical width, which limits some pane headers.
     window_width: f32,
     place_write: Option<Task<()>>,
+    keys: Entity<ConfigKeys>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
 }
@@ -678,8 +680,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let runtime =
-            ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        let runtime = ShellRuntime::new_with_components(cx, config_keys::components())
+            .map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}"))
+            .ok();
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
@@ -780,8 +783,24 @@ impl AppWindow {
             _place: None,
             window_width: f32::from(window.viewport_size().width),
             place_write: None,
+            keys: cx.new(|cx| ConfigKeys::new(window, cx)),
             _visibility: None,
         };
+        cx.observe(&w.keys, |this, keys, cx| {
+            if mods::set_needs_key(keys.read(cx).needs_key()) {
+                this.refresh_snapshot_mods(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let place_left = config_keys::left();
+        w._tasks.push(cx.spawn(async move |this, cx| {
+            while place_left.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.keys.update(cx, ConfigKeys::leave)).is_err() {
+                    break;
+                }
+            }
+        }));
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             this.resize_pane_headers(window, cx);
@@ -2130,6 +2149,10 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The request to unlock a password manager takes the keyboard back by itself.
+        if self.keys.read(cx).asks() {
+            return;
+        }
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
@@ -2236,7 +2259,7 @@ impl AppWindow {
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
         let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
-        if dialog || self.focused_block.is_some() || !window_holds_keys {
+        if self.keys.read(cx).asks() || dialog || self.focused_block.is_some() || !window_holds_keys {
             return;
         }
         if let Some(f) = self.focused_pane.as_ref().and_then(|p| self.pane_focus(p, cx)) {
@@ -5617,7 +5640,7 @@ impl AppWindow {
     /// dialogs and windows too (toasts close). Hidden copies start fresh when
     /// shown. Terminals, the core and the layout stay.
     fn restart_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let fresh = match ShellRuntime::replace_default(cx) {
+        let fresh = match ShellRuntime::replace_default(cx, config_keys::components()) {
             Ok(fresh) => fresh,
             Err(e) => {
                 tracing::error!("could not start a new script runtime: {e:#}");
@@ -6541,6 +6564,31 @@ impl AppWindow {
         }
     }
 
+    /// Draws the keys where the Config page keeps their place, after the mods and under the dialogs.
+    fn keys_page(&self) -> impl IntoElement {
+        let keys = self.keys.clone();
+        canvas(
+            move |_, window, cx| {
+                let spot = config_keys::spot()?;
+                let mut page = div().w(spot.bounds.size.width).child(keys).into_any_element();
+                let room = size(spot.bounds.size.width.into(), AvailableSpace::MinContent);
+                if config_keys::reserve(page.layout_as_root(room, window, cx).height) {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+                window.with_content_mask(Some(spot.clip.clone()), |window| {
+                    page.prepaint_at(spot.bounds.origin, window, cx);
+                });
+                Some((page, spot.clip))
+            },
+            |_, drawn, window, cx| {
+                if let Some((mut page, clip)) = drawn {
+                    window.with_content_mask(Some(clip), |window| page.paint(window, cx));
+                }
+            },
+        )
+        .absolute()
+    }
+
     fn render_overlays(
         &self,
         viewport: Size<Pixels>,
@@ -7377,6 +7425,9 @@ impl Render for AppWindow {
                 {
                     return;
                 }
+                if this.keys.read(cx).asks() {
+                    return;
+                }
                 // Nothing selected: the copy chord goes to the program (#216).
                 if a.id() == "terminal.copy" {
                     if !this.copy_key(w, cx) {
@@ -7387,6 +7438,7 @@ impl Render for AppWindow {
                 this.run_action(a.id(), w, cx);
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| match a.command() {
+                _ if this.keys.read(cx).asks() => {}
                 Ok((name, args)) => {
                     #[cfg(target_os = "macos")]
                     if let Some(action) = crate::macos::action(&name) {
@@ -7442,11 +7494,13 @@ impl Render for AppWindow {
                 }),
             )
             .child(tree)
+            .child(self.keys_page())
             .child(counts)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .children(self.keys.read(cx).layers())
             .child(crate::bench::frame_end())
     }
 }
@@ -11032,6 +11086,8 @@ export default class Probe extends View {
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
     include!("window/config_page_tests.rs");
+    #[cfg(unix)]
+    include!("window/config_keys_tests.rs");
     include!("window/page_tests.rs");
     include!("window/api_version_tests.rs");
     #[cfg(unix)]

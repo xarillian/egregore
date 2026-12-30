@@ -1570,6 +1570,9 @@ functions that change the board or an archon write anything.
   goes. `projectAt(folder)` resolves with the main checkout of a folder's
   repository and the name that `[projects]` gives it. These functions concern this computer alone. The shipped `config`
   and `archons` mods are the pages that use them.
+- `needsKey()`: whether a project needs a key that is missing or locked. It is false while no
+  daemon runs. `keys_page()` from the module `egregore-ui` keeps the place where the window draws the keys itself. It
+  takes nothing and tells nothing, and only the last one drawn shows the keys. Never ask for a key or a password in a mod.
 - `prompts()` (`prompts`: every prompt egregore sends and every skill it gives its agents; `placeholders`: what each
   `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to

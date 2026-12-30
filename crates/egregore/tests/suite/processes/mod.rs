@@ -48,9 +48,15 @@ impl Daemon {
 
     /// Starts the daemon on `config` and waits until it lists terminals, which it does once its sockets answer.
     pub(crate) fn start(&mut self, config: &str) -> io::Result<()> {
-        self.write(config)?;
         // An earlier start of this daemon left its own listings behind.
         let listed = self.listings();
+        self.begin(config, &[])?;
+        self.wait_for_listings(listed + 1)
+    }
+
+    /// Starts the daemon on `config` with `env` also set, and does not wait for it.
+    pub(crate) fn begin(&mut self, config: &str, env: &[(&str, &Path)]) -> io::Result<()> {
+        self.write(config)?;
         let process = isolated::egregore(&self.home)
             .args(["daemon", "run", "--foreground", "--interval-secs", "1", "--config"])
             .arg(self.config())
@@ -62,13 +68,22 @@ impl Daemon {
             .env_remove("LINEAR_CLIENT_ID")
             .env_remove("TYPESAFE_API_KEY")
             .env_remove("LINEAR_CLIENT_SECRET")
+            .env_remove("FORGEJO_TOKEN")
+            .env_remove("BW_SESSION")
+            .envs(env.iter().copied())
             .current_dir(&self.home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         self.process = Some(process);
-        self.wait_for_listings(listed + 1)
+        Ok(())
+    }
+
+    /// Returns whether the daemon exited cleanly on its own.
+    pub(crate) fn wait(&mut self) -> io::Result<bool> {
+        let mut process = self.process.take().ok_or_else(|| io::Error::other("no daemon runs"))?;
+        Ok(wait_for_exit(&mut process, PATIENCE)?.is_some_and(|status| status.success()))
     }
 
     /// Returns the path of the daemon's `divining.sock`.
@@ -111,9 +126,10 @@ impl Daemon {
 
     /// Asks the daemon to stop and returns whether it exited cleanly.
     pub(crate) fn terminate(&mut self) -> io::Result<bool> {
-        let mut process = self.process.take().ok_or_else(|| io::Error::other("no daemon runs"))?;
+        let process = self.process.take().ok_or_else(|| io::Error::other("no daemon runs"))?;
         signal(&process, "TERM")?;
-        Ok(wait_for_exit(&mut process, PATIENCE)?.is_some_and(|status| status.success()))
+        self.process = Some(process);
+        self.wait()
     }
 }
 

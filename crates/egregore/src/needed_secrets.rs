@@ -2,10 +2,12 @@
 
 use std::fmt;
 
+use egregore_contracts::keys::KeyLoss;
 use egregore_factory_rules::config::{ClassifierBackendKind, ForgeKind, ReviewRuns, SnagTarget, TrackerKind};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::RepoId;
 use egregore_factory_rules::secrets::Secret;
 
 use crate::credentials::{github_secrets, linear_secrets, missing_secret};
@@ -15,7 +17,8 @@ use crate::wiring::LoadedProject;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SecretNeed {
     pub(crate) secret: Secret,
-    /// The project that needs the secret and why, as a clause: `acme/widgets is on Forgejo`.
+    pub(crate) project: RepoId,
+    /// The project and why it needs the secret, as a clause: `acme/widgets is on Forgejo`.
     pub(crate) reason: String,
     pub(crate) without: Without,
 }
@@ -23,8 +26,8 @@ pub(crate) struct SecretNeed {
 /// What stops working without a secret. Displays as a clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Without {
-    NoStart,
-    GhLoginOrNoStart,
+    NoAgents,
+    GhLoginOrNoAgents,
     GhLoginOrNoSnags,
     NoSnags,
     NoTriage,
@@ -35,7 +38,16 @@ impl Without {
     const fn is_worth_a_warning(self) -> bool {
         match self {
             Self::NoSnags | Self::NoTriage => true,
-            Self::NoStart | Self::GhLoginOrNoStart | Self::GhLoginOrNoSnags => false,
+            Self::NoAgents | Self::GhLoginOrNoAgents | Self::GhLoginOrNoSnags => false,
+        }
+    }
+
+    /// Returns what stops when neither the secret nor a stand-in is there.
+    pub(crate) const fn loss(self) -> KeyLoss {
+        match self {
+            Self::NoAgents | Self::GhLoginOrNoAgents => KeyLoss::Agents,
+            Self::GhLoginOrNoSnags | Self::NoSnags => KeyLoss::Snags,
+            Self::NoTriage => KeyLoss::Triage,
         }
     }
 }
@@ -43,8 +55,8 @@ impl Without {
 impl fmt::Display for Without {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NoStart => "egregore does not start",
-            Self::GhLoginOrNoStart => "egregore uses the `gh` login, and does not start if there is none",
+            Self::NoAgents => "agents cannot work on it",
+            Self::GhLoginOrNoAgents => "egregore uses the `gh` login, and agents cannot work on it if there is none",
             Self::GhLoginOrNoSnags => "its agents' snags are not filed unless `gh` is logged in",
             Self::NoSnags => "its agents' snags are not filed",
             Self::NoTriage => "its triage will fail",
@@ -83,18 +95,20 @@ impl<'p> ProjectNeeds<'p> {
 
     fn add_forge(&mut self) {
         match self.project.config.forge.kind {
-            ForgeKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoStart),
-            ForgeKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoStart),
-            ForgeKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoStart),
+            ForgeKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoAgents),
+            ForgeKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoAgents),
+            ForgeKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoAgents),
         }
     }
 
     fn add_tracker(&mut self) {
         match self.project.config.tracker.kind {
-            TrackerKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoStart),
-            TrackerKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoStart),
-            TrackerKind::Linear => self.add(linear_secrets(self.identity), "tracks issues in Linear", Without::NoStart),
-            TrackerKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoStart),
+            TrackerKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoAgents),
+            TrackerKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoAgents),
+            TrackerKind::Linear => {
+                self.add(linear_secrets(self.identity), "tracks issues in Linear", Without::NoAgents)
+            }
+            TrackerKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoAgents),
         }
     }
 
@@ -114,7 +128,13 @@ impl<'p> ProjectNeeds<'p> {
     fn add(&mut self, secrets: &[Secret], does: &str, without: Without) {
         for &secret in secrets {
             if self.needs.iter().all(|need| need.secret != secret) {
-                self.needs.push(SecretNeed { secret, reason: format!("{} {does}", self.project.repo), without });
+                let repo = &self.project.repo;
+                self.needs.push(SecretNeed {
+                    secret,
+                    project: repo.clone(),
+                    reason: format!("{repo} {does}"),
+                    without,
+                });
             }
         }
     }
@@ -129,6 +149,16 @@ fn decides_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool 
     matches!(choice, Ok(DecisionChoice::Classifier(classifier)) if classifier.backend == ClassifierBackendKind::Jev)
 }
 
+/// Returns why agents cannot work on the project that has `needs`: the first secret it cannot run without that `require`
+/// does not get. Returns `None` when the project can run.
+pub(crate) fn why_it_waits(needs: &[SecretNeed], require: impl Fn(Secret) -> Result<String>) -> Option<String> {
+    needs
+        .iter()
+        .filter(|need| need.without.loss() == KeyLoss::Agents)
+        .find_map(|need| require(need.secret).err())
+        .map(Error::into_reason)
+}
+
 /// Returns a warning for each of `needs` that egregore starts without but `look_up` cannot get, naming what goes
 /// without it. These secrets are optional, so the operator sets only the ones their machine uses.
 pub(crate) fn unset_optional_secrets(
@@ -138,7 +168,7 @@ pub(crate) fn unset_optional_secrets(
     needs
         .iter()
         .filter(|need| need.without.is_worth_a_warning())
-        .filter_map(|SecretNeed { secret, reason, without }| match look_up(*secret) {
+        .filter_map(|SecretNeed { secret, reason, without, .. }| match look_up(*secret) {
             Ok(Some(_)) => None,
             Ok(None) => Some(format!("{reason}, but {without}: {}", missing_secret(*secret))),
             Err(err) => Some(format!("{reason}, but {without}: {err}")),
@@ -156,7 +186,7 @@ mod tests {
     use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::Secret;
 
-    use super::{needed_secrets, unset_optional_secrets};
+    use super::{needed_secrets, unset_optional_secrets, why_it_waits};
     use crate::wiring::LoadedProject;
 
     const SERVITOR: &str = "identity = \"servitor\"\n";
@@ -196,8 +226,8 @@ mod tests {
         // Assert
         assert_eq!(
             operator,
-            ["GH_TOKEN: acme/widgets is on GitHub; egregore uses the `gh` login, and does not start if there is \
-                 none"]
+            ["GH_TOKEN: acme/widgets is on GitHub; egregore uses the `gh` login, and agents cannot work on it if \
+                 there is none"]
         );
         assert_eq!(servitor, Vec::<String>::new());
     }
@@ -206,8 +236,8 @@ mod tests {
     fn a_project_on_gitlab_or_forgejo_needs_that_hosts_token_once_under_either_identity() {
         for identity in ["", SERVITOR] {
             for (kind, need) in [
-                ("gitlab", "GITLAB_TOKEN: acme/widgets is on GitLab; egregore does not start"),
-                ("forgejo", "FORGEJO_TOKEN: acme/widgets is on Forgejo; egregore does not start"),
+                ("gitlab", "GITLAB_TOKEN: acme/widgets is on GitLab; agents cannot work on it"),
+                ("forgejo", "FORGEJO_TOKEN: acme/widgets is on Forgejo; agents cannot work on it"),
             ] {
                 // Setup
                 let manifest = format!(
@@ -236,12 +266,12 @@ mod tests {
                 .map(|(identity, manifest)| needs_of(&machine(identity), manifest).split_off(1));
 
         // Assert
-        assert_eq!(tracked, ["LINEAR_API_KEY: acme/widgets tracks issues in Linear; egregore does not start"]);
+        assert_eq!(tracked, ["LINEAR_API_KEY: acme/widgets tracks issues in Linear; agents cannot work on it"]);
         assert_eq!(
             tracked_as_servitor,
             [
-                "LINEAR_CLIENT_ID: acme/widgets tracks issues in Linear; egregore does not start",
-                "LINEAR_CLIENT_SECRET: acme/widgets tracks issues in Linear; egregore does not start",
+                "LINEAR_CLIENT_ID: acme/widgets tracks issues in Linear; agents cannot work on it",
+                "LINEAR_CLIENT_SECRET: acme/widgets tracks issues in Linear; agents cannot work on it",
             ]
         );
         assert_eq!(filed, ["LINEAR_API_KEY: acme/widgets files snags in Linear; its agents' snags are not filed"]);
@@ -328,6 +358,28 @@ mod tests {
         assert_eq!(review_in_ci, [false, false]);
         assert_eq!(review_in_daemon, [true, true]);
         assert!(issues_at_pickup, "the daemon triages the issues of a GitHub tracker");
+    }
+
+    #[test]
+    fn only_a_secret_that_agents_cannot_work_without_makes_a_project_wait() {
+        // Setup
+        let forgejo =
+            "[forge]\nkind = \"forgejo\"\nhost = \"https://git.example.com\"\n[tracker]\nkind = \"forgejo\"\n";
+        let needs = needed_secrets(&machine(""), &[project(forgejo)]);
+        let lacks = |missing: Secret| {
+            move |secret| match secret == missing {
+                true => Err(Error::Config(format!("{secret} is not set"))),
+                false => Ok("value".to_owned()),
+            }
+        };
+
+        // Execute
+        let without_token = why_it_waits(&needs, lacks(Secret::ForgejoToken));
+        let without_jev = why_it_waits(&needs, lacks(Secret::TypesafeApiKey));
+
+        // Assert
+        assert_eq!(without_token.as_deref(), Some("FORGEJO_TOKEN is not set"));
+        assert_eq!(without_jev, None);
     }
 
     #[test]
