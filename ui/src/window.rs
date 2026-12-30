@@ -2060,7 +2060,7 @@ impl AppWindow {
         }
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_modal = !self.modal_holds_keys(cx);
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2068,7 +2068,7 @@ impl AppWindow {
         self.tab_shown = tab_shown;
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
             if pane_changed
-                && no_dialog
+                && no_modal
                 && let Some(f) = focused.as_deref().and_then(|p| self.pane_focus(p, cx))
             {
                 f.focus(window, cx);
@@ -2077,7 +2077,7 @@ impl AppWindow {
             let shown = self.shown_agent();
             if shown != self.agent_focused || pane_changed {
                 self.agent_focused = shown.clone();
-                if no_dialog && let Some(t) = shown.and_then(|a| self.agent_view(&block, &a)) {
+                if no_modal && let Some(t) = shown.and_then(|a| self.agent_view(&block, &a)) {
                     t.focus.focus(window, cx);
                 }
             }
@@ -2086,7 +2086,7 @@ impl AppWindow {
             self.agent = None;
             // A mod pane takes the keyboard on a click; until then the window holds
             // it, so another tab's terminal can't keep it (and pull its tab back).
-            if no_dialog {
+            if no_modal {
                 focused.and_then(|p| self.pane_focus(&p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
             }
         } else if revealed {
@@ -2254,12 +2254,16 @@ impl AppWindow {
         Ok(())
     }
 
+    /// Whether a dialog, a popup, or the request to unlock a password manager holds the keyboard.
+    fn modal_holds_keys(&self, cx: &App) -> bool {
+        self.keys.read(cx).asks() || self.overlays.iter().any(|o| o.kind.modal_keys())
+    }
+
     /// Gives the focused pane the keyboard, unless something other than the
     /// window holds it: a dialog, a mod block, an input.
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
-        if self.keys.read(cx).asks() || dialog || self.focused_block.is_some() || !window_holds_keys {
+        if self.modal_holds_keys(cx) || self.focused_block.is_some() || !window_holds_keys {
             return;
         }
         if let Some(f) = self.focused_pane.as_ref().and_then(|p| self.pane_focus(p, cx)) {
@@ -4399,7 +4403,7 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys())
+                    if !self.modal_holds_keys(cx)
                         && let Some(f) = self.pane_focus(&id, cx)
                     {
                         f.focus(window, cx);
@@ -4975,7 +4979,7 @@ impl AppWindow {
         }
         self.focused_block = Some(id.to_owned());
         self.sync(window, cx);
-        if !self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if !self.modal_holds_keys(cx) {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
@@ -5204,7 +5208,8 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() {
+        let takes_keys = kind.modal_keys() && !self.keys.read(cx).asks();
+        if takes_keys {
             focus.focus(window, cx);
         }
         if layout.is_none() {
@@ -5251,9 +5256,7 @@ impl AppWindow {
         }
         if has_layout {
             self.sync(window, cx);
-            if kind.modal_keys()
-                && let Some(t) = first_term.and_then(|b| self.terms.get(&b))
-            {
+            if takes_keys && let Some(t) = first_term.and_then(|b| self.terms.get(&b)) {
                 t.focus.focus(window, cx);
             }
         } else {
@@ -5673,7 +5676,9 @@ impl AppWindow {
         // A failure in the fresh VM gets reported, not retried forever.
         self.restarting_mods = true;
         // The frame takes the keyboard first, as when it opened.
-        if let Some(focus) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()) {
+        if !self.keys.read(cx).asks()
+            && let Some(focus) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone())
+        {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
