@@ -61,8 +61,8 @@ impl usage_desk::Server for UsageDeskServer {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the daemon does not take the report within a
-/// second, and the daemon's own error when it refuses it.
+/// Returns [`Error::Config`] when the daemon does not take the report within a second, and the daemon's own error when it
+/// refuses it.
 pub(crate) fn report_limits(socket: &Path, limits: &[AllowanceLimit]) -> Result<()> {
     call_if_live_within(socket, TAKEN_WITHIN, async |service: dc::divining_service::Client| {
         Ok(send(&service, limits).await?)
