@@ -1,0 +1,7 @@
+{
+  "api_version": 1,
+  "place": "none",
+  "title": "Archons",
+  "focusable": true,
+  "page": { "name": "Archons", "icon": "mods/archons/archons.svg", "order": 30 }
+}

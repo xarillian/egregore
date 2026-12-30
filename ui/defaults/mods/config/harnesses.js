@@ -21,23 +21,12 @@ export class Harnesses {
 
   cell(cell) {
     const { t, controls, v } = this.page;
-    const shown = cell.slot ? this.slotShown(cell) : controls.shown(cell, null);
+    const shown = controls.shown(cell, null);
     const refusal = shown.refusal;
     return v_flex().w(WIDTHS[cell.name]).flex_none().pb(3).border_b_3().border_color(shown.isChanged ? t.ring : `${t.background.slice(0, 7)}00`)
       .child(div().id(`cell-${shown.id}`).tooltip(shown.title).text_color(shown.own ? t.foreground : t.muted)
         .child(controls.draw(`set-global-${shown.id}`, { ...cell, isCompact: true, width: ["model", "menu"].includes(cell.type) ? WIDTHS[cell.name] : undefined }, shown, shown.set)))
       .when(Boolean(refusal), el => el.child(div().text_size(13).text_color(t.red_text).child(refusal ?? "")));
-  }
-
-  slotShown(cell) {
-    const { controls, v } = this.page;
-    const { slot, field } = cell;
-    const { path } = v.livePlace(null);
-    const value = slot.fields[field] ?? null;
-    return { id: `role_slots-${slot.index}-${field}`, title: `role_slots.${field}\n${path}`, value, own: value !== null,
-      isChanged: slot.isNew || v.changes().some(({ path: at, key }) => at === path && key?.[0] === "role_slots" && key[1] === slot.index && key[2] === field),
-      refusal: v.refusal(path, ["role_slots", slot.index, field]) ?? (field === "harness" ? v.refusal(path, ["role_slots", slot.index]) : null),
-      set: next => controls.slot(cell, next) };
   }
 
   roles() {

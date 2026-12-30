@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::json;
 
-use super::{ArchonFiles, MachineText};
+use super::{ArchonFiles, MachineText, archon_paths, archons_dir};
 use crate::changes::{Change, plan};
 use crate::edit::Step;
 use crate::machine::DaemonConfig;
@@ -222,7 +222,7 @@ fn a_hidden_file_such_as_the_lock_of_an_editor_is_no_archon() {
 }
 
 #[test]
-fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manifest() {
+fn a_broken_archon_file_refuses_no_edit_of_the_machine_config_or_of_a_manifest() {
     // Setup
     let machine = Machine::with("");
     let manifest = machine.0.join("app/.agents/egregore.toml");
@@ -242,7 +242,7 @@ fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manif
     let of_machine = edit(machine.config(), "poll_interval_secs", json!(90));
 
     // Assert
-    assert_eq!((of_manifest, of_machine), (0, 1));
+    assert_eq!((of_manifest, of_machine), (0, 0));
 }
 
 #[test]
@@ -327,4 +327,21 @@ fn role_slots_may_name_a_file_archon_in_every_check_of_the_text() {
     assert_eq!(shown[0].error, None);
     assert!(loaded.is_ok(), "{loaded:?}");
     assert!(migrated.is_ok(), "{migrated:?}");
+}
+
+#[test]
+fn the_archon_files_of_a_folder_are_the_toml_files_in_it_sorted() {
+    // Setup
+    let machine = Machine::with("");
+    let dir = archons_dir(&machine.config());
+    fs::create_dir_all(&dir).expect("folder");
+    for name in ["notes.toml", "docs.toml", "docs.md"] {
+        fs::write(dir.join(name), "").expect("file");
+    }
+
+    // Execute
+    let found = archon_paths(&dir).expect("reads");
+
+    // Assert
+    assert_eq!(found, [dir.join("docs.toml"), dir.join("notes.toml")]);
 }
