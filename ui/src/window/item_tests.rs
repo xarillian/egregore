@@ -461,6 +461,8 @@ fn item_names(cx: &mut gpui::TestAppContext) {
     // Setup
     let (_view, daemon, cx) = open_item(cx, work_item(528, Step::Implementation), vec![question_thread("thr-1")]);
     daemon.answers().mention_names = mention_names();
+    // An input tells of its focus only in an active window.
+    cx.update(|window, _| window.activate_window());
     after_reads(cx, &daemon, 1);
     let send = once_drawn(cx, "send-thr-1");
     tick(cx);
