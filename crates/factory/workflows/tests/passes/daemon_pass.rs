@@ -251,6 +251,47 @@ fn a_ready_issue_gets_one_agent_whose_run_the_ledger_follows_to_its_end() -> Tes
 }
 
 #[test]
+fn a_claim_that_failed_after_its_launch_is_retried_without_another_launch() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.refuse_claims(Some("HTTP 502"));
+
+    // Execute
+    let first = factory.pass(1_000)?;
+    let after_refusal = factory.app.tracker.stage(42);
+    factory.app.tracker.refuse_claims(None);
+    let second = factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!((first.launched.len(), second.launched.len()), (1, 0));
+    assert_eq!(after_refusal, Some(Stage::Ready));
+    assert_eq!(factory.app.tracker.stage(42), Some(Stage::InProgress));
+    Ok(())
+}
+
+#[test]
+fn a_restarted_daemon_records_once_the_merge_of_a_pull_request_it_left_open() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_797_969_600)?;
+    factory.app.open_pull_request(8, 43);
+    factory.app.merge_all(1_797_970_000);
+    factory.restart();
+
+    // Execute
+    factory.pass(1_797_973_200)?;
+    factory.pass(1_797_973_260)?;
+
+    // Assert
+    let changes = factory.changes()?;
+    assert_eq!(changes.iter().filter(|change| change.ends_with("state merged")).count(), 1, "{changes:?}");
+    assert!(!changes.iter().any(|change| change.contains("PR 8")), "{changes:?}");
+    Ok(())
+}
+
+#[test]
 fn a_pull_request_is_followed_from_its_failed_ci_to_its_merge() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;

@@ -987,6 +987,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             get) echo '{{\"address\":\"t-legacy\",\"status\":{{\"state\":\"idle\"}},\"labels\":{{}}}}' ;;\n  \
              run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\n  \
              send) shift; printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\nesac\n"
         ),

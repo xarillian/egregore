@@ -23,8 +23,9 @@ use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
     FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
-    OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StallOutcome, StallRecord,
-    StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
+    OpenPullRequest, PullRequestObservation, RecordedPullRequest, RefusalCause, RepoId, SpecReviewOutcome, Stage,
+    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit,
+    UsageLimitObservation, WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -838,6 +839,10 @@ impl StateStore for Ledger {
 
     fn issues_read_until(&self, _repo: &RepoId, _source: &str) -> Result<Option<u64>> {
         Ok(None)
+    }
+
+    fn recorded_open_pull_requests(&self, _repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
+        Ok(Vec::new())
     }
 
     fn observe_waits(&self, _repo: &RepoId, _waits: &[WaitObservation], _at: u64) -> Result<Vec<Change>> {
