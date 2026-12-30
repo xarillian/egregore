@@ -56,6 +56,11 @@ impl Reader {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod rounds;
+#[cfg(test)]
+use rounds::rest;
+
 const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.
 const APPLIED_WITHIN: Duration = Duration::from_millis(100);
@@ -121,7 +126,7 @@ async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(until_next_round(undo_ends, now_ms())) => {}
+            () = rest("swarm", until_next_round(undo_ends, now_ms())) => {}
         }
     }
 }
@@ -230,7 +235,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(next_round) => {}
+            () = rest("divining", next_round) => {}
         }
     }
 }
@@ -272,7 +277,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(next_round) => {}
+            () = rest("factory", next_round) => {}
         }
     }
 }
@@ -320,6 +325,12 @@ fn undo_ends(held: &[HeldAnswer]) -> impl Iterator<Item = u64> {
 /// Returns when the undo time of each reaction to `work` ends, in milliseconds since the epoch.
 fn reaction_ends(work: &[WorkForOperator]) -> impl Iterator<Item = u64> {
     work.iter().filter_map(|work| work.reactions.undo.map(|undo| undo.undo_until_ms))
+}
+
+/// Waits between two rounds of the reader of `_service`.
+#[cfg(not(test))]
+async fn rest(_service: &'static str, wait: Duration) {
+    tokio::time::sleep(wait).await;
 }
 
 /// Returns [`READ_EVERY`], or less when an undo time ends sooner. `undo_ends` are milliseconds since the epoch.
