@@ -25,7 +25,7 @@ The operator sets one of three states, which the ledger keeps across restarts:
 | Pause (`Paused`) | `egregore daemon pause`, `p` in the interface, or **Pause** in the window | Starts no agent, wakes no archon, merges nothing, repairs no CI, and sends agents no message. Running agents finish their work. |
 | Stop (`Stopped`) | `egregore daemon stop`, or **Stop** in the window | Does everything Pause does, and asks each working servitor to finish its step and end its turn. |
 
-While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
+While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play, except the claim of an issue whose agent it has just launched. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
 
 Pause after Stop leaves stopped agents stopped. Only Play or `egregore daemon resume` continues them.
 

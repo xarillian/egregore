@@ -244,7 +244,9 @@ fn config_page_saves(cx: &mut gpui::TestAppContext) {
         assert!(lines.contains(line) || lines.contains(&line.replace('"', "\\\"")), "{line} in {lines}");
     }
     assert_eq!(before_save, [machine.clone(), manifest.clone()]);
-    assert_eq!(saved, [machine.replace("300", "360"), manifest.replace("\"trunk\"", "\"main\"")]);
+    // Replace the whole line, since the path of the project holds the process id, which can contain "300".
+    let machine_saved = machine.replace("poll_interval_secs = 300", "poll_interval_secs = 360");
+    assert_eq!(saved, [machine_saved, manifest.replace("\"trunk\"", "\"main\"")]);
     assert_eq!(files(), [machine, manifest]);
 }
 

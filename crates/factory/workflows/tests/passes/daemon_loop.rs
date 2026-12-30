@@ -15,7 +15,7 @@ use egregore_factory_rules::ports::{
     AnswerFrom, BlockingRequest, Checkout, HarnessLauncher as _, LedgerStore, OpenRequest, RequestKind, Stage,
 };
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
+    ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::work_registry::WorkRegistry;
@@ -687,12 +687,18 @@ fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResu
     Ok(())
 }
 
-/// A log that pauses the daemon at its first line, which a sweep writes once it asked an agent.
-struct PausesAfterAnAsk<'a>(&'a dyn LedgerStore);
+/// A log that pauses the daemon at each line it records while `is_due` holds.
+struct PausesOnceDue<'a> {
+    ledger: &'a dyn LedgerStore,
+    is_due: &'a dyn Fn() -> bool,
+}
 
-impl DaemonLog for PausesAfterAnAsk<'_> {
+impl DaemonLog for PausesOnceDue<'_> {
     fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
+        if (self.is_due)() {
+            self.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)?;
+        }
+        Ok(())
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -706,14 +712,35 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     let factory = Factory::new("", "")?;
     let agents = implementing(&factory, &[42, 43])?;
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
+    // A sweep writes its first line once it asked an agent.
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &|| true };
 
     // Execute
-    ask_agents_to_stop(&factory.herdr, &factory.ledger, &PausesAfterAnAsk(&factory.ledger), 1_000)?;
+    ask_agents_to_stop(&factory.herdr, &factory.ledger, &log, 1_000)?;
 
     // Assert
     let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
     assert_eq!(sent, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
     assert_eq!(factory.ledger.stop_requests()?, []);
+    Ok(())
+}
+
+#[test]
+fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_agent() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.file(43, "Draw the graph");
+    let has_launched = || !factory.herdr.launched_issues().is_empty();
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &has_launched };
+    let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+    // Execute
+    run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(factory.herdr.launched_issues(), [Some("#42".to_owned())]);
+    assert_eq!(factory.writes().iter().filter(|call| *call == "claim_issue").count(), 1);
     Ok(())
 }
 

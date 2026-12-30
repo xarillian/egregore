@@ -62,6 +62,8 @@ pub struct LedgerSnapshot {
     pub specs_on_board: Vec<SpecOnBoard>,
     /// How often the daemon claimed each listed issue that it could pick up or that has a spec on the board.
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    /// Issues among `claim_episodes` that the daemon launched an agent for and did not claim yet.
+    pub unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
@@ -776,6 +778,15 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
+    }
+
+    /// Returns whether a live agent works on `issue_id` in `repo` that the daemon launched without claiming the issue.
+    #[must_use]
+    pub(crate) fn has_agent_without_claim(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.ledger.unclaimed_launches.contains(&(repo.clone(), issue_id.clone()))
+            && self
+                .issue_fingerprint(repo, issue_id)
+                .is_some_and(|fingerprint| self.live_agents_with(fingerprint).next().is_some())
     }
 
     /// Returns the episode that the latest claim of `(repo, issue_id)` started, or `None` before the first claim.
