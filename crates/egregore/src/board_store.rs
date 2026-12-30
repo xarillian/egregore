@@ -1,14 +1,16 @@
 //! Reads from `divining` what servitors wait on and what agents have yet to hear, for the daemon's pass.
 
+use std::collections::BTreeSet;
+
 use egregore_contracts::ids::ThreadId;
 use egregore_divining_domain::{
-    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewThread, Question, ThreadEvent, ThreadEventBody,
-    ThreadFilter, Urgency, VerdictKind,
+    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, Message, NewReply, NewThread, Question, ThreadEvent,
+    ThreadEventBody, ThreadFilter, Urgency, VerdictKind, mentions,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, BoardStore, HoldPost, Letter, LintHold, OpenRequest, RequestKind,
+    AnswerFrom, AskedQuestion, BoardStore, HoldPost, Letter, LintHold, Mention, OpenRequest, RequestKind,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -16,6 +18,9 @@ use crate::divining_adapter::{DiviningSpecStore, spec_board};
 /// The `subscription_checkpoints` consumer earlier releases told agents the news through. It no longer moves. News up
 /// to its checkpoint was told then, so agents that outlive an upgrade do not hear it twice.
 const EARLIER_RELAY: &str = "swarm";
+
+/// The author of what the daemon posts for the factory.
+const FACTORY: &str = "factory";
 
 impl BoardStore for DiviningSpecStore {
     fn open_requests(&self) -> Result<Vec<OpenRequest>> {
@@ -52,9 +57,63 @@ impl BoardStore for DiviningSpecStore {
                     letters.extend(event_letter(event));
                 }
             }
+            for letter in &mut letters {
+                letter.addressees.insert(agent.to_owned());
+            }
             Ok(letters)
         })
     }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        self.with_store(|store| {
+            let mut mentions = Vec::new();
+            for event in store.operator_replies_naming_agents()? {
+                mentions.extend(mention_in(store, &event)?);
+            }
+            Ok(mentions)
+        })
+    }
+
+    fn post_mention_notice(&self, thread: &str, text: &str, at: u64) -> Result<()> {
+        let notice = NewReply {
+            id: None,
+            thread_id: ThreadId::parse(thread)?,
+            parent_message_id: None,
+            author_id: FACTORY.to_owned(),
+            // The daemon answers an approved file change as `System`, and `awaits_writing` looks for that role.
+            author_role: AuthorRole::Factory,
+            body: text.to_owned(),
+            created_at: at,
+        };
+        self.with_store(|store| store.add_reply(&notice).map(drop))
+    }
+}
+
+/// Returns the mention in the reply `event` posts, or `None` when the reply names no one.
+fn mention_in(store: &DiviningStore, event: &ThreadEvent) -> Result<Option<Mention>> {
+    let ThreadEventBody::ReplyPosted(reply) = &event.body else { return Ok(None) };
+    let names = mentions(&reply.body);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let thread = store.get_thread_summary(&event.thread_id)?;
+    Ok(thread.zip(event_letter(event)).map(|(thread, letter)| Mention {
+        letter: Letter { text: mention_text(&event.thread_id, reply), ..letter },
+        names,
+        board: thread.board_id.to_string(),
+        parent_ref: thread.parent_ref,
+    }))
+}
+
+/// Says who may reply, because the board refuses a servitor's reply on a thread it did not start.
+fn mention_text(thread: &ThreadId, reply: &Message) -> String {
+    format!(
+        "{} ({}) mentioned you on thread {thread}:\n\n{}\n\nThe aeon and the agent that started the thread can reply with \
+         `egregore divine reply {thread} <text>`.",
+        reply.author_id,
+        reply.author_role.as_str(),
+        reply.body
+    )
 }
 
 /// Builds the board thread that tells the operator lints hold `hold`'s pull request.
@@ -64,8 +123,8 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
     Ok(NewThread {
         tags: Vec::new(),
         id: None,
-        board_id: spec_board(&repo.to_string())?,
-        author_id: "factory".to_owned(),
+        board_id: spec_board(repo)?,
+        author_id: FACTORY.to_owned(),
         author_role: AuthorRole::Factory,
         title: format!("Lints hold {repo} pull request #{pr_number}"),
         body: format!(
@@ -136,6 +195,7 @@ fn answer_letter(question: &Question, answer: &Answer) -> Letter {
         subject: id.clone(),
         about: format!("the answer from {by}"),
         text: format!("{by} answered question {id} ({}):\n\n{}", question.question, answer.text),
+        addressees: BTreeSet::new(),
     }
 }
 
@@ -157,7 +217,13 @@ fn event_letter(event: &ThreadEvent) -> Option<Letter> {
             (format!("verdict {} from {}", verdict.verdict.as_str(), verdict.actor_id), verdict_text(thread, verdict))
         }
     };
-    Some(Letter { id: format!("event {}", event.seq), subject: thread.to_string(), about, text })
+    Some(Letter {
+        id: format!("event {}", event.seq),
+        subject: thread.to_string(),
+        about,
+        text,
+        addressees: BTreeSet::new(),
+    })
 }
 
 fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
@@ -299,6 +365,45 @@ mod tests {
                 format!("verdict approve from {}", egregore_contracts::operator_name()),
                 "a reply from egregore".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn a_mention_notice_is_not_the_daemons_answer_to_an_approval_and_is_news_to_no_one() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let asked = specs.with_store(|store| store.post_thread(&approval())).expect("post");
+        rule(&specs, &asked, VerdictKind::Approve, "");
+
+        // Execute
+        specs
+            .post_mention_notice(asked.summary.id.as_str(), "#7 is closed. No agent received this.", 220)
+            .expect("notice");
+
+        // Assert
+        assert_eq!(news(&specs, SERVITOR), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reply_of_the_operator_is_a_mention_with_the_board_and_the_subject_of_its_thread() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let about = NewThread { parent_ref: Some("acme/app#12".to_owned()), ..approval() };
+        let asked = specs.with_store(|store| store.post_thread(&about)).expect("post");
+
+        // Execute
+        reply(&specs, &asked, SERVITOR, AuthorRole::Servitor, "@aeon help");
+        reply(&specs, &asked, "austin", AuthorRole::Operator, "@aeon and @issue-528, look");
+        let mentions = specs.mentions().expect("mentions");
+
+        // Assert
+        let [mention] = mentions.as_slice() else { panic!("expected one mention: {mentions:?}") };
+        assert_eq!(mention.names.iter().collect::<Vec<_>>(), ["aeon", "issue-528"]);
+        assert_eq!((&*mention.board, mention.parent_ref.as_deref()), ("general", Some("acme/app#12")));
+        let text = &mention.letter.text;
+        assert!(
+            text.contains("@aeon and @issue-528, look") && text.contains("the agent that started the thread"),
+            "{text}"
         );
     }
 

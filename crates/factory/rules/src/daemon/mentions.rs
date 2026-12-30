@@ -1,0 +1,460 @@
+//! Who hears the agents the operator names with `@` in a reply.
+//!
+//! A name is the agent's work, such as `@issue-528` or `@pr-12`, so a reply that waits reaches whichever agent takes the
+//! work next. The ledger records a hearing under the work for the same reason.
+
+use std::collections::BTreeSet;
+
+use egregore_contracts::board_name;
+
+use crate::aeon::AEON_TERMINAL_NAME;
+use crate::daemon::comment_handover::AgentMarker;
+use crate::daemon::effect::{EffectKey, EffectKind, issue_subject, pr_subject};
+use crate::daemon::implementing_agent::is_errored;
+use crate::daemon::work_state::issue_of_agent;
+use crate::daemon::world::{MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of};
+use crate::ports::{IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
+
+/// The work a mention names in one project.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MentionedWork {
+    Issue(RepoId, IssueId),
+    PullRequest(RepoId, u64),
+}
+
+impl MentionedWork {
+    /// Returns the work `name` names in `project`, or `None` when the project's tracker has no such identifier.
+    fn parse(name: &str, project: &ProjectWorld) -> Option<Self> {
+        let repo = project.repo.clone();
+        if let Some(number) = name.strip_prefix("pr-") {
+            return Some(Self::PullRequest(repo, number.parse().ok()?));
+        }
+        let issue = IssueId::parse_for_tracker(name.strip_prefix("issue-")?, project.tracker).ok()?;
+        Some(Self::Issue(repo, issue))
+    }
+
+    #[must_use]
+    pub const fn repo(&self) -> &RepoId {
+        match self {
+            Self::Issue(repo, _) | Self::PullRequest(repo, _) => repo,
+        }
+    }
+
+    /// Returns the ledger subject that a hearing and a notice are recorded under.
+    #[must_use]
+    pub fn subject(&self) -> String {
+        match self {
+            Self::Issue(repo, issue) => issue_subject(repo, issue),
+            Self::PullRequest(repo, number) => pr_subject(repo, *number),
+        }
+    }
+
+    /// Returns the name the operator types after the `@`.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let marker = match self {
+            Self::Issue(_, issue) => AgentMarker::for_issue(issue),
+            Self::PullRequest(_, number) => AgentMarker::for_pull_request(*number),
+        };
+        marker.name().to_owned()
+    }
+
+    /// Returns whether the work is open in `project`, or `None` when its listing was not read.
+    fn is_open(&self, project: &ProjectWorld) -> Option<bool> {
+        match self {
+            Self::Issue(_, issue) => project.issues.as_ref().map(|_| project.listed_issue(issue).is_some()),
+            Self::PullRequest(_, number) => project.open_prs.as_ref().map(|_| open_pr(project, *number).is_some()),
+        }
+    }
+}
+
+/// Why no agent took a mention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unheard {
+    /// The next agent on the work gets the reply.
+    Waits,
+    /// The work is closed, so no agent gets the reply.
+    Closed,
+}
+
+/// What becomes of a mention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reception<'a> {
+    Agent(&'a TerminalInfo),
+    Unheard(Unheard),
+    /// The tracker has not said whether the issue is closed.
+    Unread,
+}
+
+/// What egregore replies in the thread when no agent took a mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionNotice {
+    pub work: MentionedWork,
+    /// The board thread that holds the reply.
+    pub thread: String,
+    /// The letter that carries the reply.
+    pub letter: String,
+    pub unheard: Unheard,
+}
+
+impl MentionNotice {
+    /// Returns the key that keeps the notice from being posted twice.
+    #[must_use]
+    pub fn key(&self) -> EffectKey {
+        mention_notice_key(&self.work.subject(), &self.letter)
+    }
+
+    #[must_use]
+    pub fn text(&self) -> String {
+        let work = match &self.work {
+            MentionedWork::Issue(_, issue) => issue.to_string(),
+            MentionedWork::PullRequest(_, number) => format!("#{number}"),
+        };
+        match self.unheard {
+            Unheard::Waits => format!("No agent is working on {work}. The next one gets this reply."),
+            Unheard::Closed => format!("{work} is closed. No agent received this."),
+        }
+    }
+}
+
+/// Returns the key recording that the operator heard no agent took the mention in `letter` of the work under `subject`.
+#[must_use]
+pub fn mention_notice_key(subject: &str, letter: &str) -> EffectKey {
+    EffectKey { kind: EffectKind::MentionNotice, subject: subject.to_owned(), event: letter.to_owned() }
+}
+
+/// Returns every ledger subject that a hearing of `name` in `mention` may be recorded under. It has one for each project,
+/// because the project a mention goes to can change between passes. Empty when `name` reaches no agent the daemon runs.
+#[must_use]
+pub fn subjects_of(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> Vec<String> {
+    if name == AEON_TERMINAL_NAME {
+        return vec![AEON_TERMINAL_NAME.to_owned()];
+    }
+    candidates(snapshot, mention, name).iter().map(|(_, work)| work.subject()).collect()
+}
+
+/// Returns the letter of each mention that a live agent takes, under that agent's board name.
+#[must_use]
+pub fn mention_letters(world: &WorldView<'_>) -> Vec<(String, Letter)> {
+    let mut letters = Vec::new();
+    for mention in &world.ledger.mentions {
+        for name in &mention.names {
+            let reader = if name == AEON_TERMINAL_NAME {
+                Some((AEON_TERMINAL_NAME, AEON_TERMINAL_NAME.to_owned()))
+            } else {
+                match resolve(world, mention, name) {
+                    Some((work, Reception::Agent(terminal))) => board_name(terminal).zip(Some(work.subject())),
+                    Some((_, Reception::Unheard(_) | Reception::Unread)) | None => None,
+                }
+            };
+            if let Some((agent, subject)) = reader {
+                let letter = Letter { addressees: BTreeSet::from([subject]), ..mention.letter.clone() };
+                letters.push((agent.to_owned(), letter));
+            }
+        }
+    }
+    letters
+}
+
+/// Returns the issues of `project` that the tracker has to look up before a mention of them gets an answer.
+#[must_use]
+pub fn issues_to_look_up(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+    let unanswered = unanswered_mentions(world).filter_map(|(_, work, reception)| match (work, reception) {
+        (MentionedWork::Issue(repo, issue), Reception::Unread) if repo == project.repo => Some(issue),
+        _ => None,
+    });
+    unanswered.collect()
+}
+
+/// Returns the notices for the mentions that no agent took, leaving out those already posted.
+#[must_use]
+pub fn mention_notices(world: &WorldView<'_>) -> Vec<MentionNotice> {
+    let unheard = unanswered_mentions(world).filter_map(|(mention, work, reception)| match reception {
+        Reception::Unheard(unheard) => Some(MentionNotice {
+            work,
+            thread: mention.letter.subject.clone(),
+            letter: mention.letter.id.clone(),
+            unheard,
+        }),
+        Reception::Agent(_) | Reception::Unread => None,
+    });
+    unheard.collect()
+}
+
+/// Returns the work of each live agent that a mention reaches, in the order of the terminals.
+#[must_use]
+pub fn mentionable_work(world: &WorldView<'_>) -> Vec<MentionedWork> {
+    let mut reached: Vec<MentionedWork> = Vec::new();
+    for work in world.active_terminals().filter_map(|terminal| work_of_agent(world, terminal)) {
+        if !reached.contains(&work) && live_agent(world, &work).is_some() {
+            reached.push(work);
+        }
+    }
+    reached
+}
+
+/// Returns each unheard mention that names work and has no notice, with what becomes of it.
+fn unanswered_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mention, MentionedWork, Reception<'a>)> {
+    let named = world.ledger.mentions.iter().flat_map(|mention| mention.names.iter().map(move |name| (mention, name)));
+    named.filter_map(|(mention, name)| {
+        let posted =
+            |subject: &String| world.ledger.mention_notices.contains(&mention_notice_key(subject, &mention.letter.id));
+        if subjects_of(world.snapshot, mention, name).iter().any(posted) {
+            return None;
+        }
+        let (work, reception) = resolve(world, mention, name)?;
+        Some((mention, work, reception))
+    })
+}
+
+/// Returns the work `name` stands for in `mention`, and what becomes of the mention. `None` when `name` names no work, or
+/// when a listing that decides the project was not read.
+///
+/// The project is the first one where a live agent does that work or where the work is open, starting with the thread's
+/// project. With no such project, it is the first one.
+fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
+    let candidates = candidates(world.snapshot, mention, name);
+    for (project, work) in &candidates {
+        if let Some(agent) = live_agent(world, work) {
+            return Some((work.clone(), Reception::Agent(agent)));
+        }
+        if work.is_open(project)? {
+            return Some((work.clone(), Reception::Unheard(Unheard::Waits)));
+        }
+    }
+    let (project, work) = candidates.into_iter().next()?;
+    let reception = match &work {
+        MentionedWork::PullRequest(..) => Reception::Unheard(Unheard::Closed),
+        MentionedWork::Issue(_, issue) => {
+            match project.mentioned_issues.as_ref().and_then(|looked_up| looked_up.get(issue)) {
+                Some(MentionedIssue::Closed) => Reception::Unheard(Unheard::Closed),
+                Some(MentionedIssue::NotClosed) => Reception::Unheard(Unheard::Waits),
+                None => Reception::Unread,
+            }
+        }
+    };
+    Some((work, reception))
+}
+
+/// Returns the work `name` names in each project, the thread's project first and the others in config order.
+fn candidates<'a>(
+    snapshot: &'a WorldSnapshot,
+    mention: &Mention,
+    name: &str,
+) -> Vec<(&'a ProjectWorld, MentionedWork)> {
+    let of_thread = thread_project(snapshot, mention).map(|project| &project.repo);
+    let mut projects: Vec<&ProjectWorld> = snapshot.projects.iter().collect();
+    projects.sort_by_key(|project| Some(&project.repo) != of_thread);
+    projects.into_iter().filter_map(|project| Some((project, MentionedWork::parse(name, project)?))).collect()
+}
+
+/// Returns the project whose issue or pull request the thread is about, else the one whose board holds the thread.
+fn thread_project<'a>(snapshot: &'a WorldSnapshot, mention: &Mention) -> Option<&'a ProjectWorld> {
+    let parent = mention.parent_ref.as_deref().unwrap_or_default();
+    let of_parent = snapshot.projects.iter().filter(|project| parent.starts_with(&project.repo.to_string()));
+    // One repository's name can start another's, and a Linear reference has no separator after it.
+    of_parent
+        .max_by_key(|project| project.repo.to_string().len())
+        .or_else(|| snapshot.projects.iter().find(|project| project.repo.board_slug() == mention.board))
+}
+
+/// Returns the live agent that does `work`. An agent whose issue has a submitted spec has finished, so the implementing
+/// agent hears the reply instead.
+fn live_agent<'a>(world: &WorldView<'a>, work: &MentionedWork) -> Option<&'a TerminalInfo> {
+    let carries = |terminal: &TerminalInfo| match work {
+        MentionedWork::Issue(repo, issue) => {
+            issue_of_agent(world, terminal).is_some_and(|of_agent| of_agent == (repo.clone(), issue.clone()))
+        }
+        MentionedWork::PullRequest(repo, number) => {
+            let listed = world.project(repo).and_then(|project| open_pr(project, *number));
+            let fingerprint =
+                listed.and_then(|pr| world.pr_fingerprint(repo, pr)).or_else(|| world.own_fingerprint(repo, *number));
+            fingerprint.is_some() && fingerprint_of(terminal).as_ref() == fingerprint
+        }
+    };
+    let has_finished = |terminal: &TerminalInfo| {
+        issue_of_agent(world, terminal).is_some_and(|(repo, issue)| world.awaiting_handover(&repo, &issue).is_some())
+    };
+    world
+        .active_terminals()
+        .filter(|terminal| !terminal.status_state.is_empty() && board_name(terminal).is_some())
+        .filter(|terminal| carries(terminal) && !has_finished(terminal))
+        .min_by_key(|terminal| (is_errored(terminal), &terminal.address))
+}
+
+/// Returns the work the agent in `terminal` does: its issue, else the pull request its fingerprint is stored for.
+fn work_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<MentionedWork> {
+    if let Some((repo, issue)) = issue_of_agent(world, terminal) {
+        return Some(MentionedWork::Issue(repo, issue));
+    }
+    let repo = RepoId::parse(terminal.labels.get(REPO_LABEL)?).ok()?;
+    let fingerprint = fingerprint_of(terminal)?;
+    let mut stored = world.ledger.pull_request_fingerprints.iter();
+    let ((_, number), _) = stored.find(|((of, _), own)| *of == repo && **own == fingerprint)?;
+    Some(MentionedWork::PullRequest(repo, *number))
+}
+
+fn open_pr(project: &ProjectWorld, number: u64) -> Option<&OpenPullRequest> {
+    project.open_prs.as_ref()?.iter().find(|pr| pr.number == number)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+
+    use proptest::prelude::*;
+
+    use super::{MentionedWork, Reception, Unheard, resolve};
+    use crate::config::TrackerKind;
+    use crate::daemon::world::testing::empty_project;
+    use crate::daemon::world::{
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, REPO_LABEL, WorldDiff, WorldSnapshot,
+        WorldView,
+    };
+    use crate::daemon::{DaemonConfig, QueuedIssue};
+    use crate::labels::Priority;
+    use crate::ports::{IssueId, Letter, Mention, RepoId, Stage, TerminalActivity, TerminalInfo};
+
+    const PROJECTS: [&str; 3] = ["acme/app", "acme/app-web", "acme/other"];
+
+    fn repo(name: &str) -> RepoId {
+        RepoId::parse(name).expect("repo")
+    }
+
+    fn mention(board: &str, parent_ref: Option<&str>) -> Mention {
+        let letter = Letter {
+            id: "event 1".to_owned(),
+            subject: "thr-1".to_owned(),
+            about: String::new(),
+            text: String::new(),
+            addressees: BTreeSet::new(),
+        };
+        let parent_ref = parent_ref.map(str::to_owned);
+        Mention { letter, names: BTreeSet::new(), board: board.to_owned(), parent_ref }
+    }
+
+    fn agent(project: &str, issue: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: format!("t-{project}"),
+            name: Some(format!("agent-{project}")),
+            cwd: PathBuf::from("/"),
+            status_state: "working".to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), project.to_owned()),
+                (ISSUE_LABEL.to_owned(), issue.to_owned()),
+            ]),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    fn listed(project: &str, issue_id: IssueId) -> QueuedIssue {
+        QueuedIssue {
+            repo: repo(project),
+            issue_id,
+            stage: Stage::Ready,
+            title: String::new(),
+            priority: Priority::Position(1),
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            stage_actor: None,
+            previous_stage: None,
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn world(terminals: Vec<TerminalInfo>) -> WorldSnapshot {
+        let projects = PROJECTS.map(|name| empty_project(repo(name))).into();
+        WorldSnapshot { projects, terminals, current_hour: 0, now_epoch_secs: 1_000 }
+    }
+
+    /// Returns the project a mention of `name` goes to, and the terminal that takes it or why none does.
+    fn resolved(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> Option<(String, String)> {
+        let config = DaemonConfig::parse("").expect("config");
+        let (diff, ledger, overlay) = (WorldDiff::default(), LedgerSnapshot::default(), PassOverlay::default());
+        let view = WorldView { config: &config, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let (work, reception) = resolve(&view, mention, name)?;
+        let reception = match reception {
+            Reception::Agent(terminal) => terminal.address.clone(),
+            Reception::Unheard(Unheard::Waits) => "waits".to_owned(),
+            Reception::Unheard(Unheard::Closed) => "closed".to_owned(),
+            Reception::Unread => "unread".to_owned(),
+        };
+        Some((work.repo().to_string(), reception))
+    }
+
+    #[test]
+    fn a_mention_goes_to_the_threads_own_project_when_two_have_the_issue() {
+        // Setup
+        let snapshot = world(PROJECTS.map(|project| agent(project, "#12")).into());
+        let threads = [
+            mention("general", Some("acme/app#3")),
+            mention("general", Some("acme/app-web#3")),
+            mention("acme-other", None),
+            mention("general", None),
+        ];
+
+        // Execute
+        let projects = threads.map(|thread| resolved(&snapshot, &thread, "issue-12").map(|(project, _)| project));
+
+        // Assert
+        let expected = ["acme/app", "acme/app-web", "acme/other", "acme/app"];
+        assert_eq!(projects, expected.map(|project| Some(project.to_owned())));
+    }
+
+    #[test]
+    fn a_linear_issue_is_named_by_its_identifier_and_no_other_tracker_takes_it() {
+        // Setup
+        let mut snapshot = world(vec![agent("acme/other", "OPS-7")]);
+        snapshot.projects[2].tracker = TrackerKind::Linear;
+
+        // Execute
+        let taken = resolved(&snapshot, &mention("general", Some("acme/app#3")), "issue-OPS-7");
+        let name = MentionedWork::Issue(repo("acme/other"), IssueId::Linear("OPS-7".to_owned())).name();
+
+        // Assert
+        assert_eq!(taken, Some(("acme/other".to_owned(), "t-acme/other".to_owned())));
+        assert_eq!(name, "issue-OPS-7");
+    }
+
+    proptest! {
+        #[test]
+        fn a_mention_goes_to_the_first_project_that_does_the_work_whatever_the_order_of_the_terminals(
+            thread in prop::option::of(0..PROJECTS.len()),
+            live in any::<[bool; 3]>(),
+            open in any::<[bool; 3]>(),
+        ) {
+            // Setup
+            let terminals = (0..3).filter(|at| live[*at]).map(|at| agent(PROJECTS[at], "#12")).collect();
+            let mut snapshot = world(terminals);
+            for (project, _) in snapshot.projects.iter_mut().zip(open).filter(|(_, open)| *open) {
+                let issue = listed(&project.repo.to_string(), IssueId::GitHub(12));
+                project.issues = Observed::Fresh(vec![issue]);
+            }
+            let parent = thread.map(|at| format!("{}#3", PROJECTS[at]));
+            let mention = mention("general", parent.as_deref());
+
+            // Execute
+            let taken = resolved(&snapshot, &mention, "issue-12");
+            snapshot.terminals.reverse();
+            let reversed = resolved(&snapshot, &mention, "issue-12");
+
+            // Assert
+            let mut order: Vec<usize> = (0..3).collect();
+            order.sort_by_key(|at| Some(*at) != thread);
+            let first = order.iter().copied().find(|at| live[*at] || open[*at]);
+            let reception = match first {
+                Some(at) if live[at] => format!("t-{}", PROJECTS[at]),
+                Some(_) => "waits".to_owned(),
+                None => "unread".to_owned(),
+            };
+            let project = PROJECTS[first.unwrap_or(order[0])].to_owned();
+            prop_assert_eq!(&taken, &Some((project, reception)));
+            prop_assert_eq!(taken, reversed);
+        }
+    }
+}

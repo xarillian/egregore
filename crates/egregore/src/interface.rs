@@ -45,6 +45,7 @@ use egregore_interface::{
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
 use oneironautics::usage::RoleOutput;
@@ -165,6 +166,8 @@ impl DaemonRpcHost {
             state: swarm.state.clone(),
             divining: divining.clone(),
             db_path: db_path.to_path_buf(),
+            config: issue_config.clone(),
+            home: SandboxHost::for_machine()?.home,
         };
         let host = RpcThread {
             sockets: sockets.clone(),

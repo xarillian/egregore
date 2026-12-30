@@ -757,6 +757,7 @@ impl Built {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::RecordPause { .. }
+            | Effect::PostMentionNotice(_)
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover

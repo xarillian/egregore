@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{BoardStore, HeadCi, HoldPost, Letter, LintHold, OpenRequest};
+use egregore_factory_rules::ports::{BoardStore, HeadCi, HoldPost, Letter, LintHold, Mention, OpenRequest};
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 
@@ -78,6 +78,14 @@ impl BoardStore for HoldBoard {
 
     fn letters_to(&self, _: &str) -> Result<Vec<Letter>> {
         Ok(Vec::new())
+    }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(Vec::new())
+    }
+
+    fn post_mention_notice(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
 
     fn post_lint_hold(&self, hold: &LintHold, _: u64) -> Result<HoldPost> {

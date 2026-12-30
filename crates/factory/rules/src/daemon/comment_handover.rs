@@ -60,6 +60,12 @@ impl AgentMarker {
         Self(format!("pr-{number}"))
     }
 
+    /// Returns the agent's work as the marker names it, such as `issue-12`. The operator mentions the agent by it.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
     /// Returns whether `body` carries this marker. Another issue's marker never matches.
     #[must_use]
     pub fn marks(&self, body: &str) -> bool {
@@ -563,6 +569,7 @@ mod tests {
             | Effect::RemoveWorktree { .. }
             | Effect::RecordPause { .. }
             | Effect::PostLintHold { .. }
+            | Effect::PostMentionNotice(_)
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
