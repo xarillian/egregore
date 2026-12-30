@@ -63,7 +63,10 @@ fn page_counts_unopened(cx: &mut gpui::TestAppContext) {
     }
     let (_view, _cx) = open_with_inbox(cx, tab_block());
 
-    let listed = serde_json::json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 3 }]);
+    let listed = serde_json::json!([
+        { "mod": "config", "name": "Config", "icon": "mods/config/config.svg", "count": null },
+        { "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 3 },
+    ]);
     assert_eq!(crate::mods::shared("probe.pages"), Some(listed));
 }
 

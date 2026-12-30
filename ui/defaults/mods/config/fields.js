@@ -18,6 +18,11 @@ export class Fields {
     return box?.state ?? null;
   }
 
+  // What the box `id` holds now, or null before it is made.
+  typed(id) {
+    return this.boxes.get(id)?.text ?? null;
+  }
+
   begin() {
     this.asked = new Map();
   }

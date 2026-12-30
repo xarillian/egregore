@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, usage, pages, setPageCount, waitingAnswers, reply, answer,
-  react, undo, sendAgain, setDaemon, configPlaces, previewConfig, saveConfig, prompts,
+  react, undo, sendAgain, setDaemon, configPlaces, configRevision, previewConfig, saveConfig, prompts,
 } from "egregore";
 
 class ChildCard extends View {
@@ -439,6 +439,7 @@ export default class KitchenSink extends View {
     void terminals();
     void resolvedConfig("s1");
     void configPlaces();
+    void configRevision();
     void prompts();
     void daemon();
     void inbox();

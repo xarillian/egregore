@@ -101,6 +101,9 @@ export interface ConfigPlace {
 /** Every place that holds settings, this computer first, then each project of the machine config. The list is empty
  *  until the first read ends. `error` says why the machine config could not be read. Live. */
 export function configPlaces(): { places: ConfigPlace[]; error: string | null };
+/** How many times `configPlaces` got a new answer. Every setting of every project is a lot to take on each render, so
+ * compare this first. A new answer renders the view that reads this too. */
+export function configRevision(): number;
 
 /** One change to a config file. A `value` of null removes the key, and `toml` sets a table from its TOML text. A key that
  *  ends in a number names an entry of a list: one past the last adds an entry. A `text` of null deletes the file. */

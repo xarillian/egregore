@@ -8,15 +8,17 @@ import { baselineSkills, baseName } from "./library.js";
 export const icon = (name, size = 18) => svg(`mods/config/${name}.svg`).size(size).flex_none();
 export const mono = el => el.font_family(settings().font_family ?? "JetBrains Mono");
 const GOLD = "ring";
+// The width of a digit at the size of the page's text.
+const DIGIT = 8.4;
 const hour = h => `${String(h).padStart(2, "0")}:00`;
 const percent = share => Math.round(share * 100);
 
 // The mark of who acts in a step.
 export function mark(t, who, { size = 10, isOnSolid = false } = {}) {
   if (who === "you") return div().size(size).flex_none().bg(t.red);
-  if (who === "agent") return div().size(size).flex_none().rounded_full().bg(isOnSolid ? t.solid_foreground : t.working);
+  if (who === "agent") return div().size(size).flex_none().rounded_full().bg(t.working);
   if (who === "aeon") return svg("mods/sheet-side/triangle.svg").size(size + 1).flex_none().text_color(t.yellow);
-  return div().size(size).flex_none().rounded_full().border_2().border_color(t.muted);
+  return div().size(size).flex_none().rounded_full().border_2().border_color(isOnSolid ? t.solid_foreground : t.muted);
 }
 
 export class Controls {
@@ -72,7 +74,9 @@ export class Controls {
   text(id, spec, style = el => el.w_full().max_w(420)) {
     const { t, fields } = this.page;
     const state = fields.ask(id, spec);
-    const frame = style(div().id(id).h(35).min_w(0).px(spec.isNarrow ? 4 : 10).flex().items_center().bg(t.raised).cursor_text());
+    // A text box has no centered text, so a number gets the space on the left of its digits as padding.
+    const side = spec.width ? Math.max(4, (spec.width - DIGIT * (fields.typed(id) || spec.value || spec.placeholder || "").length) / 2) : 10;
+    const frame = style(div().id(id).h(35).min_w(0).pl(side).pr(spec.width ? 0 : side).flex().items_center().bg(t.raised).cursor_text());
     return frame.child(state ? Input.new(state).w_full().text_size(spec.isCode ? 13.5 : 15).text_color(spec.color ?? t.foreground) : spec.value);
   }
 
@@ -90,7 +94,7 @@ export class Controls {
     const { t } = this.page;
     const isOpen = this.menu?.id === id;
     const shown = show ?? options.find(option => Array.isArray(option) && same(option[0], value))?.[1] ?? String(value ?? "");
-    const trigger = this.press(id, () => {}, { label }).role("combo_box").h(35).pl(12).pr(6).gap(6).flex().items_center().bg(t.raised)
+    const trigger = this.press(id, () => {}, { label }).role("combo_box").h(35).pl(10).pr(5).gap(3).flex().items_center().bg(t.raised)
       .hover(s => s.bg(t.hover)).when(width !== undefined, el => el.w(width))
       .on_mouse_down("left", (_e, cx) => {
         // The press closed the open menu already.
@@ -156,10 +160,11 @@ export class Controls {
   number(id, { shown, label, placeholder, isWide, isCompact, step, type }) {
     const { t } = this.page;
     const side = isCompact ? 28 : 32;
+    const width = isCompact ? 40 : isWide ? 84 : 58;
     const less = this.press(`${id}-less`, () => step(-1), { label: `Less, ${label}` }).w(side).h(35).flex().items_center().justify_center().hover(s => s.bg(t.hover)).child("−");
     const more = this.press(`${id}-more`, () => step(1), { label: `More, ${label}` }).w(side).h(35).flex().items_center().justify_center().hover(s => s.bg(t.hover)).child("+");
     return h_flex().flex_none().bg(t.raised).child(less)
-      .child(this.text(id, { value: shown, placeholder, commit: type, isNarrow: true, color: this.color }, el => el.w(isCompact ? 40 : isWide ? 84 : 58).justify_center())).child(more);
+      .child(this.text(id, { value: shown, placeholder, commit: type, width, color: this.color }, el => el.w(width))).child(more);
   }
 
   num(id, row, value, set) {
@@ -184,10 +189,10 @@ export class Controls {
     const { t } = this.page;
     const result = name => div().px(12).py(6).bg(t.selected).text_color(t.foreground).child(name);
     const put = n => set(Math.min(100, Math.max(1, n)) / 100);
-    const line = children => h_flex().items_center().gap(8).children(children);
+    const line = (children, name) => h_flex().items_center().gap(12).child(h_flex().w(236).flex_none().items_center().gap(8).children(children)).child(result(name));
     return v_flex().gap(8)
-      .child(line([div().w(72).child("At least"), this.number(id, { shown: String(percent(value)), label: row.name, step: way => put(percent(value) + way * 5), type: text => { if (Number(text) > 0) put(Math.round(Number(text))); } }), "%", result(row.results[0])]))
-      .child(line([div().w(190).child(`Below ${percent(value)}%`), result(row.results[1])]));
+      .child(line([div().w(56).child("At least"), this.number(id, { shown: String(percent(value)), label: row.name, step: way => put(percent(value) + way * 5), type: text => { if (Number(text) > 0) put(Math.round(Number(text))); } }), "%"], row.results[0]))
+      .child(line([`Below ${percent(value)}%`], row.results[1]));
   }
 
   levels(id, row, value, set) {
@@ -346,7 +351,7 @@ export class Controls {
       case "levels": return this.levels(id, row, shown ?? [], set);
       case "flag": return this.flag(id, Boolean(shown), row.name, () => set(!shown));
       case "pick": return this.picks(row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, same(choice, shown), () => set(choice), own)));
-      case "tabs": return this.picks(row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, choice === row.def, () => { ui.harness = choice; })));
+      case "tabs": return this.picks(row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, choice === row.def, () => { ui.harness = choice; }, false)));
       case "some": {
         const on = shown ?? [];
         const toggled = choice => row.of.map(([name]) => name).filter(name => name === choice ? !on.includes(name) : on.includes(name));

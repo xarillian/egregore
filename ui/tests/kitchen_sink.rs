@@ -379,6 +379,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("pages", json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 1 }])),
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("configPlaces", json!({ "places": [], "error": null })),
+        ("configRevision", json!(0)),
         ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (
             "daemon",

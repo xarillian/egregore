@@ -34,8 +34,7 @@ export class Prompts {
     return v_flex().w_full().max_w(860).border_b_1().border_color(t.border).when(isPart, el => el.pl(24))
       .child(controls.press(`prompt-${prompt.name}`, () => { ui.prompt = isOpen ? null : prompt.name; }, { label: prompt.name }).w_full().py(11).flex().items_center().gap(12)
         .child(v_flex().flex_1().min_w(0).child(mono(div().text_size(14).font_semibold()).child(prompt.name))
-          .child(div().max_w(640).mt(2).text_size(14).line_height(1.45).text_color(t.muted).child(prompt.about)))
-        .child(icon(isOpen ? "up" : "down", 14)))
+          .child(div().max_w(640).mt(2).text_size(14).line_height(1.45).text_color(t.muted).child(prompt.about))))
       .when(isOpen, el => el.child(this.text(prompt)));
   }
 
