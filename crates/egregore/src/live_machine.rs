@@ -351,6 +351,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::slice;
     use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
@@ -360,8 +361,10 @@ mod tests {
     use egregore_factory_rules::daemon::world::MODEL_LABEL;
     use egregore_factory_rules::error::{Error, Result};
     use egregore_factory_rules::ports::{
-        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
+        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalActivity,
+        TerminalInfo,
     };
+    use egregore_factory_rules::secrets::Secret;
     use egregore_factory_rules::strata::StrataModel;
     use egregore_interface::{ModeChoice, Update};
     use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
@@ -374,6 +377,7 @@ mod tests {
     use super::{Live, LiveLauncher, LiveMachine, LiveStrata, Machine, MachineBuilder};
     use crate::credentials::LocalCredentials;
     use crate::held_secrets::HeldSecrets;
+    use crate::needed_secrets::{SecretNeed, Without};
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
 
@@ -480,6 +484,28 @@ mod tests {
 
     fn entry(served: &str, port: u16) -> (String, String) {
         (format!("local/{served}"), format!("http://127.0.0.1:{port}"))
+    }
+
+    #[test]
+    fn a_changed_manifest_replaces_what_its_own_project_needs_and_nothing_else() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let need = |repo: &RepoId, secret| SecretNeed {
+            secret,
+            project: Some(repo.clone()),
+            reason: repo.to_string(),
+            without: Without::NoAgents,
+        };
+        let [billing, web] = ["acme/billing", "acme/web"].map(|repo| RepoId::parse(repo).expect("repo"));
+        let other = need(&web, Secret::GitLabToken);
+        fixture.live.needs.replace(vec![need(&billing, Secret::ForgejoToken), other.clone()]);
+
+        // Execute
+        let moved = need(&billing, Secret::LinearApiKey);
+        fixture.live.need(&billing, slice::from_ref(&moved)).expect("needed");
+
+        // Assert
+        assert!(*fixture.live.needs.current() == [other, moved]);
     }
 
     #[test]

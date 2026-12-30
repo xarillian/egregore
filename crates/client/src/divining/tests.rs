@@ -15,8 +15,8 @@ use egregore_divining_domain::wire::{
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, HeldAction, HeldAnswer, HeldState, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind,
+    Reminder, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
+    Urgency, VerdictKind,
 };
 use egregore_divining_rank::wire::write_ranked;
 use egregore_divining_rank::{FlagState, RankedThread};
@@ -97,6 +97,7 @@ fn ranked() -> RankedThread {
         read_at: Some(7),
         pinned: FlagState::Present,
         dismissed_at: Some(8),
+        reminder: Some(Reminder { due_at: Some(9) }),
     }
 }
 
@@ -431,6 +432,16 @@ impl dc::feed_viewer::Server for FakeBoard {
         Ok(())
     }
 
+    async fn remove_reminder(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReminderParams,
+        _results: dc::feed_viewer::RemoveReminderResults,
+    ) -> capnp::Result<()> {
+        let thread = read_thread_id(params.get()?.get_thread_id()?)?;
+        self.record(format!("remove reminder {thread}"));
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,
@@ -715,6 +726,7 @@ async fn feed_calls_send_reactions_and_engagement() {
             let on_message = ReactionTarget::Message(message().id);
             rpc_set_reaction(&service, &on_message, "operator", ReactionKind::Upvote, 43).await.expect("message");
             rpc_remove_reaction(&service, &thread_id(), ReactionKind::Pin).await.expect("remove");
+            rpc_remove_reminder(&service, &thread_id()).await.expect("end");
             rpc_record_engagement(&service, &events).await.expect("record")
         })
         .await;
@@ -727,6 +739,7 @@ async fn feed_calls_send_reactions_and_engagement() {
             "react [thr-1] [] operator Pin 42".to_owned(),
             "react [] [msg-1] operator Upvote 43".to_owned(),
             "remove reaction thr-1 Pin".to_owned(),
+            "remove reminder thr-1".to_owned(),
             format!("engagement {opened:?}"),
             format!("engagement {skipped:?}"),
         ]

@@ -59,6 +59,8 @@ pub(super) fn inbox(feed: &[RankedThread]) -> Value {
             thread["read_at"] = json!(ranked.read_at.map(millis));
             thread["pinned"] = json!(ranked.pinned.is_present());
             thread["dismissed_at"] = json!(ranked.dismissed_at.map(millis));
+            thread["reminder"] =
+                ranked.reminder.map_or(Value::Null, |reminder| json!({ "due_at": reminder.due_at.map(millis) }));
             thread
         })
         .collect()

@@ -485,6 +485,67 @@ mod tests {
         assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
     }
 
+    #[test]
+    fn every_value_read_from_a_password_manager_raises_the_revision() {
+        // Setup
+        let home = Home::with("FORGEJO_TOKEN=bw://forgejo");
+        home.install_bw();
+        let needs = [need(Secret::ForgejoToken)];
+        let (at_start, in_window) = (home.hold(Some("s3"), &[]), home.hold(None, &[]));
+
+        // Execute
+        let warnings = at_start.read(&needs, Terminal::Absent, |locked| locked.manager.to_string());
+        let unlocked = in_window.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
+
+        // Assert
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(unlocked, Unlocking::Unlocked);
+        for secrets in [&at_start, &in_window] {
+            assert_eq!(secrets.value(Secret::ForgejoToken).as_deref(), Some("pw-forgejo"));
+            assert!(secrets.revision() > 0, "what was looked up before the read must not count any longer");
+        }
+    }
+
+    #[test]
+    fn a_change_forgets_what_a_password_manager_gave_for_the_key_and_no_value_written_in_the_file() {
+        // Setup
+        let home = Home::with("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x");
+        home.install_bw();
+        let secrets = home.hold(None, &[]);
+        let needs = [need(Secret::ForgejoToken)];
+        let unlocked = secrets.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
+
+        // Execute
+        secrets.change().count(Secret::ForgejoToken);
+        secrets.change().count(Secret::GitLabToken);
+
+        // Assert
+        assert_eq!(unlocked, Unlocking::Unlocked);
+        assert_eq!(secrets.value(Secret::ForgejoToken), None);
+        assert_eq!(secrets.value(Secret::GitLabToken).as_deref(), Some("glpat-x"));
+    }
+
+    #[test]
+    fn unlocking_one_password_manager_leaves_the_other_one_skipped() {
+        // Setup
+        let home = Home::with("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=op://vault/gitlab/key");
+        home.install_bw();
+        let secrets = home.hold(None, &[]);
+        let needs = [need(Secret::ForgejoToken), need(Secret::GitLabToken)];
+        for manager in [PasswordManager::OnePassword, PasswordManager::Bitwarden] {
+            secrets.change().skip(manager, &needs);
+        }
+
+        // Execute
+        let unlocked = secrets.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
+
+        // Assert
+        assert_eq!(unlocked, Unlocking::Unlocked);
+        assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
+        assert_eq!(secrets.why_unread(Secret::GitLabToken), Some(WhyUnread::Skipped));
+        assert!(secrets.locked(&needs).is_empty(), "nothing asks about a skipped password manager again");
+    }
+
     /// Where a generated secrets file says a secret comes from.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Written {

@@ -15,17 +15,18 @@ use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_client::{
-    SwarmSnapshot, decode_log_record, rpc_all_graph_snapshots, rpc_get_spec, rpc_get_thread, rpc_list_archons,
-    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_request_shutdown, rpc_revise_spec, rpc_set_polling_state,
-    rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
+    SwarmSnapshot, decode_log_record, rpc_all_graph_snapshots, rpc_get_spec, rpc_get_thread, rpc_hold,
+    rpc_list_archons, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_request_shutdown, rpc_revise_spec,
+    rpc_set_polling_state, rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
 };
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
 use egregore_contracts::{LogBlock, StructuredLog, divining_capnp as dc, factory_capnp as fc, swarm_capnp as sc};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
-    ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, HeldAction, NewEngagementEvent, NewReply,
+    NewVerdict, ReactionKind, ReactionTarget, RemindWhen, ThreadDetail, ThreadFilter, ThreadStatus, Urgency,
+    VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_server::{HeldAnswers, HeldFailure, StoreHandle, spawn_divining_uds_server};
@@ -38,9 +39,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
-    BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
-    EngagementEventKind, Interface, LastPass, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot,
-    Update, UsageLimit, UsageLimits,
+    BoardRemindWhen, BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict,
+    Command, EngagementEventKind, Interface, LastPass, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings,
+    Snapshot, Update, UsageLimit, UsageLimits,
 };
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
@@ -785,7 +786,7 @@ fn snapshot(
     let swarm = paths.sockets.ask_swarm(|service| async move { rpc_swarm_snapshot(&service).await })?;
     let archons = paths.sockets.ask_swarm(|service| async move { rpc_list_archons(&service).await })?;
     let graphs = paths.sockets.ask_factory(|service| async move { rpc_all_graph_snapshots(&service).await })?;
-    let feed = ranked.iter().map(to_board_feed_item).collect();
+    let feed = ranked.iter().filter(|thread| thread.reminder.is_none()).map(to_board_feed_item).collect();
     let mut agents = Agents::from_counts(&swarm.agents);
     agents.archons_total = archons.len();
     agents.archons_active = archons
@@ -912,12 +913,22 @@ impl Operator for CliOperator {
                 let kind = match reaction {
                     BoardReaction::Upvote => ReactionKind::Upvote,
                     BoardReaction::Dismiss => ReactionKind::Dismiss,
-                    BoardReaction::Snooze => ReactionKind::Snooze,
                 };
                 let target = ReactionTarget::Thread(tid);
                 self.paths.sockets.ask_divining(|service| async move {
                     rpc_set_reaction(&service, &target, &operator_name(), kind, now_epoch_secs()).await
                 })
+            }
+            Command::RemindThread { thread_id, when } => {
+                let action = HeldAction::Reminder {
+                    thread_id: ThreadId::parse(thread_id).map_err(|err| err.to_string())?,
+                    when: match when {
+                        BoardRemindWhen::InAnHour => RemindWhen::InAnHour,
+                        BoardRemindWhen::TomorrowMorning => RemindWhen::TomorrowMorning,
+                        BoardRemindWhen::WhenSomethingChanges => RemindWhen::WhenSomethingChanges,
+                    },
+                };
+                self.paths.sockets.ask_divining(|service| async move { rpc_hold(&service, &action).await }).map(drop)
             }
             Command::RecordEngagement(events) => {
                 let converted: Vec<NewEngagementEvent> = events.iter().map(to_new_engagement).collect();
@@ -1066,7 +1077,7 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
         EngagementEventKind::ReplySent => EngagementKind::ReplySent,
         EngagementEventKind::ReactionSet => EngagementKind::ReactionSet,
         EngagementEventKind::ThreadDismissed => EngagementKind::ThreadDismissed,
-        EngagementEventKind::ThreadSnoozed => EngagementKind::ThreadSnoozed,
+        EngagementEventKind::ReminderSet => EngagementKind::ReminderSet,
     };
     NewEngagementEvent {
         kind,
