@@ -1,7 +1,9 @@
 //! The buttons and boxes of the keys, as the mods of the shipped layout draw theirs.
-use crate::settings::{color, get, z};
+use crate::{
+    settings::{color, get, z},
+    terminal::find_input_style,
+};
 use egregore_client::Password;
-use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputState};
 
@@ -55,18 +57,29 @@ pub(super) fn button(
     text: &'static str,
     look: Look,
     pressable: Pressable,
+    on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let button = reachable(named(id)).flex_none().flex().items_center().px(z(10.0)).py(z(5.0)).child(text);
-    let button = match look {
-        Look::Main => button.bg(color("solid")).text_color(color("solid_foreground")).font_weight(FontWeight::SEMIBOLD),
-        Look::Plain => button.bg(color("raised")),
-    };
+    match look {
+        Look::Main => {
+            let button =
+                button.bg(color("solid")).text_color(color("solid_foreground")).font_weight(FontWeight::SEMIBOLD);
+            pressed(button, pressable, |style| style.opacity(0.86), on_press)
+        }
+        Look::Plain => pressed(button.bg(color("raised")), pressable, |style| style.bg(color("hover")), on_press),
+    }
+}
+
+/// Has a press of `button` call `on_press`, or fades the button while it cannot be pressed.
+pub(super) fn pressed(
+    button: Stateful<Div>,
+    pressable: Pressable,
+    hover: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     match pressable {
         Pressable::Busy => button.opacity(0.35),
-        Pressable::Yes => button
-            .cursor_pointer()
-            .when(look == Look::Main, |button| button.hover(|style| style.opacity(0.86)))
-            .when(look == Look::Plain, |button| button.hover(|style| style.bg(color("hover")))),
+        Pressable::Yes => button.cursor_pointer().hover(hover).on_click(on_press),
     }
 }
 
@@ -89,15 +102,7 @@ impl Render for Hint {
 /// Makes a box that hides what is typed. Each request and each try gets a box of its own, because a box keeps what was
 /// typed in it for undo.
 pub(super) fn hidden_box(placeholder: &'static str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
-    let style = InputEditorStyle {
-        foreground: color("foreground"),
-        muted_foreground: color("muted"),
-        background: color("raised"),
-        border: color("border"),
-        selection: color("selection"),
-        caret: color("foreground"),
-        ..InputEditorStyle::default()
-    };
+    let style = InputEditorStyle { background: color("raised"), ..find_input_style() };
     cx.new(|cx| {
         let mut state = InputState::new(window, cx).masked(true).placeholder(placeholder).context_menu(false);
         state.set_editor_style(style);

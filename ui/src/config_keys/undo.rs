@@ -8,6 +8,9 @@ use egregore_client::{KeyChange, KeyChangeKind};
 use gpui::*;
 use std::time::Duration;
 
+/// How often the line that shows the time left is drawn. Each frame draws the whole window.
+const LINE_FPS: f32 = 20.0;
+
 pub(super) struct UndoBar {
     text: String,
     left: Duration,
@@ -43,7 +46,7 @@ impl Render for UndoBar {
         let time = div().absolute().left_0().bottom_0().h(z(3.0)).bg(color("yellow"));
         let time = time.with_animation(
             "key-undo-time",
-            Animation::new(self.left.max(Duration::from_millis(1))),
+            Animation::new(self.left.max(Duration::from_millis(1))).with_max_fps(LINE_FPS),
             |time, gone| time.w(relative(1.0 - gone)),
         );
         let bar = page_text(div())
