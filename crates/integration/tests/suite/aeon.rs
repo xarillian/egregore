@@ -1022,6 +1022,25 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
 }
 
 #[test]
+fn the_aeon_starts_with_the_operators_instructions_at_the_end_of_its_prompt() {
+    // Setup
+    let aeon = "[aeon]\ninstructions = \"Answer in one sentence.\"";
+
+    // Execute
+    let (work, runs, _messages) =
+        launch_aeon_with_config("aeon-instructions", "", aeon, "working").expect("the aeon starts");
+
+    // Assert
+    let root = work.path.join("xdg-state/egregore/environments/acme__app/aeon/antigravity");
+    let environment = runs.split_once(&format!("{}/", root.display())).and_then(|(_, rest)| rest.split_once(' '));
+    let environment = root.join(environment.expect("agy starts in an environment under the role's directory").0);
+    let prompt = fs::read_to_string(environment.join("AGENTS.md")).expect("AGENTS.md");
+    let instructions = prompt.find("Answer in one sentence.").expect("the prompt has the instructions");
+    let duties = prompt.find("### 5. Shape issues").expect("the prompt has the duties");
+    assert!(duties < instructions, "{prompt}");
+}
+
+#[test]
 fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_help() {
     // Setup
     let cfg = DaemonConfig::parse("[projects.\"acme/app\"]\npath = \"/tmp/app\"\n\n[aeon]\nwatch_minutes = 15\n")
@@ -1032,6 +1051,7 @@ fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_hel
     let prompt = render_aeon_standing_prompt(
         &[factory_aeon_section(&cfg, aeon)],
         "Egregore CLI help text\n\nUsage: egregore <COMMAND>",
+        "",
     );
 
     // Assert

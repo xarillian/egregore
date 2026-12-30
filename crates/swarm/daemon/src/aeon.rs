@@ -67,10 +67,11 @@ pub struct AeonLaunched {
     pub terminal_address: String,
 }
 
-/// Composes `aeon`'s standing prompt from `AEON_BASE_PROMPT`, registered controller sections, and CLI help.
+/// Composes `aeon`'s standing prompt from `AEON_BASE_PROMPT`, registered controller sections, CLI help, and the operator's
+/// `[aeon] instructions`.
 #[must_use]
-pub fn render_aeon_standing_prompt(sections: &[PromptSection], cli_help: &str) -> String {
-    compose_standing_prompt(AEON_BASE_PROMPT, sections, Some(cli_help.trim_end()))
+pub fn render_aeon_standing_prompt(sections: &[PromptSection], cli_help: &str, instructions: &str) -> String {
+    compose_standing_prompt(AEON_BASE_PROMPT, sections, Some(cli_help.trim_end()), instructions)
 }
 
 /// Ensures a live `aeon` terminal exists when `[aeon]` is configured, persisting state in `store`.
@@ -115,7 +116,7 @@ pub fn ensure_aeon_running(
         on_event(&AeonEvent::Unavailable { reason: "no aeon role slot is open at this hour" })?;
         return Ok(None);
     }
-    let prompt = render_aeon_standing_prompt(site.sections, site.cli_help);
+    let prompt = render_aeon_standing_prompt(site.sections, site.cli_help, &aeon.instructions);
     if site.environment.declared.is_unconfigured() {
         on_event(&AeonEvent::RoleWithoutContext {
             repo: site.environment.repo.as_ref(),
@@ -427,7 +428,7 @@ nighttime_slots = 1
         };
 
         // Execute
-        let rendered = super::render_aeon_standing_prompt(site.sections, site.cli_help);
+        let rendered = super::render_aeon_standing_prompt(site.sections, site.cli_help, "");
         let launched = super::ensure_aeon_running(
             &cfg,
             &services,
