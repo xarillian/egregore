@@ -2303,17 +2303,25 @@ pub fn apply_theme(cx: &mut App) {
 }
 
 fn capabilities() -> Capabilities {
-    capabilities_at(home(), app_dir(), false)
+    capabilities_at(home(), app_dir(), &[])
 }
 
-fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities {
+/// Returns the folders of the app home that a shipped mod lists, which it may read even when the app home is outside the
+/// login home.
+fn listed_folders(mod_name: &str) -> &'static [&'static str] {
+    match mod_name {
+        "frame-palette" => &["mods"],
+        "metrics" => &["mods", "dashboards"],
+        _ => &[],
+    }
+}
+
+fn capabilities_at(home: PathBuf, app: PathBuf, app_folders: &[&str]) -> Capabilities {
     let mut read_roots = vec![home];
     if crate::wsl::active().is_some() {
         read_roots.push(os_home());
     }
-    if read_mods {
-        read_roots.push(app.join("mods"));
-    }
+    read_roots.extend(app_folders.iter().map(|folder| app.join(folder)));
     Capabilities::new()
         .read_roots(read_roots)
         .write_roots([app])
@@ -2372,8 +2380,7 @@ fn mod_policy(inst: &Instance, machine: Option<String>) -> (u64, herdr_shell::po
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let policy = herdr_shell::policy::Policy::new()
         .with_application(inst.key())
-        // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_capabilities(capabilities_at(home(), app_dir(), listed_folders(&inst.name)))
         .with_shared_storage_path(path);
     let policy = with_mod_modules(policy, inst.clone(), copy, machine).expect("mod modules are valid");
     (copy, policy)

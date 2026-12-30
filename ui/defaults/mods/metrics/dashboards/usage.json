@@ -1,0 +1,16 @@
+{
+  "name": "Usage",
+  "order": 10,
+  "charts": [
+    { "title": "Tokens written", "type": "number", "query": { "table": "tokens", "measure": "output" } },
+    { "title": "Share of tokens read from cache", "type": "number", "query": { "table": "tokens", "measure": "cached" } },
+    {
+      "title": "Tokens written per day",
+      "type": "columns",
+      "wide": true,
+      "query": { "table": "tokens", "measure": "output", "by": "day", "split": "harness" }
+    },
+    { "title": "Tokens written by model", "type": "bars", "query": { "table": "tokens", "measure": "output", "by": "model" } },
+    { "title": "Tokens written by agent", "type": "bars", "query": { "table": "tokens", "measure": "output", "by": "agent" } }
+  ]
+}

@@ -84,6 +84,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
+| `dashboards/` | the Metrics page's dashboards: the person's own, and in `dashboards/<mod>/` their copies of those that a mod ships | live |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by egregore |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `mod-api-changelog.md` | what each version of the mod API removed, changed, or deprecated | rewritten by egregore on every start |
@@ -1123,6 +1124,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   main.js       the mod's view, if it has one
   link.js       the terminal link handler, if it has one
   mod.json      where it first appears: { "place": "right" | "left" | "top" | "bottom" | "none", "size": 320 }
+  dashboards/   dashboards for the Metrics page, if it has any
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
 
@@ -1149,6 +1151,29 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the sidebar and the search leave the page out and only `page.open` shows it: for
   a page that needs props. A broken `page` adds no page and shows in
   `egregore-ui status`.
+
+- `dashboards/<file>.json` in a mod adds a dashboard to the Metrics page. The mod needs no `main.js` for it:
+
+  ```json
+  {
+    "name": "Reviews",
+    "order": 40,
+    "charts": [
+      { "title": "Reviews per day", "type": "columns", "wide": true,
+        "query": { "table": "reviews", "measure": "reviews", "by": "day", "split": "result" } },
+      { "title": "Sessions per harness", "type": "bars",
+        "query": "select harness, sum(sessions) as sessions\nfrom sessions\nwhere day >= :since\ngroup by harness" }
+    ]
+  }
+  ```
+
+  `order` sorts the dashboards (default 100). egregore's Usage, Issues and Skills have 10, 20 and 30. `type` is
+  `bars`, `columns`, `line`, `grid`, `number` or `table`. `"wide": true` gives a chart the full width. `query` is SQL
+  for `queryMetrics`, or the choices of the page's menus. SQL returns a name, then an optional split, then a number. A
+  `number` chart needs only the number, and a `table` draws any columns. For the choices, an unknown `table`,
+  `measure`, `by` or `split` shows an error that lists the known ones. When the person changes the dashboard, the page
+  writes a copy to `dashboards/<mod>/<file>.json` and shows it in place of the mod's. Deleting the copy, or **Restore
+  the original** on the page, brings the mod's back.
 
 - `Terminal` of the `egregore` module draws a live terminal inside a mod's view:
   `Terminal.new("session", { terminal: address })`, as large as its parent. A click

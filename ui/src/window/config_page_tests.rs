@@ -92,6 +92,18 @@ fn page_file(path: &str) -> String {
     std::fs::read_to_string(config_home().join(path)).unwrap()
 }
 
+/// Returns what every mod on screen draws, as text.
+fn drawn_text(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> String {
+    view.update_in(cx, |this, _, cx| {
+        let trees = this.copies.values().filter_map(|copy| {
+            let content = copy.root.as_ref()?.read(cx).content().clone();
+            let view = content.downcast::<herdr_shell::ScriptView>().ok()?;
+            view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree)
+        });
+        trees.collect::<Vec<_>>().join("\n")
+    })
+}
+
 impl<'a> ConfigPage<'a> {
     /// Opens the page as `app.config` does from a space in `folder`.
     fn open(cx: &'a mut gpui::TestAppContext, folder: &str) -> Self {
@@ -118,16 +130,8 @@ impl<'a> ConfigPage<'a> {
         page
     }
 
-    /// Returns what every mod on screen draws, as text.
     fn text(&mut self) -> String {
-        self.view.update_in(self.cx, |this, _, cx| {
-            let trees = this.copies.values().filter_map(|copy| {
-                let content = copy.root.as_ref()?.read(cx).content().clone();
-                let view = content.downcast::<herdr_shell::ScriptView>().ok()?;
-                view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree)
-            });
-            trees.collect::<Vec<_>>().join("\n")
-        })
+        drawn_text(&self.view, self.cx)
     }
 
     fn bounds(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
