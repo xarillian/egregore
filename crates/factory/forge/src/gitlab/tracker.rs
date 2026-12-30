@@ -215,13 +215,13 @@ impl IssueTracker for GitLabAdapter {
         let Some(note) = self.feedback_note(Self::require_gitlab_iid(id)?)? else {
             return Ok(None);
         };
-        let Some((by, reasons)) = crate::feedback::read_sent_back(&note.body) else {
+        let Some(verdict) = crate::feedback::read_verdict(&note.body) else {
             return Ok(None);
         };
         // A later verdict edits the note in place.
         let written_at = note.updated_at.as_deref().unwrap_or(&note.created_at);
-        let sent_back_at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
-        Ok(Some(TriageFeedback { by, reasons, sent_back_at }))
+        let at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
+        Ok(Some(TriageFeedback { verdict, at }))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

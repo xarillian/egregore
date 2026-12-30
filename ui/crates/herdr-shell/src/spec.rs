@@ -21,6 +21,8 @@ use smallvec::SmallVec;
 use crate::HostValue;
 use crate::value::Bridged;
 
+mod identity;
+
 /// Index of a node inside a [`SpecArena`].
 pub type SpecId = u32;
 
@@ -796,6 +798,8 @@ pub struct SpecNode {
     component: Option<Component>,
     ops: SmallVec<[SpecOp; 8]>,
     children: SmallVec<[SpecId; 4]>,
+    /// What tells this node from the others. `None` until [`SpecArena::identify`].
+    identity: Option<u64>,
 }
 
 impl SpecNode {
@@ -831,7 +835,8 @@ pub struct ItemSpecs {
 }
 
 impl ItemSpecs {
-    pub(crate) fn new(arena: SpecArena, roots: SmallVec<[SpecId; 16]>, keys: Vec<String>) -> Self {
+    pub(crate) fn new(mut arena: SpecArena, roots: SmallVec<[SpecId; 16]>, keys: Vec<String>) -> Self {
+        arena.identify(&roots);
         Self { arena, roots, keys }
     }
 
@@ -1131,6 +1136,7 @@ impl SpecArena {
         self.nodes.reserve(source.nodes.len());
         for node in &source.nodes {
             let mut node = node.clone();
+            node.identity = None;
             for child in &mut node.children {
                 *child += base;
             }

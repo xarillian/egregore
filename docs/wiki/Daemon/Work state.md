@@ -40,7 +40,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `start_with_operator` | Operator | [[triage issue#Ask the operator\|Issue triage]] asked on the board whether to start it, and the operator has not answered |
 | `spec_with_operator` | Operator | The operator must rule on its spec |
 | `stalled_with_operator` | Operator | Its agent stalled as often as `max_session_stalls` allows, and the operator has not said how the work goes on (see [[Stall watch#Asking the operator]]) |
-| `left_to_operator` | Operator | Its agent stalled, and the operator keeps the pull request |
+| `left_to_operator` | Operator | Its agent stalled, and the operator keeps the pull request or sent the issue back |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |
@@ -127,7 +127,8 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 | An issue | The tracker marks it under-specified, issue triage sent it back, and no agent started it | The verdict in `egregore.db`, or a newer comment of triage in a project whose issue triage runs in CI |
 
 - The daemon reads the issues from the [[graph|dependency graph]], because `list_open_issues` leaves out those in Backlog. When the graph cannot be read, the issues that it listed last stay.
-- An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it.
+- An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it. So is an issue that triage passed after it had sent it back.
+- An issue that the operator sent back in answer to triage's question is left out until triage judges it again and sends it back.
 - An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
 - The daemon asks the forge for the size of a pull request once for each head.
 - Where issue triage runs in CI, the daemon asks the tracker for the comment on a marked issue once an hour, and shows the newer of the comment and the verdict in `egregore.db`. New reasons can therefore take an hour to show.
