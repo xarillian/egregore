@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::json;
 
-use super::{ArchonFiles, MachineText};
+use super::{ArchonFiles, MachineText, archon_paths, archons_dir};
 use crate::changes::{Change, plan};
 use crate::edit::Step;
 use crate::machine::DaemonConfig;
@@ -327,4 +327,21 @@ fn role_slots_may_name_a_file_archon_in_every_check_of_the_text() {
     assert_eq!(shown[0].error, None);
     assert!(loaded.is_ok(), "{loaded:?}");
     assert!(migrated.is_ok(), "{migrated:?}");
+}
+
+#[test]
+fn the_archon_files_of_a_folder_are_the_toml_files_in_it_sorted() {
+    // Setup
+    let machine = Machine::with("");
+    let dir = archons_dir(&machine.config());
+    fs::create_dir_all(&dir).expect("folder");
+    for name in ["notes.toml", "docs.toml", "docs.md"] {
+        fs::write(dir.join(name), "").expect("file");
+    }
+
+    // Execute
+    let found = archon_paths(&dir).expect("reads");
+
+    // Assert
+    assert_eq!(found, [dir.join("docs.toml"), dir.join("notes.toml")]);
 }
