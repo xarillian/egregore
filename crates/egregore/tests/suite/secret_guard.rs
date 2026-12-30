@@ -1,74 +1,12 @@
 //! Runs `egregore hook <harness> secrets` with a stand-in `betterleaks` on `PATH`, the way a harness runs it before a
 //! tool call, and `egregore diagnose` without one.
 
-use crate::isolated;
-use crate::support::{self, stderr, stdout};
+use crate::support::betterleaks::{MARKER, Scratch};
+use crate::support::{stderr, stdout};
 
-use std::env;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
-use std::process::{Command, Output};
 
 use egregore_contracts::BETTERLEAKS_MISSING;
-
-pub(crate) const MARKER: &str = "ghs_FAKEFAKEFAKEFAKE";
-
-/// Finds a GitHub App token in any text holding `MARKER`, as betterleaks does for a real one.
-const FAKE_BETTERLEAKS: &str = "if [ \"$1\" = version ]; then echo 1.10.1; exit 0; fi
-if grep -q ghs_FAKE; then
-  echo '[{\"StartLine\":1,\"EndLine\":1,\"Match\":\"m\",\"Secret\":\"s\",\"RuleID\":\"github-app-token\"}]'
-else
-  echo '[]'
-fi
-";
-
-/// A home and a `PATH` unique to one test, removed on drop.
-pub(crate) struct Scratch {
-    pub(crate) path: PathBuf,
-}
-
-impl Scratch {
-    fn new(name: &str) -> io::Result<Self> {
-        let path = env::temp_dir().join(format!("egregore-cli-secrets-{name}-{}", std::process::id()));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        // A `gh` that fails, so a guard that lets a command through still reaches no real forge.
-        support::gh_on_path(&path.join("bin"), "exit 99")?;
-        Ok(Self { path })
-    }
-
-    pub(crate) fn with_betterleaks(name: &str) -> io::Result<Self> {
-        let scratch = Self::new(name)?;
-        support::write_stand_in(&scratch.path.join("bin/betterleaks"), FAKE_BETTERLEAKS)?;
-        Ok(scratch)
-    }
-
-    fn egregore(&self, args: &[&str]) -> io::Result<Output> {
-        self.command(args).output()
-    }
-
-    /// Returns egregore with only this scratch's `bin` and the system directories on `PATH`.
-    pub(crate) fn command(&self, args: &[&str]) -> Command {
-        let mut command = isolated::egregore(&self.path);
-        command
-            .current_dir(&self.path)
-            .args(args)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.path.join("bin").display()));
-        command
-    }
-
-    fn hook(&self, harness: &str, payload: &str) -> io::Result<Output> {
-        self.egregore(&["hook", harness, "secrets", payload])
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.path));
-    }
-}
 
 fn claude_bash(command: &str) -> String {
     serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}).to_string()

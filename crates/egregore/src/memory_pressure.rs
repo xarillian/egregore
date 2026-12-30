@@ -6,9 +6,8 @@ use std::time::Duration;
 use egregore_contracts::{HarnessLauncher, PressureSpan, StructuredLog};
 use egregore_factory_rules::error::Result;
 use egregore_swarm_core::InMemorySwarmState;
-use egregore_swarm_runtime::agent_slice::{MemoryStall, holds_archon};
+use egregore_swarm_runtime::agent_slice::{MemoryStall, holds_archon, terminal_in};
 
-use crate::memory_stops::terminal_in;
 use crate::repeated_failure::log_new_failure;
 use crate::rounds::run_rounds;
 

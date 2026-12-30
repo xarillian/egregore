@@ -367,8 +367,8 @@ pub fn advance_activity(
                 pressure: Vec::new(),
             };
             if let Some(prior) = prior.filter(|prior| shows_the_same(prior, &mark)) {
-                let last_entry = readings.last_entries.get(name).copied();
-                mark.since = last_entry.map_or(prior.since, |at| at.max(prior.since)).min(now);
+                let last_entry = readings.last_entries.get(name).copied().unwrap_or(0);
+                mark.since = prior.since.max(last_entry).min(now);
             }
             let pressure = readings.pressure.get(name).or_else(|| prior.map(|prior| &prior.pressure));
             mark.pressure = pressure.into_iter().flatten().filter(|span| span.until > mark.since).copied().collect();

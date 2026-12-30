@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_config::{ArchonConfig, DaemonConfig};
+use egregore_contracts::TerminalInfo;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::files::write_if_changed;
 
@@ -209,6 +210,12 @@ impl Agent<'_> {
         }
     }
 
+    /// Returns whether the scope `unit` is one of this agent's.
+    #[must_use]
+    pub fn holds(self, unit: &str) -> bool {
+        unit.starts_with(&self.unit_prefix())
+    }
+
     /// Returns a unit name for a new scope. A scope that has not ended blocks its name, so `started` tells two scopes
     /// of one agent apart.
     fn unit(self, started: u128) -> String {
@@ -222,6 +229,13 @@ impl Agent<'_> {
             Self::Archon(name) => format!("egregore archon {name}"),
         }
     }
+}
+
+/// Returns the terminal whose agent runs in the scope `unit`, with its name.
+#[must_use]
+pub fn terminal_in<'a>(unit: &str, terminals: &'a [TerminalInfo]) -> Option<(&'a str, &'a TerminalInfo)> {
+    let mut named = terminals.iter().filter_map(|terminal| Some((terminal.name.as_deref()?, terminal)));
+    named.find(|(name, _)| Agent::Terminal(name).holds(unit))
 }
 
 /// Returns whether the scope `unit` holds an archon.

@@ -620,7 +620,7 @@ proptest! {
         let unit = Agent::Terminal(&name).unit(started);
 
         // Execute
-        let holds = |agent: Agent<'_>| unit.starts_with(&agent.unit_prefix());
+        let holds = |agent: Agent<'_>| agent.holds(&unit);
 
         // Assert
         prop_assert!(holds(Agent::Terminal(&name)));

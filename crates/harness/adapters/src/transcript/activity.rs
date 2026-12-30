@@ -11,7 +11,7 @@ use egregore_harness_core::HarnessKind;
 use egregore_harness_core::transcript::NormalizedEvent;
 use rustix::fs::{Mode, OFlags};
 
-use super::events;
+use super::{claude, events};
 
 /// Bytes of the first block read from the end of a file.
 const BLOCK: u64 = 64 * 1024;
@@ -51,29 +51,13 @@ pub fn newest_entry_at(harness: HarnessKind, transcript: &Path, session_id: &str
 }
 
 fn transcript_files(harness: HarnessKind, transcript: &Path, session_id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = vec![transcript.to_path_buf()];
-    if let (HarnessKind::Claude, Some(project)) = (harness, transcript.parent()) {
-        add_jsonl_files(&project.join(session_id).join("subagents"), &mut files)?;
-    }
-    Ok(files)
-}
-
-/// Adds each `.jsonl` file below `dir` to `files`, at any depth, since the agents of a workflow write to
-/// `workflows/<id>/`. It follows no symbolic link to a directory, which could lead back to `dir`.
-fn add_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    let Some(entries) = unless_missing(fs::read_dir(dir))? else {
-        return Ok(());
+    let mut files = match harness {
+        HarnessKind::Claude => claude::subagent_transcripts(transcript, session_id)?,
+        // An agy subagent is a session of its own, and pi has none.
+        HarnessKind::Antigravity | HarnessKind::Pi => Vec::new(),
     };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            add_jsonl_files(&path, files)?;
-        } else if path.extension().is_some_and(|extension| extension == "jsonl") {
-            files.push(path);
-        }
-    }
-    Ok(())
+    files.push(transcript.to_path_buf());
+    Ok(files)
 }
 
 /// Opens the regular file at `path`, or returns `None` when nothing is there.
@@ -90,7 +74,7 @@ fn open(path: &Path) -> io::Result<Option<File>> {
     Ok(Some(file))
 }
 
-fn unless_missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+pub(super) fn unless_missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     match found {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         found => found.map(Some),
@@ -127,9 +111,6 @@ struct LinesFromEnd {
     start: u64,
     /// Where reading stops: the start of the file, or [`MAX_READ`] before its end.
     floor: u64,
-    /// The size of the next block. It doubles while no line break is found, so that a long line is not copied once for
-    /// each block.
-    block: u64,
     /// Bytes read and not returned yet.
     held: Vec<u8>,
 }
@@ -137,7 +118,7 @@ struct LinesFromEnd {
 impl LinesFromEnd {
     fn of(file: File) -> io::Result<Self> {
         let end = file.metadata()?.len();
-        Ok(Self { file, start: end, floor: end.saturating_sub(MAX_READ), block: BLOCK, held: Vec::new() })
+        Ok(Self { file, start: end, floor: end.saturating_sub(MAX_READ), held: Vec::new() })
     }
 
     /// Returns the line before the last one returned, or `None` at the start.
@@ -146,7 +127,6 @@ impl LinesFromEnd {
             if let Some(line_break) = self.held.iter().rposition(|byte| *byte == b'\n') {
                 let line = self.held.split_off(line_break + 1);
                 self.held.truncate(line_break);
-                self.block = BLOCK;
                 return Ok(Some(line));
             }
             if self.start == self.floor {
@@ -158,9 +138,10 @@ impl LinesFromEnd {
 
     /// Puts the block before `held` in front of it.
     fn read_block(&mut self) -> io::Result<()> {
-        let size = self.block.min(self.start - self.floor);
+        // Read at least as much as is held, so that a long line is not copied once for each block.
+        let held = u64::try_from(self.held.len()).map_err(io::Error::other)?;
+        let size = held.max(BLOCK).min(self.start - self.floor);
         self.start -= size;
-        self.block *= 2;
         self.file.seek(SeekFrom::Start(self.start))?;
         let mut block = Vec::new();
         self.file.by_ref().take(size).read_to_end(&mut block)?;
@@ -186,6 +167,7 @@ mod tests {
     use egregore_contracts::time::rfc3339_utc;
 
     const SESSION: &str = "8ee3ad3c";
+    const TRANSCRIPT: &str = "8ee3ad3c.jsonl";
 
     #[derive(Debug, Clone, Copy)]
     enum Entry {
@@ -268,7 +250,7 @@ mod tests {
         }
 
         fn newest(&self, harness: HarnessKind) -> std::io::Result<Option<u64>> {
-            newest_entry_at(harness, &self.0.path.join("8ee3ad3c.jsonl"), SESSION)
+            newest_entry_at(harness, &self.0.path.join(TRANSCRIPT), SESSION)
         }
     }
 
@@ -280,7 +262,7 @@ mod tests {
 
             // Execute
             let newest = ENTRIES.map(|entry| {
-                project.write("8ee3ad3c.jsonl", &[record(harness, Entry::Message, 100), record(harness, entry, 200)]);
+                project.write(TRANSCRIPT, &[record(harness, Entry::Message, 100), record(harness, entry, 200)]);
                 project.newest(harness).expect("readable")
             });
 
@@ -296,7 +278,7 @@ mod tests {
         let at = rfc3339_utc(900).expect("time");
         let beside = ["queue-operation", "mode", "last-prompt"].map(|kind| json!({ "type": kind, "timestamp": at }));
         let entry = record(HarnessKind::Claude, Entry::ToolCall, 100);
-        project.write("8ee3ad3c.jsonl", &[vec![entry], beside.to_vec()].concat());
+        project.write(TRANSCRIPT, &[vec![entry], beside.to_vec()].concat());
 
         // Execute
         let newest = project.newest(HarnessKind::Claude).expect("readable");
@@ -310,7 +292,7 @@ mod tests {
         for written in ["subagents/agent-1.jsonl", "subagents/workflows/wf_1/agent-2.jsonl"] {
             // Setup
             let project = Project::new();
-            project.write("8ee3ad3c.jsonl", &[record(HarnessKind::Claude, Entry::ToolCall, 100)]);
+            project.write(TRANSCRIPT, &[record(HarnessKind::Claude, Entry::ToolCall, 100)]);
             project.write(&format!("{SESSION}/{written}"), &[record(HarnessKind::Claude, Entry::ToolResult, 300)]);
 
             // Execute
@@ -330,7 +312,7 @@ mod tests {
         long["message"]["content"] = json!([{ "type": "text", "text": output }]);
         let first = record(HarnessKind::Pi, Entry::Message, 100);
         let half = r#"{"type":"message","timestamp":"1970-01-01T00:05:00Z","message":{"role":"assi"#;
-        project.0.write("8ee3ad3c.jsonl", &format!("{first}\n{long}\n{half}")).expect("transcript");
+        project.0.write(TRANSCRIPT, &format!("{first}\n{long}\n{half}")).expect("transcript");
 
         // Execute
         let newest = project.newest(HarnessKind::Pi).expect("readable");
@@ -346,7 +328,7 @@ mod tests {
 
         // Execute
         let missing = project.newest(HarnessKind::Claude).expect("nothing to read");
-        let made = Command::new("mkfifo").arg(project.0.path.join("8ee3ad3c.jsonl")).status().expect("mkfifo");
+        let made = Command::new("mkfifo").arg(project.0.path.join(TRANSCRIPT)).status().expect("mkfifo");
         let pipe = project.newest(HarnessKind::Claude);
 
         // Assert
@@ -383,13 +365,13 @@ mod tests {
                 })
                 .collect();
             let end = if ends_with_a_line_break { "\n" } else { "" };
-            project.0.write("8ee3ad3c.jsonl", &format!("{}{end}", written.join("\n"))).expect("transcript");
+            project.0.write(TRANSCRIPT, &format!("{}{end}", written.join("\n"))).expect("transcript");
 
             // Execute
             let newest = project.newest(harness).expect("readable");
 
             // Assert
-            let forward = last_entry_read_forward(harness, &project.0.path.join("8ee3ad3c.jsonl"));
+            let forward = last_entry_read_forward(harness, &project.0.path.join(TRANSCRIPT));
             prop_assert_eq!(newest, forward);
         }
     }

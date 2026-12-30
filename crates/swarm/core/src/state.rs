@@ -255,7 +255,7 @@ impl InMemorySwarmState {
         Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
-    /// Keeps `session` as the newest one of `agent`. The oldest one drops out above [`MAX_SESSIONS`].
+    /// Keeps `session` as the newest one of `agent`. Beyond 64 sessions, the oldest one drops out.
     ///
     /// # Errors
     ///
