@@ -847,6 +847,12 @@ export interface MetricsTables {
     /** When it left the step or was closed there, or null at the current step of an open issue. */
     until: string | null;
   };
+  /** The skills that agents can use on the computer that the daemon runs on, and each one that an agent used before. Join
+   *  it to `skill_uses` to find the skills that nobody uses. */
+  skills: {
+    /** The name of the skill, such as "mending". */
+    skill: string;
+  };
   /** Each time a harness reached a usage limit. */
   usage_limits: {
     /** When it reached the limit. */

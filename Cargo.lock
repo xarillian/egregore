@@ -480,6 +480,7 @@ dependencies = [
  "clap",
  "egregore-build-commit",
  "egregore-client",
+ "egregore-config",
  "egregore-contracts",
  "egregore-divining-bridge",
  "egregore-divining-domain",

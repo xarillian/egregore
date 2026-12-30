@@ -114,12 +114,14 @@ path = \"/checkouts/web\"
 struct Machine {
     db_path: PathBuf,
     memory_path: PathBuf,
+    /// Holds `home`, the home directory, and `tools`, the checkout of `acme/tools`.
+    dir: PathBuf,
 }
 
 impl Machine {
     fn new(label: &str) -> Self {
         let dir = temp_socket_dir(label);
-        let machine = Self { db_path: dir.join("egregore.db"), memory_path: dir.join("memory.db") };
+        let machine = Self { db_path: dir.join("egregore.db"), memory_path: dir.join("memory.db"), dir };
         drop(SqliteLedger::open(&machine.db_path).expect("ledger"));
         drop(DiviningStore::open(&machine.db_path).expect("board"));
         let db = Connection::open(&machine.db_path).expect("database");
@@ -134,9 +136,25 @@ impl Machine {
             divining: StoreHandle::spawn(DiviningStore::open(&self.db_path).expect("board")),
             db_path: self.db_path.clone(),
             memory_path: self.memory_path.clone(),
-            config: Live::new(DaemonConfig::parse(CONFIG).expect("machine config")),
+            config: Live::new(DaemonConfig::parse(&self.config()).expect("machine config")),
+            home: self.dir.join("home"),
             zone: TimeZone::fixed(offset(-5)),
         }
+    }
+
+    /// Returns [`CONFIG`] with a role that takes a skill from outside the usual folders, and a project in `dir`.
+    fn config(&self) -> String {
+        let declared = self.dir.join("elsewhere/pangram");
+        let checkout = self.dir.join("tools");
+        format!(
+            "{CONFIG}[projects.\"acme/tools\"]\npath = {checkout:?}\n[agents.implementation]\nskills = [{declared:?}]\n"
+        )
+    }
+
+    fn install_skill(&self, folder: &str) {
+        let folder = self.dir.join(folder);
+        fs::create_dir_all(&folder).expect("skill folder");
+        fs::write(folder.join("SKILL.md"), "---\nname: x\ndescription: private words\n---\n").expect("skill");
     }
 
     async fn answer(&self, query: MetricsQuery, time_limit: Duration) -> egregore_contracts::Result<MetricsAnswer> {
@@ -606,6 +624,69 @@ async fn a_machine_without_a_memory_log_has_no_rows_for_it() {
     assert_eq!(issues, [["3"]]);
 }
 
+#[tokio::test]
+async fn skills_lists_what_is_installed_for_the_machine_and_each_project_and_what_was_used() {
+    // Setup
+    let machine = Machine::new("metrics-skills");
+    for folder in
+        ["home/.claude/skills/prose", "home/.agents/skills/tests", "tools/.agents/skills/release", "elsewhere/pangram"]
+    {
+        machine.install_skill(folder);
+    }
+    let log = Connection::open(&machine.memory_path).expect("log");
+    log.execute_batch(
+        "INSERT INTO events (session_id, seq, at, kind, tool, content) VALUES
+             ('spec', 7, '2026-12-23T15:00:00Z', 'skill', 'gone', ''), ('spec', 8, '2026-12-23T15:00:00Z', 'skill', NULL, '')",
+    )
+    .expect("uses");
+
+    // Execute
+    let skills = machine.query("SELECT skill FROM skills ORDER BY skill").await.concat();
+
+    // Assert
+    let mut distinct = skills.clone();
+    distinct.dedup();
+    assert_eq!(skills, distinct, "each skill has one row");
+    for skill in ["mending", "commit-standards", "prose", "tests", "release", "pangram", "gone"] {
+        assert!(skills.iter().any(|listed| listed == skill), "{skill} in {skills:?}");
+    }
+    assert!(!skills.iter().any(|listed| listed == "-"), "a use without a name is no skill: {skills:?}");
+}
+
+#[tokio::test]
+async fn a_skill_that_nobody_used_has_zero_uses_in_a_join() {
+    // Setup
+    let machine = Machine::new("metrics-unused-skill");
+    machine.install_skill("home/.claude/skills/prose");
+
+    // Execute
+    let uses = machine
+        .query(
+            "SELECT skills.skill, coalesce(sum(uses), 0) FROM skills LEFT JOIN skill_uses u ON u.skill = skills.skill
+             WHERE skills.skill IN ('mending', 'prose') GROUP BY skills.skill ORDER BY 1",
+        )
+        .await;
+
+    // Assert
+    assert_eq!(uses, [["mending", "1"], ["prose", "0"]]);
+}
+
+#[tokio::test]
+async fn a_project_whose_folder_is_missing_adds_no_skills() {
+    // Setup
+    let machine = Machine::new("metrics-missing-project");
+    machine.install_skill("tools/.agents/skills/release");
+    let with_project = machine.query("SELECT skill FROM skills").await.concat();
+    fs::remove_dir_all(machine.dir.join("tools")).expect("remove the project");
+
+    // Execute
+    let without = machine.query("SELECT skill FROM skills").await.concat();
+
+    // Assert
+    let left: Vec<&String> = with_project.iter().filter(|skill| !without.contains(skill)).collect();
+    assert_eq!(left, ["release"]);
+}
+
 #[test]
 fn the_published_columns_are_these() {
     // Setup
@@ -621,6 +702,7 @@ fn the_published_columns_are_these() {
         "pull_requests(pull_request, issue, project, title, state, opened, merged)",
         "runs(issue, pull_request, project, step, harness, model, started, ended, outcome)",
         "step_changes(issue, project, step, waits_on, since, until)",
+        "skills(skill)",
         "usage_limits(time, harness, resets)",
     ];
 

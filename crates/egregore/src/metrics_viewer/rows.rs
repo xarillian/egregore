@@ -2,6 +2,8 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use egregore_contracts::Result;
@@ -11,12 +13,14 @@ use egregore_divining_store::{GivenAnswer, SpecVerdictGiven};
 use egregore_factory_ledger::{
     RecordedIssue, RecordedPullRequest, RecordedRun, RecordedStay, RecordedUsageLimit, StateReader, TriageTarget,
 };
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::stage::AgentStage;
 use jiff::tz::TimeZone;
 use oneironautics::metrics::{MetricsReader, SessionWork};
 use rusqlite::types::Value;
 
 use super::names::{OTHER_PROJECT, ProjectNames, RecordedWork, agent_name, issue_name, pull_request_name};
+use super::skills::installed_skills;
 
 /// The values of a row, in the order of the table's columns.
 type Values = Vec<Value>;
@@ -39,6 +43,8 @@ pub(super) struct Records {
     /// `None` on a machine that has no memory log yet.
     pub(super) memory: Option<MetricsReader>,
     pub(super) board: BoardRecords,
+    pub(super) home: PathBuf,
+    pub(super) config: Arc<DaemonConfig>,
     /// What several tables look an issue up in, filled by the first one of a query.
     pub(super) work: OnceCell<RecordedWork>,
 }
@@ -58,6 +64,7 @@ impl Records {
             "pull_requests" => self.pull_requests(),
             "runs" => self.runs(),
             "step_changes" => self.step_changes(),
+            "skills" => self.skills(),
             "usage_limits" => self.usage_limits(),
             unknown => Err(Error::Database(format!("nothing fills the published table `{unknown}`"))),
         }
@@ -245,6 +252,12 @@ impl Records {
             ]))
         };
         self.ledger.stays()?.into_iter().map(row).collect()
+    }
+
+    fn skills(&self) -> Result<Vec<Values>> {
+        let mut skills = installed_skills(&self.home, &self.config);
+        skills.extend(self.logged(MetricsReader::skill_uses)?.into_iter().filter_map(|row| row.skill));
+        Ok(skills.into_iter().map(|skill| texts([Some(skill)])).collect())
     }
 
     fn usage_limits(&self) -> Result<Vec<Values>> {

@@ -4,7 +4,7 @@ tags: [egregore/ledger]
 ---
 # Published tables
 
-A mod reads egregore's metrics with `queryMetrics(sql, { since, project })` from the module `egregore`. It runs one `select`, joins included, over twelve tables whose names egregore keeps. The columns are in `MetricsTables` in `ui/defaults/egregore.d.ts`, with a comment on each one. `PUBLISHED_TABLES` in `crates/foundation/contracts/src/metrics.rs` defines them, and tests fail when either one changes alone.
+A mod reads egregore's metrics with `queryMetrics(sql, { since, project })` from the module `egregore`. It runs one `select`, joins included, over thirteen tables whose names egregore keeps. The columns are in `MetricsTables` in `ui/defaults/egregore.d.ts`, with a comment on each one. `PUBLISHED_TABLES` in `crates/foundation/contracts/src/metrics.rs` defines them, and tests fail when either one changes alone.
 
 | Table | One row for | Source |
 |---|---|---|
@@ -19,6 +19,7 @@ A mod reads egregore's metrics with `queryMetrics(sql, { since, project })` from
 | `pull_requests` | A pull request | `pull_requests` in the ledger |
 | `runs` | A run of an agent | `runs` in the ledger |
 | `step_changes` | A stay of an issue at a step | `step_changes` and `issue_steps` in the ledger |
+| `skills` | A skill | The skills that egregore ships, those in the home directory, in `[agents.<role>]` of the machine config, and in each configured project, and those in `skill` events |
 | `usage_limits` | A usage limit that a harness reached | `usage_limits` in the ledger |
 
 A kind of work is an agent, a harness, a project, and an issue. No table holds text of a conversation. Only the titles of issues and pull requests are text that a person or an agent wrote.
@@ -29,7 +30,7 @@ The window sends the SQL to the daemon over `MetricsViewer` on `factory.sock`. T
 
 1. It creates the published tables, empty, in an in-memory database, and compiles the SQL there. SQLite reports each table that the query reads.
 2. It refuses any statement that is not one `select` on the published tables, and any parameter other than `:since` and `:project`.
-3. It reads those tables from `memory.db`, the ledger, and the board, and inserts their rows.
+3. It reads those tables from `memory.db`, the ledger, the board, and the skill folders, and inserts their rows.
 4. It runs the query on the copy.
 
 The query runs on a copy because an authorizer cannot keep a query away from the stores. SQLite authorizes a read by the name of its table, and `with tokens as (select content from events) select * from tokens` gives the text of conversations the name of a published table. The connection of a query holds nothing but the copy.
@@ -60,6 +61,8 @@ Queries wait for each other in a queue of their own, with a connection of their 
 - **Answers:** a thread that is about no recorded issue or pull request has no issue. A thread that names no repository is in `other`. On GitLab, a merge request and an issue can have the same number. The merge request is taken when the thread does not say which of the two it is about.
 - **Runs:** `ended` is empty for the outcome `unknown`, because nobody saw the end of that run. A run with the outcome `gone` ends when its process finished, or at the time of the pass that found its terminal gone when that is unknown.
 - **Step changes:** the first row of an issue begins when egregore first saw it. The last one ends when the issue closes.
+
+- **Skills:** a skill that only a project's own `[agents.<role>]` names from outside `.agents/skills` is missing until an agent uses it. A skill that was deleted stays while the log has a use of it. The table holds names only.
 
 ## See also
 

@@ -1618,7 +1618,7 @@ functions that change the board write anything.
   the three buttons.
 - `queryMetrics(sql, { since, project })` runs one `select`, joins included, over the tables that `MetricsTables` in
   `egregore.d.ts` lists: `skill_uses`, `tokens`, `sessions`, `tool_calls`, `reviews`, `answers`, `snags`, `issues`,
-  `pull_requests`, `runs`, `step_changes`, and `usage_limits`. It resolves with `columns`, `rows` (arrays in the order of
+  `pull_requests`, `runs`, `step_changes`, `skills`, and `usage_limits`. It resolves with `columns`, `rows` (arrays in the order of
   `columns`), and `cut_short`. `:since` and `:project` are parameters of every query, so write
   `where day >= :since and project = coalesce(:project, project)`. A query is stopped after 5 seconds. It resolves once, so
   call it from an event, a timer, or the first render, and never on each render. Every number of tokens or uses is a sum
