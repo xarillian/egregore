@@ -326,6 +326,10 @@ impl DaemonEvent<'_> {
                     let why = (!reasons.is_empty()).then(|| reasons.join("; "));
                     change(repo, issue_id.to_string(), "issue triage", format!("asked the operator in {thread}"), why)
                 }
+                IssueTriageOutcome::OutsideTriageStage(description) => {
+                    let why = Some(description.clone());
+                    change(repo, issue_id.to_string(), "issue triage", "not judged".to_owned(), why)
+                }
             },
             Self::ReviewJudged { repo, pr_number, verdict } => {
                 let outcome = if verdict.passed() {
@@ -383,6 +387,10 @@ impl DaemonEvent<'_> {
                     |harness| format!("{harness} usage limit, until {until}"),
                 );
                 daemon_change(AEON_TERMINAL_NAME.to_owned(), "watch", "paused".to_owned(), Some(why))
+            }
+            Self::CooldownEnded { harness } => {
+                let by = "by the operator".to_owned();
+                daemon_change((*harness).to_owned(), "cooldown", "ended".to_owned(), Some(by))
             }
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };

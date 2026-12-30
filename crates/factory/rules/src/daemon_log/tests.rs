@@ -118,6 +118,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
     let not_ready = IssueTriageOutcome::NotReady(labels(&["has 1 entry under Open", "names no file"]));
     let triaged = |on_fail| DaemonEvent::IssueTriaged { repo: &app, issue_id: &ISSUE, outcome: &not_ready, on_fail };
     let asked = |reasons: &[&str]| IssueTriageOutcome::Asked { thread: "thr-7".to_owned(), reasons: labels(reasons) };
+    let outside = IssueTriageOutcome::OutsideTriageStage("has status `In progress`, not `Todo`".to_owned());
     let on_fail = TriageOnFail::Comment;
     let repo = &app;
     let issue_id = &ISSUE;
@@ -150,6 +151,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
         triaged(TriageOnFail::Nothing),
         DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&["scope: 0.60"]), on_fail },
         DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&[]), on_fail },
+        DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outside, on_fail },
         DaemonEvent::IssueUnlisted { repo, issue: "#11" },
         DaemonEvent::IssueResolved { repo, issue_id, episode: 2 },
         DaemonEvent::SpecSubmitted { repo, issue_id, episode: 2, commit: "abc" },
@@ -175,6 +177,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
             "#11 issue triage: not ready, left alone (has 1 entry under Open; names no file) [app]",
             "#11 issue triage: asked the operator in thr-7 (scope: 0.60) [app]",
             "#11 issue triage: asked the operator in thr-7 [app]",
+            "#11 issue triage: not judged (has status `In progress`, not `Todo`) [app]",
             "#11 listing: no longer listed [app]",
             "#11 stage: already solved [app]",
             "#11 spec: submitted (claim episode 2, against abc) [app]",
@@ -394,6 +397,18 @@ fn an_aeon_pause_names_its_harness_when_known_and_when_it_ends() {
             "aeon watch: paused (usage limit, until <1800>, on an unknown harness, so none cools down)",
         ]
     );
+}
+
+#[test]
+fn an_ended_cooldown_names_its_harness_and_the_operator() {
+    // Setup
+    let event = DaemonEvent::CooldownEnded { harness: "claude" };
+
+    // Execute
+    let logged = line(&event);
+
+    // Assert
+    assert_eq!(logged, "claude cooldown: ended (by the operator)");
 }
 
 #[test]
