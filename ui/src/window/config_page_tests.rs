@@ -221,6 +221,8 @@ fn config_page_saves(cx: &mut gpui::TestAppContext) {
     page.save();
     let saved = files();
     page.press("config-undo");
+    // Wait for the draft first, because the bar after a save also says "2 changes".
+    page.until("the draft again", |page| page.bounds("config-discard").is_some());
     page.shows("2 changes");
 
     // Assert
