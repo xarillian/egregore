@@ -11,7 +11,6 @@ use crate::machine::DaemonConfig;
 use crate::migration::{ConfigFile, ConfigText, migrate};
 use crate::persistent::{ArchonConfig, ArchonSource};
 use crate::places::{Listing, MachineFiles, Texts, places};
-use crate::schema::pools;
 
 const HARNESSES: &str = "\
 [harnesses.claude]
@@ -264,13 +263,13 @@ fn role_slots_may_name_a_file_archon_in_every_check_of_the_text() {
     // Execute
     let edited = plan(&files, &[change]).expect("plan");
     let shown = places(&files, &Texts::default(), Listing::Fresh).expect("places");
-    let resolved = pools(MachineText { text: &text, archons: &archons });
+    let loaded = MachineText { text: &text, archons: &archons }.parse();
     let migrated = migrate(&[config], &[], &archons);
 
     // Assert
     assert!(DaemonConfig::parse(&text).is_err(), "the text alone names an unknown role");
     assert_eq!((edited.refusals, edited.files.len()), (Vec::new(), 1));
     assert_eq!(shown[0].error, None);
-    assert!(resolved.is_ok(), "{resolved:?}");
+    assert!(loaded.is_ok(), "{loaded:?}");
     assert!(migrated.is_ok(), "{migrated:?}");
 }

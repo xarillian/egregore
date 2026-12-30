@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use proptest::collection::vec;
 use proptest::option::weighted;
 use proptest::prelude::*;
@@ -347,7 +345,7 @@ proptest! {
         let run_by = defaults(&machine).under(written);
 
         // Execute
-        let archons = ArchonFiles::none(Path::new("config.toml"));
+        let archons = ArchonFiles::default();
         let fields =
             layered_fields(&manifest, Some(MachineText { text: &machine, archons: &archons })).expect("fields");
 

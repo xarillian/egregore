@@ -276,10 +276,16 @@ impl<'a> MachineRoster<'a> {
         let mut refusals = BTreeMap::new();
         for project in &machine.projects {
             let checkout = checkout(project);
-            let Err(error) =
-                ProjectArchons::read(project).and_then(|archons| merged.add(project, &archons, &self.path))
-            else {
-                continue;
+            let read = ProjectArchons::read(project).and_then(|archons| {
+                merged.add(project, &archons, &self.path)?;
+                Ok(archons)
+            });
+            let error = match read {
+                Ok(archons) => {
+                    merged.valid_archons.insert(checkout, archons);
+                    continue;
+                }
+                Err(error) => error,
             };
             let earlier = self.valid_archons.get(&checkout).cloned().unwrap_or_default();
             let archons = match merged.add(project, &earlier, &self.path) {
@@ -358,7 +364,6 @@ impl Merged {
     /// file at `path` holds.
     fn add(&mut self, project: &ProjectEntry, archons: &ProjectArchons, path: &Path) -> Result<()> {
         self.config = self.config.with_project_archons(archons.settle(project)?, path)?;
-        self.valid_archons.insert(checkout(project), archons.clone());
         Ok(())
     }
 }

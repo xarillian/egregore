@@ -13,7 +13,7 @@ use crate::persistent::{ArchonConfig, ArchonFields, ArchonSource, is_host_path};
 const ARCHON_EXTENSION: &str = "toml";
 
 /// The archons that the machine defines in files, which load together with its config.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArchonFiles {
     /// The machine config beside the folder, which errors name.
     config: PathBuf,
@@ -32,23 +32,15 @@ impl ArchonFiles {
         Ok(Self::of(config, archons))
     }
 
-    /// Returns no archon files for the machine config at `config`.
-    #[must_use]
-    pub fn none(config: &Path) -> Self {
-        Self::of(config, Vec::new())
-    }
-
     pub(crate) fn of(config: &Path, archons: Vec<ArchonConfig>) -> Self {
         Self { config: config.to_path_buf(), archons }
     }
 
-    #[must_use]
-    pub fn config(&self) -> &Path {
+    pub(crate) fn config(&self) -> &Path {
         &self.config
     }
 
-    #[must_use]
-    pub fn archons(&self) -> &[ArchonConfig] {
+    pub(crate) fn archons(&self) -> &[ArchonConfig] {
         &self.archons
     }
 }
@@ -104,7 +96,7 @@ pub fn archon_paths(dir: &Path) -> Result<Vec<PathBuf>> {
 /// # Errors
 ///
 /// Returns [`Error::Config`] starting with `path` when the file cannot be read or parsed.
-pub fn read_machine_file(path: &Path) -> Result<ArchonConfig> {
+pub(crate) fn read_machine_file(path: &Path) -> Result<ArchonConfig> {
     let mut archon = read_file(path, archon_stem(path)?, ArchonSource::MachineFile(path.to_path_buf()))?;
     if let (Some(prompt), Some(dir)) = (&mut archon.prompt_file, path.parent())
         && !is_host_path(prompt)

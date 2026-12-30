@@ -8,6 +8,7 @@ use egregore_contracts::ids::RepoId;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::environment::is_machine_path;
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
 use crate::share::{CpuShare, MemoryShare};
@@ -378,7 +379,7 @@ impl ArchonConfig {
         self.validate_watch()
     }
 
-    fn refusal(&self, table: &str, reason: &str) -> Error {
+    pub(crate) fn refusal(&self, table: &str, reason: &str) -> Error {
         Error::Config(format!("{} {reason}", self.place(table)))
     }
 
@@ -482,7 +483,7 @@ impl ArchonConfig {
 
 /// Returns whether `path` names a place on the host by itself: it is absolute or starts with `~/`.
 pub(crate) fn is_host_path(path: &Path) -> bool {
-    path.is_absolute() || path.to_string_lossy().starts_with("~/")
+    is_machine_path(&path.to_string_lossy())
 }
 
 /// Refuses the `sandbox` key that chose a profile before every archon had the same sandbox, and says what replaces it.
@@ -516,7 +517,7 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
 /// # Errors
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
-pub fn validate_project_archon_name(name: &str) -> Result<()> {
+pub(crate) fn validate_project_archon_name(name: &str) -> Result<()> {
     validate_archon_name(name, MAX_PROJECT_ARCHON_NAME)
 }
 

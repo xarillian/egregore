@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
 use crate::archon_files::ArchonFiles;
 use crate::config::{LintFallback, LintResult, ProjectConfig, ReviewPasses};
@@ -14,7 +12,7 @@ const MANIFEST_SCHEMA_LINE: &str =
     "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json\n";
 
 fn no_archon_files() -> ArchonFiles {
-    ArchonFiles::none(Path::new("config.toml"))
+    ArchonFiles::default()
 }
 
 /// Migrates `text` alone.

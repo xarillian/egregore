@@ -461,7 +461,7 @@ impl DaemonConfig {
     ///
     /// Returns [`Error::Config`] if TOML syntax or validation checks fail.
     pub fn parse(toml_str: &str) -> Result<Self> {
-        Self::parse_beside(toml_str, &ArchonFiles::none(Path::new("config.toml")))
+        Self::parse_beside(toml_str, &ArchonFiles::default())
     }
 
     /// Parses and validates TOML daemon configuration together with the archons of `files`.
@@ -602,10 +602,10 @@ fn require_projects(config: &DaemonConfig, archon: &ArchonConfig) -> Result<()> 
     let is_configured = |repo: &String| config.projects.iter().any(|project| &project.repo == repo);
     match archon.implement_in.iter().find(|repo| !is_configured(repo)) {
         None => Ok(()),
-        Some(missing) => Err(Error::Config(format!(
-            "{} implement_in names `{missing}`, which has no [projects.\"{missing}\"] table",
-            archon.place("")
-        ))),
+        Some(missing) => {
+            Err(archon
+                .refusal("", &format!("implement_in names `{missing}`, which has no [projects.\"{missing}\"] table")))
+        }
     }
 }
 

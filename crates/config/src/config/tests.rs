@@ -1,6 +1,6 @@
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
@@ -909,7 +909,7 @@ fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
     let machine = "[defaults.review]\nruns = \"daemon\"\n";
     let shown = |text: &str, files: &[(&str, &str)]| {
         let checkout = Checkout::holding(files);
-        let archons = ArchonFiles::none(Path::new("config.toml"));
+        let archons = ArchonFiles::default();
         let machine = MachineText { text: machine, archons: &archons };
         let fields = checkout_fields(&checkout.0.join(manifest), text, Some(machine)).expect("fields");
         let runs = fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs");

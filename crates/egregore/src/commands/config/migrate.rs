@@ -17,8 +17,6 @@ use egregore_factory_rules::migration::{
 };
 use egregore_swarm_runtime::git::checkout_root;
 
-use crate::wiring::daemon_config_path;
-
 #[derive(Args)]
 pub(crate) struct MigrateArgs {
     /// Write the rewritten files. Without it, the command prints the changes and writes nothing.
@@ -40,7 +38,7 @@ pub(super) fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let machine = files.iter().find(|(file, _)| *file == ConfigFile::Machine);
     let archons = match machine {
         Some((_, path)) => ArchonFiles::beside(path)?,
-        None => ArchonFiles::none(&daemon_config_path(args.config.as_deref())?),
+        None => ArchonFiles::default(),
     };
     let texts = files.iter().map(|(_, path)| read(path)).collect::<Result<Vec<String>>>()?;
     let names: Vec<String> = files.iter().map(|(_, path)| path.display().to_string()).collect();

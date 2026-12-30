@@ -92,7 +92,7 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
             });
             sections.extend(archon_sections(checked, out)?);
             match &checked.config {
-                Ok(config) => sections.extend(resolved_sections(config, machine, text, &checked.machine_files)?),
+                Ok(config) => sections.extend(resolved_sections(config, machine, text)?),
                 Err(err) => writeln!(out, "# resolved pools: none, because the machine config does not load: {err}")?,
             }
         }
@@ -119,9 +119,9 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
 }
 
 /// Returns the pools of the roles and then of each archon in `config`, the machine config `text` at `machine`.
-fn resolved_sections(config: &DaemonConfig, machine: &Path, text: &str, archons: &ArchonFiles) -> Result<Vec<Section>> {
+fn resolved_sections(config: &DaemonConfig, machine: &Path, text: &str) -> Result<Vec<Section>> {
     let resolved = |path: &Path, settings| Section { namespace: "resolved", path: path.to_path_buf(), settings };
-    let mut sections = vec![resolved(machine, pools(MachineText { text, archons })?)];
+    let mut sections = vec![resolved(machine, pools(config, text)?)];
     for archon in &config.archons {
         let ArchonPool { file, settings } = archon_pool(config, archon, text)?;
         sections.push(resolved(file.as_deref().unwrap_or(machine), settings));
@@ -179,7 +179,7 @@ fn file_fields(path: &Path, archon: &ArchonConfig) -> Result<Vec<Field>> {
 pub(super) fn archons_beside(defaults: &Path, machine: &Path, checked: Option<&CheckedArchons>) -> ArchonFiles {
     match checked {
         Some(checked) if defaults == machine => checked.machine_files.clone(),
-        _ => ArchonFiles::none(defaults),
+        _ => ArchonFiles::default(),
     }
 }
 
@@ -212,7 +212,7 @@ pub(super) fn inherited_fields(
     checkout_fields(path, text, machine).map_err(|err| format!("the machine config does not load: {err}"))
 }
 
-pub(super) fn read(path: &Path) -> Result<Option<String>> {
+pub(in crate::commands) fn read(path: &Path) -> Result<Option<String>> {
     if !path.is_file() {
         return Ok(None);
     }
