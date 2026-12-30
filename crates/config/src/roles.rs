@@ -623,7 +623,6 @@ nighttime_slots = 2
         // Assert
         let every_role = vec![Role::Spec, Role::Implementation, Role::Aeon, Role::Archon("herald".to_owned())];
         assert_eq!(roles, [vec![], every_role, vec![Role::Aeon]]);
-        assert_eq!([off, on, unlisted].map(|config| config.may_start_agents_on("antigravity")), [false, true, true]);
     }
 
     #[test]

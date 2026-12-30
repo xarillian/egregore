@@ -155,7 +155,7 @@ fn the_last_stall_of_a_session_asks_the_operator_and_starts_no_agent_until_they_
     assert_eq!(stalling.factory.herdr.launches().len(), 2);
     assert!(!stalling.factory.writes().iter().any(|write| write.starts_with("drop_claim")));
     assert_eq!(stalling.waits()?, ["stalled_with_operator"]);
-    let blocking = stalling.factory.specs.blocking.lock().map_err(|e| e.to_string())?;
+    let blocking = stalling.factory.recorded_blocking();
     assert_eq!(blocking.last(), Some(&vec![BlockingRequest::Thread("thr-stall-1".to_owned())]));
     Ok(())
 }

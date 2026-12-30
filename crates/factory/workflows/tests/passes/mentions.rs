@@ -10,6 +10,7 @@ use egregore_factory_workflows::daemon::{PassContext, ReadPolicy, run_pass};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 
 use crate::archon_pull_requests::{HERALD, with_pull_request};
+use crate::spec_stage::submitted_under;
 use crate::world::{Factory, Project, TestResult};
 
 const AEON: &str = "[aeon]\nwatch_minutes = 60000\n";
@@ -200,12 +201,7 @@ fn an_aeon_that_starts_later_hears_a_mention_from_before_it_and_the_thread_gets_
 #[test]
 fn a_mention_after_the_spec_waits_for_the_implementing_agent_and_no_later_agent_hears_it() -> TestResult {
     // Setup
-    let factory = Factory::new(AEON, SPECCED)?;
-    factory.app.file(42, "Load the manifest");
-    factory.pass(1_000)?;
-    let writer = factory.herdr.agent("spec").ok_or("no spec agent launched")?;
-    factory.desk().submit(&factory.app.repo, &ISSUE, "1. Read the file.", "abc1234", 1_010)?;
-    factory.herdr.turn(&writer, "idle");
+    let (factory, writer) = submitted_under(AEON, SPECCED)?;
     reply(&factory, 1, &["issue-42"])?;
 
     // Execute
@@ -396,13 +392,8 @@ fn a_mention_reaches_no_agent_elsewhere_until_the_tracker_of_the_threads_project
 #[test]
 fn a_mention_of_an_issue_whose_spec_was_denied_names_the_spec_agent_and_reaches_the_implementing_agent() -> TestResult {
     // Setup
-    let factory = Factory::new(AEON, SPECCED)?;
+    let (factory, writer) = submitted_under(AEON, SPECCED)?;
     let repo = &factory.app.repo;
-    factory.app.file(42, "Load the manifest");
-    factory.pass(1_000)?;
-    let writer = factory.herdr.agent("spec").ok_or("no spec agent launched")?;
-    factory.desk().submit(repo, &ISSUE, "1. Read the file.", "abc1234", 1_010)?;
-    factory.herdr.turn(&writer, "idle");
     factory.desk().review_deny(repo, &ISSUE, "Say which file.", "aeon", 1_020)?;
     reply(&factory, 1, &["issue-42"])?;
 
