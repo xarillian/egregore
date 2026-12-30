@@ -1,5 +1,6 @@
 # Changes to these files always hold review triage for maintainer inspection.
 .agents/protected
+.agents/templates/
 **/AGENTS.md
 **/Cargo.toml
 Cargo.lock
