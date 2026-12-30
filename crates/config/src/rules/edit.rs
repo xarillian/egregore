@@ -139,24 +139,24 @@ struct Entry {
 
 /// Returns the keys that `lines` holds in `within`, at `indent` spaces.
 fn entries(lines: &[String], within: Range<usize>, indent: usize) -> Vec<Entry> {
-    let mut found: Vec<Entry> = Vec::new();
-    for index in within.clone() {
-        let Some(line) = lines.get(index).filter(|line| !is_blank_or_comment(line) && indentation(line) == indent)
-        else {
-            continue;
-        };
-        if let Some((written, _)) = split_key(line) {
-            found.push(Entry { name: key_name(written), lines: index..index + 1 });
-        }
-    }
-    let starts: Vec<usize> = found.iter().skip(1).map(|entry| entry.lines.start).chain([within.end]).collect();
-    for (entry, next) in found.iter_mut().zip(starts) {
-        let above_next =
-            |line: &&String| is_blank_or_comment(line) && (line.trim().is_empty() || indentation(line) <= indent);
-        let value = lines.get(entry.lines.start + 1..next).unwrap_or_default();
-        entry.lines.end = next - value.iter().rev().take_while(above_next).count();
-    }
-    found
+    let starts: Vec<(String, usize)> = within
+        .clone()
+        .filter_map(|index| {
+            let line = lines.get(index).filter(|line| !is_blank_or_comment(line) && indentation(line) == indent)?;
+            Some((key_name(split_key(line)?.0), index))
+        })
+        .collect();
+    let ends: Vec<usize> = starts.iter().skip(1).map(|(_, start)| *start).chain([within.end]).collect();
+    let above_next =
+        |line: &&String| is_blank_or_comment(line) && (line.trim().is_empty() || indentation(line) <= indent);
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(|((name, start), next)| {
+            let value = lines.get(start + 1..next).unwrap_or_default();
+            Entry { name, lines: start..next - value.iter().rev().take_while(above_next).count() }
+        })
+        .collect()
 }
 
 fn change(
@@ -179,7 +179,7 @@ fn change(
         (None, Some(value)) => {
             let end = found.last().map_or(within.end, |last| if indent == 0 { within.end } else { last.lines.end });
             let key = format!("{}{}:", " ".repeat(indent), plain_or_quoted(name));
-            (end..end, written(&key, "", value, indent, style)?)
+            (end..end, written(&key, "", value, indent, style))
         }
     };
     drop(lines.splice(replaced, new));
@@ -204,7 +204,7 @@ fn rewritten(old: &[String], indent: usize, value: &Value, style: TextStyle) -> 
     if !is_block_text && !is_emptied && rest.iter().any(|line| !split_comment(line).1.is_empty()) {
         return None;
     }
-    written(&format!("{key}:"), comment, value, indent, style)
+    Some(written(&format!("{key}:"), comment, value, indent, style))
 }
 
 /// Returns the lines of a block list that held the lines `old`, with `items` in it. A list that keeps its length keeps
@@ -268,7 +268,7 @@ fn old_items(lines: &[String]) -> Option<Vec<OldItem>> {
 }
 
 /// Returns the lines of the entry `key`, whose first line ends with `comment`.
-fn written(key: &str, comment: &str, value: &Value, indent: usize, style: TextStyle) -> Option<Vec<String>> {
+fn written(key: &str, comment: &str, value: &Value, indent: usize, style: TextStyle) -> Vec<String> {
     let below = |lines: Vec<String>| {
         lines
             .into_iter()
@@ -276,7 +276,7 @@ fn written(key: &str, comment: &str, value: &Value, indent: usize, style: TextSt
     };
     let (header, lines) = match value {
         Value::String(text) => match style {
-            TextStyle::Folded => (" >-".to_owned(), folded(text, LINE_WIDTH.saturating_sub(indent + INDENT))?),
+            TextStyle::Folded => (" >-".to_owned(), folded(text, LINE_WIDTH.saturating_sub(indent + INDENT))),
             TextStyle::Literal => (" |-".to_owned(), text.split('\n').map(str::to_owned).collect()),
             TextStyle::Quoted => (format!(" {}", quoted(text)), Vec::new()),
         },
@@ -287,15 +287,12 @@ fn written(key: &str, comment: &str, value: &Value, indent: usize, style: TextSt
             (format!(" {}", flow(value)), Vec::new())
         }
     };
-    Some([format!("{key}{header}{comment}")].into_iter().chain(below(lines)).collect())
+    [format!("{key}{header}{comment}")].into_iter().chain(below(lines)).collect()
 }
 
-/// Returns `text` wrapped to `width`, or `None` when a folded block would not give it back. Two spaces in a row never
-/// break, since folding turns a line break into one space.
-fn folded(text: &str, width: usize) -> Option<Vec<String>> {
-    if text.is_empty() || text.contains(['\n', '\r', '\t']) || text.starts_with(' ') || text.ends_with(' ') {
-        return None;
-    }
+/// Returns `text` wrapped to `width`. Two spaces in a row never break, since folding turns a line break into one space.
+/// A text with line breaks of its own does not read back from these lines, and gets another [`TextStyle`].
+fn folded(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut after_gap = true;
     for word in text.split(' ') {
@@ -308,7 +305,7 @@ fn folded(text: &str, width: usize) -> Option<Vec<String>> {
         }
         after_gap = word.is_empty();
     }
-    Some(lines)
+    lines
 }
 
 /// Returns `value` on one line.
@@ -364,25 +361,17 @@ fn indentation(line: &str) -> usize {
 
 /// Splits `line` at the colon after its key, or returns `None` when it starts no entry.
 fn split_key(line: &str) -> Option<(&str, &str)> {
-    let mut quote = None;
-    let mut escaped = false;
-    for (index, c) in line.char_indices() {
-        let is_quoted = quote.is_some();
-        match quote {
-            Some('"') if escaped => escaped = false,
-            Some('"') if c == '\\' => escaped = true,
-            Some(open) if c == open => quote = None,
-            None if matches!(c, '"' | '\'') && line.get(..index)?.trim().is_empty() => quote = Some(c),
-            Some(_) | None => {}
-        }
-        if c == ':' && !is_quoted {
-            let after = line.get(index + 1..)?;
-            if after.is_empty() || after.starts_with([' ', '\t']) {
-                return Some((line.get(..index)?, after));
-            }
-        }
-    }
-    None
+    line.match_indices(':').find_map(|(index, _)| {
+        let (key, after) = (line.get(..index)?, line.get(index + 1..)?);
+        let ends_key = after.is_empty() || after.starts_with([' ', '\t']);
+        (ends_key && !is_in_open_quote(key)).then_some((key, after))
+    })
+}
+
+/// Returns whether `key` is the start of a quoted key, up to a colon inside its quotes.
+fn is_in_open_quote(key: &str) -> bool {
+    let key = key.trim();
+    key.starts_with(['"', '\'']) && serde_yaml_ng::from_str::<String>(key).is_err()
 }
 
 fn key_name(written: &str) -> String {
@@ -394,9 +383,13 @@ fn key_name(written: &str) -> String {
 fn split_comment(text: &str) -> (&str, &str) {
     let mut quote = None;
     let mut before = ' ';
-    for (index, c) in text.char_indices() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
         match quote {
-            Some(open) if c == open && before != '\\' => quote = None,
+            // A backslash escapes in double quotes alone, and a doubled quote stands for one in single quotes.
+            Some('"') if c == '\\' => drop(chars.next()),
+            Some('\'') if c == '\'' && chars.next_if(|(_, next)| *next == '\'').is_some() => {}
+            Some(open) if c == open => quote = None,
             Some(_) => {}
             None if c == '#' && before.is_whitespace() => {
                 let value = text.get(..index).unwrap_or_default().trim_end();

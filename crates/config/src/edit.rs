@@ -45,16 +45,19 @@ pub(crate) fn apply(document: &mut DocumentMut, steps: &[Step], new: Option<&ser
     let Some((last, parents)) = steps.split_last() else {
         return Err(Error::Config("a change needs the key it changes".to_owned()));
     };
-    if new.is_none() && !holds(document.as_item(), steps) {
+    if new.is_none() && !holds(document.as_item(), parents) {
         return Ok(());
     }
     let parent = descend_all(document.as_item_mut(), parents, Some(last))?;
     match (last, new) {
-        (Step::Key(key), new) => put_json(parent, key, new),
-        (Step::Index(index), None) => remove_entry(parent, *index),
+        (Step::Key(key), Some(new)) => put_json(parent, key, new),
+        (last, None) => {
+            remove(parent, last);
+            Ok(())
+        }
         (Step::Index(_), Some(serde_json::Value::Object(entry))) => {
             let added = descend(parent, last, None)?;
-            entry.iter().try_for_each(|(key, value)| put_json(added, key, Some(value)))
+            entry.iter().try_for_each(|(key, value)| put_json(added, key, value))
         }
         (Step::Index(_), Some(_)) => Err(Error::Config("an entry of a list is a table".to_owned())),
     }
@@ -107,13 +110,20 @@ fn add_entry_at(list: &mut Item, index: usize) {
     }
 }
 
-fn remove_entry(list: &mut Item, index: usize) -> Result<()> {
-    match list {
-        Item::ArrayOfTables(tables) if index < tables.len() => drop(tables.remove(index)),
-        Item::Value(Value::Array(values)) if index < values.len() => drop(values.remove(index)),
-        Item::None | Item::Value(_) | Item::Table(_) | Item::ArrayOfTables(_) => return Err(no_entry(index)),
+/// Removes what `step` names in `parent`, when it is there.
+fn remove(parent: &mut Item, step: &Step) {
+    match (step, parent) {
+        (Step::Index(index), Item::ArrayOfTables(tables)) if *index < tables.len() => drop(tables.remove(*index)),
+        (Step::Index(index), Item::Value(Value::Array(values))) if *index < values.len() => {
+            drop(values.remove(*index));
+        }
+        (Step::Key(key), parent) => {
+            if let Some(table) = parent.as_table_like_mut() {
+                table.remove(key);
+            }
+        }
+        (Step::Index(_), Item::None | Item::Value(_) | Item::Table(_) | Item::ArrayOfTables(_)) => {}
     }
-    Ok(())
 }
 
 fn no_entry(index: usize) -> Error {
@@ -122,18 +132,18 @@ fn no_entry(index: usize) -> Error {
 
 /// Sets `key` of `table` to `new`. An object replaces a table key by key, so the comments of the keys that stay
 /// survive.
-fn put_json(table: &mut Item, key: &str, new: Option<&serde_json::Value>) -> Result<()> {
+fn put_json(table: &mut Item, key: &str, new: &serde_json::Value) -> Result<()> {
     let old = table.as_table_like_mut().ok_or_else(|| not_a_table(key))?.get_mut(key);
-    if let (Some(old), Some(serde_json::Value::Object(entries))) = (old, new)
+    if let (Some(old), serde_json::Value::Object(entries)) = (old, new)
         && let Some(held) =
             old.as_table_like().map(|table| table.iter().map(|(key, _)| key.to_owned()).collect::<Vec<_>>())
     {
         for gone in held.iter().filter(|key| !entries.contains_key(*key)) {
             put(old, gone, None)?;
         }
-        return entries.iter().try_for_each(|(key, value)| put_json(old, key, Some(value)));
+        return entries.iter().try_for_each(|(key, value)| put_json(old, key, value));
     }
-    put(table, key, new.map(toml_value).transpose()?)
+    put(table, key, Some(toml_value(new)?))
 }
 
 /// Returns `value` as TOML.

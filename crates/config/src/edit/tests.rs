@@ -155,8 +155,14 @@ proptest! {
 
         // Assert
         prop_assume!(changed.is_ok());
+        let changed = changed.expect("changes");
+        let Some(Step::Key(name)) = steps.last() else { return Ok(()) };
+        let others = |text: &str| -> Vec<String> {
+            text.lines().filter(|line| !line.starts_with(name.as_str())).map(str::to_owned).collect()
+        };
+        prop_assert_eq!(others(&changed), others(&text));
         let mut before: toml::Value = toml::from_str(&text).expect("before");
-        let mut after: toml::Value = toml::from_str(&changed.expect("changes")).expect("after");
+        let mut after: toml::Value = toml::from_str(&changed).expect("after");
         prop_assert_eq!(take(&mut after, &steps), Some(toml::Value::Integer(minutes)));
         take(&mut before, &steps);
         prop_assert_eq!(before, after);
@@ -181,6 +187,75 @@ proptest! {
         // Assert
         let after: toml::Table = toml::from_str(&changed).expect("TOML");
         prop_assert_eq!(serde_json::to_value(&after["verify_cmd"]).expect("JSON"), new, "{}", changed);
+    }
+}
+
+/// Returns `text` after `new` is set at `steps`, or removed without it.
+fn applied(text: &str, steps: &[Step], new: Option<&Value>) -> Result<String> {
+    let mut document = parse_document(text)?;
+    apply(&mut document, steps, new)?;
+    Ok(document.to_string())
+}
+
+#[test]
+fn an_entry_is_added_after_the_last_one_and_removed_by_its_position_in_either_form_of_a_list() {
+    // Setup
+    let lists = ["slots = [{ n = 0 }, { n = 1 }]\n", "[[slots]]\nn = 0\n\n[[slots]]\nn = 1\n"];
+    let new = serde_json::json!({ "n": 2 });
+    let numbers = |text: String| -> Vec<i64> {
+        let table: toml::Table = toml::from_str(&text).expect("TOML");
+        table["slots"].as_array().expect("list").iter().filter_map(|slot| slot["n"].as_integer()).collect()
+    };
+
+    for list in lists {
+        // Execute
+        let at = |index| [key("slots"), Step::Index(index)];
+        let added = applied(list, &at(2), Some(&new));
+        let too_far = applied(list, &at(3), Some(&new));
+        let removed = [0, 1].map(|index| applied(list, &at(index), None).expect("removes"));
+
+        // Assert
+        assert_eq!(numbers(added.expect("adds")), [0, 1, 2]);
+        assert!(too_far.is_err());
+        assert_eq!(removed.map(numbers), [[1], [0]]);
+    }
+}
+
+#[test]
+fn a_removal_of_what_is_not_there_leaves_the_file_as_it_is() {
+    // Setup
+    let text = "n = 1\ninline = { a = 1 }\nslots = [{ n = 0 }]\n\n[[tables]]\nn = 0\n";
+    let absent: [&[Step]; 8] = [
+        &[key("gone")],
+        &[key("n"), key("below")],
+        &[key("inline"), key("gone"), key("below")],
+        &[key("slots"), Step::Index(1)],
+        &[key("slots"), Step::Index(1), key("n")],
+        &[key("tables"), Step::Index(1)],
+        &[key("tables"), Step::Index(2), key("n")],
+        &[key("n"), Step::Index(0)],
+    ];
+
+    for steps in absent {
+        // Execute
+        let changed = applied(text, steps, None);
+
+        // Assert
+        assert_eq!(changed.expect("nothing to do"), text, "{steps:?}");
+    }
+}
+
+#[test]
+fn a_list_that_loses_its_first_item_keeps_the_spacing_of_its_brackets() {
+    // Setup
+    let lists = [("x = [\"a\", \"b\"]\n", "x = [\"b\"]\n"), ("x = [ \"a\", \"b\" ]\n", "x = [ \"b\" ]\n")];
+
+    for (list, expected) in lists {
+        // Execute
+        let changed = applied(list, &[key("x")], Some(&serde_json::json!(["b"])));
+
+        // Assert
+        assert_eq!(changed.expect("changes"), expected);
     }
 }
 

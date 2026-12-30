@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::json;
 
 use super::{Listing, MachineFiles, Place, Texts, ValueSource, places};
+use crate::library::LibraryEntry;
 use crate::pickup::MISSING_PICKUP;
 
 fn scratch(name: &str) -> PathBuf {
@@ -53,6 +54,9 @@ fn a_setting_names_the_file_that_its_value_comes_from() {
     assert_eq!(setting(0, "poll_interval_secs"), (json!(60), ValueSource::File));
     assert_eq!(setting(0, "defaults.review.max_diff_lines"), (json!(900), ValueSource::File));
     assert_eq!(setting(0, "defaults.ci.max_repair_attempts").1, ValueSource::Egregore);
+    assert!(setting(0, "defaults.ci.max_repair_attempts").0.is_number());
+    let root = dir.join("app");
+    assert_eq!([&places[0].path, &places[1].path], [&machine.config, &root.join(".agents/egregore.toml")]);
     assert_eq!(setting(1, "review.max_diff_lines"), (json!(900), ValueSource::Defaults));
     assert_eq!(setting(1, "ci.max_repair_attempts"), (json!(7), ValueSource::File));
     assert_eq!(setting(1, "spec.enabled").1, ValueSource::Egregore);
@@ -165,13 +169,15 @@ fn instruction_files_are_the_ones_git_lists_without_links_to_another() {
     write(&root.join("ui/AGENTS.md"), "window");
     write(&root.join("AGENTS.md"), "rules");
     std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).expect("link");
+    write(&root.join("docs/rules.md"), "shared");
+    std::os::unix::fs::symlink("rules.md", root.join("docs/AGENTS.md")).expect("link");
 
     // Execute
     let places = read(&machine);
 
     // Assert
     let texts: Vec<_> = places[1].documents.iter().map(|document| document.text.as_str()).collect();
-    assert_eq!(texts, ["rules", "window"]);
+    assert_eq!(texts, ["rules", "shared", "window"]);
 }
 
 #[test]
@@ -305,4 +311,72 @@ fn a_project_without_a_known_place_is_listed_afresh() {
 
     // Assert
     assert_eq!((places[1].documents.len(), places[1].skills.len()), (1, 1));
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_keeps_its_place_with_the_reason() {
+    // Setup
+    let dir = scratch("unreadable-manifest");
+    let machine = machine_with_a_project(&dir, "", "");
+    let manifest = dir.join("app/.agents/egregore.toml");
+    fs::write(&manifest, [0xff, 0xfe]).expect("file that is not text");
+
+    // Execute
+    let place = read(&machine).remove(1);
+
+    // Assert
+    assert_eq!(
+        (place.project.as_deref(), place.root, &place.path),
+        (Some("acme/app"), Some(dir.join("app")), &manifest)
+    );
+    assert!(place.error.as_ref().is_some_and(|error| error.contains("egregore.toml")), "{:?}", place.error);
+}
+
+#[test]
+fn known_places_give_the_instruction_files_and_the_library_and_drafts_join_them() {
+    // Setup
+    let dir = scratch("known");
+    let other = format!("[projects.\"acme/other\"]\npath = {:?}\n", dir.join("other"));
+    let machine = machine_with_a_project(&dir, &other, "");
+    let (app, other) = (dir.join("app"), dir.join("other"));
+    write(&app.join("AGENTS.md"), "app");
+    write(&app.join(".agents/protected"), "src/\n");
+    write(&app.join(".agents/templates/snag.md"), "own");
+    write(&other.join("AGENTS.md"), "other");
+    let mut known = read(&machine);
+    let entry = LibraryEntry { name: "desk".into(), description: String::new(), path: "desk".into() };
+    known.iter_mut().for_each(|place| place.skills = vec![entry.clone()]);
+    let mut texts = Texts::default();
+    texts.draft(app.join("ui/AGENTS.md"), Some("window".to_owned()));
+    texts.draft(app.join(".agents/lints/names.yml"), Some(String::new()));
+    texts.draft(app.join(".agents/templates/snag.md"), None);
+
+    // Execute
+    let places = places(&machine, &texts, Listing::Known(&known)).expect("places");
+
+    // Assert
+    let place = |project: &str| places.iter().find(|place| place.project.as_deref() == Some(project)).expect("place");
+    let documents = |project: &str| place(project).documents.iter().map(|file| file.text.as_str()).collect::<Vec<_>>();
+    assert_eq!((documents("acme/app"), documents("acme/other")), (vec!["app", "window"], vec!["other"]));
+    assert_eq!(
+        places.iter().map(|place| place.skills.as_slice()).collect::<Vec<_>>(),
+        [[entry.clone()], [entry.clone()], [entry]]
+    );
+    assert_eq!(place("acme/app").lists.iter().map(|list| list.text.as_str()).collect::<Vec<_>>(), ["src/\n"]);
+    let snag = place("acme/app").templates.iter().find(|template| template.name == "snag").expect("snag");
+    assert_eq!(snag.source, ValueSource::Egregore);
+}
+
+#[test]
+fn a_skill_that_a_role_names_is_listed_wherever_it_is() {
+    // Setup
+    let dir = scratch("declared");
+    let machine = machine_with_a_project(&dir, "", "[agents.spec]\nskills = [\"tools/desk\"]\n");
+    write(&dir.join("app/tools/desk/SKILL.md"), "---\ndescription: Knows the desk.\n---\n");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    assert_eq!(places[1].skills.iter().map(|skill| skill.path.as_str()).collect::<Vec<_>>(), ["tools/desk"]);
 }
