@@ -506,6 +506,7 @@ dependencies = [
  "jiff",
  "oneironautics",
  "proptest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

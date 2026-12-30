@@ -17,7 +17,7 @@ pub use divining::{
 };
 pub use factory::{
     rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_mention_names, rpc_merged_pull_requests,
-    rpc_usage, rpc_work, rpc_work_item,
+    rpc_query_metrics, rpc_usage, rpc_work, rpc_work_item,
 };
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
@@ -31,6 +31,7 @@ pub use swarm::{
 pub use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
+pub use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery, MetricsValue};
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     MentionKind, MentionName, MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,

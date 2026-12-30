@@ -27,6 +27,7 @@ mod live_machine;
 mod logged_lines;
 mod memory_limit;
 mod memory_stops;
+mod metrics_viewer;
 mod needed_secrets;
 mod off_thread;
 mod operator_bridge;

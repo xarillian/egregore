@@ -1,5 +1,5 @@
 //! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server. `FactoryService` also hands
-//! out the `WorkViewer` and the `UsageViewer` its caller builds.
+//! out the `WorkViewer`, the `UsageViewer`, and the `MetricsViewer` its caller builds.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -71,6 +71,7 @@ struct FactoryServiceServer {
 pub struct CallerViewers {
     pub work: fc::work_viewer::Client,
     pub usage: fc::usage_viewer::Client,
+    pub metrics: fc::metrics_viewer::Client,
 }
 
 impl fmt::Debug for CallerViewers {
@@ -104,6 +105,15 @@ impl fc::factory_service::Server for FactoryServiceServer {
         mut results: fc::factory_service::UsageViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(self.viewers.usage.clone());
+        Ok(())
+    }
+
+    async fn metrics_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::MetricsViewerParams,
+        mut results: fc::factory_service::MetricsViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.metrics.clone());
         Ok(())
     }
 }

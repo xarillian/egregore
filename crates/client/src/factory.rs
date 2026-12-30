@@ -3,8 +3,10 @@
 use egregore_contracts::error::Result;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery};
 use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
+use egregore_contracts::wire::metrics::{read_answer, write_query};
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
 use egregore_contracts::wire::work::{read_issue, read_item, read_mention_name, read_merged};
@@ -116,6 +118,22 @@ pub async fn rpc_usage(service: &fc::factory_service::Client) -> Result<Vec<Harn
     let viewer = service.usage_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let resp = viewer.usage_request().send().promise.await?;
     resp.get()?.get_harnesses()?.iter().map(read_usage).collect()
+}
+
+/// Runs one read-only query over the published tables, on `MetricsViewer`.
+///
+/// The daemon stops a query after [`QUERY_TIME_LIMIT`](egregore_contracts::metrics::QUERY_TIME_LIMIT).
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and when the daemon refuses or stops
+/// the query.
+pub async fn rpc_query_metrics(service: &fc::factory_service::Client, query: &MetricsQuery) -> Result<MetricsAnswer> {
+    let viewer = service.metrics_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.query_request();
+    write_query(req.get().init_query(), query);
+    let resp = req.send().promise.await?;
+    read_answer(resp.get()?.get_answer()?)
 }
 
 #[cfg(test)]

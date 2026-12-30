@@ -49,6 +49,8 @@ use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
+use jiff::tz::TimeZone;
+use oneironautics::log::default_db_path;
 use oneironautics::usage::RoleOutput;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -59,6 +61,7 @@ use crate::approvals::ApprovalWriter;
 use crate::credentials::{hold_secrets, will_ask_to_unlock};
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
@@ -172,6 +175,13 @@ impl DaemonRpcHost {
             config: issue_config.clone(),
             home: SandboxHost::for_machine()?.home,
         };
+        let metrics = MetricsSources {
+            divining: divining.clone(),
+            db_path: db_path.to_path_buf(),
+            memory_path: default_db_path().map_err(|err| Error::Config(err.to_string()))?,
+            config: issue_config.clone(),
+            zone: TimeZone::system(),
+        };
         let host = RpcThread {
             sockets: sockets.clone(),
             divining,
@@ -183,6 +193,7 @@ impl DaemonRpcHost {
             graphs,
             work,
             usage,
+            metrics,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -234,6 +245,7 @@ struct RpcThread {
     graphs: GraphRegistry,
     work: WorkSources,
     usage: UsageSources,
+    metrics: MetricsSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -261,7 +273,11 @@ impl RpcThread {
             };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let viewers = CallerViewers { work: work_viewer_client(self.work), usage: usage_viewer_client(self.usage) };
+            let viewers = CallerViewers {
+                work: work_viewer_client(self.work),
+                usage: usage_viewer_client(self.usage),
+                metrics: metrics_viewer_client(self.metrics),
+            };
             let factory = (self.graphs, viewers);
             let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);
             if bound.is_ok() {
