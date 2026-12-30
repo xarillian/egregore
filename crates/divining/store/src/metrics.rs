@@ -50,7 +50,8 @@ impl DiviningStore {
         })
     }
 
-    /// Returns every verdict on an attachment, and every answer to a question that no such verdict gave.
+    /// Returns every verdict on an attachment, and every answer to a question that no such verdict gave. A question that
+    /// egregore withdrew has a verdict of the factory and no answer.
     ///
     /// # Errors
     ///
@@ -70,7 +71,8 @@ impl DiviningStore {
                    JOIN attachments a ON a.id = v.attachment_id
                    JOIN threads t ON t.id = a.thread_id
                    LEFT JOIN messages m ON m.id = a.message_id
-                   LEFT JOIN questions q ON q.id = t.parent_ref";
+                   LEFT JOIN questions q ON q.id = t.parent_ref
+                   WHERE v.actor_role != 'factory'";
         self.rows(sql, |row| {
             Ok(GivenAnswer {
                 answered_by: row.get(0)?,
@@ -165,6 +167,43 @@ mod tests {
         // Assert
         let given: Vec<_> = answers.iter().map(|given| (given.answered_by.as_str(), given.answered_at)).collect();
         assert_eq!(given, [("aeon", 160)]);
+    }
+
+    #[test]
+    fn a_question_that_egregore_withdraws_counts_as_no_answer() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let poll = AttachmentPayload::Poll {
+            question: "How does this work go on?".to_owned(),
+            why_now: "Its agent stalled.".to_owned(),
+            options: vec!["Start a new agent".to_owned(), "Send it back".to_owned()],
+            recommendation: "Start a new agent".to_owned(),
+        };
+        let thread = NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: BoardId::parse("general").expect("board"),
+            author_id: "factory".to_owned(),
+            author_role: AuthorRole::Factory,
+            title: "Stalled agent".to_owned(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            parent_ref: None,
+            attachments: vec![NewAttachment { id: None, payload: poll }],
+            created_at: 120,
+        };
+        let attachment = store.post_thread(&thread).expect("ask").attachments[0].id.clone();
+
+        // Execute
+        let withdrawal = NewVerdict {
+            actor_id: "factory".to_owned(),
+            actor_role: AuthorRole::Factory,
+            ..NewVerdict::by_operator(attachment, VerdictKind::Ack, 240)
+        };
+        store.submit_verdict(&withdrawal).expect("withdraw");
+
+        // Assert
+        assert_eq!(store.given_answers().expect("answers"), []);
     }
 
     #[test]
