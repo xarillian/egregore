@@ -18,11 +18,12 @@ const LEDGER_SOURCE: &str = "ledger";
 
 impl SqliteLedger {
     pub(crate) fn do_record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
-        let VerdictColumns { kind, target_number, head_sha, verdict, description } = verdict_columns(&record.verdict);
+        let VerdictColumns { kind, target_number, head_sha, verdict, sent_back_by, description } =
+            verdict_columns(&record.verdict);
         self.conn
             .execute(
-                "INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json, description)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json, description, sent_back_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     kind,
                     record.repo.to_string(),
@@ -32,6 +33,7 @@ impl SqliteLedger {
                     encode_names(&record.reasons)?,
                     encode_names(&record.classifiers)?,
                     description,
+                    sent_back_by,
                 ],
             )
             .db()?;
@@ -82,7 +84,7 @@ impl SqliteLedger {
             .prepare(
                 "SELECT target_number, reasons_json, CAST(strftime('%s', created_at) AS INTEGER)
                  FROM triage_verdicts
-                 WHERE verdict = 'not_ready'
+                 WHERE verdict = 'not_ready' AND sent_back_by IS NULL
                    AND id IN (SELECT MAX(id) FROM triage_verdicts WHERE kind = 'issue' AND repo = ?1
                               GROUP BY target_number)",
             )
@@ -251,6 +253,8 @@ struct VerdictColumns<'a> {
     target_number: u64,
     head_sha: Option<&'a str>,
     verdict: &'static str,
+    /// Who sent an issue back when triage did not decide it.
+    sent_back_by: Option<&'static str>,
     description: &'a str,
 }
 
@@ -260,17 +264,26 @@ pub(crate) const ISSUE_KIND: &str = "issue";
 fn verdict_columns(verdict: &TriageVerdict) -> VerdictColumns<'_> {
     match verdict {
         TriageVerdict::Issue { number, readiness } => {
-            let verdict = match readiness {
-                IssueReadiness::Ready => "ready",
-                IssueReadiness::NotReady => "not_ready",
+            let (verdict, sent_back_by) = match readiness {
+                IssueReadiness::Ready => ("ready", None),
+                IssueReadiness::NotReady => ("not_ready", None),
+                IssueReadiness::SentBackByOperator => ("not_ready", Some("operator")),
             };
-            VerdictColumns { kind: ISSUE_KIND, target_number: *number, head_sha: None, verdict, description: "" }
+            VerdictColumns {
+                kind: ISSUE_KIND,
+                target_number: *number,
+                head_sha: None,
+                verdict,
+                sent_back_by,
+                description: "",
+            }
         }
         TriageVerdict::Review { number, head_sha, conclusion, description } => VerdictColumns {
             kind: "review",
             target_number: *number,
             head_sha: Some(head_sha),
             verdict: conclusion.as_str(),
+            sent_back_by: None,
             description,
         },
     }

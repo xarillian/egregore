@@ -92,6 +92,7 @@ impl Judgement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ruling {
     Judged(IssueResult),
+    SentBackByOperator,
     /// An earlier triage asked the operator about the same text, on this board thread, and has no answer.
     AlreadyAsked(String),
     /// The tracker reports the issue outside the triage stage, as this describes.
@@ -167,7 +168,7 @@ fn ruling_from(thread: String, answer: IssueAnswer) -> Option<(Ruling, Vec<Strin
         IssueAnswer::Start => Some((Ruling::Judged(IssueResult::Pass), Vec::new())),
         IssueAnswer::SendBack { note } => {
             let said = if note.trim().is_empty() { ".".to_owned() } else { format!(": {}", note.trim()) };
-            Some((Ruling::Judged(IssueResult::Fail), vec![format!("The operator sent it back{said}")]))
+            Some((Ruling::SentBackByOperator, vec![format!("The operator sent it back{said}")]))
         }
         IssueAnswer::Withdrawn => None,
     }
@@ -206,12 +207,13 @@ pub(crate) fn publish_judgement(
 ) -> Result<IssueTriageOutcome> {
     let Judgement { issue, ruling, reasons, held_classifiers } = judgement;
     let mut reasons = reasons.clone();
-    let result = match ruling {
+    let (result, not_ready) = match ruling {
         Ruling::AlreadyAsked(thread) => return Ok(IssueTriageOutcome::Asked { thread: thread.clone(), reasons }),
         Ruling::OutsideTriageStage(description) => {
             return Ok(IssueTriageOutcome::OutsideTriageStage(description.clone()));
         }
-        Ruling::Judged(result) => *result,
+        Ruling::Judged(result) => (*result, IssueReadiness::NotReady),
+        Ruling::SentBackByOperator => (IssueResult::Fail, IssueReadiness::SentBackByOperator),
     };
     if let Some(stores) = stores {
         stores.withdraw_questions_about(repo, &issue.id)?;
@@ -234,7 +236,7 @@ pub(crate) fn publish_judgement(
         if let Some(stores) = stores.filter(|_| !on_fail.is_silent()) {
             stores.forget_answer_about(repo, issue)?;
         }
-        (IssueReadiness::NotReady, IssueTriageOutcome::NotReady(reasons.clone()))
+        (not_ready, IssueTriageOutcome::NotReady(reasons.clone()))
     };
     record_verdict(
         stores.map(|stores| stores.ledger),

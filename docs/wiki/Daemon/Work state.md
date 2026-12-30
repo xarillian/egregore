@@ -128,6 +128,7 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 
 - The daemon reads the issues from the [[graph|dependency graph]], because `list_open_issues` leaves out those in Backlog. When the graph cannot be read, the issues that it listed last stay.
 - An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it. So is an issue that triage passed after it had sent it back.
+- An issue that the operator sent back in answer to triage's question is left out until triage judges it again and sends it back.
 - An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
 - The daemon asks the forge for the size of a pull request once for each head.
 - Where issue triage runs in CI, the daemon asks the tracker for the comment on a marked issue once an hour, and shows the newer of the comment and the verdict in `egregore.db`. New reasons can therefore take an hour to show.
