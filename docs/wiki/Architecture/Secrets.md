@@ -88,7 +88,7 @@ A looping daemon reads `secrets.env` again before each pass, and at once after a
 - **A key that stands in** for a password manager reference that was not read is named too, such as `egregore has not read bw://github, so it uses this key.` The row has no red mark, and **Unlock** reads the reference.
 - **The same reference** saved again makes Egregore read the entry again, which picks up a key that changed in the password manager.
 - **A keyring that asks** to be unlocked and gets no answer within 2 seconds does not hold up the page. The page shows the rows of the last lookup, and Egregore looks in the keyring for the page again after 5 minutes, or after a key changes.
-- **Undo** puts back both places for `undo_secs` ([[Machine config]]). It refuses when `secrets.env` changed in the meantime.
+- **Undo** puts back both places for `undo_secs` ([[Machine config]]). It refuses when `secrets.env` changed in the meantime. A reference that the daemon had read counts as read again, so nothing has to be unlocked twice.
 - **The App's rows** appear with `identity = "servitor"`: the App ID, the installation ID, and the path of the private key file. They are settings of `[github_app]`, so they are saved with the other changes of the Config page.
 
 The daemon makes every change and starts every password manager. The window reads and changes the keys through `keys.sock` ([[Capabilities and IPC]]), so the page needs a running daemon.
@@ -139,7 +139,7 @@ A client sends one line and reads one line back. The request is `github`, `linea
 - After 300 seconds, `egregore` fails and names the daemon's tab.
 
 A secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
-- A password manager fails, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
+- A password manager fails or does not have one of the entries, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
 - A project's `[snags]` names a Linear team, and the identity's Linear secrets are not set.
 - A project triages with Jev in the daemon, and `TYPESAFE_API_KEY` is not set.
 - A project waits for a key that it cannot run without, also when the operator skipped its password manager.

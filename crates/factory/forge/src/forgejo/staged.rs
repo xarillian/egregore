@@ -10,12 +10,13 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
-    ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
-    SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
+    ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueState, IssueTracker, IssueTransition,
+    RelatedIssue, SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
+use crate::updated_issue::issue_state;
 
 /// Wraps a [`ForgejoAdapter`] with the ledger's stage store, so its issues carry the stage Forgejo cannot hold.
 pub struct StagedForgejoTracker {
@@ -116,15 +117,15 @@ impl IssueTracker for StagedForgejoTracker {
             .collect())
     }
 
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
-        let mut closed = BTreeSet::new();
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
+        let mut states = BTreeMap::new();
         for id in issues {
             let issue = self.inner.known_issue(ForgejoAdapter::require_number(id)?)?;
-            if issue.is_some_and(|issue| issue.is_closed() && issue.pull_request.is_none()) {
-                closed.insert(id.clone());
+            if let Some(issue) = issue.filter(|issue| issue.pull_request.is_none()) {
+                states.insert(id.clone(), issue_state(&issue.state));
             }
         }
-        Ok(closed)
+        Ok(states)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {

@@ -10,7 +10,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, AgentSession, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _,
-    LaunchOutcome, RepoId, TabNaming, UsageLimit, WorkRef,
+    LaunchOutcome, NotResumedCause, RepoId, TabNaming, UsageLimit, WorkRef,
 };
 use egregore_test_support::write_executable;
 
@@ -219,10 +219,14 @@ fn a_session_without_a_transcript_or_that_ends_at_once_or_never_works_is_not_res
 
     // Assert
     let [(no_transcript, untouched), (ended, ended_closed), (resting, resting_closed)] = outcomes;
-    for (outcome, why) in
-        [(no_transcript, "no transcript"), (ended, "ended at once"), (resting, "did not start working")]
-    {
-        assert!(matches!(&outcome, LaunchOutcome::NotResumed { reason } if reason.contains(why)), "{why}: {outcome:?}");
+    for (outcome, why, expected) in [
+        (no_transcript, "no transcript", NotResumedCause::SessionLost),
+        (ended, "ended at once", NotResumedCause::SessionLost),
+        (resting, "did not start working", NotResumedCause::StartTimeout),
+    ] {
+        let LaunchOutcome::NotResumed { reason, cause } = &outcome else { panic!("{why}: {outcome:?}") };
+        assert!(reason.contains(why), "{why}: {reason}");
+        assert_eq!(*cause, expected, "{why}");
     }
     assert_eq!([untouched.as_str(), &ended_closed, &resting_closed], ["", removed, removed]);
     Ok(())
@@ -271,7 +275,7 @@ fn a_session_that_did_not_resume_names_the_last_line_its_terminal_shows() -> Res
     let (outcome, _) = resume("shown", Some("{}"), ":", r#"{"address":"t9","status":"idle"}"#)?;
 
     // Assert
-    let LaunchOutcome::NotResumed { reason } = &outcome else { panic!("resumed: {outcome:?}") };
+    let LaunchOutcome::NotResumed { reason, .. } = &outcome else { panic!("resumed: {outcome:?}") };
     assert!(reason.ends_with(", and its terminal shows: No conversation found"), "{reason}");
     Ok(())
 }

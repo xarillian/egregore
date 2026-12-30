@@ -50,7 +50,8 @@ impl DiviningStore {
         })
     }
 
-    /// Returns every verdict on an attachment, and every answer to a question that no such verdict gave.
+    /// Returns every verdict on an attachment, and every answer to a question that no such verdict gave. A question that
+    /// egregore withdrew has a verdict of the factory and no answer.
     ///
     /// # Errors
     ///
@@ -70,7 +71,8 @@ impl DiviningStore {
                    JOIN attachments a ON a.id = v.attachment_id
                    JOIN threads t ON t.id = a.thread_id
                    LEFT JOIN messages m ON m.id = a.message_id
-                   LEFT JOIN questions q ON q.id = t.parent_ref";
+                   LEFT JOIN questions q ON q.id = t.parent_ref
+                   WHERE v.actor_role != 'factory'";
         self.rows(sql, |row| {
             Ok(GivenAnswer {
                 answered_by: row.get(0)?,
@@ -138,12 +140,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_question_on_the_board_that_is_answered_directly_counts_once() {
-        // Setup
-        let store = DiviningStore::open_in_memory().expect("store");
-        let raised = store.ask(&question()).expect("ask");
-        let thread = NewThread {
+    /// Returns a thread of the aeon about the question `parent`, if any.
+    fn thread(parent: Option<&str>, attachments: Vec<AttachmentPayload>) -> NewThread {
+        NewThread {
             tags: Vec::new(),
             id: None,
             board_id: BoardId::parse("general").expect("board"),
@@ -152,11 +151,27 @@ mod tests {
             title: "Which format?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(ParentRef { name: raised.id.clone(), kind: None }),
-            attachments: Vec::new(),
+            parent_ref: parent.map(|parent| ParentRef { name: parent.to_owned(), kind: None }),
+            attachments: attachments.into_iter().map(|payload| NewAttachment { id: None, payload }).collect(),
             created_at: 120,
-        };
-        store.post_thread(&thread).expect("raise");
+        }
+    }
+
+    fn poll() -> AttachmentPayload {
+        AttachmentPayload::Poll {
+            question: "Which?".to_owned(),
+            why_now: "It is asked.".to_owned(),
+            options: vec!["JSON".to_owned(), "TOML".to_owned()],
+            recommendation: "JSON".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_question_on_the_board_that_is_answered_directly_counts_once() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let raised = store.ask(&question()).expect("ask");
+        store.post_thread(&thread(Some(&raised.id), Vec::new())).expect("raise");
         store.answer_question(&raised.id, "aeon", "JSON.", 160).expect("answer");
 
         // Execute
@@ -168,6 +183,29 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_egregore_withdraws_counts_as_no_answer() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = NewThread {
+            author_id: "factory".to_owned(),
+            author_role: AuthorRole::Factory,
+            ..thread(None, vec![poll()])
+        };
+        let attachment = store.post_thread(&thread).expect("ask").attachments[0].id.clone();
+
+        // Execute
+        let withdrawal = NewVerdict {
+            actor_id: "factory".to_owned(),
+            actor_role: AuthorRole::Factory,
+            ..NewVerdict::by_operator(attachment, VerdictKind::Ack, 240)
+        };
+        store.submit_verdict(&withdrawal).expect("withdraw");
+
+        // Assert
+        assert_eq!(store.given_answers().expect("answers"), []);
+    }
+
+    #[test]
     fn a_question_that_the_operator_answers_on_the_board_counts_once_with_its_issue() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -175,26 +213,7 @@ mod tests {
         let direct = store.ask(&question()).expect("ask");
         store.ask(&question()).expect("ask without an answer");
         store.answer_question(&direct.id, "aeon", "JSON.", 160).expect("answer");
-        let poll = AttachmentPayload::Poll {
-            question: "Which?".to_owned(),
-            why_now: "It is asked.".to_owned(),
-            options: vec!["JSON".to_owned(), "TOML".to_owned()],
-            recommendation: "JSON".to_owned(),
-        };
-        let thread = NewThread {
-            tags: Vec::new(),
-            id: None,
-            board_id: BoardId::parse("general").expect("board"),
-            author_id: "aeon".to_owned(),
-            author_role: AuthorRole::Aeon,
-            title: "Which format?".to_owned(),
-            body: String::new(),
-            urgency: Urgency::Normal,
-            parent_ref: Some(ParentRef { name: raised.id.clone(), kind: None }),
-            attachments: vec![NewAttachment { id: None, payload: poll }],
-            created_at: 120,
-        };
-        let thread = store.post_thread(&thread).expect("raise");
+        let thread = store.post_thread(&thread(Some(&raised.id), vec![poll()])).expect("raise");
         let attachment = thread.attachments[0].id.clone();
         let verdict = NewVerdict {
             choice: Some("JSON".to_owned()),

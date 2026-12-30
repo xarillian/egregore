@@ -71,18 +71,20 @@ impl StoredReviewVerdict {
     }
 }
 
-/// The verdict of issue triage that sent an issue back.
+/// The verdict of issue triage that sent an issue back, without the operator having decided it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SentBackIssue {
     pub reasons: Vec<String>,
     pub recorded_at_epoch_secs: u64,
 }
 
-/// Whether issue triage found an issue ready for an agent.
+/// Whether an issue is ready for an agent, as issue triage or the operator decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueReadiness {
     Ready,
     NotReady,
+    /// The operator answered triage's question by sending the issue back.
+    SentBackByOperator,
 }
 
 /// Maintainer override recorded when a held head SHA is later approved.

@@ -83,6 +83,8 @@ A transcript does not name its session's role. Ingestion reads it from the first
 | `# Spec ` | `spec` |
 | `# Implement ` | `implement` |
 | `# Repair Failed CI` | `ci-repair` |
+| `# Answer Review Triage` | `ci-repair` |
+| `# Continue the Repair` | `ci-repair` |
 | `# Resolve Conflicts` | `conflict-repair` |
 | `# Answer comments on` | `comment-handover` |
 

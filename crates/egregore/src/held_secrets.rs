@@ -9,7 +9,7 @@ use egregore_contracts::keys::{KeySource, Password, PasswordManager, Unlocking};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::secrets::{Secret, SecretsFile};
 use egregore_swarm_runtime::secrets::{
-    LockedManager, SecretTools, SecretValues, Terminal, UnlockFailure, Unread, WhyUnread, locked_managers,
+    LockedManager, Resolved, SecretTools, SecretValues, Terminal, UnlockFailure, Unread, WhyUnread, locked_managers,
     read_secrets_file, resolve_file, unlock,
 };
 
@@ -133,8 +133,7 @@ impl HeldSecrets {
         let tools = SecretTools { terminal, ..self.tools.clone() };
         let resolved = resolve_file(&file, &wanted, &tools, question);
         held.revision += 1;
-        held.values.absorb(resolved.values);
-        held.unread.extend(resolved.unread);
+        held.take(resolved);
         let failures = held.unread.iter().filter_map(Unread::failure).collect();
         self.held.replace(held);
         failures
@@ -205,14 +204,30 @@ impl Changing<'_> {
     }
 
     /// Counts a change to `secret`, which the secrets file does not always show. Forgets what was read for it from a
-    /// password manager, whose entry can hold another value by now.
-    pub(crate) fn count(&self, secret: Secret) {
+    /// password manager, whose entry can hold another value by now, and returns it.
+    pub(crate) fn count(&self, secret: Secret) -> SecretValues {
         let mut next = (*self.secrets.held.current()).clone();
+        let mut read = SecretValues::default();
         next.revision += 1;
         if next.is_in_manager(secret) {
+            read = next.values.only(|held| held == secret);
             next.values = next.values.only(|held| held != secret);
             next.forget_unread(&[secret]);
         }
+        self.secrets.held.replace(next);
+        read
+    }
+
+    /// Holds what [`Self::count`] returned for `secret` again, unless the daemon holds a value for it.
+    pub(crate) fn hold_again(&self, secret: Secret, read: SecretValues) {
+        let held = self.secrets.held.current();
+        if read.get(secret).is_none() || held.values.get(secret).is_some() {
+            return;
+        }
+        let mut next = (*held).clone();
+        next.values.absorb(read);
+        next.forget_unread(&[secret]);
+        next.revision += 1;
         self.secrets.held.replace(next);
     }
 
@@ -224,9 +239,9 @@ impl Changing<'_> {
         };
         let wanted = self.secrets.needed_from(&file, needs, |kept_in| kept_in == manager);
         let unlocking = match unlock(&file, manager, &wanted, typed, &self.secrets.tools) {
-            Ok(read) => {
-                next.values.absorb(read);
+            Ok(resolved) => {
                 next.forget_unread(&wanted);
+                next.take(resolved);
                 next.revision += 1;
                 Unlocking::Unlocked
             }
@@ -262,8 +277,7 @@ impl Changing<'_> {
             return false;
         }
         let resolved = resolve_file(&file, &wanted, &self.secrets.tools, |locked| locked.manager.to_string());
-        next.values.absorb(resolved.values);
-        next.unread.extend(resolved.unread);
+        next.take(resolved);
         true
     }
 }
@@ -289,6 +303,11 @@ impl Held {
         next.keep_unread(stayed);
         next.file = Some(Arc::new(file));
         next
+    }
+
+    fn take(&mut self, resolved: Resolved) {
+        self.values.absorb(resolved.values);
+        self.unread.extend(resolved.unread);
     }
 
     fn in_file(&self, secret: Secret) -> Option<Kept> {
@@ -485,6 +504,27 @@ mod tests {
         assert_eq!((refused, accepted), (Unlocking::Refused, Unlocking::Unlocked));
         assert_eq!(secrets.value(Secret::ForgejoToken).as_deref(), Some("pw-forgejo"));
         assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
+    }
+
+    #[test]
+    fn an_item_that_an_unlocked_bitwarden_does_not_give_says_why_and_withholds_no_other_key() {
+        // Setup
+        let home = Home::with("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gone");
+        let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) [ \"$3\" = forgejo ] || { echo 'Not found.' >&2; \
+                  exit 1; }; echo pw ;; esac\n";
+        write_executable(&home.0.join("bw"), bw).expect("bw");
+        let secrets = home.hold(None, &[]);
+        let needs = [need(Secret::ForgejoToken), need(Secret::GitLabToken)];
+
+        // Execute
+        let unlocked = secrets.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
+
+        // Assert
+        assert_eq!(unlocked, Unlocking::Unlocked);
+        assert_eq!(secrets.value(Secret::ForgejoToken).as_deref(), Some("pw"));
+        assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
+        let why = secrets.why_unread(Secret::GitLabToken);
+        assert!(matches!(&why, Some(WhyUnread::Failed(reason)) if reason.contains("Not found.")), "{why:?}");
     }
 
     #[test]

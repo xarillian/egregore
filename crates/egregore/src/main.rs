@@ -219,12 +219,29 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use egregore_harness_env::secret_guard::{ShellVerdict, check_shell_command};
+    use egregore_harness_env::secret_guard::{SUBCOMMANDS_THAT_POST_NOTHING, ShellVerdict, check_shell_command};
 
     use super::*;
 
     #[test]
-    fn the_secret_guard_reads_every_command_that_posts_to_a_forge() {
+    fn each_subcommand_that_the_secret_guard_passes_over_is_a_command() {
+        // Setup
+        let cli = Cli::command();
+
+        for (group, passed_over) in SUBCOMMANDS_THAT_POST_NOTHING {
+            // Execute
+            let command = cli.find_subcommand(group).expect(group);
+
+            // Assert
+            let missing: Vec<&&str> =
+                passed_over.iter().filter(|verb| command.find_subcommand(verb).is_none()).collect();
+            assert!(missing.is_empty(), "`egregore {group}` has no {missing:?}");
+            assert_eq!(passed_over.is_empty(), !command.has_subcommands(), "name the verbs of `egregore {group}`");
+        }
+    }
+
+    #[test]
+    fn the_secret_guard_reads_every_command_that_posts_to_a_forge_or_the_board() {
         // Setup
         let commands = [
             "egregore issue create o/r --title t --body-file b.md",
@@ -233,6 +250,16 @@ mod tests {
             "egregore snag --kind repair summary",
             "egregore spec submit 3 --blocked reason",
             "egregore spec review 3 --deny reason",
+            "egregore divine approval --file a.rs new.rs reason",
+            "egregore divine ask question --why reason",
+            "egregore divine post --title t --body text",
+            "egregore divine record --question q --answer text",
+            "egregore divine reply q-3 answer",
+            "egregore divine tag thr-3 tag",
+            "egregore divine verdict att-3 --verdict ack --note text",
+            "egregore triage issue o/r 3",
+            "egregore sync --repo o/r",
+            "egregore daemon run --once",
         ];
 
         for command in commands {
