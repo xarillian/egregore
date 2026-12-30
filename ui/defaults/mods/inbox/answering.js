@@ -72,12 +72,13 @@ export class AnsweringPage {
   // What a page draws of a listed thread.
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
+    const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
       error,
-      subject: subjectOf(listed, info),
-      pages: pagesFor(listed, info, this.pages, this.uniquePages),
+      subject,
+      pages: pagesFor(subject, this.pages, this.uniquePages),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),

@@ -258,10 +258,11 @@ export interface ThreadHeader {
   body: string;
   status: "open" | "resolved" | "archived";
   urgency: "normal" | "blocking" | "urgent";
-  /** The issue or pull request the thread is about, such as "acme/app#12". */
+  /** The issue or pull request the thread is about, such as "acme/app#12", or the question of an agent that it puts
+   *  before the operator, such as "q-3". */
   parent_ref: string | null;
-  /** What `parent_ref` names. null when that is not known, as for a thread from before egregore stored it. On GitLab an
-   *  issue and a pull request can have the same number, so do not take such a reference for either. */
+  /** What `parent_ref` names. null for a question, and when it is not known, as for a thread from before egregore stored
+   *  it. On GitLab an issue and a pull request can have the same number, so do not take such a reference for either. */
   parent_kind: "issue" | "pull_request" | null;
   tags: string[];
   created_at: number;

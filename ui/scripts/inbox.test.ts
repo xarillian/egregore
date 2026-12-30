@@ -148,7 +148,7 @@ test("a thread about an issue links it, and any other thread only when no pull r
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
   const linked = (more: object, uniquePages: typeof pages, info: object | null = null) =>
     ["factory", "aeon", "servitor"].map((author_role) =>
-      pagesFor(thread("one", { author_role, parent_ref: "acme/app#7", ...more }), info, pages, uniquePages).has("#7"));
+      pagesFor(subjectOf(thread("one", { author_role, parent_ref: "acme/app#7", ...more }), info), pages, uniquePages).has("#7"));
   const [all, none] = [[true, true, true], [false, false, false]];
 
   // Execute and assert

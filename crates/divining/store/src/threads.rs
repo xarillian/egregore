@@ -119,7 +119,7 @@ impl DiviningStore {
                 request.body.trim(),
                 request.urgency.as_str(),
                 parent.map(|parent| &parent.name),
-                parent.and_then(|parent| parent.kind).map(ParentKind::as_str),
+                parent.and_then(ParentRef::kind_name),
                 created_at,
             ],
         )

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::time::local_datetime;
 use egregore_divining_domain::{
-    Attachment, AttachmentPayload, FileChange, ParentKind, ParentRef, Question, Reminder, ThreadDetail, ThreadSummary,
+    Attachment, AttachmentPayload, FileChange, ParentRef, Question, Reminder, ThreadDetail, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use jiff::tz::TimeZone;
@@ -84,10 +84,9 @@ pub(super) fn print_thread(detail: &ThreadDetail, format: OutputFormat) -> Resul
     if !s.tags.is_empty() {
         writeln!(out, "Tags: {}", hashtags(&s.tags))?;
     }
-    match &s.parent_ref {
-        Some(ParentRef { name, kind: Some(kind) }) => writeln!(out, "Ref: {name} ({})", kind.as_str())?,
-        Some(ParentRef { name, kind: None }) => writeln!(out, "Ref: {name}")?,
-        None => {}
+    if let Some(parent) = &s.parent_ref {
+        let kind = parent.kind_name().map_or_else(String::new, |kind| format!(" ({kind})"));
+        writeln!(out, "Ref: {}{kind}", parent.name)?;
     }
     if !s.body.trim().is_empty() {
         writeln!(out, "Body: {}", s.body.trim())?;
@@ -278,7 +277,7 @@ impl SummaryView {
             status: s.status.as_str(),
             urgency: s.urgency.as_str(),
             parent_ref: s.parent_ref.as_ref().map(|parent| parent.name.clone()),
-            parent_kind: s.parent_ref.as_ref().and_then(|parent| parent.kind).map(ParentKind::as_str),
+            parent_kind: s.parent_ref.as_ref().and_then(ParentRef::kind_name),
             reply_count: s.reply_count,
             unresolved_attachments: s.unresolved_attachments,
             tags: s.tags.clone(),
