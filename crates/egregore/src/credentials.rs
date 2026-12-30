@@ -1,7 +1,7 @@
 //! Where every egregore command gets its secrets and the credentials it acts with.
 //!
-//! The daemon reads the secrets it needs once, when it starts, and keeps what it read. It answers other egregore
-//! processes over the credential socket, so an agent's `gh`, `git`, and `egregore` commands never read a secret
+//! The daemon reads the secrets it needs when it starts, keeps what it read, and takes in a changed key while it runs.
+//! It answers other egregore processes over the credential socket, so an agent's `gh`, `git`, and `egregore` commands never read a secret
 //! themselves. A process that gets no credential from a daemon, such as a command the operator runs before one starts,
 //! reads what it needs itself.
 
@@ -14,81 +14,45 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::secrets::{Credential, Secret, SecretsFile};
+use egregore_factory_rules::secrets::{Credential, PasswordManager, Secret, SecretsFile};
 use egregore_swarm_runtime::secrets::broker::{self, Issuer};
 use egregore_swarm_runtime::secrets::{
-    LockedManager, Resolved, SecretTools, Terminal, Unread, WhyUnread, from_environment, locked_managers, look_up,
-    look_up_together, read_secrets_file, resolve_file, secrets_file_path,
+    LockedManager, SecretTools, WhyUnread, from_environment, look_up_together, read_secrets_file, secrets_file_path,
 };
-use egregore_swarm_runtime::shutdown::ShutdownSignal;
 
 use crate::github_token::require_github_token;
+use crate::held_secrets::HeldSecrets;
 use crate::live_machine::Live;
 use crate::needed_secrets::SecretNeed;
 
-/// What the daemon read at startup, and the password managers it did not read. Only the daemon sets it.
-static HELD: OnceLock<Resolved> = OnceLock::new();
+/// The secrets of this process, the daemon. Only the daemon sets it.
+static HELD: OnceLock<Arc<HeldSecrets>> = OnceLock::new();
 
-/// Resolves the secrets the daemon starts with, once, and holds them for the rest of this process, the daemon.
-///
-/// Holds every literal value in the secrets file, and reads a password manager only for `needs` that the environment
-/// does not set. Asks the operator before it starts one that has to be unlocked, until `shutdown` asks for a stop. A
-/// password manager that fails leaves only its own secrets unset, and the returned warnings say which. One that the
-/// operator skips gives no warning.
+/// Makes this process the daemon that holds the machine's secrets, and holds every value written in the secrets file.
+/// Reads no password manager yet.
 ///
 /// # Errors
 ///
 /// Returns an error when the secrets file is unreadable or this process already holds its secrets.
-pub(crate) fn hold_secrets(needs: &[SecretNeed], shutdown: &ShutdownSignal) -> Result<Vec<String>> {
-    let tools = SecretTools { terminal: Terminal::Stdin(shutdown.clone()), ..SecretTools::default() };
-    let resolved =
-        secrets_file()?.map_or_else(Resolved::default, |file| resolve_needed(file, needs, is_in_environment, &tools));
-    let failures = resolved.unread.iter().filter_map(Unread::failure).collect();
-    HELD.set(resolved).map_err(|_held| Error::Config("this process already holds its secrets".to_owned()))?;
-    Ok(failures)
+pub(crate) fn hold_secrets() -> Result<Arc<HeldSecrets>> {
+    let held = Arc::new(HeldSecrets::open(secrets_file_path()?, SecretTools::default(), Box::new(from_environment))?);
+    HELD.set(Arc::clone(&held)).map_err(|_held| Error::Config("this process already holds its secrets".to_owned()))?;
+    Ok(held)
 }
 
-/// Returns whether [`hold_secrets`] will ask the operator to unlock a password manager.
-///
-/// # Errors
-///
-/// Returns an error when the secrets file is unreadable.
-pub(crate) fn will_ask_to_unlock(needs: &[SecretNeed]) -> Result<bool> {
-    let locked = |file| locked_managers(file, &to_read(file, needs, is_in_environment), &SecretTools::default());
-    Ok(secrets_file()?.is_some_and(|file| !locked(file).is_empty()))
-}
-
-fn is_in_environment(secret: Secret) -> bool {
-    from_environment(secret).is_some()
-}
-
-fn resolve_needed(
-    file: &SecretsFile,
-    needs: &[SecretNeed],
-    is_set: impl Fn(Secret) -> bool,
-    tools: &SecretTools,
-) -> Resolved {
-    resolve_file(file, &to_read(file, needs, is_set), tools, |locked| unlock_question(locked, needs))
-}
-
-/// Returns the secrets to read from `file` at startup: each literal value, and each password manager entry that `needs`
-/// names and the environment does not set.
-fn to_read(file: &SecretsFile, needs: &[SecretNeed], is_set: impl Fn(Secret) -> bool) -> Vec<Secret> {
-    let is_needed = |secret| needs.iter().any(|need| need.secret == secret) && !is_set(secret);
-    file.entries()
-        .filter(|(secret, source)| source.manager().is_none() || is_needed(*secret))
-        .map(|(secret, _)| secret)
-        .collect()
+/// Returns the revision of the daemon's keys, which grows with every change. Outside the daemon, no key changes.
+pub(crate) fn keys_revision() -> u64 {
+    HELD.get().map_or(0, |held| held.revision())
 }
 
 /// Returns the question that asks the operator to unlock `locked`, with a line for each of `needs` it holds a secret
 /// for.
-fn unlock_question(locked: &LockedManager, needs: &[SecretNeed]) -> String {
+pub(crate) fn unlock_question(locked: &LockedManager, needs: &[SecretNeed]) -> String {
     let manager = locked.manager;
     let lines: String = needs
         .iter()
         .filter(|need| locked.secrets.contains(&need.secret))
-        .map(|SecretNeed { secret, reason, without }| format!("  {secret}: {reason}. Without it, {without}.\n"))
+        .map(|SecretNeed { secret, reason, without, .. }| format!("  {secret}: {reason}. Without it, {without}.\n"))
         .collect();
     format!(
         "{manager} holds secrets that egregore needs now:\n{lines}Type y and press Enter to unlock {manager}, or press Enter \
@@ -102,15 +66,7 @@ fn unlock_question(locked: &LockedManager, needs: &[SecretNeed]) -> String {
 ///
 /// Returns an error when the secrets file is unreadable or a password manager it names fails.
 pub(crate) fn secret(secret: Secret) -> Result<Option<String>> {
-    let Some(held) = HELD.get() else {
-        return look_up_once(secret);
-    };
-    if !is_in_environment(secret)
-        && let Some(value) = held.values.get(secret)
-    {
-        return Ok(Some(value.to_owned()));
-    }
-    Ok(look_up(secret, None, &SecretTools::default())?.map(|(value, _)| value))
+    HELD.get().map_or_else(|| look_up_once(secret), |held| Ok(held.value(secret)))
 }
 
 /// Looks `secret` up in this process's own sources, at most once per process, failure included. A project whose forge
@@ -123,7 +79,7 @@ fn look_up_once(secret: Secret) -> Result<Option<String>> {
         let pair = linear_secrets(Identity::Servitor);
         let together = if pair.contains(&secret) { pair } else { slice::from_ref(&secret) };
         let read = secrets_file()
-            .and_then(|file| look_up_together(together, file, &SecretTools::default()))
+            .and_then(|file| look_up_together(together, file.as_deref(), &SecretTools::default()))
             .map_err(Error::into_reason);
         found.extend(together.iter().map(|secret| {
             let value = read.as_ref().map(|read| read.get(secret).map(|(value, _)| value.clone()));
@@ -158,6 +114,16 @@ pub(crate) fn require_secret(secret: Secret) -> Result<String> {
     self::secret(secret)?.ok_or_else(|| Error::Config(missing_secret(secret)))
 }
 
+/// Returns the key that a project needs, or an error telling the operator where to put it. The operator's `gh` login
+/// stands in for a GitHub token.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when no source holds the key.
+pub(crate) fn require_key(secret: Secret) -> Result<String> {
+    if secret == Secret::GitHubToken { require_github_token() } else { require_secret(secret) }
+}
+
 /// Explains why `secret` is missing: the daemon did not read it, or it is nowhere that egregore looks.
 pub(crate) fn missing_secret(secret: Secret) -> String {
     why_unread(secret).unwrap_or_else(|| {
@@ -172,35 +138,28 @@ pub(crate) fn missing_secret(secret: Secret) -> String {
 /// Returns `None` outside the daemon, and for a secret that no password manager keeps.
 pub(crate) fn why_unread(secret: Secret) -> Option<String> {
     let held = HELD.get()?;
-    // The daemon holds its secrets only once the file has parsed.
-    let Ok(Some(file)) = secrets_file() else {
-        return None;
+    let manager = held.file()?.source(secret)?.manager()?;
+    Some(explain_unread(secret, manager, held.why_unread(secret)))
+}
+
+fn explain_unread(secret: Secret, manager: PasswordManager, why: Option<WhyUnread>) -> String {
+    let why = match why {
+        Some(WhyUnread::Skipped) => format!("{secret} is not set, because {manager} stayed locked"),
+        Some(WhyUnread::Failed(reason)) => format!("{secret} is not set, because {reason}"),
+        None => format!("{secret} is kept in {manager}, and egregore has not read it"),
     };
-    explain_unread(secret, file, &held.unread)
+    format!("{why}. Unlock {manager} in Config, under Keys, or restart egregore.")
 }
 
-fn explain_unread(secret: Secret, file: &SecretsFile, unread: &[Unread]) -> Option<String> {
-    let manager = file.source(secret)?.manager()?;
-    Some(match unread.iter().find(|unread| unread.secrets.contains(&secret)).map(|unread| &unread.why) {
-        Some(WhyUnread::Skipped) => {
-            format!("{secret} is not set, because {manager} stayed locked. Restart egregore to unlock it.")
-        }
-        Some(WhyUnread::Failed(reason)) => {
-            format!("{secret} is not set, because {reason}. Restart egregore to read it.")
-        }
-        None => format!(
-            "{secret} is kept in {manager}, and nothing needed it when egregore started. Restart egregore to read it."
-        ),
-    })
-}
-
-/// Returns the parsed secrets file, read once per process, or `None` when there is none.
-pub(crate) fn secrets_file() -> Result<Option<&'static SecretsFile>> {
-    static FILE: OnceLock<std::result::Result<Option<SecretsFile>, String>> = OnceLock::new();
-    FILE.get_or_init(|| secrets_file_path().and_then(|path| read_secrets_file(&path)).map_err(|err| err.to_string()))
-        .as_ref()
-        .map(Option::as_ref)
-        .map_err(|reason| Error::Config(reason.clone()))
+/// Returns the parsed secrets file, or `None` when there is none. The daemon returns the one it holds, and any other
+/// process reads the file once.
+pub(crate) fn secrets_file() -> Result<Option<Arc<SecretsFile>>> {
+    static FILE: OnceLock<std::result::Result<Option<Arc<SecretsFile>>, String>> = OnceLock::new();
+    if let Some(held) = HELD.get() {
+        return Ok(held.file());
+    }
+    let read = || secrets_file_path().and_then(|path| read_secrets_file(&path)).map(|file| file.map(Arc::new));
+    FILE.get_or_init(|| read().map_err(|err| err.to_string())).clone().map_err(Error::Config)
 }
 
 /// Returns how this process authenticates to GitHub: the daemon's credential when one is serving, otherwise this
@@ -407,43 +366,13 @@ fn no_github_app() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::error::Error;
-    use egregore_factory_rules::secrets::{Secret, SecretsFile};
-    use egregore_swarm_runtime::secrets::{
-        Keyring, OpSignIn, SecretTools, Terminal, Unread, WhyUnread, locked_managers,
-    };
-    use proptest::prelude::*;
+    use egregore_factory_rules::secrets::{PasswordManager, Secret};
+    use egregore_swarm_runtime::secrets::{LockedManager, WhyUnread};
 
-    use super::{
-        LocalCredentials, explain_unread, resolve_needed, served_or_local, served_or_own, to_read, unlock_question,
-    };
+    use super::{LocalCredentials, explain_unread, served_or_local, served_or_own, unlock_question};
     use crate::needed_secrets::{SecretNeed, Without};
-
-    /// Password managers that are not installed, and no terminal to ask on.
-    fn tools(session: Option<&str>) -> SecretTools {
-        SecretTools {
-            op: PathBuf::from("/nonexistent/op"),
-            bw: PathBuf::from("/nonexistent/bw"),
-            keyring: Keyring::Absent,
-            session: session.map(str::to_owned),
-            op_sign_in: OpSignIn::Operator,
-            terminal: Terminal::Absent,
-        }
-    }
-
-    fn need(secret: Secret, reason: &str, without: Without) -> SecretNeed {
-        SecretNeed { secret, reason: reason.to_owned(), without }
-    }
-
-    /// Returns the questions asked at startup when the environment sets `set`.
-    fn questions(file: &str, needs: &[SecretNeed], set: &[Secret], session: Option<&str>) -> Vec<String> {
-        let file = SecretsFile::parse(file).expect("parses");
-        let wanted = to_read(&file, needs, |secret| set.contains(&secret));
-        locked_managers(&file, &wanted, &tools(session)).iter().map(|manager| unlock_question(manager, needs)).collect()
-    }
 
     #[test]
     fn only_the_servitor_needs_the_key_of_the_github_app() {
@@ -461,95 +390,46 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_that_nothing_needs_is_neither_asked_about_nor_read() {
+    fn the_question_names_what_needs_the_secrets_what_fails_without_them_and_that_enter_skips() {
         // Setup
-        let text = "FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x";
-        let needs = [need(Secret::GitHubToken, "acme/widgets is on GitHub", Without::GhLoginOrNoStart)];
-
-        // Execute
-        let asked = questions(text, &needs, &[], None);
-        let resolved = resolve_needed(&SecretsFile::parse(text).expect("parses"), &needs, |_| false, &tools(None));
-
-        // Assert
-        assert_eq!(asked, Vec::<String>::new());
-        assert!(resolved.unread.is_empty(), "{:?}", resolved.unread);
-        assert_eq!(resolved.values.get(Secret::GitLabToken), Some("glpat-x"), "a literal value is always held");
-    }
-
-    #[test]
-    fn each_question_names_what_needs_the_secrets_what_fails_without_them_and_that_enter_skips() {
-        // Setup
-        let text = "FORGEJO_TOKEN=bw://forgejo\nRESEND_API_KEY=bw://resend\n\
-                    TYPESAFE_API_KEY=op://Private/Typesafe/credential";
+        let need =
+            |secret, reason: &str, without| SecretNeed { secret, project: None, reason: reason.to_owned(), without };
         let needs = [
-            need(Secret::ForgejoToken, "xarillian/island-survival is on Forgejo", Without::NoStart),
+            need(Secret::ForgejoToken, "xarillian/island-survival is on Forgejo", Without::NoAgents),
             need(Secret::ResendApiKey, "[digest] has a recipient", Without::NoDigest),
             need(Secret::TypesafeApiKey, "acme/widgets triages with Jev", Without::NoTriage),
         ];
+        let secrets = vec![Secret::ForgejoToken, Secret::ResendApiKey];
 
         // Execute
-        let asked = questions(text, &needs, &[], None);
+        let asked = unlock_question(&LockedManager { manager: PasswordManager::Bitwarden, secrets }, &needs);
 
         // Assert
         assert_eq!(
             asked,
-            [
-                "1Password holds secrets that egregore needs now:\n  TYPESAFE_API_KEY: acme/widgets triages with Jev. \
-                 Without it, its triage will fail.\nType y and press Enter to unlock 1Password, or press Enter to skip \
-                 it:",
-                "Bitwarden holds secrets that egregore needs now:\n  FORGEJO_TOKEN: xarillian/island-survival is on \
-                 Forgejo. Without it, egregore does not start.\n  RESEND_API_KEY: [digest] has a recipient. Without \
-                 it, no digest is emailed.\nType y and press Enter to unlock Bitwarden, or press Enter to skip it:",
-            ]
+            "Bitwarden holds secrets that egregore needs now:\n  FORGEJO_TOKEN: xarillian/island-survival is on \
+             Forgejo. Without it, agents cannot work on it.\n  RESEND_API_KEY: [digest] has a recipient. Without it, \
+             no digest is emailed.\nType y and press Enter to unlock Bitwarden, or press Enter to skip it:"
         );
     }
 
     #[test]
-    fn a_value_in_the_environment_or_an_open_bitwarden_session_asks_nothing() {
+    fn a_secret_the_daemon_did_not_read_says_why_and_where_to_unlock_it() {
         // Setup
-        let text = "FORGEJO_TOKEN=bw://forgejo";
-        let needs = [need(Secret::ForgejoToken, "acme/widgets is on Forgejo", Without::NoStart)];
-
-        // Execute
-        let exported = questions(text, &needs, &[Secret::ForgejoToken], None);
-        let in_session = questions(text, &needs, &[], Some("session-key"));
-
-        // Assert
-        assert_eq!(exported, Vec::<String>::new());
-        assert_eq!(in_session, Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_secret_the_daemon_did_not_read_says_why_and_what_a_restart_does() {
-        // Setup
-        let file = SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x").expect("parses");
-        let left = |why| [Unread { secrets: vec![Secret::ForgejoToken], why }];
         let failed = WhyUnread::Failed("Bitwarden did not unlock (`bw unlock` failed)".to_owned());
 
         // Execute
-        let explained = [
-            explain_unread(Secret::ForgejoToken, &file, &left(WhyUnread::Skipped)),
-            explain_unread(Secret::ForgejoToken, &file, &left(failed)),
-            explain_unread(Secret::ForgejoToken, &file, &[]),
-            explain_unread(Secret::GitLabToken, &file, &[]),
-            explain_unread(Secret::ResendApiKey, &file, &[]),
-        ];
+        let explained = [Some(WhyUnread::Skipped), Some(failed), None]
+            .map(|why| explain_unread(Secret::ForgejoToken, PasswordManager::Bitwarden, why));
 
         // Assert
+        let unlock = "Unlock Bitwarden in Config, under Keys, or restart egregore.";
         assert_eq!(
-            explained.each_ref().map(Option::as_deref),
+            explained,
             [
-                Some("FORGEJO_TOKEN is not set, because Bitwarden stayed locked. Restart egregore to unlock it."),
-                Some(
-                    "FORGEJO_TOKEN is not set, because Bitwarden did not unlock (`bw unlock` failed). Restart egregore \
-                     to read it."
-                ),
-                Some(
-                    "FORGEJO_TOKEN is kept in Bitwarden, and nothing needed it when egregore started. Restart egregore \
-                     to read it."
-                ),
-                None,
-                None,
+                format!("FORGEJO_TOKEN is not set, because Bitwarden stayed locked. {unlock}"),
+                format!("FORGEJO_TOKEN is not set, because Bitwarden did not unlock (`bw unlock` failed). {unlock}"),
+                format!("FORGEJO_TOKEN is kept in Bitwarden, and egregore has not read it. {unlock}"),
             ]
         );
     }
@@ -582,78 +462,5 @@ mod tests {
 
         // Assert
         assert_eq!(made.expect_err("refused").to_string(), "Configuration error: the daemon refused");
-    }
-
-    /// Where a generated secrets file says a secret comes from.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Kept {
-        Nowhere,
-        Literal,
-        OnePassword,
-        Bitwarden,
-    }
-
-    /// One secret's place in the file, and whether something needs it and the environment sets it.
-    fn states() -> impl Strategy<Value = Vec<(Kept, bool, bool)>> {
-        let kept =
-            prop_oneof![Just(Kept::Nowhere), Just(Kept::Literal), Just(Kept::OnePassword), Just(Kept::Bitwarden)];
-        prop::collection::vec((kept, any::<bool>(), any::<bool>()), Secret::ALL.len())
-    }
-
-    fn file_of(states: &[(Kept, bool, bool)]) -> SecretsFile {
-        let lines: String = Secret::ALL
-            .iter()
-            .zip(states)
-            .filter_map(|(secret, (kept, ..))| match kept {
-                Kept::Nowhere => None,
-                Kept::Literal => Some(format!("{secret}=value\n")),
-                Kept::OnePassword => Some(format!("{secret}=op://vault/{secret}/key\n")),
-                Kept::Bitwarden => Some(format!("{secret}=bw://{secret}\n")),
-            })
-            .collect();
-        SecretsFile::parse(&lines).expect("parses")
-    }
-
-    proptest! {
-        #[test]
-        fn a_manager_is_asked_about_exactly_when_reading_would_open_it_without_a_session(
-            states in states(),
-            has_session in any::<bool>(),
-        ) {
-            // Setup
-            let file = file_of(&states);
-            let with = |pick: fn(&(Kept, bool, bool)) -> bool| -> Vec<Secret> {
-                Secret::ALL.into_iter().zip(&states).filter(|(_, state)| pick(state)).map(|(secret, _)| secret).collect()
-            };
-            let (needed, set) = (with(|state| state.1), with(|state| state.2));
-            let needs: Vec<SecretNeed> =
-                needed.into_iter().map(|secret| need(secret, "acme/widgets", Without::NoStart)).collect();
-            let is_set = |secret| set.contains(&secret);
-            let tools = tools(has_session.then_some("session-key"));
-
-            // Execute
-            let locked = locked_managers(&file, &to_read(&file, &needs, is_set), &tools);
-            let resolved = resolve_needed(&file, &needs, is_set, &tools);
-
-            // Assert
-            let read_from = |kept| -> Vec<Secret> {
-                let states = Secret::ALL.into_iter().zip(&states);
-                states.filter(|(_, state)| **state == (kept, true, false)).map(|(secret, _)| secret).collect()
-            };
-            let mut expected = vec![read_from(Kept::OnePassword)];
-            if !has_session {
-                expected.push(read_from(Kept::Bitwarden));
-            }
-            expected.retain(|secrets| !secrets.is_empty());
-            // Without a terminal, reading stops at each question it reaches.
-            let stopped_at_question: Vec<Vec<Secret>> = resolved
-                .unread
-                .iter()
-                .filter(|unread| unread.failure().is_some_and(|failure| failure.contains("no terminal")))
-                .map(|unread| unread.secrets.clone())
-                .collect();
-            prop_assert_eq!(locked.into_iter().map(|locked| locked.secrets).collect::<Vec<_>>(), expected.clone());
-            prop_assert_eq!(stopped_at_question, expected);
-        }
     }
 }

@@ -376,6 +376,22 @@ pub enum DaemonEvent<'a> {
         config: &'a Path,
         error: &'a Error,
     },
+    /// A key changed between passes, and the daemon now uses it.
+    KeysReloaded,
+    /// The keys changed to ones that cannot be read or do not connect every project, so the daemon keeps running by the
+    /// earlier ones.
+    KeysRefused {
+        error: &'a Error,
+    },
+    /// No pass runs over a project until a key it needs arrives.
+    ProjectWaits {
+        /// The project and the key, as [`Self::StartupWarning`] says them at startup.
+        warning: &'a str,
+    },
+    /// The key that a project waited for arrived.
+    ProjectConnected {
+        repo: &'a RepoId,
+    },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
     /// The operator set the daemon to Stop: it does not poll, and asks working agents to stop.

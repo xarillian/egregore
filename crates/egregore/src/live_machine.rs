@@ -13,7 +13,7 @@ use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
-use egregore_factory_workflows::daemon::{Applied, OwnedProject};
+use egregore_factory_workflows::daemon::{Applied, PolledProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
 use egregore_swarm_runtime::agent_limits::agent_limits_context;
@@ -23,12 +23,13 @@ use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_fi
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 
 use crate::credentials::{LocalCredentials, secret};
+use crate::held_secrets::HeldSecrets;
 use crate::interface::mode_choice;
-use crate::needed_secrets::{needed_secrets, project_needs, unset_optional_secrets};
+use crate::needed_secrets::{SecretNeed, needed_secrets, project_needs, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    LoadedProject, build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_polled, digest_delivery, reconnect_project,
     reload_projects,
 };
 
@@ -223,6 +224,9 @@ pub(crate) struct LiveMachine {
     pub(crate) scope: ProjectScope,
     pub(crate) ledger_path: Option<PathBuf>,
     pub(crate) credentials: Live<LocalCredentials>,
+    pub(crate) secrets: Arc<HeldSecrets>,
+    /// What the polled projects and the enabled features need from `secrets`.
+    pub(crate) needs: Live<Vec<SecretNeed>>,
     /// The config servitors' issue commands act by. It is apart from `strata`'s machine, whose launcher needs the board
     /// sockets that serve those commands.
     pub(crate) issue_config: Live<DaemonConfig>,
@@ -235,16 +239,18 @@ pub(crate) struct LiveMachine {
 }
 
 impl LiveMachine {
-    /// Builds what `config` needs and then puts all of it in force. A project in `running` keeps
-    /// the manifest it runs by, which the roster reloads on its own.
+    /// Builds what `config` needs and then puts all of it in force. A project in `polled` keeps the manifest it runs by,
+    /// which the roster reloads on its own. A project whose key is missing waits.
     ///
     /// # Errors
     ///
     /// Returns why the config cannot be applied, having changed nothing.
-    pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
-        let loaded = reload_projects(config, &self.scope, running)?;
-        let mut warnings = unset_optional_secrets(&needed_secrets(config, &loaded), secret);
-        let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
+    pub(crate) fn apply(&self, config: &DaemonConfig, polled: &[&PolledProject]) -> Result<Applied> {
+        let loaded = reload_projects(config, &self.scope, polled)?;
+        let needs = needed_secrets(config, &loaded);
+        self.secrets.reread(&needs)?;
+        let mut warnings = unset_optional_secrets(&needs, secret);
+        let projects = connect_polled(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
@@ -255,6 +261,7 @@ impl LiveMachine {
         self.strata.set_outgoing(outgoing);
         self.strata.machine.replace(machine);
         self.credentials.replace(credentials);
+        self.needs.replace(needs);
         self.issue_config.replace(config.clone());
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
         self.slots.replace(config.clone());
@@ -268,17 +275,33 @@ impl LiveMachine {
         Ok(Applied { projects, warnings })
     }
 
-    /// Rebuilds a project whose manifest changed, and returns a warning for each optional secret it needs but lacks.
+    /// Rebuilds a project whose manifest changed or whose key may have arrived, and returns a warning for each optional
+    /// secret it needs but lacks. The keys that `config` needs count as needed even while the project waits for them.
     pub(crate) fn reconnect(
         &self,
         repo: &RepoId,
         path: &Path,
         config: ProjectConfig,
-    ) -> Result<(OwnedProject, Vec<String>)> {
+    ) -> Result<(PolledProject, Vec<String>)> {
         let machine = self.strata.machine.current();
-        let loaded = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config: config.clone() };
-        let project = reconnect_project(&machine.config, repo, path, config, self.ledger_path.as_deref())?;
-        Ok((project, unset_optional_secrets(&project_needs(&machine.config, &loaded), secret)))
+        let loaded = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
+        let own = project_needs(&machine.config, &loaded);
+        self.need(repo, &own)?;
+        let project = reconnect_project(&machine.config, loaded, self.ledger_path.as_deref())?;
+        Ok((project, unset_optional_secrets(&own, secret)))
+    }
+
+    /// Makes `own` the needs of `repo`, and reads what they name from the password managers that ask nobody.
+    fn need(&self, repo: &RepoId, own: &[SecretNeed]) -> Result<()> {
+        let before = self.needs.current();
+        let is_own = |need: &&SecretNeed| need.project.as_ref() == Some(repo);
+        if before.iter().filter(is_own).eq(own) {
+            return Ok(());
+        }
+        let needs: Vec<SecretNeed> = before.iter().filter(|need| !is_own(need)).chain(own).cloned().collect();
+        self.secrets.reread(&needs)?;
+        self.needs.replace(needs);
+        Ok(())
     }
 
     /// Builds the decision model that judges a project's triage.
@@ -327,6 +350,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
@@ -341,12 +365,14 @@ mod tests {
     use egregore_interface::{ModeChoice, Update};
     use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
     use egregore_swarm_runtime::sandbox::SandboxHost;
+    use egregore_swarm_runtime::secrets::{Keyring, SecretTools};
     use egregore_swarm_runtime::strata::{StrataEntries as _, StrataServer};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
     use egregore_test_support::{temp_socket_dir, write_executable};
 
     use super::{Live, LiveLauncher, LiveMachine, LiveStrata, Machine, MachineBuilder};
     use crate::credentials::LocalCredentials;
+    use crate::held_secrets::HeldSecrets;
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
 
@@ -381,6 +407,8 @@ mod tests {
                 issue_config: Live::new(config.clone()),
                 bridge: Live::new(OperatorBridge::from_config(config.notify.as_ref())),
                 slots: Live::new(config),
+                secrets: Arc::new(no_secrets(&dir)),
+                needs: Live::new(Vec::new()),
                 interface: Some(interface),
             };
             Self { dir, live, updates }
@@ -413,6 +441,11 @@ mod tests {
         fn drop(&mut self) {
             drop(fs::remove_dir_all(&self.dir));
         }
+    }
+
+    fn no_secrets(dir: &Path) -> HeldSecrets {
+        let tools = SecretTools { keyring: Keyring::Absent, ..SecretTools::default() };
+        HeldSecrets::open(dir.join("secrets.env"), tools, Box::new(|_| None)).expect("no secrets file")
     }
 
     fn sandbox_host(dir: &Path) -> SandboxHost {
