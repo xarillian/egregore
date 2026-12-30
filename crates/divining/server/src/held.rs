@@ -174,8 +174,9 @@ mod tests {
     use std::time::Duration;
 
     use egregore_client::{
-        rpc_get_thread, rpc_hold, rpc_post_thread, rpc_ranked_feed, rpc_remove_reminder, rpc_send_again,
-        rpc_submit_verdict, rpc_undo, rpc_waiting_answers,
+        WorkReactionKind, rpc_get_thread, rpc_hold, rpc_post_thread, rpc_ranked_feed, rpc_react_to_work,
+        rpc_remove_reminder, rpc_remove_work_reaction, rpc_send_again, rpc_submit_verdict, rpc_undo,
+        rpc_undo_work_reaction, rpc_waiting_answers,
     };
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
@@ -593,6 +594,37 @@ mod tests {
                 // Assert
                 assert_eq!((set, removed), (Some(Reminder { due_at: None }), None));
                 assert!(undone.is_err(), "{undone:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_reaction_to_work_stands_until_its_undo_by_id_or_its_removal_by_kind() {
+        LocalSet::new()
+            .run_until(async {
+                // Setup
+                let board = board(NEVER).await;
+                let work = "pull_request:acme/app#9";
+                let stored = async || -> Vec<_> {
+                    let reactions = board.handle.work_reactions().await.expect("reactions");
+                    reactions.into_iter().map(|stored| (stored.id, stored.work, stored.revision, stored.kind)).collect()
+                };
+                let expected = |id, kind| (id, work.to_owned(), "abc".to_owned(), kind);
+
+                // Execute
+                let react = async |kind| rpc_react_to_work(&board.service, work, "abc", kind).await.expect("react");
+                let ids = [react(WorkReactionKind::Pin).await, react(WorkReactionKind::Dismiss).await];
+                let both = stored().await;
+                rpc_undo_work_reaction(&board.service, ids[1]).await.expect("undo");
+                let undone = stored().await;
+                rpc_remove_work_reaction(&board.service, work, WorkReactionKind::Pin).await.expect("remove");
+                let removed = stored().await;
+
+                // Assert
+                let pin = expected(ids[0], WorkReactionKind::Pin);
+                assert_eq!(both, [pin.clone(), expected(ids[1], WorkReactionKind::Dismiss)]);
+                assert_eq!(undone, [pin]);
+                assert_eq!(removed, []);
             })
             .await;
     }

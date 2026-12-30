@@ -723,30 +723,110 @@ fn forgejo_lists_an_issue_that_triage_sent_back_at_its_under_specified_status() 
     assert_eq!(statuses, [tracker.under_specified_status()]);
 }
 
+/// Returns a Linear server that answers every read with issue `OPS-7`, which has `comments`, and takes every write.
+fn linear_with(comments: &serde_json::Value) -> MockHttpServer {
+    let states = [("s-1", "Backlog"), ("s-2", "Parked")]
+        .map(|(id, name)| serde_json::json!({ "id": id, "name": name, "type": "backlog" }));
+    let issue = serde_json::json!({
+        "id": "i-7", "identifier": "OPS-7", "title": "Seven", "state": { "name": "Backlog" },
+        "labels": { "nodes": [] }, "comments": { "nodes": comments }, "inverseRelations": { "nodes": [] },
+        "team": { "id": "t", "key": "OPS", "states": { "nodes": states } }
+    });
+    let taken = serde_json::json!({ "success": true });
+    let data = serde_json::json!({ "issue": issue, "issueUpdate": taken, "commentCreate": taken });
+    let reply = serde_json::json!({ "data": data }).to_string();
+    MockHttpServer::with_handler(move |_| MockResponse::json(200, reply.clone())).expect("mock Linear")
+}
+
+fn linear(server: &MockHttpServer) -> LinearAdapter {
+    let states = LinearStates { not_ready: "Parked".to_owned(), ..LinearStates::default() };
+    LinearAdapter::with_graphql_url(LinearAuth::ApiKey("key".to_owned()), server.base_url(), states)
+}
+
 #[test]
 fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
     // Setup
     let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
-    let comments = [
-        comment("Issue triage moved this issue back to Backlog:\n\n* Two features\n\nFix it.", "2026-12-13T01:00:00Z"),
-        comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
+    let sent_back = |reason: &str| format!("Issue triage moved this issue back to Backlog:\n\n* {reason}\n\nFix it.");
+    let server = linear_with(&serde_json::json!([
+        comment(&sent_back("Too long"), "2026-12-11T01:00:00Z"),
+        comment(&sent_back("Two features"), "2026-12-13T01:00:00Z"),
+        comment(&sent_back("No criteria"), "2026-12-12T01:00:00Z"),
         comment("I split it.", "2026-12-14T01:00:00Z"),
-    ];
-    let issue = serde_json::json!({
-        "id": "i-7", "identifier": "OPS-7", "title": "Seven", "state": { "name": "Backlog" },
-        "labels": { "nodes": [] }, "comments": { "nodes": comments }, "inverseRelations": { "nodes": [] },
-        "team": { "id": "t", "key": "OPS", "states": { "nodes": [] } }
-    });
-    let reply = serde_json::json!({ "data": { "issue": issue } }).to_string();
-    let server = MockHttpServer::with_handler(move |_| MockResponse::json(200, reply.clone())).expect("mock Linear");
-    let auth = LinearAuth::ApiKey("key".to_owned());
-    let linear = LinearAdapter::with_graphql_url(auth, server.base_url(), LinearStates::default());
+    ]));
 
     // Execute
-    let feedback = linear.triage_feedback(&IssueId::Linear("OPS-7".to_owned())).expect("feedback");
+    let feedback = linear(&server).triage_feedback(&IssueId::Linear("OPS-7".to_owned())).expect("feedback");
 
     // Assert
     let reasons = vec!["Two features".to_owned()];
     let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
     assert_eq!(feedback, Some(expected));
+}
+
+#[test]
+fn linear_moves_an_issue_that_triage_sent_back_to_its_not_ready_state_and_comments_the_reasons() {
+    // Setup
+    let server = linear_with(&serde_json::json!([]));
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    linear(&server)
+        .mark_not_ready(
+            &IssueId::Linear("OPS-7".to_owned()),
+            SentBackBy::IssueTriage,
+            &reasons,
+            TriageOnFail::MoveAndComment,
+        )
+        .expect("sent back");
+
+    // Assert
+    let sent: Vec<serde_json::Value> =
+        server.requests().iter().filter_map(|request| serde_json::from_str(&request.body).ok()).collect();
+    let [_, moved, commented] = sent.try_into().expect("a read and two writes");
+    assert_eq!(moved["variables"]["input"]["stateId"], "s-2");
+    let body = commented["variables"]["body"].as_str().unwrap_or_default();
+    assert!(body.contains("moved this issue back to Parked") && body.contains("No criteria"), "{body}");
+}
+
+#[test]
+fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
+    // Setup
+    let server = serving(&[
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nold","system":false,"author":{"username":"egregore"},
+                 "created_at":"2026-12-12T01:00:00Z"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/issues/7", r#"{"iid":7,"title":"Seven","state":"opened","labels":[]}"#),
+    ]);
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    gitlab
+        .mark_not_ready(&IssueId::GitLab(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("sent back");
+
+    // Assert
+    let written = written(&server);
+    let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
+    assert!(note.starts_with("PUT /api/v4/projects/acme%2Fapp/issues/7/notes/2 "), "{note}");
+    assert!(note.contains("No criteria"), "{note}");
+}
+
+#[test]
+fn each_tracker_names_the_status_that_it_shows_for_an_under_specified_issue() {
+    // Setup
+    let server = serving(&[]);
+    let github = GitHubAdapter::new(repo(), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), server.base_url(), "tok");
+    let linear = linear(&server);
+
+    // Execute
+    let trackers: [&dyn IssueTracker; 3] = [&github, &gitlab, &linear];
+    let statuses = trackers.map(IssueTracker::under_specified_status);
+
+    // Assert
+    assert_eq!(statuses, ["Backlog", "egregore:under-specified", "Parked"]);
 }

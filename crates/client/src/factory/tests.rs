@@ -7,9 +7,13 @@ use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 use egregore_contracts::wire::graph::write_snapshot;
 use egregore_contracts::wire::usage::write_usage;
-use egregore_contracts::wire::work::{write_issue, write_item, write_mention_name, write_merged};
+use egregore_contracts::wire::work::{
+    write_issue, write_item, write_mention_name, write_merged, write_work_for_operator,
+};
 use egregore_contracts::wire::{list_len, text_str, write_list, write_texts};
-use egregore_contracts::work::{MentionKind, MentionName, MergedPullRequest, Step, WorkIssue, WorkItem};
+use egregore_contracts::work::{
+    MentionKind, MentionName, MergedPullRequest, OperatorAsk, Step, WorkForOperator, WorkIssue, WorkItem, WorkReactions,
+};
 use tokio::task::LocalSet;
 
 use super::*;
@@ -128,6 +132,29 @@ impl fc::work_viewer::Server for FakeFactory {
         write_list(results.get().init_names(1), &[mention_name()], write_mention_name);
         Ok(())
     }
+
+    async fn for_operator(
+        self: Rc<Self>,
+        _params: fc::work_viewer::ForOperatorParams,
+        mut results: fc::work_viewer::ForOperatorResults,
+    ) -> capnp::Result<()> {
+        write_list(results.get().init_work(1), &[under_specified_issue()], write_work_for_operator);
+        Ok(())
+    }
+}
+
+fn under_specified_issue() -> WorkForOperator {
+    WorkForOperator {
+        id: "issue:acme/app#4".to_owned(),
+        project: "acme/app".to_owned(),
+        key: "#4".to_owned(),
+        title: "Load the manifest".to_owned(),
+        url: None,
+        ask: OperatorAsk::UnderSpecifiedIssue,
+        reasons: vec!["No criteria".to_owned()],
+        revision: "900".to_owned(),
+        reactions: WorkReactions::default(),
+    }
 }
 
 fn merged_pull_request() -> MergedPullRequest {
@@ -159,6 +186,18 @@ async fn the_mention_names_call_returns_what_the_daemon_answers() {
 
     // Assert
     assert_eq!(names.expect("mention names"), [mention_name()]);
+}
+
+#[tokio::test]
+async fn the_call_for_what_waits_for_the_operator_returns_what_the_daemon_answers() {
+    // Setup
+    let service: fc::factory_service::Client = capnp_rpc::new_client(FakeFactory::default());
+
+    // Execute
+    let work = LocalSet::new().run_until(rpc_work_for_operator(&service)).await;
+
+    // Assert
+    assert_eq!(work.expect("work for the operator"), [under_specified_issue()]);
 }
 
 #[tokio::test]
