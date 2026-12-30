@@ -70,6 +70,15 @@ pub struct FloatAnim {
     start: Instant,
 }
 
+/// Where a pane with a clearance leaves room for the frameless floats on the bottom edge.
+struct ClearPart {
+    pane: String,
+    /// The pane's bounds in the last frame.
+    drawn: Option<Bounds<Pixels>>,
+    /// From the edges of the floats' owner.
+    insets: Edges<Pixels>,
+}
+
 /// Ease out with a small overshoot, so the snap feels like a spring.
 fn spring(t: f32) -> f32 {
     let (c1, t) = (1.25, t.clamp(0.0, 1.0) - 1.0);
@@ -247,6 +256,7 @@ impl AppWindow {
             outer = outer.opacity(0.0);
         }
 
+        let clear = (f.frame == Frame::Omitted && f.edge == Edge::Bottom).then(|| self.clear_part(&owner.id)).flatten();
         let bounds = self.bounds.borrow();
         if let (Some(d), Some(ob)) = (drag, bounds.get(&owner.id)) {
             let size = bounds.get(&slot).map(|b| b.size).unwrap_or_default();
@@ -255,6 +265,11 @@ impl AppWindow {
             return div().absolute().inset_0().child(outer.absolute().left(x).top(y).opacity(0.92)).into_any_element();
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
+        if let Some(clear) = clear {
+            let insets = clear.insets;
+            layer =
+                layer.left(insets.left).right(insets.right).bottom(insets.bottom).child(self.redraw_after_move(clear));
+        }
         layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
         layer = match f.edge {
             Edge::Left | Edge::Top => layer.justify_start(),
@@ -266,6 +281,41 @@ impl AppWindow {
             Align::End => layer.items_end(),
         };
         layer.child(outer).into_any_element()
+    }
+
+    /// Returns the part of the shown pane with a clearance that the clearance leaves to the floats of `owner`.
+    fn clear_part(&self, owner: &str) -> Option<ClearPart> {
+        let tab = self.model.active_tab().filter(|_| self.shows_tab())?;
+        let (pane, clearance) = tab.shown().visible_blocks().into_iter().find_map(|block| {
+            let copy = self.copies.get(&block.id)?;
+            Some((block.id.clone(), mods::float_clearance(copy.id)?))
+        })?;
+        let bounds = self.bounds.borrow();
+        let owner = *bounds.get(owner)?;
+        let drawn = bounds.get(&pane).copied();
+        let insets = drawn.map_or_else(Edges::default, |drawn| Edges {
+            top: px(0.0),
+            left: drawn.left() - owner.left(),
+            right: owner.right() - drawn.right() + settings::z(clearance.right),
+            bottom: owner.bottom() - drawn.bottom() + settings::z(clearance.bottom),
+        });
+        Some(ClearPart { pane, drawn, insets })
+    }
+
+    /// Draws again when the pane is not where the last frame left it, as after a resize or in the pane's first frame.
+    fn redraw_after_move(&self, ClearPart { pane, drawn, .. }: ClearPart) -> impl IntoElement {
+        let bounds = self.bounds.clone();
+        canvas(
+            move |_, window, _| {
+                // The pane is laid out before the floats above it.
+                if bounds.borrow().get(&pane) != drawn.as_ref() {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 
     pub(super) fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {

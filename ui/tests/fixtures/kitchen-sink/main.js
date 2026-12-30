@@ -137,8 +137,8 @@ import {
   watchFolder,
 } from "herdr";
 import {
-  resolvedConfig, daemon, inbox, thread, work, workItem, graph, usage, pages, setPageCount, waitingAnswers, reply, answer,
-  react, undo, sendAgain, setDaemon,
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
+  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
 } from "egregore";
 
 class ChildCard extends View {
@@ -436,6 +436,7 @@ export default class KitchenSink extends View {
     setAgentOrder(["t1"]);
     void pages();
     setPageCount(1);
+    setFloatClearance({ right: 0, bottom: 0 });
     void terminals();
     void resolvedConfig("s1");
     void daemon();
@@ -445,6 +446,7 @@ export default class KitchenSink extends View {
     void work();
     void workItem("acme/app#4");
     void graph("acme/app");
+    void mergedPullRequests(1);
     void usage();
     void terminalRows("t1", 0, 5);
     void focused();
@@ -496,6 +498,8 @@ export default class KitchenSink extends View {
       await react({ thread: "thr-1" }, "dismiss");
       await undo("1");
       await sendAgain("1");
+      await removeReaction("thr-1", "pin");
+      await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await localStorage.flush();
       this.events.push("async-done");

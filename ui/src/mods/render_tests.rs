@@ -215,11 +215,26 @@ fn daemon_read(polling: &str, stopping: u32, change: &Value) -> Value {
 }
 
 /// The `egregore` module of the shipped mods: the fixture's pages, its `daemon` or else one that polls, three
-/// harnesses in use, and an answer of each kind that it holds.
+/// harnesses in use, an answer of each kind that it holds, and the fixture's `inbox_threads`, or else none.
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
     let daemon = values.get("daemon").cloned().unwrap_or_else(|| daemon_read("polling", 0, &Value::Null));
+    let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
+    let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
+    let issue = json!({ "project": "acme/app", "issue": "#7", "url": "https://github.com/acme/app/issues/7" });
     HostModule::new("egregore")
+        .function("inbox", move |_| Ok(to_host(&inbox)))
+        .function("thread", move |arguments| {
+            let id = arguments.string(0)?;
+            let thread = threads.as_array().and_then(|threads| threads.iter().find(|thread| thread["id"] == id));
+            Ok(to_host(&json!({ "running": true, "error": null, "thread": thread })))
+        })
+        .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
+        .function("mergedPullRequests", |_| {
+            Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
+        })
+        .function("setPageCount", |_| Ok(HostValue::Null))
+        .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
         .function("usage", |_| {
@@ -239,6 +254,11 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             ];
             Ok(to_host(&json!({ "running": true, "error": null, "answers": answers })))
         })
+        .async_function("reply", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("answer", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("react", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -247,6 +267,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
 fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
     values.remove("pages");
     values.remove("daemon");
+    values.remove("inbox_threads");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -1395,6 +1416,52 @@ fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_appl
     for (button, bars) in [("\"Undo\"", 6), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
         assert_eq!(tree.matches(button).count(), bars, "{button}: {tree}");
     }
+}
+
+/// Describes the Inbox page with one thread that has the fields of `more`.
+fn describe_inbox_thread(cx: &mut TestAppContext, more: Value) -> String {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut thread = json!({
+        "id": "thr-1", "board": "egregore", "title": "The item", "body": "", "author": "alice", "author_role": "servitor",
+        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "tags": [], "created_at": 0, "updated_at": 0,
+        "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
+        "dismissed_at": null, "attachments": [], "messages": [],
+    });
+    thread.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let mut values = fixture(false, json!({}), updates());
+    values.insert("inbox_threads".into(), json!([thread]));
+    describe_with_values(cx, &staged, "mods/inbox", values, None).unwrap()
+}
+
+#[gpui::test]
+fn a_file_request_shows_its_path_and_every_line_of_its_change(cx: &mut TestAppContext) {
+    // Setup
+    let diff = ["@@ line 3", "-an old line", "+a new line", "+one more line"];
+    let files = json!([{ "path": "docs/AGENTS.md", "reason": "It names the check.", "diff": diff },
+                       { "path": "empty.txt", "reason": "", "diff": null }]);
+    let request = json!({ "id": "att-1", "kind": "file_request", "verdict": null, "files": files });
+
+    // Execute
+    let tree = describe_inbox_thread(cx, json!({ "attachments": [request] }));
+
+    // Assert
+    for text in ["docs/AGENTS.md", "It names the check.", "empty.txt", "No content: approving writes nothing."] {
+        assert!(tree.contains(text), "no {text}: {tree}");
+    }
+    for line in diff {
+        assert!(tree.contains(line), "no {line}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn an_issue_in_the_prose_of_a_thread_links_to_its_page_and_one_in_code_does_not(cx: &mut TestAppContext) {
+    // Execute
+    let tree = describe_inbox_thread(cx, json!({ "body": "Fixes #7, unlike #8 or `#7`." }));
+
+    // Assert
+    let linked = "Fixes [#7](https://github.com/acme/app/issues/7), unlike #8 or `#7`.";
+    assert!(tree.contains(linked), "{tree}");
 }
 
 /// Describes the mod `entry` with `daemon()` giving `read`.

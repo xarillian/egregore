@@ -1,0 +1,134 @@
+// What the Inbox page knows of threads, answers, and issues. Every function here is pure.
+
+const NAMES = { operator: "You", servitor: "Agent", aeon: "Aeon", archon: "Archon" };
+const ANSWERS = { approve: "Approve", refuse: "Refuse", ack: "Acknowledge", revise: "Revise" };
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+
+export const nameOf = (role) => NAMES[role] ?? "egregore";
+
+export function ageOf(time, now) {
+  const passed = Math.max(0, now - time);
+  if (passed < HOUR) return `${Math.floor(passed / MINUTE)} min`;
+  if (passed < DAY) return `${Math.floor(passed / HOUR)} h`;
+  return `${Math.floor(passed / DAY)} d`;
+}
+
+// The held answers to attachments, by attachment. `held` gains each answer that waits, and keeps one that ended after
+// its undo time until `onBoard` finds its verdict: the board has it then, but the last read may not show it yet.
+export function holdAnswers(held, answers, now, onBoard) {
+  const listed = new Map(answers.filter((row) => row.attachment).map((row) => [row.attachment, row]));
+  const ended = [...held].filter(([attachment, row]) => !listed.has(attachment) && now >= row.undo_until && !onBoard(row));
+  const waiting = [...listed].filter(([, row]) => row.state === "waiting");
+  return new Map([...ended, ...waiting]);
+}
+
+// The attachments of a listed thread that still wait for an answer of the operator.
+export function openCount(thread, held) {
+  const answered = [...held.values()].filter((row) => row.thread === thread.id).length;
+  return Math.max(0, thread.unresolved_attachments - answered);
+}
+
+const isDismissed = (thread) => thread.dismissed_at !== null && thread.dismissed_at >= thread.last_activity_at;
+const isAnswered = (thread, held) => thread.unresolved_attachments > 0 && openCount(thread, held) === 0;
+
+export function listedThreads(threads, held) {
+  return threads.filter((thread) => !isDismissed(thread) && !isAnswered(thread, held));
+}
+
+// How many threads need the operator.
+export function countOf(threads, held) {
+  return threads.filter((thread) => !isDismissed(thread) && openCount(thread, held) > 0).length;
+}
+
+// Whether a read of the Inbox after the answer `row` ended shows a change of its thread. `before` is the thread as
+// listed while the answer waited.
+export function hasChanged(before, threads) {
+  const after = threads.find((thread) => thread.id === before.id);
+  return ["unresolved_attachments", "updated_at", "last_activity_at"].some((field) => after?.[field] !== before[field]);
+}
+
+// The item that follows `current` when `ids` no longer has it: the next one of `before`, else the one ahead of it.
+export function replacementOf(current, before, ids) {
+  const at = before.indexOf(current);
+  const left = (candidates) => candidates.find((id) => ids.includes(id));
+  return left(before.slice(at + 1)) ?? left(before.slice(0, Math.max(0, at)).reverse()) ?? null;
+}
+
+export const openAttachments = (info, held) =>
+  (info?.attachments ?? []).filter((attachment) => !attachment.verdict && !held.has(attachment.id));
+
+// The buttons that answer an attachment. `main` marks the one to draw filled.
+export function choicesOf(attachment) {
+  switch (attachment.kind) {
+    case "poll":
+      return attachment.options.map((option) => ({
+        label: option,
+        main: option === attachment.recommendation,
+        answer: { verdict: "choice", choice: option },
+      }));
+    case "note":
+      return [{ label: ANSWERS.ack, main: true, answer: { verdict: "ack" } }];
+    default:
+      return [
+        { label: ANSWERS.approve, main: true, answer: { verdict: "approve" } },
+        { label: ANSWERS.refuse, main: false, answer: { verdict: "refuse" }, asksReason: attachment.kind === "spec_draft" },
+      ];
+  }
+}
+
+export const answerName = (row) => (row.action === "choice" ? row.choice : ANSWERS[row.action]);
+
+// The body of a thread without the text of its spec, which the daemon puts there too and the page draws by itself.
+export function bodyOf(thread, info) {
+  const body = thread.body.trimEnd();
+  const spec = info?.attachments.find(({ kind, text }) => kind === "spec_draft" && text && body.endsWith(text.trimEnd()));
+  return spec ? body.slice(0, body.length - spec.text.trimEnd().length).trimEnd() : body;
+}
+
+// The issue or pull request a thread is about: its project, and its key such as "#12".
+export function subjectOf(thread, info) {
+  const spec = info?.attachments.find((attachment) => attachment.kind === "spec_draft");
+  if (spec) return { project: spec.repo, issue: spec.issue };
+  const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
+  return issue ? { project, issue } : null;
+}
+
+// The web page of each issue that the factory lists, by the issue's key, for each project.
+export function issuePages(issues) {
+  const pages = new Map();
+  for (const { project, issue, url } of issues) {
+    if (!url) continue;
+    if (!pages.has(project)) pages.set(project, new Map());
+    pages.get(project).set(issue, url);
+  }
+  return pages;
+}
+
+const CODE = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[\s\S]*?[^`]\3(?!`))/m;
+const LINK = /!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>\s]+>|https?:\/\/\S+/;
+const PARTS = new RegExp(`${CODE.source}|${LINK.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
+
+// Links each issue number that has a page. Code and links stay as they are.
+export function linkIssues(markdown, pages) {
+  return markdown.replace(PARTS, (part) => (pages.get(part) ? `[${part}](${pages.get(part)})` : part));
+}
+
+// A plain title as Markdown with its issue numbers linked, or null when none has a page.
+export function linkTitle(title, pages) {
+  if (!title.match(/#\d+\b/g)?.some((key) => pages.has(key))) return null;
+  return linkIssues(title.replace(/[\\`*_{}[\]()+.!|<>~-]/g, "\\$&"), pages);
+}
+
+// The lines of a file's diff in runs of one kind. `kind` is "+", "-", or "@".
+export function diffRuns(lines) {
+  const runs = [];
+  for (const line of lines) {
+    const kind = line[0], last = runs.at(-1);
+    if (last?.kind === kind) last.lines.push(line);
+    else runs.push({ kind, lines: [line] });
+  }
+  return runs;
+}
+
+// The rows of a merged list read earlier, until a longer read has answered.
+export const keptMerged = (kept, read) => (read.pull_requests.length ? read.pull_requests : kept);

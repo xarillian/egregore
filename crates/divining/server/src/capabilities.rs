@@ -959,6 +959,17 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         Ok(())
     }
 
+    async fn remove_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReactionParams,
+        _results: dc::feed_viewer::RemoveReactionResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
+        self.handle.remove_reaction(thread_id, from_capnp_reaction_kind(p.get_kind()?)).await?;
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,

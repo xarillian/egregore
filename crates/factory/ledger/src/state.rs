@@ -75,7 +75,7 @@ impl StateStore for SqliteLedger {
     ) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
             open.iter().try_for_each(|pr| writer.observe_open(repo, pr))?;
-            closed.iter().try_for_each(|pr| writer.close_pull_request(repo, *pr))
+            closed.iter().try_for_each(|pr| writer.close_pull_request(repo, pr))
         })
     }
 
@@ -445,17 +445,25 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn close_pull_request(&mut self, repo: &RepoId, closed: ClosedObservation) -> Result<()> {
-        let state = match closed.ending {
-            PullRequestEnding::Merged => "merged",
-            PullRequestEnding::Closed => "closed",
+    fn close_pull_request(&mut self, repo: &RepoId, closed: &ClosedObservation) -> Result<()> {
+        let (state, merged_at) = match closed.ending {
+            PullRequestEnding::Merged => ("merged", Some(rfc3339_utc(closed.ended_at)?)),
+            PullRequestEnding::Closed => ("closed", None),
         };
         let ended = self
             .tx
             .execute(
-                "UPDATE pull_requests SET state = ?3, updated_at = ?4
+                "UPDATE pull_requests SET state = ?3, updated_at = ?4, title = ?5, url = ?6, merged_at = ?7
                  WHERE repo = ?1 AND number = ?2 AND state = 'open'",
-                params![repo.to_string(), pr_number_param(closed.number)?, state, self.at_text],
+                params![
+                    repo.to_string(),
+                    pr_number_param(closed.number)?,
+                    state,
+                    self.at_text,
+                    closed.title,
+                    closed.url,
+                    merged_at
+                ],
             )
             .db()?;
         if ended == 0 {

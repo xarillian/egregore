@@ -1706,7 +1706,7 @@ impl AppWindow {
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(copy) = self.copies.remove(slot) else { return };
-        mods::forget_reads(copy.id);
+        mods::forget_copy(copy.id);
         if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
             runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
         }
@@ -5260,6 +5260,7 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("egregore")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::Redraw => cx.notify(),
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
                     mods::config_changed();
@@ -5459,7 +5460,7 @@ impl AppWindow {
         self.copies.retain(|_, c| {
             let keep = c.root.is_some() || !edited.contains(&c.inst.name);
             if !keep {
-                mods::forget_reads(c.id);
+                mods::forget_copy(c.id);
             }
             keep
         });
@@ -5611,7 +5612,7 @@ impl AppWindow {
             .collect();
         for slot in &retry {
             if let Some(copy) = self.copies.remove(slot) {
-                mods::forget_reads(copy.id);
+                mods::forget_copy(copy.id);
             }
         }
         // A mod seen for the first time goes where it asked (unless the layout already shows it).
@@ -8985,12 +8986,18 @@ export default class TestSettings extends Settings {
         });
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect(),
-            )
-        })
+        let errors = view.update(cx, |this, _| this.copies.values().filter_map(|c| c.error.clone()).collect());
+        (mounted_mods(view, cx), errors)
+    }
+
+    /// Returns how many mods are mounted, without the copies that count for a page.
+    fn mounted_mods(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> usize {
+        view.update(cx, |this, _| mounted(this))
+    }
+
+    fn mounted(window: &super::AppWindow) -> usize {
+        let counts = |slot: &str| slot.starts_with(super::COUNT_SLOT);
+        window.copies.iter().filter(|(slot, copy)| !counts(slot) && copy.root.is_some()).count()
     }
 
     fn open_heavy(
@@ -9004,11 +9011,7 @@ export default class TestSettings extends Settings {
             serde_json::json!({ "id": "heavy", "type": "block", "content": { "mod": "heavy" } }),
         );
         cx.run_until_parked();
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            1,
-            "the mod loads"
-        );
+        assert_eq!(mounted_mods(&view, cx), 1, "the mod loads");
         (view, cx)
     }
 
@@ -9145,10 +9148,7 @@ export default class TestSettings extends Settings {
         });
         cx.run_until_parked();
         let (loaded, errors) = view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>(),
-            )
+            (mounted(this), this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>())
         });
         assert_eq!(loaded, 20, "{errors:?}");
         assert!(errors.is_empty());
@@ -9214,7 +9214,7 @@ export default class TestSettings extends Settings {
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
-            assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 2);
+            assert_eq!(mounted(this), 2);
             assert_eq!(crate::mods::shared("vmdead.sentinel"), Some(serde_json::json!(42)));
             let errors: Vec<_> = this.copies.values().filter_map(|c| c.error.as_ref()).collect();
             assert_eq!(errors.len(), 1, "the broken mod's error is still reported");
@@ -9302,7 +9302,7 @@ export default class TestSettings extends Settings {
                 );
                 assert!(this.runtime.as_ref().unwrap().memory_share() >= super::RESTART_MODS_AT);
                 assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
-                assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 1);
+                assert_eq!(mounted(this), 1);
             });
         }
         std::fs::write(home.join("mods/broken/main.js"), "throw null;").unwrap();
@@ -9439,11 +9439,7 @@ export default class TestSettings extends Settings {
         assert!(first.upgrade().is_none(), "the old VM is freed");
         assert_eq!(popup(&view, cx), (true, true), "on the new VM the popup shows its mod again");
         assert!(view.update(cx, |this, _| !this.overlays.iter().any(|o| o.id == "note")), "a toast is not shown twice");
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            2,
-            "the block and the popup"
-        );
+        assert_eq!(mounted_mods(&view, cx), 2, "the block and the popup");
     }
 
     #[test]
@@ -10941,6 +10937,8 @@ export default class Probe extends View {
     include!("window/daemon_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_action_tests.rs");
+    #[cfg(unix)]
+    include!("window/inbox_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
