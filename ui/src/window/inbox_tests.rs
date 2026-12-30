@@ -1160,6 +1160,8 @@ fn inbox_remind_undo(cx: &mut gpui::TestAppContext) {
     open_remind_menu(cx, "thr-1");
     click(cx, "remind-in_an_hour");
     once_current(cx, "thr-2");
+    let due_at = daemon.answers().thread("thr-1").reminder.unwrap().due_at.unwrap();
+    assert!(due_at.abs_diff(crate::model::now_ms() / 1000 + 3600) < 60, "{due_at}");
     let bar = once_undo_bar(&view, cx);
     let undo = gpui::point(bar.right() - gpui::px(34.), bar.top() + gpui::px(24.));
     cx.simulate_click(undo, gpui::Modifiers::default());

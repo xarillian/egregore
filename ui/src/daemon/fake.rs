@@ -18,6 +18,7 @@ use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
     uds::PrivateUnixListener,
 };
+use jiff::tz::TimeZone;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -628,15 +629,10 @@ impl dc::feed_viewer::Server for Server {
     }
 }
 
-/// Returns the reminder that `when` sets now, with the next morning a day away.
+/// Returns the reminder that `when` sets now.
 fn reminder(when: RemindWhen) -> Reminder {
     let now = crate::model::now_ms() / 1000;
-    let due_at = match when {
-        RemindWhen::InAnHour => Some(now + 3600),
-        RemindWhen::TomorrowMorning => Some(now + 86_400),
-        RemindWhen::WhenSomethingChanges => None,
-    };
-    Reminder { due_at }
+    Reminder { due_at: when.due_at(now, &TimeZone::system()).unwrap() }
 }
 
 /// Returns what a daemon answers when it refuses for `reason`.
