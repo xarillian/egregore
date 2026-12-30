@@ -2,14 +2,14 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
 use std::io::{self, Write as _};
 use std::iter;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 
 use egregore_factory_rules::error::{Error, Result};
+
+use super::scratch::Scratch;
 
 pub(crate) const REPOSITORY: &str = "https://github.com/xarillian/egregore";
 const MAIN: &str = "refs/heads/main";
@@ -46,7 +46,7 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let scratch = Scratch::create()?;
+    let scratch = BuildDir::create()?;
     let staging = scratch.staging();
     for Package { name, .. } in &outdated {
         if !install(name, &head, &staging, &scratch)?.success() {
@@ -132,7 +132,7 @@ fn head_of_main() -> Result<String> {
 }
 
 /// Installs `package` at `commit` into `root/bin`, building in `scratch`.
-fn install(package: &str, commit: &str, root: &Path, scratch: &Scratch) -> Result<ExitStatus> {
+fn install(package: &str, commit: &str, root: &Path, scratch: &BuildDir) -> Result<ExitStatus> {
     let status = Command::new("cargo")
         .args(["install", "--locked", "--force", "--git", REPOSITORY, "--rev", commit, "--root"])
         .arg(root)
@@ -145,27 +145,20 @@ fn install(package: &str, commit: &str, root: &Path, scratch: &Scratch) -> Resul
 }
 
 /// The directory one update builds in, removed on drop.
-struct Scratch(PathBuf);
+struct BuildDir(Scratch);
 
-impl Scratch {
-    /// Creates the directory, private to this user. It fails when the path exists, so that nobody else can have
-    /// prepared what the build reads.
+impl BuildDir {
     fn create() -> Result<Self> {
-        let path = env::temp_dir().join(format!("egregore-update-{}", std::process::id()));
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|err| Error::Validation(format!("cannot create {}: {err}", path.display())))?;
-        Ok(Self(path))
+        Ok(Self(Scratch::create("update")?))
     }
 
     /// Returns the install root that only proves each package builds.
     fn staging(&self) -> PathBuf {
-        self.0.join("root")
+        self.0.path().join("root")
     }
 
     fn target(&self) -> PathBuf {
-        self.0.join("target")
+        self.0.path().join("target")
     }
 
     /// Returns `PATH` led by the staging `bin`, so cargo does not tell the user to add a directory that the update
@@ -174,14 +167,7 @@ impl Scratch {
         let inherited = env::var_os("PATH");
         let rest = inherited.iter().flat_map(env::split_paths);
         env::join_paths(iter::once(self.staging().join("bin")).chain(rest))
-            .map_err(|err| Error::Validation(format!("cannot add {} to PATH: {err}", self.0.display())))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Best effort: the update's outcome is already decided, and the system clears its temp directory.
-        drop(fs::remove_dir_all(&self.0));
+            .map_err(|err| Error::Validation(format!("cannot add {} to PATH: {err}", self.0.path().display())))
     }
 }
 

@@ -2,13 +2,14 @@
 //! the same pass; one that fails goes back to Backlog with feedback, and its slot goes to the next Todo issue.
 
 use crate::support;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::support::TestResult;
 use crate::support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_moves,
-    github_status_reply, logged_messages,
+    ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
+    github_status_moves, github_status_reply, logged_messages,
 };
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -16,8 +17,8 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result as EgregoreResult;
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierUsage, DaemonPollingState, IssueId,
-    LedgerStore as _, RepoId,
+    ClassificationRequest, ClassificationResponse, ClassifierBackend, DaemonPollingState, IssueId, LedgerStore as _,
+    RepoId,
 };
 use egregore_factory_workflows::daemon::{
     DaemonDeps, DecisionModel, PassContext, PassSummary, ProjectHandle, run_pass,
@@ -48,7 +49,17 @@ impl Factory {
 
     /// Offers `issues`, each a number and a body, in that order.
     fn offering(prefix: &str, issues: Vec<(u64, &'static str)>) -> TestResult<Self> {
-        let server = MockServer::github(move |req| github(req, &issues))?;
+        Self::offering_with_status(prefix, issues, |_| "Todo")
+    }
+
+    /// Lists `issues` in Todo, and reads a single issue by number at the status that `status_of` returns, as when the
+    /// maintainer moves it after the listing.
+    fn offering_with_status(
+        prefix: &str,
+        issues: Vec<(u64, &'static str)>,
+        status_of: impl Fn(u64) -> &'static str + Send + Sync + 'static,
+    ) -> TestResult<Self> {
+        let server = MockServer::github(move |req| github(req, &issues, &status_of))?;
         let (origin, work) = setup_repo(prefix)?;
         Ok(Self { work, _origin: origin, server })
     }
@@ -121,13 +132,25 @@ impl ClassifierBackend for PausingModel {
         "pausing"
     }
 
-    fn evaluate(&self, _request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
+    fn evaluate(&self, request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
         SqliteLedger::open(&self.ledger)?.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
-        Ok(ClassificationResponse {
-            model: "pausing".to_owned(),
-            usage: ClassifierUsage::default(),
-            answers: BTreeMap::new(),
-        })
+        FixedModel::default().evaluate(request)
+    }
+}
+
+/// A decision model that sets `moved` while it judges, as the maintainer moving the issue mid-triage does.
+struct MovingModel {
+    moved: Arc<AtomicBool>,
+}
+
+impl ClassifierBackend for MovingModel {
+    fn label(&self) -> &str {
+        "moving"
+    }
+
+    fn evaluate(&self, request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
+        self.moved.store(true, Ordering::SeqCst);
+        FixedModel::default().evaluate(request)
     }
 }
 
@@ -174,7 +197,7 @@ fn requested_issue(req: &RecordedRequest) -> Option<u64> {
     serde_json::from_str::<serde_json::Value>(&req.body).ok()?["variables"]["number"].as_u64()
 }
 
-fn github(req: &RecordedRequest, issues: &[(u64, &str)]) -> (u16, String) {
+fn github(req: &RecordedRequest, issues: &[(u64, &str)], status_of: &dyn Fn(u64) -> &'static str) -> (u16, String) {
     if let Some(reply) = github_status_reply(req) {
         return reply;
     }
@@ -196,7 +219,11 @@ fn github(req: &RecordedRequest, issues: &[(u64, &str)]) -> (u16, String) {
             (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
-            let issue = nodes.iter().find(|node| node["number"].as_u64() == requested_issue(req));
+            let issue = requested_issue(req).and_then(|number| {
+                let mut issue = nodes.iter().find(|node| node["number"].as_u64() == Some(number))?.clone();
+                issue["status"]["name"] = status_of(number).into();
+                Some(issue)
+            });
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
@@ -276,6 +303,62 @@ fn a_slot_goes_to_the_next_issue_until_one_passes_and_launches() -> TestResult {
         github_status_moves(&factory.requests()),
         [moved(1, "Backlog"), moved(2, "Backlog"), moved(3, "Backlog"), moved(4, "In progress")]
     );
+    Ok(())
+}
+
+/// Returns the requests that change issue `number`, over REST or in a GraphQL mutation that names its node id.
+fn writes_about(requests: &[RecordedRequest], number: u64) -> Vec<&RecordedRequest> {
+    let (path, node_id) = (format!("/repos/acme/app/issues/{number}"), format!("\"I_{number}\""));
+    let is_about = |req: &&RecordedRequest| {
+        let rest = req.path == path || req.path.starts_with(&format!("{path}/"));
+        rest || (req.body.contains("mutation") && req.body.contains(&node_id))
+    };
+    requests.iter().filter(|req| req.method != "GET").filter(is_about).collect()
+}
+
+#[test]
+fn an_issue_that_moved_to_in_progress_after_the_listing_is_left_alone_and_its_slot_goes_to_the_next() -> TestResult {
+    // Setup
+    let issues = vec![(1, OPEN_BODY), (2, CLEAR_BODY), (3, CLEAR_BODY)];
+    let status_of = |number| if number == 1 { "In progress" } else { "Todo" };
+    let factory = Factory::offering_with_status("pickup-moved", issues, status_of)?;
+
+    // Execute
+    let summary = factory.pass()?;
+
+    // Assert
+    assert_eq!(launched(&summary), [IssueId::GitHub(2), IssueId::GitHub(3)]);
+    let requests = factory.requests();
+    assert_eq!(github_status_moves(&requests), [moved(2, "In progress"), moved(3, "In progress")]);
+    assert!(writes_about(&requests, 1).is_empty(), "{requests:?}");
+    let messages = factory.log_messages()?;
+    let not_judged: Vec<_> = messages.iter().filter(|m| m.contains("issue triage: not judged")).collect();
+    assert_eq!(not_judged, ["#1 issue triage: not judged (has status `In progress`, not `Todo`) [app]"]);
+    assert!(!messages.iter().any(|m| m.contains(" fault: ")), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_moves_to_in_progress_while_the_decision_model_judges_it_is_left_alone() -> TestResult {
+    // Setup
+    let in_progress = Arc::new(AtomicBool::new(false));
+    let read = Arc::clone(&in_progress);
+    let status_of = move |_| if read.load(Ordering::SeqCst) { "In progress" } else { "Todo" };
+    let factory = Factory::offering_with_status("pickup-moved-midway", vec![(53, CLEAR_BODY)], status_of)?;
+    let moving = move |_: &ProjectConfig| -> EgregoreResult<Option<Box<dyn ClassifierBackend>>> {
+        Ok(Some(Box::new(MovingModel { moved: Arc::clone(&in_progress) })))
+    };
+
+    // Execute
+    let summary = factory.pass_with(&moving)?;
+
+    // Assert
+    assert_eq!(launched(&summary), []);
+    let requests = factory.requests();
+    assert!(writes_about(&requests, 53).is_empty(), "{requests:?}");
+    let messages = factory.log_messages()?;
+    let triage_lines: Vec<_> = messages.iter().filter(|m| m.contains("issue triage")).collect();
+    assert_eq!(triage_lines, ["#53 issue triage: not judged (has status `In progress`, not `Todo`) [app]"]);
     Ok(())
 }
 
