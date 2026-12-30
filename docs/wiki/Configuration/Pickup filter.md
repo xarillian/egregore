@@ -32,7 +32,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 - `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
 - `unfiltered = true` says the project takes every issue the tracker lists. Only `assignee` may stand beside it.
 
-The manifest refuses `status` and `project` on GitLab and Forgejo: their REST issues APIs cannot filter on status, and each tracker is already one project. Use `labels` or `raw` (for example `milestone=v2`) there. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
+The manifest refuses `status` and `project` on GitLab and Forgejo: their REST issues APIs cannot filter on status, and each tracker is already one project. Use `labels` or `raw` there, for example `milestone=v2` on GitLab and `milestones=v2` on Forgejo. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
 
 ## A project without the section
 
