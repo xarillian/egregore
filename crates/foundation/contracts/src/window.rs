@@ -33,6 +33,12 @@ pub fn desktop_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(WINDOW_PROGRAM))
 }
 
+/// Checks whether `program` is `egregore-ui`, whose commands take arguments that `herdr-app` does not know.
+#[must_use]
+pub fn is_window_program(program: &Path) -> bool {
+    program.file_name() == Some(OsStr::new(WINDOW_PROGRAM))
+}
+
 fn installed(program: &str, beside: Option<&Path>, search_path: Option<&OsStr>) -> Option<PathBuf> {
     let beside = beside.map(Path::to_path_buf);
     let searched = search_path.into_iter().flat_map(env::split_paths);

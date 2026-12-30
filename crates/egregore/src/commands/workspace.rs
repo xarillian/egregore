@@ -214,7 +214,7 @@ pub(crate) fn record_aeon_event(
     }
 }
 
-/// Focuses the daemon's interface or the aeon, whichever `[interface] show` names.
+/// Focuses the daemon's interface or the aeon in their tab, whichever `[interface] show` names.
 ///
 /// # Errors
 ///
@@ -223,7 +223,7 @@ pub(crate) fn focus_shown_pane(daemon_cfg: &DaemonConfig, herdr: &HerdrAdapter) 
     show_pane(herdr, &herdr.list_terminals()?, daemon_cfg.interface.show)
 }
 
-/// Focuses the daemon's interface or the aeon, whichever `shown` names.
+/// Focuses the daemon's interface or the aeon in their tab, whichever `shown` names.
 fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane) -> Result<()> {
     let wanted = |terminal: &&TerminalInfo| match shown {
         ShownPane::Daemon => is_daemon_terminal(terminal),
@@ -231,7 +231,7 @@ fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane)
     };
     let terminal =
         terminals.iter().find(wanted).ok_or_else(|| Error::Config("the terminal to focus is gone".to_owned()))?;
-    herdr.focus_terminal(&terminal.address)
+    herdr.focus_in_tab(&terminal.address)
 }
 
 /// Returns what the aeon receives: `[agents.aeon]` of the machine config under that of the project holding

@@ -845,15 +845,17 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- egregore's interface: `interface.start {argv, folder, beside?}` runs `argv` by itself (its pane closes when it ends) to the left of
+- Each start of the window shows the page called Home: the tab that has it, else a new one. The restored tabs stay
+  behind it. Without a page of that name, the window shows its last tab.
+- egregore's interface: `interface.start {argv, folder, beside?, focus?}` runs `argv` by itself (its pane closes when it ends) to the left of
   the pane showing the terminal `beside`, else in the space made for `folder`, or in a new one. A bare `egregore` calls it.
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
-  `tab.new` keeps the shown space and the target space's selected tab (with no
+- New spaces and tabs are shown at once. `focus: false` on `space.new`,
+  `tab.new` or `interface.start` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
-  `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
+  `pane.zoom {pane?}`, `pane.focus {pane | terminal, select?}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -871,8 +873,10 @@ The main ones:
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
+  With `select: false`, `pane.focus` only makes the model pane the focused one of its tab: the shown space
+  and tab stay, and so does the keyboard.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and
-  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
+  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down and no `beside`.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
   Closing panes, tabs or spaces ends the terminals in them. Core ends dependent
@@ -883,7 +887,8 @@ The main ones:
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
-  `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
+  `terminal.keep {terminal, place?, beside?}` (`beside`: right of or below the pane showing that
+  terminal, without showing its tab), `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole

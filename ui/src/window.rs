@@ -412,8 +412,23 @@ struct Term {
     _sub: Subscription,
 }
 
+/// Whether a command also shows the tab that holds its pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabSelection {
+    Select,
+    Unchanged,
+}
+
 enum TerminalChange {
-    Keep { space: String, tab: String, pane: String, name: String, target: Option<String>, axis: Axis },
+    Keep {
+        space: String,
+        tab: String,
+        pane: String,
+        name: String,
+        target: Option<String>,
+        axis: Axis,
+        selection: TabSelection,
+    },
     Park,
 }
 
@@ -2649,6 +2664,7 @@ impl AppWindow {
                 .collect::<Vec<_>>()
         };
         let (listing, was) = (results.is_empty(), shown(&self.documents));
+        let mut window_started = false;
         for (machine, result) in results {
             let Some(slot) = self.documents.get_mut(&machine) else { continue };
             let first = slot.document.is_none();
@@ -2712,11 +2728,15 @@ impl AppWindow {
                 if first && let Some(view) = &self.initial_view {
                     view.apply_machine(&mut self.model, on);
                 }
+                window_started |= first && machine.is_empty();
                 changed = true;
             }
             if conflict {
                 self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
             }
+        }
+        if window_started && let Err(error) = self.open_page("Home", None, "Home", None) {
+            tracing::warn!("the window starts on its last tab: {error}");
         }
         if let Some(machines) = machines {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
@@ -3419,22 +3439,31 @@ impl AppWindow {
         argv: Vec<String>,
         folder: String,
         beside: Option<&str>,
+        selection: TabSelection,
         window: &Window,
     ) -> Result<Value, String> {
         if let Some(neighbour) = beside.and_then(|terminal| self.model.pane_of(terminal)) {
             let started = self.split(Some(neighbour.clone()), Axis::Row, Some(argv), Some(folder), window)?;
             if let Some(pane) = Self::arg(&started, "pane") {
                 self.model.swap_panes(pane, &neighbour)?;
-                self.model.focus_pane(pane);
+                self.focus_model_pane(pane, selection);
             }
             return Ok(started);
         }
         let program = Program::Alone(argv);
         let space = self.model.spaces.iter().find(|s| s.machine.is_none() && s.folder == folder).map(|s| s.id.clone());
+        let focus = selection == TabSelection::Select;
         match space {
-            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, true, window),
-            None => self.new_space("", Some(folder), Some("egregore"), program, None, true, window),
+            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, focus, window),
+            None => self.new_space("", Some(folder), Some("egregore"), program, None, focus, window),
         }
+    }
+
+    fn focus_model_pane(&mut self, pane: &str, selection: TabSelection) {
+        match selection {
+            TabSelection::Select => self.model.focus_pane(pane),
+            TabSelection::Unchanged => self.model.focus_pane_in_tab(pane),
+        };
     }
 
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
@@ -3699,11 +3728,13 @@ impl AppWindow {
         &mut self,
         addr: &str,
         place: &str,
+        beside: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
+        let selection = if beside.is_some() { TabSelection::Unchanged } else { TabSelection::Select };
         if let Some(p) = self.model.pane_of(addr) {
-            self.model.focus_pane(&p);
+            self.focus_model_pane(&p, selection);
             return Ok(json!({ "pane": p }));
         }
         if !self.live.contains_key(addr) {
@@ -3712,13 +3743,24 @@ impl AppWindow {
         if self.changing_terminals.contains(addr) {
             return Err("This terminal already has a pane change in progress.".into());
         }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        let neighbour = match beside {
+            Some(shown) => Some(self.model.pane_of(shown).ok_or_else(|| format!("no pane shows terminal {shown:?}"))?),
+            None => None,
+        };
+        let space = match &neighbour {
+            Some(pane) => self.model.space_of(pane),
+            None => self.model.active_space(),
+        };
+        let space = space.map(|p| p.id.clone()).ok_or("no space to keep it in")?;
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
-        let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
+        let target = neighbour.or_else(|| {
+            let splits = matches!(place, "right" | "down");
+            splits.then(|| self.model.focused_pane()).flatten()
+        });
         let ctx = target
             .as_deref()
             .and_then(|p| self.model.tab_of(p))
@@ -3744,6 +3786,7 @@ impl AppWindow {
                 name,
                 target,
                 axis: if place == "right" { Axis::Row } else { Axis::Column },
+                selection,
             },
             window,
             cx,
@@ -3825,7 +3868,7 @@ impl AppWindow {
             return;
         }
         match change {
-            TerminalChange::Keep { space, tab, pane, name, target, axis } => {
+            TerminalChange::Keep { space, tab, pane, name, target, axis, selection } => {
                 if !self.live.contains_key(&address) {
                     return;
                 }
@@ -3842,11 +3885,15 @@ impl AppWindow {
                     if let Some(target) = destination {
                         self.model.split(&target, axis, &pane, &address);
                     } else {
-                        self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
+                        let added = Tab::new(&tab, &name, &pane, &address);
+                        match selection {
+                            TabSelection::Select => self.model.add_tab(&space, added),
+                            TabSelection::Unchanged => self.model.add_tab_unselected(&space, added),
+                        };
                     }
                 }
                 if let Some(pane) = self.model.pane_of(&address) {
-                    self.model.focus_pane(&pane);
+                    self.focus_model_pane(&pane, selection);
                 }
             }
             TerminalChange::Park => {
@@ -3937,9 +3984,15 @@ impl AppWindow {
 
     /// Whether a new space or tab is shown: `focus`, true when omitted; None when it isn't a boolean.
     fn focus(args: &Value) -> Option<bool> {
-        match args.get("focus") {
-            None | Some(Value::Null) => Some(true),
-            Some(v) => v.as_bool(),
+        Self::tab_selection(args, "focus").map(|selection| selection == TabSelection::Select)
+    }
+
+    /// Reads the argument `name`, which selects the tab unless it is false. Returns `None` when it isn't a boolean.
+    fn tab_selection(args: &Value, name: &str) -> Option<TabSelection> {
+        match args.get(name) {
+            None | Some(Value::Null | Value::Bool(true)) => Some(TabSelection::Select),
+            Some(Value::Bool(false)) => Some(TabSelection::Unchanged),
+            Some(_) => None,
         }
     }
 
@@ -4051,8 +4104,10 @@ impl AppWindow {
                 | "terminal.keep"
                 | "terminal.park"
         ) {
-            let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
+            let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::owned(&args, k));
+            let node = node.or_else(|| Self::arg(&args, "beside").and_then(|shown| self.model.pane_of(shown)));
             let target = node
+                .as_deref()
                 .and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id)))
                 .or_else(|| self.model.active_space());
             let machine = if name == "space.new" {
@@ -4138,7 +4193,10 @@ impl AppWindow {
                 else {
                     return self.fail("interface.start needs argv and folder");
                 };
-                let r = self.start_interface(argv, folder, Self::arg(a, "beside"), window);
+                let Some(selection) = Self::tab_selection(a, "focus") else {
+                    return self.fail("interface.start focus is true or false");
+                };
+                let r = self.start_interface(argv, folder, Self::arg(a, "beside"), selection, window);
                 self.answer(r);
             }
             "space.close" => {
@@ -4378,7 +4436,11 @@ impl AppWindow {
                 }
             }
             "pane.focus" => {
-                if Self::arg(a, "pane").is_none()
+                let Some(selection) = Self::tab_selection(a, "select") else {
+                    return self.fail("pane.focus select is true or false");
+                };
+                if selection == TabSelection::Select
+                    && Self::arg(a, "pane").is_none()
                     && let Some(terminal) = Self::arg(a, "terminal")
                     && let Some(block) =
                         self.shown_chrome().visible_blocks().into_iter().find(|n| n.terminal() == Some(terminal))
@@ -4399,11 +4461,13 @@ impl AppWindow {
                 let pane =
                     Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
-                self.focused_block = None;
-                self.model.focus_pane(&p);
-                self.focused_pane = None;
-                self.agent = self.model.address_of(&p);
-                self.swapped.remove(&p);
+                self.focus_model_pane(&p, selection);
+                if selection == TabSelection::Select {
+                    self.focused_block = None;
+                    self.focused_pane = None;
+                    self.agent = self.model.address_of(&p);
+                    self.swapped.remove(&p);
+                }
             }
             "pane.go" => {
                 let dir = Self::arg(a, "direction").unwrap_or_default();
@@ -4467,12 +4531,12 @@ impl AppWindow {
                 self.answer(r);
             }
             "terminal.keep" => {
-                let r = self.keep_terminal(
-                    Self::arg(a, "terminal").unwrap_or_default(),
-                    Self::arg(a, "place").unwrap_or("tab"),
-                    window,
-                    cx,
-                );
+                let beside = Self::arg(a, "beside");
+                let place = Self::arg(a, "place").unwrap_or(if beside.is_some() { "right" } else { "tab" });
+                if beside.is_some() && !matches!(place, "right" | "down") {
+                    return self.fail(format!("terminal.keep place beside a terminal is right or down, not {place:?}"));
+                }
+                let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), place, beside, window, cx);
                 self.answer(r);
             }
             "terminal.park" => {
@@ -6994,6 +7058,7 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
             AppWindow::arg(args, "pane").is_none()
         }
         "pane.go" => true,
+        "terminal.keep" if AppWindow::arg(args, "beside").is_some() => false,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
     }
@@ -11675,6 +11740,8 @@ export default class Probe extends View { render() { return div().child("probe")
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
             assert!(!super::needs_model_pane(name, &json!({"place": "tab"})), "{name}");
         }
+        let beside = json!({"place": "right", "beside": "t1"});
+        assert!(!super::needs_model_pane("terminal.keep", &beside), "it names its own neighbour");
         for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
         }
