@@ -23,6 +23,146 @@ export function resolvedConfig(spaceId: string): {
   error: string | null;
 };
 
+/** A value in force, and where it comes from: this place's file, the `[defaults]` of the machine config, or egregore's
+ *  own default. `value` is null when the setting has none. `allowed` lists the words the setting takes, and is empty
+ *  when it takes anything else. */
+export interface ConfigValue {
+  value: unknown;
+  source: "file" | "defaults" | "egregore";
+}
+
+/** A skill or a slash command that a harness finds in a folder. */
+export interface LibraryEntry {
+  name: string;
+  description: string;
+  path: string;
+}
+
+/** A file of triage rules or of one lint. `rule` is null when the file does not load, and `error` says why. */
+export interface ConfigRule {
+  path: string;
+  kind: "issues" | "review" | "lints";
+  name: string;
+  error: string | null;
+  rule: {
+    question: string;
+    /** `passes`: whether the answer lets the work go on. */
+    answers: { name: string; text: string; passes: boolean }[];
+    /** What else the file sets, such as `enabled`, `files` and `thresholds`. */
+    options: Record<string, unknown>;
+  } | null;
+}
+
+/** A template that a person can edit, as one place has it. */
+export interface ConfigTemplate {
+  name: "pull-request" | "snag" | "comment-signature";
+  /** The place's own file, or where a new one goes. */
+  path: string;
+  /** The text in force, and where it comes from: this place's file, this computer's, or egregore. */
+  text: string;
+  source: "file" | "defaults" | "egregore";
+  /** The text in force when the place has no file of its own. */
+  inherited: string;
+  /** The placeholders in `text` that egregore does not fill in. */
+  unfilled: string[];
+  /** Why egregore cannot use the file, or null. */
+  error: string | null;
+}
+
+/** A place that holds settings: this computer, or one project. */
+export interface ConfigPlace {
+  /** The owner/repo, or null for this computer. */
+  project: string | null;
+  /** The project's main checkout, or null for this computer. */
+  root: string | null;
+  /** The file that holds its settings. */
+  path: string;
+  /** Why the file does not load, or null. */
+  error: string | null;
+  /** What keeps egregore from working on the project, or null. */
+  warning: string | null;
+  /** Every setting that egregore reads, by its dotted key. MCP servers show their names alone. */
+  settings: Record<string, ConfigValue>;
+  /** What the workflow file gives review triage where it runs in CI, or null when it runs on this computer. */
+  ci: Record<string, unknown> | null;
+  rules: ConfigRule[];
+  /** The AGENTS.md and CLAUDE.md files. */
+  documents: { path: string; text: string }[];
+  /** `.agents/guardrails` and `.agents/protected`. */
+  lists: { path: string; text: string }[];
+  templates: ConfigTemplate[];
+  skills: LibraryEntry[];
+  commands: LibraryEntry[];
+  /** The names of the MCP servers that a harness finds by itself. */
+  servers: string[];
+}
+
+/** Every place that holds settings, this computer first, then each project of the machine config. The list is empty
+ *  until the first read ends. `error` says why the machine config could not be read. Live. */
+export function configPlaces(): { places: ConfigPlace[]; error: string | null };
+/** How many times `configPlaces` got a new answer. Every setting of every project is a lot to take on each render, so
+ * compare this first. A new answer renders the view that reads this too. */
+export function configRevision(): number;
+
+/** The main checkout of the git repository that holds `folder` on this computer, and the name that `[projects]` gives it.
+ *  Rejects when the folder is in no repository, or the repository has no `origin` remote. */
+export function projectAt(folder: string): Promise<{ root: string; project: string }>;
+
+/** One change to a config file. A `value` of null removes the key, and `toml` sets a table from its TOML text. A key that
+ *  ends in a number names an entry of a list: one past the last adds an entry. A `text` of null deletes the file. */
+export type ConfigChange =
+  | { path: string; key: (string | number)[]; value: unknown }
+  | { path: string; key: (string | number)[]; toml: string }
+  | { path: string; text: string | null };
+
+/** What changes do to the files. */
+export interface ConfigPreview {
+  /** Every place as the changes leave it. */
+  places: ConfigPlace[];
+  /** The files that change. `lines` lists what each gains and loses, under the headings of its tables. */
+  files: {
+    path: string;
+    before: string | null;
+    after: string | null;
+    lines: { kind: "table" | "added" | "removed"; text: string }[];
+  }[];
+  /** Why egregore would refuse the result. `change` is the index of the change at fault, or null when no single one
+   *  is. */
+  refusals: { change: number | null; path: string; reason: string }[];
+}
+
+/** Resolves with what `changes`, in order, would do to the config files. Writes nothing. */
+export function previewConfig(changes: ConfigChange[]): Promise<ConfigPreview>;
+
+/** Writes `changes` to all of their files, or to none, and keeps comments. `seen` holds the text of each file as the
+ *  person saw it, by path: `before` in a preview. Rejects with the reason when egregore would refuse the result, when a
+ *  file has changed since, and in `egregore-ui check`. */
+export function saveConfig(changes: ConfigChange[], seen: Record<string, string | null>): Promise<ConfigPreview>;
+
+/** A prompt that egregore sends, or a skill that it gives its agents. */
+export interface PromptInfo {
+  name: string;
+  /** The file in egregore's repository. */
+  source: string;
+  /** Who reads it: the agents of one role or of several, sessions with a hook, or the decision model. */
+  reader: "implementation" | "spec" | "both" | "aeon" | "every" | "hook" | "judge" | "skill";
+  text: string;
+  /** When it is sent, and what for. */
+  about: string;
+  /** The prompt that this one is a section of, or null. */
+  part_of: string | null;
+  /** The roles whose agents always get the skill. Empty for a prompt. */
+  roles: string[];
+}
+
+/** Every prompt and skill of this version of egregore, and what each `{placeholder}` in them stands for. */
+export function prompts(): {
+  prompts: PromptInfo[];
+  placeholders: Record<string, string>;
+  /** The templates as egregore ships them, with what it fills in to each. `configPlaces` gives the ones in force. */
+  templates: { name: string; text: string; placeholders: { name: string; meaning: string }[] }[];
+};
+
 /** A page a mod adds to the sidebar with `page` in its mod.json. `page.open` shows it. */
 export interface PageInfo {
   /** The mod that adds the page. */

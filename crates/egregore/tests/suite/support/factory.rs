@@ -18,6 +18,7 @@ use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest}
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use crate::isolated;
+pub(crate) use crate::support::{git, text};
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -35,13 +36,6 @@ pub(crate) fn answer_as_gitlab(request: &RecordedRequest) -> MockResponse {
         _ => "{}",
     };
     MockResponse::json(200, body)
-}
-
-pub(crate) fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-    let output = Command::new("git").args(identity).args(args).current_dir(dir).output()?;
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
 /// A running daemon that launched servitor [`AGENT`] for acme/app #7, and that servitor's side of the sandbox. Drop
@@ -210,8 +204,4 @@ pub(crate) fn servitor(root: &Path, dir: &Path, socket: &Path, args: &[&str]) ->
         .output()?;
     assert_eq!(fs::read_dir(&home)?.count(), 0, "`egregore {args:?}` wrote to the servitor's home");
     Ok(output)
-}
-
-pub(crate) fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }

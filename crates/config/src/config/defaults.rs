@@ -55,6 +55,11 @@ impl ManifestDefaults {
         Ok(())
     }
 
+    /// Returns whether `[defaults.<table>]` can hold `key`.
+    pub(crate) fn takes(table: &str, key: &str) -> bool {
+        refusal(table).is_none() && !PROJECT_TABLE_KEYS.contains(&(table, key))
+    }
+
     /// Refuses a key that belongs to one project, and a value that the manifest would refuse.
     pub(crate) fn validate(&self) -> Result<()> {
         if let Some(refusal) = self.0.keys().find_map(|name| refusal(name)).or_else(|| self.table_key_refusal()) {

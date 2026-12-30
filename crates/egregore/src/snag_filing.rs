@@ -70,6 +70,10 @@ impl SnagProject {
         &self.name
     }
 
+    pub(crate) const fn repo(&self) -> Option<&RepoId> {
+        self.repo.as_ref()
+    }
+
     /// Returns where the project's `[snags]` table sends a snag. The manifest runs over `defaults`, and the tracker acts
     /// as the identity of `machine`. A Forgejo tracker keeps the issue's stage in the ledger at `db_path`.
     ///

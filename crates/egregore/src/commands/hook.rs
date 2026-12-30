@@ -5,10 +5,11 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind, HookProfile};
+use egregore_contracts::{CiCheck, HookKind, HookProfile, SHARED_TARGET_ENV};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -26,6 +27,7 @@ use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
+use egregore_harness_env::shared_units::{store_units, take_units};
 use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
@@ -414,7 +416,11 @@ fn hook_verdict(
     let project = root.unwrap_or(&directory);
 
     let verdict = match event {
-        HookEvent::Start => run_start(project)?,
+        HookEvent::Start => {
+            let verdict = run_start(project)?;
+            share_units(|worktree, shared| take_units(worktree, shared, TAKE_LIMIT), root)?;
+            verdict
+        }
         HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
@@ -439,15 +445,42 @@ fn hook_verdict(
             let rules = body_rules(&directory, config.forge.kind)?;
             run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
-        HookEvent::Stop => match root {
-            Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,
-            _ => HookVerdict::Allow,
-        },
+        HookEvent::Stop => {
+            let verdict = match root {
+                Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,
+                _ => HookVerdict::Allow,
+            };
+            share_units(store_units, root)?;
+            verdict
+        }
         HookEvent::Secrets => secrets_verdict(harness, &payload),
         // `answer_hook` answers these before asking for a verdict, and an allow changes nothing in the session.
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// How long `start` copies compiled dependencies. A harness stops the hook after 30 seconds, and a file system that cannot
+/// share blocks between files, such as ext4, copies every byte.
+const TAKE_LIMIT: Duration = Duration::from_secs(20);
+
+/// Copies compiled dependencies with `copy` between the worktree at `root` and the shared directory that the launch
+/// named, if any. A failed copy costs the agent only build time, so it goes to stderr and changes no verdict.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if stderr cannot take the failure.
+fn share_units(copy: fn(&Path, &Path) -> Result<()>, root: Option<&Path>) -> Result<()> {
+    let (Some(root), Some(shared_target)) = (root, env::var_os(SHARED_TARGET_ENV)) else {
+        return Ok(());
+    };
+    copy(root, Path::new(&shared_target)).or_else(|err| {
+        writeln!(
+            io::stderr().lock(),
+            "egregore: not every compiled dependency was shared, so Cargo compiles it: {err}"
+        )?;
+        Ok(())
+    })
 }
 
 /// Runs the project's checks before the agent ends its turn. A servitor that was asked to stop ends it unchecked,

@@ -11,7 +11,7 @@ use egregore_divining_server::BoardIdentity;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{SnagInput, SnagKind};
+use egregore_factory_rules::ports::{RepoId, SnagInput, SnagKind};
 use egregore_swarm_server::TerminalLister;
 
 use crate::board_follow::list_terminals;
@@ -136,7 +136,7 @@ impl SnagDesks {
     fn filing(&self, project: &SnagProject, machine: &DaemonConfig) -> Result<SnagFiling> {
         let filing = project.filing(&machine.defaults, Some(machine), Some(&self.db_path));
         if let Err(error) = &filing {
-            self.log.record(&DaemonEvent::CallFailed { repo: None, call: "read the manifest for a snag", error })?;
+            self.log_failure(&DaemonEvent::CallFailed { repo: None, call: "read the manifest for a snag", error });
             return Err(Error::Config(format!(
                 "the .agents/egregore.toml of {} does not load, so nothing was recorded. The daemon's log has the reason. \
                  Pass --no-issue to record the snag without an issue",
@@ -146,9 +146,24 @@ impl SnagDesks {
         filing
     }
 
-    /// Records and files `report` under the name `reporter`. Returns `None`, and
-    /// changes nothing, when the snag needs an issue and neither the report nor `assignment` nor the machine config
-    /// names its project.
+    /// Logs why a snag about `repo` has no issue when `filing` was to open one. The agent is told too, but it cannot
+    /// mend a tracker or a template that its sandbox hides.
+    fn log_unfiled(&self, repo: &RepoId, filing: &SnagFiling, has_issue: &Result<bool>) {
+        let error = match (has_issue, filing) {
+            (Err(error), _) => error.to_string(),
+            (Ok(false), SnagFiling::Unavailable { reason, .. }) => reason.clone(),
+            (Ok(_), _) => return,
+        };
+        self.log_failure(&DaemonEvent::SourceFailed { repo, call: "file a snag", error: &error });
+    }
+
+    fn log_failure(&self, event: &DaemonEvent<'_>) {
+        // A log that cannot record has nowhere left to report to.
+        drop(self.log.record(event));
+    }
+
+    /// Records and files `report` under the name `reporter`. Returns `None`, and changes nothing, when the snag needs an
+    /// issue and neither the report nor `assignment` nor the machine config names its project.
     fn report(
         &self,
         reporter: String,
@@ -166,10 +181,13 @@ impl SnagDesks {
             Some(project) => self.filing(project, &machine)?,
             None => return Ok(None),
         };
-        let repo = project.map_or_else(|| report.here.clone(), |project| project.name().to_owned());
+        let repo = project.as_ref().map_or_else(|| report.here.clone(), |project| project.name().to_owned());
         let mut told = Vec::new();
-        let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told)?;
-        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue }))
+        let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told);
+        if let Some(repo) = project.as_ref().and_then(SnagProject::repo) {
+            self.log_unfiled(repo, &filing, &has_issue);
+        }
+        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue: has_issue? }))
     }
 }
 
@@ -212,8 +230,8 @@ impl snag_desk::Server for SnagDeskServer {
     }
 }
 
-/// Sends `report` to the daemon at `socket`, and returns what the daemon did. Returns `None` when the daemon
-/// recorded nothing, because the report names no project and the machine config does not list `here`.
+/// Sends `report` to the daemon at `socket`, and returns what the daemon did. Returns `None` when the daemon recorded
+/// nothing, because the report names no project and the machine config does not list `here`.
 ///
 /// # Errors
 ///
