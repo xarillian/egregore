@@ -25,9 +25,9 @@ export const STEPS = [
   { id: "closed", name: "Closed, not merged", who: "you", column: 0, row: 5, what: "If you close a change without merging it, the issue goes to the backlog.", isOff: never },
   { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 5, what: "An agent merges the target branch in and resolves the conflicts.", isOff: never, prompts: ["conflict_message", "conflict_repair_prompt"] },
   { id: "ci", name: "CI", who: "egregore", column: 1, row: 6, what: "The project's own checks and its lints.", isOff: never, page: "lints" },
-  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: (v, p) => attempts(v, p) === 0, page: "ci", prompts: ["ci_repair_message", "ci_repair_prompt"] },
+  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: (v, p) => attempts(v, p) === 0, page: "ci", prompts: ["ci_repair_message", "ci_repair_prompt", "ci_repair_sent_back"] },
   { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt"] },
-  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: never, prompts: ["verdict_message"] },
+  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: never, prompts: ["verdict_message", "sent_back_message"] },
   { id: "yours", name: "Review", who: "you", column: 2, row: 7, what: "Changes that review triage holds wait for you.", isOff: never },
   { id: "merge", name: "Merge queue", who: "egregore", column: 1, row: 8, what: "Brings each passing branch up to date, then merges it.", isOff: (v, p) => (v.value(p, ["review", "auto_merge"]) ?? "off") === "off", page: "merge", prompts: ["branch_update_message"] },
   { id: "merged", name: "Merged", who: null, column: 1, row: 9, what: "", isOff: never },
@@ -100,6 +100,7 @@ const STEP_NODES = { queued: "queue", spec: "spec", spec_review: "specreview", i
 // The step where one issue is. The first rule that matches decides.
 export function placeOf(issue) {
   if (has(issue, "not_ready")) return "backlog";
+  if (has(issue, "start_with_operator")) return "issues";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";

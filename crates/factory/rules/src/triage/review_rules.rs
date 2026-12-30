@@ -5,7 +5,9 @@ pub use egregore_contracts::git::{HoldReason, parse_rule_command_output};
 use crate::attribution::attribution_lines;
 use crate::config::{TrackerConfig, TrackerKind};
 use crate::model_attribution::ModelAttribution;
-use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin};
+use crate::ports::{
+    CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin, StatusVerdict,
+};
 
 /// Name of the review triage commit status and GitHub workflow.
 pub const REVIEW_TRIAGE: &str = "Review triage";
@@ -45,6 +47,23 @@ impl CheckConclusion {
             Self::ActionRequired => "action_required",
         }
     }
+}
+
+/// Heads the verdict on a change that review triage sends back to its agent. The verdict concludes `action_required`, so
+/// a daemon that does not know the heading holds the change for the maintainer.
+pub const SENT_BACK_TO_AGENT: &str = "Sent back to the agent";
+
+/// Returns whether `verdict`, a `Review triage` status, sends its change back to the agent.
+#[must_use]
+pub fn is_sent_back(verdict: &StatusVerdict) -> bool {
+    verdict.failed() && verdict.description.starts_with(SENT_BACK_TO_AGENT)
+}
+
+/// Returns the rules that a verdict which [`is_sent_back`] names, each with the answer the decision model leaned to.
+#[must_use]
+pub fn sent_back_findings(verdict: &StatusVerdict) -> &str {
+    let findings = verdict.description.strip_prefix(SENT_BACK_TO_AGENT).unwrap_or(&verdict.description);
+    findings.trim_start_matches(": ")
 }
 
 /// Extracts the linked issue ID from a PR body or branch name according to `tracker`.

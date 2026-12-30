@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::aeon::AeonConfig;
 use crate::environment::AgentsConfig;
@@ -40,7 +40,7 @@ pub const DEFAULT_MAX_CI_REPAIR_ATTEMPTS: u32 = 2;
 /// `size_exclude`.
 pub const DEFAULT_SIZE_EXCLUDE: [&str; 5] =
     ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"];
-pub(super) const DEFAULT_MIN_PROBABILITY: f64 = 0.8;
+pub(super) const DEFAULT_PASSING_CONFIDENCE: f64 = 0.8;
 pub(super) const DEFAULT_HARNESS_SAMPLES: usize = 3;
 pub(super) const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
 pub(super) const DEFAULT_LINEAR_READY_STATE: &str = "Agent Queue";
@@ -52,55 +52,16 @@ pub(super) const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 use parse::default_size_exclude;
 
 mod lint;
-pub use lint::{LintConfig, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds};
+pub use lint::{LintConfig, LintFallback, LintResult, LintRun, LintThresholds};
+
+mod thresholds;
+pub use thresholds::{Threshold, ThresholdResult, Thresholds};
+
+mod triage_results;
+pub use triage_results::{IssueResult, IssueThresholds, ReviewResult, ReviewThresholds};
 
 /// Names the Jev model triage asks for when the manifest names none.
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
-
-/// Validated probability floor in the half-open interval `(0.0, 1.0]`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema, Serialize)]
-#[serde(try_from = "f64", into = "f64")]
-pub struct ProbabilityFloor(f64);
-
-impl ProbabilityFloor {
-    /// Constructs a validated probability floor in `(0.0, 1.0]`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when `value` is non-finite, `<= 0.0`, or `> 1.0`.
-    pub fn new(value: f64) -> Result<Self> {
-        if !value.is_finite() || value <= 0.0 || value > 1.0 {
-            return Err(Error::Config(format!("min_probability must be finite and in (0.0, 1.0], got {value}")));
-        }
-        Ok(Self(value))
-    }
-
-    /// Returns the underlying probability threshold.
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0
-    }
-}
-
-impl TryFrom<f64> for ProbabilityFloor {
-    type Error = Error;
-
-    fn try_from(value: f64) -> Result<Self> {
-        Self::new(value)
-    }
-}
-
-impl From<ProbabilityFloor> for f64 {
-    fn from(floor: ProbabilityFloor) -> Self {
-        floor.0
-    }
-}
-
-impl Default for ProbabilityFloor {
-    fn default() -> Self {
-        Self(DEFAULT_MIN_PROBABILITY)
-    }
-}
 
 /// `[review].auto_merge`: how the daemon merges a project's passing pull requests, or `Off` to leave merging to the
 /// maintainer.
@@ -514,7 +475,8 @@ pub struct ReviewConfig {
     /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. They apply only
     /// while there is a limit.
     pub size_exclude: Vec<String>,
-    pub min_probability: ProbabilityFloor,
+    /// Thresholds of every review rule whose file sets none.
+    pub thresholds: ReviewThresholds,
     pub auto_merge: AutoMergeMode,
     /// Whether an implementing agent reviews its own change before it opens a pull request, from `[review] self`.
     pub self_review: bool,
@@ -530,7 +492,7 @@ impl Default for ReviewConfig {
             runs: ReviewRuns::default(),
             max_diff_lines: NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES),
             size_exclude: default_size_exclude(),
-            min_probability: ProbabilityFloor::default(),
+            thresholds: ReviewThresholds::default(),
             auto_merge: AutoMergeMode::Off,
             self_review: true,
             passes: ReviewPasses::default(),
@@ -579,17 +541,23 @@ impl Default for WorktreeConfig {
 }
 
 /// Triage workflow configuration from `[triage]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TriageConfig {
     /// Names the GitHub Actions environment whose secrets the triage jobs read.
     pub environment: String,
     /// What a failing issue verdict does to the issue.
     pub on_fail: TriageOnFail,
+    /// Thresholds of every issue rule whose file sets none.
+    pub thresholds: IssueThresholds,
 }
 
 impl Default for TriageConfig {
     fn default() -> Self {
-        Self { environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned(), on_fail: TriageOnFail::default() }
+        Self {
+            environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned(),
+            on_fail: TriageOnFail::default(),
+            thresholds: IssueThresholds::default(),
+        }
     }
 }
 

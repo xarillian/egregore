@@ -221,6 +221,8 @@ fn config_page_saves(cx: &mut gpui::TestAppContext) {
     page.save();
     let saved = files();
     page.press("config-undo");
+    // Wait for the draft first, because the bar after a save also says "2 changes".
+    page.until("the draft again", |page| page.bounds("config-discard").is_some());
     page.shows("2 changes");
 
     // Assert
@@ -790,6 +792,36 @@ fn config_page_edits_thresholds(cx: &mut gpui::TestAppContext) {
     let manifest = page_file("app/.agents/egregore.toml");
     assert_eq!(manifest.matches("at_least").count(), 3, "{manifest}");
     assert!(manifest.contains("# Small changes only."));
+}
+
+#[test]
+fn each_triage_gets_its_own_thresholds_and_a_new_one_has_the_result_between_the_others() {
+    with_a_config_page("config_page_edits_triage_thresholds");
+}
+
+#[gpui::test]
+fn config_page_edits_triage_thresholds(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_edits_triage_thresholds") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+
+    // Execute
+    page.go("acme/app", "issues");
+    page.press("set-acme/app-triage.thresholds-add");
+    page.shows("1 change");
+    page.go("acme/app", "review");
+    page.press("set-acme/app-review.thresholds-add");
+    page.shows("2 changes");
+    page.save();
+
+    // Assert
+    let manifest = page_file("app/.agents/egregore.toml");
+    let results: Vec<&str> = manifest.split("result = \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let of_triage = ["pass", "ask", "fail"];
+    let of_review = ["pass", "fix", "hold"];
+    assert!(results == [of_triage, of_review].concat() || results == [of_review, of_triage].concat(), "{manifest}");
 }
 
 #[test]

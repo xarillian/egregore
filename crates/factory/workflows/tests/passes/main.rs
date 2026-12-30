@@ -5,6 +5,7 @@ mod conflict;
 mod daemon_loop;
 mod daemon_pass;
 mod factory_status;
+mod issue_questions;
 mod lints;
 mod review_triage;
 mod spec_reviews_pending;

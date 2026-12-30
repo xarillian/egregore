@@ -35,7 +35,7 @@ fn requests_beside(id: &str, open_requests: &[OpenRequest]) -> Vec<BlockingReque
 
 fn request_to_operator(request: &OpenRequest) -> Option<BlockingRequest> {
     match &request.kind {
-        RequestKind::Approval { .. } => Some(BlockingRequest::FileRequest(request.id.clone())),
+        RequestKind::Approval { .. } => Some(BlockingRequest::Thread(request.id.clone())),
         RequestKind::Question(asked) => match asked.with {
             AnswerFrom::Operator => Some(BlockingRequest::Question(request.id.clone())),
             AnswerFrom::Aeon => None,
@@ -43,8 +43,12 @@ fn request_to_operator(request: &OpenRequest) -> Option<BlockingRequest> {
     }
 }
 
-/// Returns the request behind `condition` when the issue itself waits on the operator, for its spec or its lints.
+/// Returns the request behind `condition` when the issue itself waits on the operator: to start, or for its spec or its
+/// lints.
 fn issue_request(repo: &RepoId, issue: &IssueId, state: &WorkState, condition: &Condition) -> Option<BlockingRequest> {
+    if let Condition::StartWithOperator { thread } = condition {
+        return Some(BlockingRequest::Thread(thread.clone()));
+    }
     if matches!(condition, Condition::SpecWithOperator) {
         return Some(BlockingRequest::Spec { repo: repo.clone(), issue: issue.clone() });
     }
@@ -75,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_blocks_with_every_request_to_the_operator_of_its_agent_and_with_its_spec_and_its_lint_hold() {
+    fn a_state_blocks_with_every_request_to_the_operator_of_its_agent_its_start_its_spec_and_its_lint_hold() {
         // Setup
         let repo = RepoId::parse("acme/app").expect("repo");
         let issue = |number: u64| IssueId::GitHub(number);
@@ -111,6 +115,10 @@ mod tests {
                 (repo.clone(), issue(5)),
                 state(vec![Condition::Ci], vec![Condition::SpecWithOperator, Condition::PollingPaused]),
             ),
+            (
+                (repo.clone(), issue(6)),
+                state(vec![Condition::StartWithOperator { thread: "thr-6".to_owned() }], Vec::new()),
+            ),
         ]);
 
         // Execute
@@ -121,10 +129,11 @@ mod tests {
             blocking,
             [
                 BlockingRequest::Question("q-2".to_owned()),
-                BlockingRequest::FileRequest("thr-3".to_owned()),
-                BlockingRequest::FileRequest("thr-4".to_owned()),
+                BlockingRequest::Thread("thr-3".to_owned()),
+                BlockingRequest::Thread("thr-4".to_owned()),
                 BlockingRequest::Spec { repo: repo.clone(), issue: issue(3) },
                 BlockingRequest::LintHold { repo, pull_request: 70 },
+                BlockingRequest::Thread("thr-6".to_owned()),
             ]
         );
     }

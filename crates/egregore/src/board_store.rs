@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 
 use egregore_contracts::ids::ThreadId;
 use egregore_divining_domain::{
-    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewThread, Question, ThreadEvent, ThreadEventBody,
-    ThreadFilter, ThreadSummary, Urgency, VerdictKind,
+    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewAttachment, NewThread, NewVerdict, Question,
+    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, Letter, LintHold, OpenRequest, RepoId,
-    RequestKind,
+    AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold,
+    OpenIssueQuestion, OpenRequest, RepoId, RequestKind,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -19,6 +19,13 @@ use crate::divining_adapter::{DiviningSpecStore, spec_board};
 /// The `subscription_checkpoints` consumer earlier releases told agents the news through. It no longer moves. News up
 /// to its checkpoint was told then, so agents that outlive an upgrade do not hear it twice.
 const EARLIER_RELAY: &str = "swarm";
+
+/// The name the daemon and the triage commands post under.
+const FACTORY: &str = "factory";
+
+/// The answers an issue question offers.
+const START: &str = "Start it";
+const SEND_BACK: &str = "Send it back";
 
 impl BoardStore for DiviningSpecStore {
     fn open_requests(&self) -> Result<Vec<OpenRequest>> {
@@ -38,6 +45,52 @@ impl BoardStore for DiviningSpecStore {
                 return Ok(HoldPost::ThreadAlreadyOpen);
             }
             store.post_thread(&thread).map(|_| HoldPost::Posted)
+        })
+    }
+
+    fn ask_about_issue(&self, question: &IssueQuestion, at: u64) -> Result<String> {
+        self.with_store(|store| {
+            let posted = store.post_thread(&issue_question_thread(question, at)?)?;
+            Ok(posted.summary.id.to_string())
+        })
+    }
+
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        self.with_store(|store| {
+            let mut open = Vec::new();
+            for summary in store.list_threads(None, ThreadFilter::OpenOnly)? {
+                if summary.author_role != AuthorRole::Factory || summary.unresolved_attachments == 0 {
+                    continue;
+                }
+                let thread = store.get_thread(&summary.id)?;
+                open.extend(thread.as_ref().and_then(open_issue_question));
+            }
+            Ok(open)
+        })
+    }
+
+    fn issue_answer(&self, thread: &str) -> Result<IssueAnswer> {
+        self.with_store(|store| {
+            Ok(store.get_thread(&ThreadId::parse(thread)?)?.map_or(IssueAnswer::Withdrawn, |thread| answer_on(&thread)))
+        })
+    }
+
+    fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()> {
+        self.with_store(|store| {
+            let Some(thread) = store.get_thread(&ThreadId::parse(thread)?)? else { return Ok(()) };
+            for unanswered in thread.attachments.iter().filter(|attachment| attachment.verdict.is_none()) {
+                store.submit_verdict(&NewVerdict {
+                    attachment_id: unanswered.id.clone(),
+                    actor_id: FACTORY.to_owned(),
+                    actor_role: AuthorRole::Factory,
+                    verdict: VerdictKind::Ack,
+                    choice: None,
+                    note: why.to_owned(),
+                    message_id: None,
+                    resolved_at: at,
+                })?;
+            }
+            Ok(())
         })
     }
 
@@ -76,7 +129,7 @@ fn threads_of(store: &DiviningStore, request: &BlockingRequest) -> Result<Vec<Th
         BlockingRequest::Question(id) => {
             store.expect_question(id)?.thread_id.iter().map(|thread| ThreadId::parse(thread)).collect()
         }
-        BlockingRequest::FileRequest(thread) => Ok(vec![ThreadId::parse(thread)?]),
+        BlockingRequest::Thread(thread) => Ok(vec![ThreadId::parse(thread)?]),
         BlockingRequest::Spec { repo, issue } => store.threads_with_spec(&repo.to_string(), &issue.to_string()),
         BlockingRequest::LintHold { repo, pull_request } => {
             let title = lint_hold_title(repo, *pull_request);
@@ -95,6 +148,65 @@ fn is_lint_hold(thread: &ThreadSummary, title: &str) -> bool {
     thread.author_role == AuthorRole::Factory && thread.title == title
 }
 
+/// Builds the board thread that asks the operator whether to start an issue.
+fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread> {
+    let IssueQuestion { repo, issue_id, title, reasons } = question;
+    let reasons: String = reasons.iter().map(|reason| format!("- {reason}\n")).collect();
+    Ok(NewThread {
+        tags: Vec::new(),
+        id: None,
+        board_id: spec_board(&repo.to_string())?,
+        author_id: FACTORY.to_owned(),
+        author_role: AuthorRole::Factory,
+        title: format!("Start {repo} {issue_id}? {title}"),
+        body: format!("Issue triage is not sure enough to start this issue by itself:\n\n{reasons}"),
+        urgency: Urgency::Blocking,
+        parent_ref: Some(format!("{repo}{issue_id}")),
+        attachments: vec![NewAttachment {
+            id: None,
+            payload: AttachmentPayload::Poll {
+                question: format!("Start {issue_id}?"),
+                why_now: String::new(),
+                options: vec![START.to_owned(), SEND_BACK.to_owned()],
+                recommendation: String::new(),
+            },
+        }],
+        created_at: at,
+    })
+}
+
+/// Returns the issue question `thread` asks, or `None` when it asks none or its poll has a verdict.
+fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
+    let [poll] = thread.attachments.as_slice() else { return None };
+    let AttachmentPayload::Poll { options, .. } = poll.decode_payload().ok()? else { return None };
+    if poll.verdict.is_some() || options != [START, SEND_BACK] {
+        return None;
+    }
+    let (repo, number) = thread.summary.parent_ref.as_deref()?.rsplit_once('#')?;
+    Some(OpenIssueQuestion {
+        thread: thread.summary.id.to_string(),
+        repo: repo.to_owned(),
+        issue: format!("#{number}"),
+    })
+}
+
+/// Returns what the operator answered on `thread`. Only [`START`] starts the issue, so an acknowledgement or an answer in
+/// the operator's own words sends it back with what they wrote. Another author's verdict withdraws the question.
+fn answer_on(thread: &ThreadDetail) -> IssueAnswer {
+    let verdict = thread.attachments.iter().find_map(|attachment| attachment.verdict.as_ref());
+    match verdict {
+        None if thread.summary.status == ThreadStatus::Open => IssueAnswer::Unanswered,
+        Some(verdict) if verdict.actor_role == AuthorRole::Operator => match verdict.choice.as_deref() {
+            Some(START) => IssueAnswer::Start,
+            choice @ (Some(_) | None) => {
+                let own_words = choice.filter(|choice| *choice != SEND_BACK).unwrap_or("");
+                IssueAnswer::SendBack { note: format!("{own_words} {}", verdict.note).trim().to_owned() }
+            }
+        },
+        Some(_) | None => IssueAnswer::Withdrawn,
+    }
+}
+
 /// Builds the board thread that tells the operator lints hold `hold`'s pull request.
 fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
     let LintHold { repo, pr_number, url, head_sha, description, report } = hold;
@@ -103,7 +215,7 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
         tags: Vec::new(),
         id: None,
         board_id: spec_board(&repo.to_string())?,
-        author_id: "factory".to_owned(),
+        author_id: FACTORY.to_owned(),
         author_role: AuthorRole::Factory,
         title: lint_hold_title(repo, *pr_number),
         body: format!(
@@ -213,11 +325,12 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 mod tests {
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, HeldAction, NewAttachment, NewQuestion, NewReply, NewThread,
-        NewVerdict, RemindWhen, RequestedFile, ThreadDetail, ThreadFilter, Urgency, VerdictKind,
+        NewVerdict, RemindWhen, RequestedFile, ThreadDetail, ThreadFilter, ThreadId, Urgency, VerdictKind,
     };
     use egregore_divining_store::UndoPeriod;
     use egregore_factory_rules::ports::{
-        BlockingRequest, BoardStore as _, IssueId, LintHold, NewStoredSpec, RepoId, SpecStore as _,
+        BlockingRequest, BoardStore as _, IssueAnswer, IssueId, IssueQuestion, LintHold, NewStoredSpec,
+        OpenIssueQuestion, RepoId, SpecStore as _,
     };
 
     use crate::divining_adapter::DiviningSpecStore;
@@ -277,6 +390,119 @@ mod tests {
             description: "Held for the operator: comments".to_owned(),
             report: Some("Judge the comments.".to_owned()),
         }
+    }
+
+    /// Asks whether to start acme/app#`number` and returns the thread.
+    fn ask(specs: &DiviningSpecStore, number: u64) -> String {
+        let question = IssueQuestion {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue_id: IssueId::GitHub(number),
+            title: "Add the flag".to_owned(),
+            reasons: vec!["scope: 0.60 on the answers that start the issue.".to_owned()],
+        };
+        specs.ask_about_issue(&question, 100).expect("ask")
+    }
+
+    fn answer(specs: &DiviningSpecStore, thread: &str, role: AuthorRole, choice: &str, note: &str) {
+        let id = ThreadId::parse(thread).expect("thread");
+        let poll =
+            specs.with_store(|store| store.get_thread(&id)).expect("read").expect("posted").attachments[0].id.clone();
+        let verdict = NewVerdict {
+            actor_role: role,
+            choice: Some(choice.to_owned()),
+            note: note.to_owned(),
+            ..NewVerdict::by_operator(poll, VerdictKind::Choice, 200)
+        };
+        specs.with_store(|store| store.submit_verdict(&verdict)).expect("verdict");
+    }
+
+    #[test]
+    fn an_issue_question_is_open_until_the_operator_picks_an_answer() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let started = ask(&specs, 7);
+        let sent_back = ask(&specs, 8);
+        let waiting = ask(&specs, 9);
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("a factory thread that asks nothing");
+
+        // Execute
+        answer(&specs, &started, AuthorRole::Operator, "Start it", "");
+        answer(&specs, &sent_back, AuthorRole::Operator, "Send it back", "Name the flag.");
+        let answers = [&started, &sent_back, &waiting].map(|thread| specs.issue_answer(thread).expect("answer"));
+
+        // Assert
+        let returned = IssueAnswer::SendBack { note: "Name the flag.".to_owned() };
+        assert_eq!(answers, [IssueAnswer::Start, returned, IssueAnswer::Unanswered]);
+        let open = OpenIssueQuestion { thread: waiting, repo: "acme/app".to_owned(), issue: "#9".to_owned() };
+        assert_eq!(specs.open_issue_questions().expect("open questions"), [open]);
+    }
+
+    #[test]
+    fn another_poll_of_the_factory_and_an_agents_poll_with_the_same_options_are_no_issue_questions() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let poll = |author: &str, role: AuthorRole, options: [&str; 2]| NewThread {
+            parent_ref: Some("acme/app#7".to_owned()),
+            ..thread(
+                author,
+                role,
+                AttachmentPayload::Poll {
+                    question: "Start #7?".to_owned(),
+                    why_now: String::new(),
+                    options: options.map(str::to_owned).to_vec(),
+                    recommendation: String::new(),
+                },
+            )
+        };
+        let polls = [
+            poll("factory", AuthorRole::Factory, ["Now", "Later"]),
+            poll(SERVITOR, AuthorRole::Servitor, ["Start it", "Send it back"]),
+        ];
+
+        // Execute
+        for poll in &polls {
+            specs.with_store(|store| store.post_thread(poll)).expect("posted");
+        }
+
+        // Assert
+        assert_eq!(specs.open_issue_questions().expect("open questions"), []);
+    }
+
+    #[test]
+    fn an_issue_question_acknowledged_or_answered_in_other_words_sends_the_issue_back_with_them() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let acknowledged = ask(&specs, 7);
+        let in_other_words = ask(&specs, 8);
+        let posted = specs.with_store(|store| store.get_thread(&ThreadId::parse(&acknowledged)?));
+
+        // Execute
+        rule(&specs, &posted.expect("read").expect("posted"), VerdictKind::Ack, "Not now.");
+        answer(&specs, &in_other_words, AuthorRole::Operator, "Split it first", "It is two issues.");
+        let answers = [&acknowledged, &in_other_words].map(|thread| specs.issue_answer(thread).expect("answer"));
+
+        // Assert
+        let sent_back = |note: &str| IssueAnswer::SendBack { note: note.to_owned() };
+        assert_eq!(answers, [sent_back("Not now."), sent_back("Split it first It is two issues.")]);
+    }
+
+    #[test]
+    fn an_issue_question_withdrawn_or_answered_by_an_agent_has_no_answer() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let withdrawn = ask(&specs, 7);
+        let by_agent = ask(&specs, 8);
+
+        // Execute
+        specs.withdraw_issue_question(&withdrawn, "The issue changed.", 200).expect("withdraw");
+        specs.withdraw_issue_question(&withdrawn, "The issue changed.", 300).expect("a second withdrawal does nothing");
+        answer(&specs, &by_agent, AuthorRole::Servitor, "Start it", "");
+
+        // Assert
+        for thread in [withdrawn, by_agent] {
+            assert_eq!(specs.issue_answer(&thread).expect("answer"), IssueAnswer::Withdrawn);
+        }
+        assert_eq!(specs.open_issue_questions().expect("open questions"), []);
     }
 
     #[test]
@@ -354,7 +580,7 @@ mod tests {
         }
         let requests = [
             (BlockingRequest::Question(asked.id), question),
-            (BlockingRequest::FileRequest(files.to_string()), files),
+            (BlockingRequest::Thread(files.to_string()), files),
             (BlockingRequest::Spec { repo: repo.clone(), issue }, spec),
             (BlockingRequest::LintHold { repo: repo.clone(), pull_request: 7 }, lints),
         ];

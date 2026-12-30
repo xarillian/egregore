@@ -568,6 +568,8 @@ mod tests {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
+            | Effect::RecheckIssueQuestion { .. }
+            | Effect::WithdrawIssueQuestion { .. }
             | Effect::DispatchTriage { .. }
             | Effect::JudgeReview { .. }
             | Effect::PostReviewVerdict { .. }
