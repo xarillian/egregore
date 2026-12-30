@@ -19,7 +19,7 @@ criteria:
   # The common miss.
   \"no\": It names none. # short
 starts_on: [\"yes\"]
-min_probability: 0.7 # benched
+thresholds: [{at_least: 0.7, result: pass}, {at_least: 0, result: ask}] # benched
 ";
 
 const LINT: &str = "\
@@ -226,7 +226,6 @@ fn any_edit() -> impl Strategy<Value = (Vec<String>, Value)> {
         (any_text(), any_text()).prop_map(|(answer, text)| (key(&["criteria", &answer]), json!(text))),
         prop::collection::vec(any_text(), 0..4).prop_map(|files| (key(&["files"]), json!(files))),
         any::<bool>().prop_map(|enabled| (key(&["enabled"]), json!(enabled))),
-        (0_u32..=100).prop_map(|floor| (key(&["min_probability"]), json!(f64::from(floor) / 100.0))),
         prop::collection::vec(0_u32..=100, 0..4).prop_map(|steps| {
             let steps: Vec<Value> =
                 steps.iter().map(|step| json!({"at_least": f64::from(*step) / 100.0, "result": "hold"})).collect();
@@ -419,6 +418,23 @@ fn a_rule_without_a_passing_answer_among_its_criteria_does_not_load() {
     // Assert
     for refused in refused {
         assert!(refused.expect_err("refuses").to_string().contains("lists `b` in `merges_on`"));
+    }
+}
+
+#[test]
+fn a_rule_of_any_kind_that_sets_min_probability_is_refused_with_the_thresholds_to_write() {
+    // Setup
+    let text = |kind: RuleKind| {
+        format!("instructions: Is it?\ncriteria: {{a: one}}\n{}: [a]\nmin_probability: 0.7\n", kind.passing_key())
+    };
+
+    // Execute
+    let refused = RuleKind::ALL.map(|kind| kind.check("scope", &text(kind)).expect_err("removed key").to_string());
+
+    // Assert
+    for (message, below) in refused.iter().zip(["fail", "hold", "fail"]) {
+        assert!(message.contains("`scope` sets min_probability"), "{message}");
+        assert!(message.contains(&format!(r#"{{"at_least":0.0,"result":"{below}"}}]"#)), "{message}");
     }
 }
 

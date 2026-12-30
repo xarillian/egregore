@@ -28,7 +28,7 @@ impl RuleRunner for NoRules {
 
 fn project() -> io::Result<Checkout> {
     let files = [
-        (".agents/egregore.toml", "[review]\nmin_probability = 0.8\n"),
+        (".agents/egregore.toml", "[review]\nmax_diff_lines = 500\n"),
         (".agents/classifiers/review/diff.yml", DIFF_CLASSIFIER),
         (".agents/classifiers/review/risk.yml", RISK_CLASSIFIER),
     ];

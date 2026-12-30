@@ -14,9 +14,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, HoldPost, IssueId, KeepAwake, LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab,
-    NewStoredSpec, OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore,
-    StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake, LaunchOutcome, Letter,
+    LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest, ProjectMirrorState, RepoId,
+    SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -290,5 +290,17 @@ impl BoardStore for TestSpecStore {
     }
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)
+    }
+    fn ask_about_issue(&self, _: &IssueQuestion, _: u64) -> Result<String> {
+        Ok("thr-1".to_owned())
+    }
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        Ok(Vec::new())
+    }
+    fn issue_answer(&self, _: &str) -> Result<IssueAnswer> {
+        Ok(IssueAnswer::Withdrawn)
+    }
+    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
 }

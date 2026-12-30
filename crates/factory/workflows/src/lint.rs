@@ -578,7 +578,7 @@ mod tests {
     #[test]
     fn lint_floor_comes_from_the_lint_table_not_review() {
         let repo = Repo::with_lints(&[("comments", COMMENTS)]);
-        let manifest = "[review]\nmin_probability = 0.5\n[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0, result = \"fail\" }]\n";
+        let manifest = "[review]\nthresholds = [{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"hold\" }]\n[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0, result = \"fail\" }]\n";
 
         let outcome = lint_with(&clean_at(0.85), &repo, &FakeGit::serving(DIFF), manifest).expect("lint run");
 
