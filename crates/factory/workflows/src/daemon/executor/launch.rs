@@ -17,8 +17,8 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, GuardedFiles, IssueId, JobLog, LaunchOutcome,
-    RefusalCause, RepoId, RunWork,
+    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree,
+    GuardedFiles, IssueId, JobLog, LaunchOutcome, PullRequestMail, RefusalCause, RepoId, RunWork,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -253,9 +253,9 @@ impl Executor<'_> {
         if !matches!(purpose, MessagePurpose::SpecReview(_)) {
             overlay.message_terminal(terminal);
         }
+        self.record_hand_over(purpose, overlay, summary)?;
         match purpose {
             MessagePurpose::CiRepair(candidate) => {
-                self.record_repair_attempt(candidate)?;
                 let CiRepairCandidate { repo, pr_number, cause, .. } = candidate.as_ref();
                 let pr_number = *pr_number;
                 self.log(&match cause {
@@ -270,7 +270,6 @@ impl Executor<'_> {
                         DaemonEvent::VerdictHandedOver { repo, pr_number, terminal, verdict }
                     }
                 })?;
-                summary.repaired_prs.push(candidate.pr_number);
             }
             MessagePurpose::Nudge(notice) => {
                 self.log(&DaemonEvent::AgentNudged { notice })?;
@@ -290,7 +289,6 @@ impl Executor<'_> {
                 })?;
             }
             MessagePurpose::Comments { batch, .. } => {
-                self.record_comments(batch, overlay)?;
                 self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
             }
             MessagePurpose::BranchUpdated(notice) => {
@@ -310,7 +308,14 @@ impl Executor<'_> {
             MessagePurpose::SpecDenied(denial) => {
                 self.log(&DaemonEvent::SpecDenialMessaged { denial, terminal })?;
             }
-            MessagePurpose::Verdict(notice) => self.record_handed_over_verdict(notice, terminal)?,
+            MessagePurpose::Verdict(notice) => {
+                self.log(&DaemonEvent::VerdictHandedOver {
+                    repo: &notice.repo,
+                    pr_number: notice.pr_number,
+                    terminal,
+                    verdict: &notice.status.verdict,
+                })?;
+            }
             MessagePurpose::BoardMail(mail) => self.record_letters(mail, terminal)?,
             // Remove the request rather than mark it resumed, so a stop that lands now asks the agent again.
             MessagePurpose::Continue(agent) => {
@@ -319,6 +324,88 @@ impl Executor<'_> {
             }
         }
         Ok(Applied::Done)
+    }
+
+    /// Queues `purpose`'s message on pull request `pr_number` for the archon that owns its branch, and records it as a
+    /// message to a servitor is.
+    pub(super) fn mail_archon(
+        &self,
+        owned: &ArchonWorktree,
+        purpose: &MessagePurpose,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let (Some(archons), Some(pr_number)) = (self.deps.archons, purpose.pull_request()) else {
+            return Ok(Applied::Deferred);
+        };
+        let ArchonWorktree { repo, archon, path, .. } = owned;
+        if let MessagePurpose::Conflict(conflict) = purpose
+            && !self.bring_for_archon(archons, conflict, owned)?
+        {
+            return Ok(Applied::Deferred);
+        }
+        let mail = PullRequestMail {
+            archon: archon.to_owned(),
+            repo: repo.clone(),
+            pr_number,
+            event: purpose.event(),
+            title: format!("Your pull request {repo}#{pr_number}, in {}", path.display()),
+            body: purpose.message(),
+        };
+        attempt("queue work for an archon", archons.queue(&mail, self.now_epoch_secs))?;
+        overlay.mail_pull_request(repo, pr_number);
+        self.record_hand_over(purpose, overlay, summary)?;
+        self.log(&DaemonEvent::ArchonMailed { archon, pr_number, purpose })?;
+        Ok(Applied::Done)
+    }
+
+    /// Brings the guarded files into the worktree `owned`, and returns whether they are there. While the archon is
+    /// occupied, nothing is written under its hands. One whose sandbox lacks a mount the merge needs is hibernated, so a
+    /// later pass finds the worktree free.
+    fn bring_for_archon(
+        &self,
+        archons: &dyn ArchonMailbox,
+        conflict: &ConflictRepair,
+        owned: &ArchonWorktree,
+    ) -> Outcome<bool> {
+        let ArchonWorktree { archon, path, .. } = owned;
+        if attempt("read archon activity", archons.activity(archon))? == ArchonActivity::Occupied {
+            return Ok(false);
+        }
+        let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, path)? else {
+            return Ok(true);
+        };
+        let left = attempt("hibernate archon", archons.hibernate(archon, self.now_epoch_secs))?;
+        if left == ArchonActivity::Resting {
+            self.log(&DaemonEvent::ArchonSandboxReplaced { conflict, archon, paths: &paths })?;
+        }
+        Ok(false)
+    }
+
+    /// Records in the ledger that an agent got `purpose`, so that no later pass hands it over again.
+    fn record_hand_over(
+        &self,
+        purpose: &MessagePurpose,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<()> {
+        match purpose {
+            MessagePurpose::CiRepair(candidate) => {
+                self.record_repair_attempt(candidate)?;
+                summary.repaired_prs.push(candidate.pr_number);
+                Ok(())
+            }
+            MessagePurpose::Comments { batch, .. } => self.record_comments(batch, overlay),
+            MessagePurpose::Verdict(notice) => self.record_handed_over_verdict(notice),
+            MessagePurpose::Nudge(_)
+            | MessagePurpose::StackSettled(_)
+            | MessagePurpose::BranchUpdated(_)
+            | MessagePurpose::Conflict(_)
+            | MessagePurpose::SpecReview(_)
+            | MessagePurpose::SpecDenied(_)
+            | MessagePurpose::BoardMail(_)
+            | MessagePurpose::Continue(_) => Ok(()),
+        }
     }
 
     /// Writes the default branch's guarded files into `worktree` before its agent merges, and logs them.

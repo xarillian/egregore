@@ -7,7 +7,7 @@ use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{CleanupReason, ClosedTerminal, DaemonEvent};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{Checkout, RepoId};
+use egregore_factory_rules::ports::{ArchonActivity, Checkout, RepoId};
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, attempt};
 
@@ -22,14 +22,40 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
+        let archon = self.archon_in(repo, worktree)?;
+        if let Some(archon) = &archon
+            && !self.hibernate_archon(archon)?
+        {
+            return Ok(Applied::Deferred);
+        }
         self.close_terminals(terminals, reason.outcome())?;
         self.tear_down(&project.config.worktree, &worktree.path)?;
         let removed = self.deps.worktrees.remove_worktree(&project.path, &worktree.path, &worktree.branch);
         attempt("remove worktree", removed)?;
+        if archon.is_some() {
+            let forgotten = self.deps.ledger.forget_archon_worktree(repo, &worktree.branch);
+            attempt("forget archon worktree", forgotten)?;
+        }
         self.log(&DaemonEvent::WorktreeRemoved { repo, branch: &worktree.branch, reason })?;
         overlay.remove_worktree(repo, &worktree.path, terminals);
         summary.cleaned_worktrees.push(worktree.path.clone());
         Ok(Applied::Done)
+    }
+
+    /// Returns the archon whose worktree `worktree` is, or `None` for a servitor's.
+    fn archon_in(&self, repo: &RepoId, worktree: &Checkout) -> Outcome<Option<String>> {
+        let recorded = attempt("read archon worktrees", self.deps.ledger.archon_worktrees())?;
+        let owned = recorded.into_iter().find(|owned| owned.repo == *repo && owned.path == worktree.path);
+        Ok(owned.map(|owned| owned.archon))
+    }
+
+    /// Stops the warm process of `archon`, whose sandbox still mounts the worktree, and returns whether none runs now.
+    fn hibernate_archon(&self, archon: &str) -> Outcome<bool> {
+        let Some(archons) = self.deps.archons else {
+            return Ok(false);
+        };
+        let left = attempt("hibernate archon", archons.hibernate(archon, self.now_epoch_secs))?;
+        Ok(left == ArchonActivity::Resting)
     }
 
     /// Runs the project's teardown command, when it has one. A failure is logged and does not stop the removal, since a

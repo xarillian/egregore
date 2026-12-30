@@ -407,6 +407,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         Ok::<_, Box<dyn Error>>(run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)

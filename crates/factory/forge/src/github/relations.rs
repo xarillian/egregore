@@ -164,3 +164,63 @@ struct Blocker {
     number: u64,
     repository: BlockerRepository,
 }
+
+#[cfg(test)]
+mod tests {
+    use egregore_factory_rules::ports::{FinishedIssues, Membership, RepoId};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+    use serde_json::{Value, json};
+
+    use super::GitHubAdapter;
+
+    fn issue(repository: &str, number: u64, blocked_by: &[(&str, u64)]) -> Value {
+        let node = |repository: &str, number: u64| {
+            json!({
+                "id": format!("{repository}#{number}"),
+                "number": number,
+                "repository": { "nameWithOwner": repository },
+            })
+        };
+        let blockers: Vec<Value> = blocked_by.iter().map(|(repository, number)| node(repository, *number)).collect();
+        let mut issue = node(repository, number);
+        issue["title"] = json!("Fix it");
+        issue["url"] = json!("https://github.example/issue");
+        issue["state"] = json!("OPEN");
+        issue["blockedBy"] = json!({ "nodes": blockers });
+        issue
+    }
+
+    #[test]
+    fn the_relations_hold_each_listed_issue_and_the_blocker_that_the_listing_leaves_out() {
+        // Setup
+        let server = MockHttpServer::with_handler(|request| {
+            let body: Value = serde_json::from_str(&request.body).expect("a GraphQL request");
+            let data = if body["variables"]["ids"] == json!(["acme/lib#4"]) {
+                json!({ "nodes": [issue("acme/lib", 4, &[])] })
+            } else {
+                let listed = [issue("acme/app", 1, &[("acme/app", 2), ("acme/lib", 4)]), issue("acme/app", 2, &[])];
+                json!({ "repository": { "issues": { "pageInfo": { "hasNextPage": false }, "nodes": listed } } })
+            };
+            MockResponse::json(200, json!({ "data": data }).to_string())
+        })
+        .expect("server");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let adapter =
+            GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok");
+
+        // Execute
+        let related = adapter.blocking_relations(FinishedIssues::Blocking).expect("relations");
+
+        // Assert
+        let read: Vec<_> =
+            related.iter().map(|issue| (issue.key.as_str(), issue.membership, issue.blocked_by.join(" "))).collect();
+        assert_eq!(
+            read,
+            [
+                ("#1", Membership::Inside, "#2 acme/lib#4".to_owned()),
+                ("#2", Membership::Inside, String::new()),
+                ("acme/lib#4", Membership::Outside, String::new()),
+            ]
+        );
+    }
+}

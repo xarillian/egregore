@@ -1,6 +1,7 @@
 //! Operational SQLite ledger port and persisted telemetry record types.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use crate::config::TrackerKind;
 use crate::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
@@ -12,6 +13,17 @@ use super::{
     BranchUpdate, CommitStatus, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore,
     StatusVerdict, StopRequest, TerminalInfo,
 };
+
+/// A worktree the daemon made for an archon. The archon owns `branch` in `repo`, and does the work on its pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonWorktree {
+    pub repo: RepoId,
+    pub branch: String,
+    /// The name of the archon, as in `[archons.<name>]`.
+    pub archon: String,
+    pub path: PathBuf,
+    pub fingerprint: Fingerprint,
+}
 
 /// Triage verdict persisted for analytics and override tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +256,28 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure or for a stored fingerprint that does not parse.
     fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>>;
+
+    /// Stores that an archon owns a branch and its worktree, replacing an earlier owner of the same branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_archon_worktree(&self, worktree: &ArchonWorktree) -> Result<()>;
+
+    /// Returns the worktrees of every archon, by repository and branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure, or an error for a stored repository or fingerprint
+    /// that does not parse.
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>>;
+
+    /// Removes the record that an archon owns `branch` in `repo`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn forget_archon_worktree(&self, repo: &RepoId, branch: &str) -> Result<()>;
 
     /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
     ///

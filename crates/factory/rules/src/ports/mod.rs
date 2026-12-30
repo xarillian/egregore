@@ -1,5 +1,6 @@
 //! Factory-specific port traits and transfer types, re-exporting shared contracts from `egregore-contracts`.
 
+mod archon;
 mod board;
 mod classifier;
 mod forge;
@@ -11,6 +12,7 @@ mod state;
 mod tracker;
 mod work;
 
+pub use archon::*;
 pub use board::*;
 pub use classifier::*;
 pub use egregore_config::stage::{AgentStage, FinishedIssues, Stage};

@@ -11,6 +11,7 @@ use crate::worker_pool::HANDOFF_WINDOW_PERCENT;
 
 const AGENT_LIMITS: &str = include_str!("prompts/agent_limits.md");
 const ARCHON_LIMITS: &str = include_str!("prompts/archon_limits.md");
+const ARCHON_PROJECTS: &str = include_str!("prompts/archon_projects.md");
 const MEMORY_STOP: &str = include_str!("prompts/memory_stop.md");
 
 /// The limits that only an archon has.
@@ -23,10 +24,13 @@ pub struct ArchonLimits<'a> {
     pub harness: HarnessKind,
     /// The context limit, in tokens, of that candidate.
     pub context_limit: u64,
+    /// The projects the archon may change, as `owner/repo`.
+    pub projects: &'a [String],
+    pub open_pull_requests: u32,
 }
 
 /// Returns the context section about the limits of an agent that starts on `host`: the CPU and memory limits when the
-/// host limits agents, and for an `archon` its own shares and other limits. An agent with none of these gets `None`.
+/// host limits agents, and for an `archon` its own shares, its other limits, and the projects it may change. An agent with none of these gets `None`.
 ///
 /// # Errors
 ///
@@ -35,7 +39,8 @@ pub fn agent_limits_context(host: &SandboxHost, archon: Option<ArchonLimits<'_>>
     let slice = host.systemd_run.as_ref().map(|_| host.slice_shares);
     let shared = slice.map(shared_limits).transpose()?;
     let own = archon.map(|archon| archon_limits(archon, slice)).transpose()?;
-    let sections: Vec<String> = shared.into_iter().chain(own).collect();
+    let projects = archon.and_then(archon_projects);
+    let sections: Vec<String> = shared.into_iter().chain(own).chain(projects).collect();
     Ok((!sections.is_empty()).then(|| sections.join("\n\n")))
 }
 
@@ -63,6 +68,17 @@ fn archon_limits(archon: ArchonLimits<'_>, slice: Option<Shares>) -> Result<Stri
         .replace("{{agent_wakes_per_day}}", &cap(archon.spec.agent_wakes_per_day))
         .replace("{{context_limit}}", &archon.context_limit.to_string())
         .replace("{{window_share}}", &window_share(archon.harness)))
+}
+
+/// Returns how an archon changes the projects it may change, or `None` when it may change none.
+fn archon_projects(archon: ArchonLimits<'_>) -> Option<String> {
+    let named: Vec<String> = archon.projects.iter().map(|repo| format!("`{repo}`")).collect();
+    (!named.is_empty()).then(|| {
+        ARCHON_PROJECTS
+            .trim_end()
+            .replace("{{allowed_projects}}", &named.join(", "))
+            .replace("{{open_pull_requests}}", &archon.open_pull_requests.to_string())
+    })
 }
 
 /// Returns the clause about the handoff that comes before the limit on a smaller model. agy reports no context window,

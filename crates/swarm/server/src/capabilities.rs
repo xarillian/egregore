@@ -16,7 +16,7 @@ use egregore_swarm_core::wire::{
     write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
     write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
-use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants, WakeSource};
+use egregore_swarm_core::{MuteAction, PULL_REQUEST_SOURCE, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
@@ -449,6 +449,11 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
         }
         let backend = self.backend()?;
         let mut item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        if item.source == PULL_REQUEST_SOURCE {
+            return Err(capnp::Error::failed(format!(
+                "the source `{PULL_REQUEST_SOURCE}` is only for the daemon's own mail about pull requests"
+            )));
+        }
         if let Some(identity) = &self.identity {
             // Pin sender provenance to the socket's identity so no agent can forge operator mail.
             item.peer_id = Some(identity.name.clone());

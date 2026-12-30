@@ -4,9 +4,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Child, Output};
 
 use egregore_divining_domain::SpecRecord;
 use egregore_divining_store::DiviningStore;
@@ -18,6 +16,7 @@ use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest}
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use crate::isolated;
+use crate::processes::{start_paused, wait_for_socket, with_gitlab};
 pub(crate) use crate::support::{git, text};
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -72,22 +71,9 @@ impl Factory {
         )?;
         fs::write(root.join("sandbox/text.md"), "1. Add `--flag`.\n")?;
         record(&root, EffectKind::Claim)?;
-        let daemon = outside(&root)
-            .args(["daemon", "run", "--paused", "--config"])
-            .arg(root.join("config.toml"))
-            .arg("--ledger")
-            .arg(root.join("daemon.db"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(root.join("daemon.err"))?)
-            .spawn()?;
+        let daemon = start_paused(&root)?;
         let factory = Self { root, daemon, gitlab };
-        let until = Instant::now() + Duration::from_secs(30);
-        while !factory.socket().exists() {
-            let said = fs::read_to_string(factory.root.join("daemon.err"))?;
-            assert!(Instant::now() < until, "the daemon served no agent socket: {said}");
-            thread::sleep(Duration::from_millis(25));
-        }
+        wait_for_socket(&factory.root, &factory.socket())?;
         Ok(factory)
     }
 
@@ -106,7 +92,7 @@ impl Factory {
 
     /// Runs egregore as the operator does, outside the sandbox.
     pub(crate) fn operator(&self, args: &[&str]) -> TestResult<Output> {
-        let mut command = outside(&self.root);
+        let mut command = with_gitlab(&self.root);
         command.args(args).arg("--ledger").arg(self.db()).current_dir(self.root.join("app"));
         Ok(command.output()?)
     }
@@ -180,16 +166,6 @@ fn record(root: &Path, kind: EffectKind) -> TestResult {
     let key = EffectKey { kind, subject, event: "episode 0".to_owned() };
     SqliteLedger::open(&root.join("daemon.db"))?.record_effect(&key, now)?;
     Ok(())
-}
-
-/// Returns a command with the daemon's home, tracker token, and fake `hc`.
-pub(crate) fn outside(root: &Path) -> Command {
-    let mut command = isolated::egregore(root);
-    command
-        .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
-        .env("GITLAB_TOKEN", "token")
-        .current_dir(root);
-    command
 }
 
 /// Runs egregore with an empty home, no tracker token, and the board socket at `socket`.

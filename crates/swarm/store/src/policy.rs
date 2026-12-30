@@ -467,12 +467,16 @@ impl SwarmStore {
     /// Maximum pending self-scheduled alarms permitted per persistent agent.
     pub const MAX_PENDING_ALARMS_PER_AGENT: usize = 32;
 
+    /// The `created_by` of an alarm that the daemon schedules. No archon can have this name.
+    pub const DAEMON: &str = "daemon";
+
     /// Schedules a one-shot alarm for `agent_name` to fire at `fire_at` with `reason`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `reason` is empty or the agent already holds
-    /// [`Self::MAX_PENDING_ALARMS_PER_AGENT`] pending alarms, or [`Error::Database`] on SQLite failure.
+    /// [`Self::MAX_PENDING_ALARMS_PER_AGENT`] pending alarms, or [`Error::Database`] on SQLite failure. Alarms created by
+    /// [`Self::DAEMON`] neither count nor are refused.
     pub fn schedule_alarm(
         &self,
         agent_name: &str,
@@ -488,13 +492,14 @@ impl SwarmStore {
         let pending_count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM archon_alarms WHERE agent_name = ?1 AND status = 'pending'",
-                params![agent_name],
+                "SELECT COUNT(*) FROM archon_alarms
+                 WHERE agent_name = ?1 AND status = 'pending' AND created_by <> ?2",
+                params![agent_name, Self::DAEMON],
                 |r| r.get(0),
             )
             .map_err(|err| db_err(&err))?;
         let pending_usize = usize::try_from(pending_count).unwrap_or(usize::MAX);
-        if pending_usize >= Self::MAX_PENDING_ALARMS_PER_AGENT {
+        if created_by != Self::DAEMON && pending_usize >= Self::MAX_PENDING_ALARMS_PER_AGENT {
             return Err(Error::Validation(format!(
                 "persistent agent `{agent_name}` already has {} pending alarms (limit {})",
                 pending_usize,

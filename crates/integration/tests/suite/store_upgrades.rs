@@ -16,6 +16,7 @@ use rusqlite::Connection;
 const OLDER_LAYOUT: &str = "
 ALTER TABLE daemon_state DROP COLUMN stopped;
 DROP TABLE stop_requests;
+DROP TABLE archon_worktrees;
 DROP TABLE pull_request_fingerprints;
 DROP INDEX triage_verdicts_head;
 ALTER TABLE triage_verdicts DROP COLUMN description;
@@ -105,7 +106,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 8), ("ledger", 6), ("swarm", 2)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 8), ("ledger", 7), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
     );
     drop(std::fs::remove_dir_all(&dir));
 }

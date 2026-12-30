@@ -9,6 +9,9 @@
 
 use std::path::Path;
 
+/// The files of the Inbox that the page of one issue uses too. A mod can only import from its own folder.
+const SHARED_WITH_ITEM: [&str; 3] = ["answering.js", "item.js", "items.js"];
+
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -17,18 +20,27 @@ fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
             walk(&p, base, root, out);
         } else {
             let path = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-            println!("cargo:rerun-if-changed={path}");
             let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            out.push(format!("    ({rel:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{path}\"))),"));
+            out.push(include(&rel, &path));
         }
     }
 }
 
-fn embed(base: &Path, folder: &str, name: &str, file: &str) {
+/// Embeds the file at `path` of the package as `rel`.
+fn include(rel: &str, path: &str) -> String {
+    println!("cargo:rerun-if-changed={path}");
+    format!("    ({rel:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{path}\"))),")
+}
+
+fn files(base: &Path, folder: &str) -> Vec<String> {
     println!("cargo:rerun-if-changed={folder}");
     let mut lines = Vec::new();
     let root = base.join(folder);
     walk(&root, base, &root, &mut lines);
+    lines
+}
+
+fn embed(lines: &[String], name: &str, file: &str) {
     let code = format!("pub const {name}: &[(&str, &[u8])] = &[\n{}\n];\n", lines.join("\n"));
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
@@ -36,9 +48,11 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
 fn main() {
     egregore_build_commit::embed().expect("cannot name the commit");
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    embed(&base, "defaults/mods", "DEFAULT_MODS", "default_mods.rs");
-    embed(&base, "defaults/icons", "DEFAULT_ICONS", "default_icons.rs");
-    embed(&base, "defaults/frame", "FRAME_MODS", "frame_mods.rs");
+    let mut mods = files(&base, "defaults/mods");
+    mods.extend(SHARED_WITH_ITEM.map(|file| include(&format!("item/{file}"), &format!("defaults/mods/inbox/{file}"))));
+    embed(&mods, "DEFAULT_MODS", "default_mods.rs");
+    embed(&files(&base, "defaults/icons"), "DEFAULT_ICONS", "default_icons.rs");
+    embed(&files(&base, "defaults/frame"), "FRAME_MODS", "frame_mods.rs");
 
     // Windows takes the window, taskbar and Start menu icon from the program file.
     #[cfg(windows)]

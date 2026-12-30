@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
@@ -850,6 +850,7 @@ export default class KitchenSink extends View {
       .h(760)
       .bg("#111827")
       .text_color("#f8fafc")
+      .child(div().size(20).child(Terminal.new("agent", { terminal: "t1" })))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {
           this.events.push("size-change");
