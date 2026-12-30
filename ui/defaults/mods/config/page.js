@@ -78,9 +78,6 @@ export class SettingsPage extends View {
     this.isStale = this.v.draft.size > 0;
   }
 
-  // Runs after each preview. The Config page shows a project that was added.
-  openAdded(_cx) {}
-
   // Reads what a draw shows. Each `render` calls it first.
   beginDraw() {
     this.t = theme();

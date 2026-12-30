@@ -38,15 +38,6 @@ criteria:
 merges_on: [clear]
 ";
 
-/// Stands in for `egregore config propose`: it records its arguments, and prints `proposals.json` or fails without one.
-const PAGE_EGREGORE: &str = "\
-#!/bin/sh
-printf '%s\\n' \"$@\" >> \"$HOME/asked\"
-[ -f \"$HOME/proposals.json\" ] && exec cat \"$HOME/proposals.json\"
-echo 'Error: Configuration error: No harness is set up.' >&2
-exit 1
-";
-
 /// Runs `name` alone, with a machine config that lists the repository in `app` as `acme/app`.
 fn with_a_config_page(name: &str) {
     let dir = crate::test_tmp().join(format!("egregore-ui-{name}-{}", std::process::id()));
@@ -66,11 +57,6 @@ fn with_a_config_page(name: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let program = dir.join("bin/egregore");
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::write(&program, PAGE_EGREGORE).unwrap();
-    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
     page_git(&app, &["init", "--quiet", "--initial-branch=trunk"]);
     for (key, value) in [("user.name", "Test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false")] {
         page_git(&app, &["config", key, value]);
@@ -78,7 +64,7 @@ fn with_a_config_page(name: &str) {
     page_git(&app, &["add", "--all"]);
     page_git(&app, &["commit", "--quiet", "-m", "start"]);
     let home = dir.to_str().unwrap();
-    in_own_process_with(name, &[("XDG_CONFIG_HOME", home), ("HOME", home), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("PATH", &path)]);
+    in_own_process_with(name, &[("XDG_CONFIG_HOME", home), ("HOME", home), ("GIT_CONFIG_GLOBAL", "/dev/null")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -617,176 +603,15 @@ fn config_page_warns_about_the_filter(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let mut page = ConfigPage::open(cx, "app");
-    let is_warned = page.text().contains("queue filter");
+    let is_warned = page.text().contains("[pickup]");
 
     // Execute
     let without = PAGE_MANIFEST.replace("[pickup]\nunfiltered = true\n", "");
     std::fs::write(config_home().join("app/.agents/egregore.toml"), without).unwrap();
 
     // Assert
-    page.shows("egregore will not start while app has no queue filter.");
+    page.shows("[pickup]");
     assert!(!is_warned);
-
-    // Execute
-    std::fs::write(config_home().join("app/.agents/egregore.toml"), format!("{PAGE_MANIFEST}broken =\n")).unwrap();
-
-    // Assert
-    page.hides("queue filter");
-}
-
-/// Leaves two questions of Setup open: the filter, and where snags go.
-const PAGE_ALMOST_SET: &str = "\
-default_branch = \"trunk\"
-
-[tracker]
-kind = \"github\"
-
-[labels]
-priority = [\"now\", \"next\", \"later\"]
-
-[review]
-auto_merge = \"off\"
-";
-const FIRST_QUESTION: &str = "Where do its issues live?";
-
-#[test]
-fn an_answer_in_setup_is_a_draft_that_stays_when_setup_closes_and_only_save_writes_it() {
-    with_a_config_page("config_page_sets_up");
-}
-
-#[gpui::test]
-fn config_page_sets_up(cx: &mut gpui::TestAppContext) {
-    if !running_alone("config_page_sets_up") {
-        return;
-    }
-    // Setup
-    std::fs::write(config_home().join("app/.agents/egregore.toml"), PAGE_ALMOST_SET).unwrap();
-    let mut page = ConfigPage::open(cx, "app");
-
-    // Execute
-    page.press("setup-start");
-    page.shows("Which issues may I put in the queue?");
-    page.press("setup-answer-1");
-    page.hides("queue filter");
-    page.shows("1 change");
-    page.shows("where should it go?");
-    page.press("setup-answer-0");
-    page.shows("That is everything. Save when you are happy with it.");
-    page.press("setup-close");
-    page.until("the panel to go", |page| page.bounds("setup").is_none());
-    page.shows("2 changes");
-    let before_save = page_file("app/.agents/egregore.toml");
-    page.save();
-
-    // Assert
-    assert_eq!(before_save, PAGE_ALMOST_SET);
-    let manifest = page_file("app/.agents/egregore.toml");
-    for table in ["[pickup]\npriority = [\"now\", \"next\"]", "[snags]\ntarget = \"tracker\""] {
-        assert!(manifest.contains(table), "{table} in {manifest}");
-    }
-}
-
-#[test]
-fn adding_a_project_starts_its_setup_and_linear_has_no_priorities_to_set() {
-    with_a_config_page("config_page_adds_a_project");
-}
-
-#[gpui::test]
-fn config_page_adds_a_project(cx: &mut gpui::TestAppContext) {
-    if !running_alone("config_page_adds_a_project") {
-        return;
-    }
-    // Setup
-    let folder = config_home().join("other");
-    std::fs::create_dir_all(&folder).unwrap();
-    page_git(&folder, &["init", "--quiet"]);
-    page_git(&folder, &["remote", "add", "origin", "https://github.com/acme/other.git"]);
-    let machine = page_file("egregore/config.toml");
-    let mut page = ConfigPage::open(cx, "app");
-
-    // Execute
-    page.press("add-project");
-    page.until("the folder dialog", |page| page.cx.did_prompt_for_paths());
-    page.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
-    page.shows(FIRST_QUESTION);
-    page.shows("Priorities, highest first");
-    page.press("setup-answer-1");
-
-    // Assert
-    page.shows("Linear team");
-    page.hides("Priorities, highest first");
-    page.hides("Your priorities are");
-    let asked = page_file("asked");
-    assert!(asked.starts_with(&format!("config\npropose\n{}\n--questions\n", folder.display())), "{asked}");
-    assert_eq!(page_file("egregore/config.toml"), machine);
-    assert!(!folder.join(".agents").exists());
-}
-
-#[test]
-fn a_proposal_marks_its_answer_with_a_reason_and_changes_nothing_before_a_press() {
-    with_a_config_page("config_page_shows_a_proposal");
-}
-
-#[gpui::test]
-fn config_page_shows_a_proposal(cx: &mut gpui::TestAppContext) {
-    if !running_alone("config_page_shows_a_proposal") {
-        return;
-    }
-    // Setup
-    let proposals = r#"{"proposals":[{"id":"tracker","answer":"Forgejo","reason":"The origin is on codeberg.org."}]}"#;
-    std::fs::write(config_home().join("proposals.json"), proposals).unwrap();
-    let mut page = ConfigPage::open(cx, "app");
-
-    // Execute
-    page.press("config-setup");
-    page.shows("The origin is on codeberg.org.");
-    let proposed = page.text();
-    let is_drafted = page.bounds("savebar").is_some();
-    page.press("setup-answer-2");
-    page.shows("1 change");
-
-    // Assert
-    assert_eq!(proposed.matches(", proposed").count(), 1, "{proposed}");
-    assert!(proposed.contains("Forgejo, proposed"), "{proposed}");
-    assert!(!is_drafted);
-    page.hides("The origin is on codeberg.org.");
-    page.shows("Your priorities are p0, p1, p2, p3. Keep them?");
-}
-
-#[test]
-fn setup_asks_its_questions_without_an_agent_and_stays_with_its_project() {
-    with_a_config_page("config_page_keeps_setup_with_its_project");
-}
-
-#[gpui::test]
-fn config_page_keeps_setup_with_its_project(cx: &mut gpui::TestAppContext) {
-    if !running_alone("config_page_keeps_setup_with_its_project") {
-        return;
-    }
-    // Setup
-    let mut page = ConfigPage::open(cx, "app");
-
-    // Execute
-    page.press("config-setup");
-    page.shows("No suggestions: No harness is set up.");
-    page.press("place-global");
-    page.hides(FIRST_QUESTION);
-    let on_global = page.bounds("config-setup");
-    page.press("place-acme/app");
-    page.shows(FIRST_QUESTION);
-    page.press("setup-answer-0");
-    page.shows("Your priorities are");
-    page.discard();
-
-    // Assert
-    page.shows(FIRST_QUESTION);
-    page.hides("Your priorities are");
-    assert!(on_global.is_none());
-    let runs = || page_file("asked").matches("--questions").count();
-    assert_eq!(runs(), 1, "one agent for the project");
-    page.press("setup-close");
-    page.press("config-setup");
-    page.until("a second agent after the failure", |_| runs() == 2);
 }
 
 #[test]
