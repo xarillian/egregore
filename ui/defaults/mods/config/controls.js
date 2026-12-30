@@ -89,8 +89,8 @@ export class Controls {
   lines(id, spec) {
     const { t, fields } = this.page;
     const state = fields.ask(id, { rows: 3, grows: 14, ...spec });
-    const frame = div().id(id).w_full().min_h(44).px(11).py(9).bg(t.raised).cursor_text().when(spec.isCode, mono);
-    return frame.when(state !== null, el => el.child(Textarea.new(state).w_full().text_size(spec.isCode ? 13 : 15).text_color(t.foreground)
+    const frame = div().id(id).w_full().min_h(44).px(11).py(9).bg(t.raised).cursor_text().when(spec.isCode, el => mono(el).line_height(1.6));
+    return frame.when(state !== null, el => el.child(Textarea.new(state).w_full().text_size(spec.isCode ? 13.5 : 15).text_color(t.foreground)
       .when(spec.height !== undefined, area => area.h(spec.height))));
   }
 
@@ -374,7 +374,7 @@ export class Controls {
         return this.picks([this.choice(`${id}-none`, row.none, !on.length, () => set([]), own),
           ...row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, on.includes(choice), () => set(toggled(choice)), own))]);
       }
-      case "menu": return this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name });
+      case "menu": return h_flex().child(this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name }));
       case "hour": return this.select(id, Array.from({ length: 24 }, (_, h) => [h, hour(h)]), shown, set, { width: 110, label: row.name });
       case "model": return this.model(id, row, shown, set, row.width);
       case "list": return this.list(id, row, shown ?? [], items => set(items.length ? items : row.def?.length === 0 && own ? null : items), held);
@@ -412,7 +412,7 @@ export class Controls {
 
   help(id, text) {
     const { t } = this.page;
-    return div().max_w(590).line_height(1.55).text_color(t.muted).child(this.prose(id, text, t.muted));
+    return div().max_w(650).line_height(1.55).text_color(t.muted).child(this.prose(id, text, t.muted));
   }
 
   // Text whose backticks hold code.

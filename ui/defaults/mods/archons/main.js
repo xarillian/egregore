@@ -90,7 +90,7 @@ export default class Archons extends SettingsPage {
     return v_flex().w_full().max_w(860).mb(18)
       .child(h_flex().w_full().items_center().gap(8).mb(6).child(div().flex_1().text_size(18).font_semibold().child(archon.isAeon ? "Custom instructions" : "Instructions"))
         .child(mono(div().min_w(0).truncate()).text_size(13).text_color(t.muted).child(this.shortPath(archon.project, path))))
-      .child(controls.lines(`prompt-${archon.full_name}`, { value, isCode: true, live: true, rows: archon.isAeon ? 4 : 10, grows: 24, commit }))
+      .child(controls.lines(`prompt-${archon.full_name}`, { value, isCode: true, live: true, rows: archon.isAeon ? 3 : 8, grows: 20, commit }).min_h(archon.isAeon ? 90 : 200))
       .when(refusal !== null, el => el.child(div().id("prompt-refusal").mt(6).text_color(t.red_text).child(refusal ?? "")))
       .when(Boolean(archon.isAeon), el => el.child(div().mt(8).child(controls.help("aeon-note", AEON_NOTE))));
   }
@@ -117,7 +117,7 @@ export default class Archons extends SettingsPage {
     const archon = this.shown();
     const head = this.header.draw(archon);
     if (archon.isAeon && !v.isAeonOn()) {
-      return [...head, div().max_w(590).mb(14).text_color(t.muted).child("The aeon does not run on this computer. Turn it on to talk with it, and to have it watch every agent."),
+      return [...head, div().max_w(650).mb(14).text_color(t.muted).child("The aeon does not run on this computer. Turn it on to talk with it, and to have it watch every agent."),
         div().child(this.controls.choice("aeon-on", "Turn on", true, () => v.turnAeonOn()))];
     }
     const hasActivity = this.part === PARTS[0][0] && !archon.isAeon && !archon.isNew;
