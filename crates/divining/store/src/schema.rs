@@ -125,11 +125,9 @@ CREATE TABLE IF NOT EXISTS reactions (
 );
 
 CREATE TABLE IF NOT EXISTS reminders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    thread_id TEXT NOT NULL UNIQUE REFERENCES threads(id),
+    thread_id TEXT PRIMARY KEY NOT NULL REFERENCES threads(id),
     -- In seconds since the epoch. A reminder without it ends on a change.
-    due_at INTEGER,
-    set_at INTEGER NOT NULL
+    due_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS bridge_cursors (
@@ -334,30 +332,26 @@ fn drop_weight_proposals(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
-/// Adds the columns that reminders use, and turns each `snooze` reaction into a reminder that ends on a change. A thread
+/// Adds `threads.blocks_work`, and turns each `snooze` reaction into a reminder that ends on a change. A thread
 /// with activity since its snooze returns to the feed instead, because it has changed already. The statements run each
 /// time the database opens, because a daemon that still runs an older binary can write a snooze until it restarts. The
 /// `divining` version 9 row marks the first run.
 fn replace_snoozes(conn: &Connection) -> Result<()> {
     let tx = write_transaction(conn)?;
-    if !table_has_column(&tx, "held_answers", "reminder_id")? {
-        tx.execute_batch(
-            "ALTER TABLE held_answers ADD COLUMN reminder_id INTEGER REFERENCES reminders(id) ON DELETE SET NULL;",
-        )
-        .db()?;
-    }
     if !table_has_column(&tx, "threads", "blocks_work")? {
         // It stays NULL until a pass of the daemon records which threads block work.
         tx.execute_batch("ALTER TABLE threads ADD COLUMN blocks_work INTEGER;").db()?;
     }
     // Delete the held snoozes, because `HeldAction` no longer decodes them.
     tx.execute_batch(
-        "INSERT OR IGNORE INTO reminders (thread_id, due_at, set_at)
-         SELECT t.id, NULL, MAX(r.created_at) FROM reactions r JOIN threads t ON t.id = r.thread_id
+        "INSERT OR IGNORE INTO reminders (thread_id, due_at)
+         SELECT t.id, NULL FROM reactions r JOIN threads t ON t.id = r.thread_id
          WHERE r.target_kind = 'thread' AND r.kind = 'snooze' AND t.status = 'open'
          GROUP BY t.id HAVING t.last_activity_at <= MAX(r.created_at);
          DELETE FROM held_answers WHERE json_extract(action_json, '$.reaction') = 'snooze';
          DELETE FROM reactions WHERE kind = 'snooze';
+         -- An empty index spares each later open a scan of the whole log.
+         CREATE INDEX IF NOT EXISTS attention_log_snoozes ON attention_log(kind) WHERE kind = 'thread_snoozed';
          UPDATE attention_log SET kind = 'reminder_set' WHERE kind = 'thread_snoozed';
          INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 9, 0);",
     )

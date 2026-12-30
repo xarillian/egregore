@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use crate::reads::mark_read_as_of;
-use crate::reminders::set_reminder;
+use crate::reminders::{end_reminder, set_reminder};
 use crate::specs::{Revision, revise_attachment};
 use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
@@ -30,8 +30,7 @@ pub enum BoardWrite {
     Verdict(AttachmentVerdict),
     /// The row id of the reaction.
     Reaction(i64),
-    /// The row id of the reminder.
-    Reminder(i64),
+    Reminder,
 }
 
 /// What [`DiviningStore::apply_held`] did with an answer.
@@ -68,8 +67,7 @@ impl DiviningStore {
     fn hold_answer(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         refuse_second_answer(&self.conn, action)?;
         let thread_id = self.check_applies(action, period.now_ms)?;
-        let row =
-            NewRow { thread_id: &thread_id, action, state: HeldState::Waiting, reaction_id: None, reminder_id: None };
+        let row = NewRow { thread_id: &thread_id, action, state: HeldState::Waiting, reaction_id: None };
         insert_row(&self.conn, &row, period)
     }
 
@@ -77,12 +75,11 @@ impl DiviningStore {
     fn hold_applied(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         let tx = write_transaction(&self.conn)?;
         let thread_id = thread_of(&tx, action)?;
-        let (reaction_id, reminder_id) = match write_action(&tx, action, period.now_ms)? {
-            BoardWrite::Reaction(id) => (Some(id), None),
-            BoardWrite::Reminder(id) => (None, Some(id)),
-            BoardWrite::Reply(..) | BoardWrite::Verdict(_) => (None, None),
+        let reaction_id = match write_action(&tx, action, period.now_ms)? {
+            BoardWrite::Reaction(id) => Some(id),
+            BoardWrite::Reminder | BoardWrite::Reply(..) | BoardWrite::Verdict(_) => None,
         };
-        let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id, reminder_id };
+        let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id };
         let id = insert_row(&tx, &row, period)?;
         tx.commit().db()?;
         Ok(id)
@@ -149,22 +146,16 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if nothing is held under `id`, and [`Error::Database`] on SQLite failure.
     pub fn undo_held(&self, id: u64) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
-        let applied: Option<(Option<i64>, Option<i64>)> = tx
-            .query_row(
-                "SELECT reaction_id, reminder_id FROM held_answers WHERE id = ?1",
-                params![to_i64(id, "id")?],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .db()?;
-        let Some((reaction_id, reminder_id)) = applied else {
+        let Some(held) = read_held(&tx, id)? else {
             return Err(Error::Validation("This can no longer be undone.".to_owned()));
         };
-        if let Some(reaction_id) = reaction_id {
-            tx.execute("DELETE FROM reactions WHERE id = ?1", params![reaction_id]).db()?;
-        }
-        if let Some(reminder_id) = reminder_id {
-            tx.execute("DELETE FROM reminders WHERE id = ?1", params![reminder_id]).db()?;
+        match &held.action {
+            HeldAction::Reminder { thread_id, .. } => end_reminder(&tx, thread_id)?,
+            HeldAction::Reaction { .. } => {
+                let reaction = "DELETE FROM reactions WHERE id = (SELECT reaction_id FROM held_answers WHERE id = ?1)";
+                tx.execute(reaction, params![to_i64(id, "id")?]).db()?;
+            }
+            HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {}
         }
         delete_row(&tx, id)?;
         tx.commit().db()
@@ -285,7 +276,7 @@ fn write_action(conn: &Connection, action: &HeldAction, now_ms: u64) -> Result<B
         }
         HeldAction::Reminder { thread_id, when } => {
             let reminder = Reminder { due_at: when.due_at(at, &TimeZone::system())? };
-            set_reminder(conn, thread_id, reminder, at).map(BoardWrite::Reminder)
+            set_reminder(conn, thread_id, reminder).map(|()| BoardWrite::Reminder)
         }
     }
 }
@@ -344,21 +335,19 @@ struct NewRow<'a> {
     action: &'a HeldAction,
     state: HeldState,
     reaction_id: Option<i64>,
-    reminder_id: Option<i64>,
 }
 
 fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result<u64> {
     conn.execute(
         "INSERT INTO held_answers
-         (thread_id, attachment_id, action_json, state, reaction_id, reminder_id, undo_until_ms, undo_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (thread_id, attachment_id, action_json, state, reaction_id, undo_until_ms, undo_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             row.thread_id.as_str(),
             row.action.attachment_id().map(|id| id.as_str()),
             row.action.to_json()?,
             row.state.as_str(),
             row.reaction_id,
-            row.reminder_id,
             undo_until(period)?,
             to_i64(period.undo_ms, "undo_ms")?,
         ],
@@ -417,11 +406,10 @@ fn decode_row(row: RawRow) -> Result<HeldAnswer> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use egregore_contracts::ids::{BoardId, ThreadId};
+    use egregore_contracts::ids::ThreadId;
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
-        NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter,
-        ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewReply, NewSpec, NewVerdict,
+        ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter, ThreadStatus, VerdictKind,
     };
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -429,26 +417,12 @@ mod tests {
 
     use super::{Application, UndoPeriod};
     use crate::DiviningStore;
-    use crate::tests::{new_database, thread_opened};
+    use crate::tests::{new_database, post_by, thread_opened};
 
     const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000_000, undo_ms: 8_000 };
 
     fn post(store: &DiviningStore, payload: AttachmentPayload) -> ThreadDetail {
-        store
-            .post_thread(&NewThread {
-                id: None,
-                board_id: BoardId::parse("acme").expect("board"),
-                author_id: "servitor-1".to_owned(),
-                author_role: AuthorRole::Servitor,
-                title: "Bump ureq?".to_owned(),
-                body: String::new(),
-                urgency: Urgency::Normal,
-                parent_ref: None,
-                attachments: vec![NewAttachment { id: None, payload }],
-                tags: Vec::new(),
-                created_at: 1_000,
-            })
-            .expect("post thread")
+        post_by(store, "servitor-1", vec![payload])
     }
 
     fn file_request() -> AttachmentPayload {

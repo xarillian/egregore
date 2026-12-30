@@ -3,6 +3,8 @@
 use std::fmt::Display;
 
 use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 
 use crate::error::{Error, Result};
 
@@ -17,6 +19,19 @@ pub fn rfc3339_utc<T: TryInto<i64> + Copy + Display>(epoch_secs: T) -> Result<St
         .ok()
         .and_then(|secs| Timestamp::from_second(secs).ok())
         .map(|timestamp| timestamp.to_string())
+        .ok_or_else(|| Error::Validation(format!("time {epoch_secs} is out of range")))
+}
+
+/// Returns the date and time of day at `epoch_secs` (Unix epoch seconds) in `zone`.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] when the time is too late for a calendar date.
+pub fn local_datetime(epoch_secs: u64, zone: &TimeZone) -> Result<DateTime> {
+    i64::try_from(epoch_secs)
+        .ok()
+        .and_then(|secs| Timestamp::from_second(secs).ok())
+        .map(|timestamp| zone.to_datetime(timestamp))
         .ok_or_else(|| Error::Validation(format!("time {epoch_secs} is out of range")))
 }
 

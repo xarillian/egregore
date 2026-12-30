@@ -61,44 +61,29 @@ impl BoardStore for DiviningSpecStore {
 
     fn record_blocking_requests(&self, requests: &[BlockingRequest], read_at: u64) -> Result<()> {
         self.with_store(|store| {
-            let questions = store.questions()?;
-            let open = store.list_threads(None, ThreadFilter::OpenOnly)?;
             let mut blocking = BTreeSet::new();
             for request in requests {
-                match request {
-                    BlockingRequest::Question(id) => {
-                        let asked = questions.iter().find(|question| question.id == *id);
-                        let thread = asked.and_then(|question| question.thread_id.as_deref());
-                        blocking.extend(thread.map(ThreadId::parse).transpose()?);
-                    }
-                    BlockingRequest::FileRequest(thread) => {
-                        blocking.insert(ThreadId::parse(thread)?);
-                    }
-                    BlockingRequest::Spec { repo, issue } => {
-                        blocking.extend(spec_threads(store, &open, &repo.to_string(), &issue.to_string())?);
-                    }
-                    BlockingRequest::LintHold { repo, pull_request } => {
-                        let title = lint_hold_title(repo, *pull_request);
-                        let holds = open.iter().filter(|thread| is_lint_hold(thread, &title));
-                        blocking.extend(holds.map(|thread| thread.id.clone()));
-                    }
-                }
+                blocking.extend(threads_of(store, request)?);
             }
             store.record_blocking_threads(&blocking, read_at)
         })
     }
 }
 
-/// Returns the threads among `open` that carry a spec for `issue` of `repo`.
-fn spec_threads(store: &DiviningStore, open: &[ThreadSummary], repo: &str, issue: &str) -> Result<Vec<ThreadId>> {
-    let mut threads = Vec::new();
-    for thread in open.iter().filter(|thread| thread.unresolved_attachments > 0) {
-        let on_issue = |payload: &AttachmentPayload| matches!(payload, AttachmentPayload::SpecDraft { repo: of, issue: on, .. } if of == repo && on == issue);
-        if has_attachment(store, &thread.id, on_issue)? {
-            threads.push(thread.id.clone());
+/// Returns the threads that put `request` before the operator.
+fn threads_of(store: &DiviningStore, request: &BlockingRequest) -> Result<Vec<ThreadId>> {
+    match request {
+        BlockingRequest::Question(id) => {
+            store.expect_question(id)?.thread_id.iter().map(|thread| ThreadId::parse(thread)).collect()
+        }
+        BlockingRequest::FileRequest(thread) => Ok(vec![ThreadId::parse(thread)?]),
+        BlockingRequest::Spec { repo, issue } => store.threads_with_spec(&repo.to_string(), &issue.to_string()),
+        BlockingRequest::LintHold { repo, pull_request } => {
+            let title = lint_hold_title(repo, *pull_request);
+            let open = store.list_threads(Some(&spec_board(&repo.to_string())?), ThreadFilter::OpenOnly)?;
+            Ok(open.into_iter().filter(|thread| is_lint_hold(thread, &title)).map(|thread| thread.id).collect())
         }
     }
-    Ok(threads)
 }
 
 fn lint_hold_title(repo: &RepoId, pr_number: u64) -> String {
@@ -147,18 +132,9 @@ fn open_approvals(store: &DiviningStore) -> Result<Vec<OpenRequest>> {
 }
 
 fn asks_for_files(store: &DiviningStore, thread: &ThreadId) -> Result<bool> {
-    has_attachment(store, thread, |payload| matches!(payload, AttachmentPayload::FileRequest { .. }))
-}
-
-/// Returns whether `thread` exists and has an attachment that `matches` picks.
-fn has_attachment(
-    store: &DiviningStore,
-    thread: &ThreadId,
-    matches: impl Fn(&AttachmentPayload) -> bool,
-) -> Result<bool> {
     let Some(thread) = store.get_thread(thread)? else { return Ok(false) };
     for attachment in &thread.attachments {
-        if matches(&attachment.decode_payload()?) {
+        if matches!(attachment.decode_payload()?, AttachmentPayload::FileRequest { .. }) {
             return Ok(true);
         }
     }
