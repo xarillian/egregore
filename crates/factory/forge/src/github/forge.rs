@@ -263,9 +263,10 @@ impl CodeForge for GitHubAdapter {
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
-            query($owner: String!, $name: String!) {
+            query($owner: String!, $name: String!, $after: String) {
               repository(owner: $owner, name: $name) {
-                pullRequests(first: 50, states: OPEN) {
+                pullRequests(first: 25, states: OPEN, after: $after) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     number
                     title
@@ -309,8 +310,9 @@ impl CodeForge for GitHubAdapter {
             }
         ";
         let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name });
-        let data: GraphQlOpenPrsData = self.graphql(query, &variables)?;
-        let nodes = data.repository.map(|r| r.pull_requests.nodes).unwrap_or_default();
+        let nodes = self.graphql_pages(query, variables, |data: GraphQlOpenPrsData| {
+            data.repository.map(|repository| repository.pull_requests).ok_or_else(|| self.repository_not_found())
+        })?;
 
         let mut out = Vec::with_capacity(nodes.len());
         for pr in nodes {

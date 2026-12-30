@@ -418,7 +418,7 @@ fn github(served: &SharedServed) -> std::io::Result<MockServer> {
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             let nodes: Vec<_> = served.pull_requests.iter().map(github_pull_request).collect();
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } } }).to_string())
         }
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),

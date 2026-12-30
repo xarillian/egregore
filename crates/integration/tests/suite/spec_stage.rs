@@ -352,7 +352,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
         ),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (
             200,
@@ -369,7 +369,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
         ),
         ("POST", "/graphql") => {
             let node = github_issue_node(21, &read(&status_served));
-            (200, serde_json::json!({ "data": { "search": { "nodes": [node] } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [node] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }

@@ -140,7 +140,7 @@ fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
