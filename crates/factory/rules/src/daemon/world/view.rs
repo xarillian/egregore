@@ -741,7 +741,7 @@ impl<'a> WorldView<'a> {
 
     /// Returns whether a live agent works on `issue_id` in `repo` that the daemon launched without claiming the issue.
     #[must_use]
-    pub fn has_unclaimed_agent(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+    pub(crate) fn has_agent_without_claim(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.ledger.unclaimed_launches.contains(&(repo.clone(), issue_id.clone()))
             && self
                 .issue_fingerprint(repo, issue_id)

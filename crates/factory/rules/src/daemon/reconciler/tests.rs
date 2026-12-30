@@ -759,38 +759,51 @@ fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
 
 #[test]
 fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_nothing_keeps_the_issue_from_pickup() {
-    // Setup: an agent works on the issue and carries its fingerprint.
+    // Setup
     let app = repo("acme/app");
-    let claims_of = |stage, launch: Option<&RepoId>, terminals: Vec<TerminalInfo>| {
-        let snapshot = WorldSnapshot {
-            projects: vec![plain_project(&app, vec![issue_at(&app, 5, stage)])],
-            terminals,
-            current_hour: 14,
-            now_epoch_secs: 1_000,
-        };
-        let key = (app.clone(), IssueId::GitHub(5));
-        let mut ledger = LedgerSnapshot::default();
-        ledger.claim_episodes.insert(key.clone(), 2);
-        ledger.fingerprints.insert(key, issue_fingerprint("#5"));
-        ledger.unclaimed_launches.extend(launch.map(|repo| (repo.clone(), IssueId::GitHub(5))));
-        let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
-        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        Dispatch.reconcile(&view)
+    let issue = (app.clone(), IssueId::GitHub(5));
+    let intents = |stage, unclaimed_launches, terminals| {
+        let mut world = SlotWorld::new(claude_slots(2), plain_project(&app, vec![issue_at(&app, 5, stage)]), terminals);
+        world.ledger.claim_episodes.insert(issue.clone(), 2);
+        world.ledger.fingerprints.insert(issue.clone(), issue_fingerprint("#5"));
+        world.ledger.unclaimed_launches = unclaimed_launches;
+        world.run(&Dispatch)
     };
+    let launched = || BTreeSet::from([issue.clone()]);
     let agent = || vec![agent_on("t1", &app, "#5", "implementation", "working")];
 
     // Execute
-    let launched_only = claims_of(Stage::Ready, Some(&app), agent());
-    let claimed_before = claims_of(Stage::Ready, None, agent());
-    let held_from_pickup = claims_of(Stage::UnderSpecified, Some(&app), agent());
-    let agent_gone = claims_of(Stage::Ready, Some(&app), Vec::new());
+    let agent_works = intents(Stage::Ready, launched(), agent());
+    let claimed_before = intents(Stage::Ready, BTreeSet::new(), agent());
+    let held_from_pickup = intents(Stage::UnderSpecified, launched(), agent());
+    let agent_gone = intents(Stage::Ready, launched(), Vec::new());
 
     // Assert
     let claim = [Intent::claim_issue(app.clone(), IssueId::GitHub(5), 2)];
-    assert_eq!(launched_only, claim);
+    assert_eq!(agent_works, claim);
     assert_eq!(claimed_before, []);
     assert_eq!(held_from_pickup, []);
-    assert_eq!(agent_gone[1..], claim);
+    assert_eq!(agent_gone[1..], claim, "the claim of the launch that dispatch plans again");
+}
+
+#[test]
+fn a_missing_claim_comes_after_each_launch_so_that_a_tracker_which_refuses_it_stops_none() {
+    // Setup
+    let app = repo("acme/app");
+    let issues = vec![issue_at(&app, 5, Stage::Ready), issue_at(&app, 6, Stage::Ready)];
+    let agent = agent_on("t1", &app, "#5", "implementation", "working");
+    let mut world = SlotWorld::new(claude_slots(2), plain_project(&app, issues), vec![agent]);
+    let unclaimed = (app.clone(), IssueId::GitHub(5));
+    world.ledger.fingerprints.insert(unclaimed.clone(), issue_fingerprint("#5"));
+    world.ledger.unclaimed_launches.insert(unclaimed);
+
+    // Execute
+    let intents = world.run(&Dispatch);
+
+    // Assert
+    assert_eq!(launches(&intents[..1]).len(), 1);
+    let claims = [6, 5].map(|issue| Intent::claim_issue(app.clone(), IssueId::GitHub(issue), 0));
+    assert_eq!(intents[1..], claims);
 }
 
 fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {

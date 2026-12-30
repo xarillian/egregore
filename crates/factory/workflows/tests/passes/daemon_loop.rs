@@ -690,12 +690,18 @@ fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResu
     Ok(())
 }
 
-/// A log that pauses the daemon at its first line, which a sweep writes once it asked an agent.
-struct PausesAfterAnAsk<'a>(&'a dyn LedgerStore);
+/// A log that pauses the daemon at each line it records while `is_due` holds.
+struct PausesOnceDue<'a> {
+    ledger: &'a dyn LedgerStore,
+    is_due: &'a dyn Fn() -> bool,
+}
 
-impl DaemonLog for PausesAfterAnAsk<'_> {
+impl DaemonLog for PausesOnceDue<'_> {
     fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
+        if (self.is_due)() {
+            self.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)?;
+        }
+        Ok(())
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -709,9 +715,11 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     let factory = Factory::new("", "")?;
     let agents = implementing(&factory, &[42, 43])?;
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
+    // A sweep writes its first line once it asked an agent.
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &|| true };
 
     // Execute
-    ask_agents_to_stop(&factory.herdr, &factory.ledger, &PausesAfterAnAsk(&factory.ledger), 1_000)?;
+    ask_agents_to_stop(&factory.herdr, &factory.ledger, &log, 1_000)?;
 
     // Assert
     let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
@@ -720,29 +728,14 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     Ok(())
 }
 
-/// A log that pauses the daemon at the first line after an agent started.
-struct PausesAfterALaunch<'a>(&'a Factory);
-
-impl DaemonLog for PausesAfterALaunch<'_> {
-    fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-        if self.0.herdr.launched_issues().is_empty() {
-            return Ok(());
-        }
-        self.0.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        epoch_secs.to_string()
-    }
-}
-
 #[test]
 fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_agent() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
     factory.app.file(42, "Load the manifest");
     factory.app.file(43, "Draw the graph");
-    let log = PausesAfterALaunch(&factory);
+    let has_launched = || !factory.herdr.launched_issues().is_empty();
+    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &has_launched };
     let deps = DaemonDeps { log: &log, ..factory.deps() };
 
     // Execute
