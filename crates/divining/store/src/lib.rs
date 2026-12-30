@@ -796,6 +796,33 @@ mod tests {
         drop(std::fs::remove_file(&path));
     }
 
+    #[test]
+    fn a_spec_withdrawn_from_the_board_takes_no_verdict() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
+
+        // Execute
+        store
+            .resolve_with_reply(&NewReply {
+                id: None,
+                thread_id: thread.summary.id,
+                parent_message_id: None,
+                author_id: "egregore".to_owned(),
+                author_role: AuthorRole::Factory,
+                body: "The issue closed.".to_owned(),
+                created_at: 200,
+            })
+            .expect("withdraw");
+        let approved = store.submit_verdict(&approval);
+
+        // Assert
+        assert!(approved.is_err_and(|refusal| refusal.to_string().contains("no longer open")));
+        assert_eq!(verdict_of(&store, &spec), None);
+    }
+
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
         match store.spec_review(spec).expect("review") {
             SpecReview::Ruled(ruling) => Some((ruling.verdict, ruling.reason)),

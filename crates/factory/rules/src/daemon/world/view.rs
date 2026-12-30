@@ -12,8 +12,8 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
-    OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -58,6 +58,9 @@ pub struct LedgerSnapshot {
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     /// Issues that wait for the operator to say whether to start them.
     pub issue_questions: Vec<OpenIssueQuestion>,
+    /// Specs the operator has not ruled on.
+    pub specs_on_board: Vec<SpecOnBoard>,
+    /// How often the daemon claimed each listed issue that it could pick up or that has a spec on the board.
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
@@ -732,6 +735,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
+    }
+
+    /// Returns the episode that the latest claim of `(repo, issue_id)` started, or `None` before the first claim.
+    #[must_use]
+    pub fn latest_claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
+        self.claim_episode(repo, issue_id).checked_sub(1)
     }
 
     /// Returns the oldest approval or question the agent in `terminal` asked for and has no answer to.

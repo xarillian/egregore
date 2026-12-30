@@ -111,6 +111,28 @@ impl OpenIssueQuestion {
     }
 }
 
+/// Spec on the board that the operator has not ruled on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecOnBoard {
+    /// The board thread, such as `thr-7`.
+    pub thread: String,
+    /// The repository, as `owner/repo`.
+    pub repo: String,
+    /// The issue, as its tracker writes it, such as `#42`.
+    pub issue: String,
+    /// The claim episode the spec was submitted in.
+    pub episode: u64,
+    pub revision: u32,
+}
+
+impl SpecOnBoard {
+    /// Returns whether the spec is about `issue_id` in `repo`.
+    #[must_use]
+    pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.repo == repo.to_string() && self.issue == issue_id.to_string()
+    }
+}
+
 /// Where the thread of an [`IssueQuestion`] stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueAnswer {
@@ -176,6 +198,20 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when `thread` is no thread name.
     fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
+
+    /// Lists the specs the operator has not ruled on, on every board.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>>;
+
+    /// Resolves the spec's `thread` without a verdict and says `why` on it, unless it already closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn withdraw_spec(&self, thread: &str, why: &str, at: u64) -> Result<()>;
 }
 
 /// What posting a lint hold did.
