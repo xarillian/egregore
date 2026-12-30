@@ -10,6 +10,7 @@ use crate::support::spec_store::MemorySpecStore;
 use crate::support::{MockServer, TempRepo, daemon_log_in, written_field};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::config::SpecApproval;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{
     IssueId, LedgerStore, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, SpecVerdict,
@@ -77,7 +78,13 @@ impl Desk {
             "tok",
         );
         let log = daemon_log_in(&self.logs.path)?;
-        run(&SpecDesk { tracker: &tracker, ledger: &self.ledger, specs: &self.specs, log: &log })
+        run(&SpecDesk {
+            tracker: &tracker,
+            ledger: &self.ledger,
+            specs: &self.specs,
+            log: &log,
+            approval: SpecApproval::Aeon,
+        })
     }
 
     fn submit(&self, spec: &str, now: u64) -> TestResult {

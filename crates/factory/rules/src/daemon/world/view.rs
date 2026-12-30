@@ -598,6 +598,13 @@ impl<'a> WorldView<'a> {
         self.project(repo).is_some_and(|project| project.spec_enabled)
     }
 
+    /// Returns who approves `repo`'s specs on this machine.
+    #[must_use]
+    pub fn spec_approval(&self, repo: &RepoId) -> SpecApproval {
+        let written = self.project(repo).map(|project| project.spec_approval).unwrap_or_default();
+        written.on_machine(self.config.aeon.as_ref())
+    }
+
     /// Returns the submitted spec on `(repo, issue_id)` that no implementing agent has taken over.
     #[must_use]
     pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&'a SubmittedSpec> {

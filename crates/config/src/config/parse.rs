@@ -292,6 +292,9 @@ struct RawSpecConfig {
     /// Relative directory in the issue's worktree that holds the spec file. Git ignores it.
     #[schemars(extend("default" = DEFAULT_SPEC_DIR))]
     dir: Option<String>,
+    /// Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec.
+    #[schemars(extend("default" = "aeon"))]
+    approval: Option<SpecApproval>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -497,7 +500,7 @@ fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
         Some(raw_dir) => parse_spec_dir(&raw_dir)?,
         None => PathBuf::from(DEFAULT_SPEC_DIR),
     };
-    Ok(SpecConfig { enabled, dir })
+    Ok(SpecConfig { enabled, dir, approval: raw.approval.unwrap_or_default() })
 }
 
 /// Checks that `raw_dir` names a relative subdirectory inside the issue's worktree.

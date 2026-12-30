@@ -13,7 +13,7 @@ pub use view::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
@@ -178,6 +178,9 @@ pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
+    /// machine's `[aeon]` to it.
+    pub spec_approval: SpecApproval,
     /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.

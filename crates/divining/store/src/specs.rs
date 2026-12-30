@@ -16,10 +16,18 @@ impl DiviningStore {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `repo`, `issue`, `author_id`, or `body` is empty, or
-    /// [`Error::Database`] on SQLite failure.
+    /// Returns [`Error::Validation`] if `repo`, `issue`, `author_id`, or `body` is empty, or the episode's latest revision
+    /// waits for the operator on the board, or [`Error::Database`] on SQLite failure.
     pub fn save_spec(&self, input: &NewSpec) -> Result<SpecRecord> {
         let tx = write_transaction(&self.conn)?;
+        if let Some(latest) = self.latest_spec(input.repo.trim(), input.issue.trim(), Some(input.episode))?
+            && self.spec_review(&latest.id)? == SpecReview::WithOperator
+        {
+            return Err(Error::Validation(format!(
+                "spec `{}` waits for the operator on the board, so no new revision replaces it",
+                latest.id
+            )));
+        }
         let saved = insert_spec(&tx, input)?;
         tx.commit().db()?;
         Ok(saved)

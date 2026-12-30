@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use egregore_contracts::ids::BoardId;
+use egregore_contracts::is_aeon_name;
 use egregore_divining_domain::{AttachmentPayload, AuthorRole, NewAttachment, NewSpec, NewThread, SpecRecord, Urgency};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::{Error, Result};
@@ -70,12 +71,14 @@ impl SpecStore for DiviningSpecStore {
         self.with_store(|store| store.rule_on_spec(&spec.id, ruling))
     }
 
-    fn send_spec_to_operator(&self, spec: &StoredSpec, why: &str, at: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, spec: &StoredSpec, by: &str, why: &str, at: u64) -> Result<()> {
         self.with_store(|store| {
             let Some(record) = store.get_spec(&spec.id)? else {
                 return Err(Error::Database(format!("spec `{}` is gone", spec.id)));
             };
-            let sender = SpecSender { id: "factory".to_owned(), role: AuthorRole::Factory };
+            // Never post as the operator, because the store marks an operator's own thread as read.
+            let role = if is_aeon_name(by) { AuthorRole::Aeon } else { AuthorRole::Factory };
+            let sender = SpecSender { id: by.to_owned(), role };
             store.post_thread(&spec_thread(&record, why, sender, at)?).map(drop)
         })
     }
@@ -141,9 +144,10 @@ fn to_stored(rec: &SpecRecord, repo: &RepoId, issue: &IssueId) -> StoredSpec {
 
 #[cfg(test)]
 mod tests {
-    use egregore_divining_domain::ThreadFilter;
+    use egregore_divining_domain::{AuthorRole, NewVerdict, ThreadFilter, VerdictKind};
     use egregore_factory_rules::ports::{
-        IssueId, NewStoredSpec, RepoId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict, StoredSpec,
+        BoardStore as _, IssueId, NewStoredSpec, RepoId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict,
+        StoredSpec,
     };
 
     use super::DiviningSpecStore;
@@ -178,7 +182,7 @@ mod tests {
         let before = list();
 
         // Execute
-        specs.send_spec_to_operator(&spec, "No aeon is configured to review it.", 20).expect("sent");
+        specs.send_spec_to_operator(&spec, "factory", "No aeon is configured to review it.", 20).expect("sent");
 
         // Assert
         let after = list();
@@ -187,6 +191,28 @@ mod tests {
         assert_eq!(after[0].title, "Spec for acme/widgets #42, revision 1");
         assert_eq!(after[0].body, "No aeon is configured to review it.\n\n1. Add widgets.");
         assert_eq!(specs.spec_review(&spec).expect("review"), SpecReview::WithOperator);
+    }
+
+    #[test]
+    fn the_aeon_hears_the_operators_refusal_of_a_spec_it_approved_first() {
+        // Setup
+        let specs = spec_store();
+        let spec = submitted(&specs);
+        specs.send_spec_to_operator(&spec, "aeon", "aeon approved this spec.", 20).expect("sent");
+        let thread = specs.with_store(|store| store.list_threads(None, ThreadFilter::All)).expect("threads").remove(0);
+        let detail = specs.with_store(|store| store.get_thread(&thread.id)).expect("read").expect("thread");
+        let refusal = NewVerdict {
+            note: "Keep the old flag.".to_owned(),
+            ..NewVerdict::by_operator(detail.attachments[0].id.clone(), VerdictKind::Refuse, 30)
+        };
+
+        // Execute
+        specs.with_store(|store| store.submit_verdict(&refusal)).expect("verdict");
+
+        // Assert
+        assert_eq!((thread.author_id.as_str(), thread.author_role), ("aeon", AuthorRole::Aeon));
+        let letters = specs.letters_to("aeon").expect("letters");
+        assert!(letters.len() == 1 && letters[0].text.contains("Keep the old flag."), "{letters:?}");
     }
 
     #[test]
