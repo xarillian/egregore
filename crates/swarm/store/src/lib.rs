@@ -363,6 +363,35 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_archon_leaves_the_list_and_loses_its_schedule_until_it_is_registered_again() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let schedule = |name: &str| AgentScheduleState {
+            agent_name: name.to_owned(),
+            launched_at: 1_000,
+            last_fired_at: None,
+            last_boundary: 0,
+            next_due_at: Some(4_600),
+        };
+        for name in ["herald", "scribe"] {
+            drop(store.ensure_agent(name, AgentLifecycle::OnDemand, 1_000).expect("archon"));
+            store.upsert_schedule(&schedule(name)).expect("schedule");
+        }
+        let listed = || store.list_agents().expect("list").into_iter().map(|row| row.name).collect::<Vec<_>>();
+
+        // Execute
+        store.retire_archon("herald", 2_000).expect("retire");
+        let (retired, left) = (store.get_agent("herald").expect("read").expect("row"), listed());
+        let schedules = ["herald", "scribe"].map(|name| store.get_schedule(name).expect("schedule"));
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 3_000).expect("again"));
+
+        // Assert
+        assert_eq!((retired.retired_at, left), (Some(2_000), vec!["scribe".to_owned()]));
+        assert_eq!(schedules, [None, Some(schedule("scribe"))]);
+        assert_eq!(listed(), ["herald", "scribe"]);
+    }
+
+    #[test]
     fn schedules_pacing_muted_peers_briefings_and_action_ledger_round_trip() {
         // Setup
         let store = SwarmStore::open_in_memory().expect("open store");

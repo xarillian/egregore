@@ -539,6 +539,20 @@ nighttime_slots = 2
     }
 
     #[test]
+    fn a_role_takes_the_name_of_a_projects_archon_and_no_malformed_or_longer_one() {
+        // Setup
+        let longest = "a".repeat(64);
+        let names = ["acme__app__docs", &longest, "Not A Name", &"a".repeat(65)];
+
+        // Execute
+        let parsed = names.map(|name| Role::parse(name).ok());
+
+        // Assert
+        let archon = |name: &str| Some(Role::Archon(name.to_owned()));
+        assert_eq!(parsed, [archon("acme__app__docs"), archon(&longest), None, None]);
+    }
+
+    #[test]
     fn spec_work_launches_as_spec_and_implementation_and_repair_as_implementation() {
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Spec), Role::Spec);
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Implement), Role::Implementation);

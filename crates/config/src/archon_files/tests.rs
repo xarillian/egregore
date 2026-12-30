@@ -246,6 +246,21 @@ fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manif
 }
 
 #[test]
+fn the_place_of_the_machine_config_says_which_archon_file_does_not_load() {
+    // Setup
+    let machine = Machine::with("");
+    machine.write("docs.toml", "moddel = \"opus\"\n");
+    let files = MachineFiles { config: machine.config(), home: machine.0.join("home") };
+
+    // Execute
+    let shown = places(&files, &Texts::default(), Listing::Fresh).expect("places");
+
+    // Assert
+    let error = shown[0].error.as_deref().unwrap_or_default();
+    assert!(error.contains("archons/docs.toml") && error.contains("moddel"), "{error}");
+}
+
+#[test]
 fn an_archon_runs_on_its_role_slots_then_its_own_harness_then_every_harness() {
     // Setup
     let slots = "[[role_slots]]\nrole = \"docs\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";

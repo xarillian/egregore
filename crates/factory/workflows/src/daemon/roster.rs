@@ -821,6 +821,31 @@ mod tests {
     }
 
     #[test]
+    fn two_projects_with_broken_archon_files_each_keep_their_own_archons() {
+        // Setup
+        let machine = Machine::new();
+        let web = machine.dir.join("web");
+        let web_file = web.join(PROJECT_FOLDER).join("docs.toml");
+        fs::create_dir_all(web.join(PROJECT_FOLDER)).expect("archon folder");
+        fs::write(&web_file, "effort = \"high\"\n").expect("archon file");
+        machine.write_archon(PROJECT_FOLDER, Some("effort = \"low\"\n"));
+        let listed = format!("[projects.\"acme/web\"]\npath = \"{}\"\n", web.display());
+        machine.write(&[machine.config_with_project(), listed].concat());
+        let break_both = || {
+            machine.write_archon(PROJECT_FOLDER, Some("moddel = \"opus\"\n"));
+            fs::write(&web_file, "moddel = \"opus\"\n").expect("archon file");
+        };
+
+        // Execute
+        let reloads = machine.archon_reloads(&[&break_both]);
+
+        // Assert
+        let (lines, running) = &reloads[0];
+        assert!(lines.len() == 2 && lines.iter().all(|line| line.starts_with("Kept ")), "{lines:?}");
+        assert_eq!(*running, ["acme__app__docs low", "acme__web__docs high"]);
+    }
+
+    #[test]
     fn a_withdrawn_approval_stops_an_archon_whose_file_is_also_broken() {
         // Setup
         let machine = Machine::new();
@@ -861,10 +886,10 @@ mod tests {
         };
 
         // Execute
-        let reloads = machine.archon_reloads(&[&truncate_then_write]);
+        let reloads = machine.archon_reloads(&[&|| {}, &truncate_then_write]);
 
         // Assert
-        assert_eq!(reloads, [(vec![machine.archons_reloaded()], vec!["acme__app__docs high".to_owned()])]);
+        assert_eq!(reloads[1], (vec![machine.archons_reloaded()], vec!["acme__app__docs high".to_owned()]));
         assert_eq!(machine.applied.borrow().len(), 1);
     }
 

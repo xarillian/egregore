@@ -882,6 +882,34 @@ mod tests {
         assert_eq!([started, edited, unedited], [Some(hour(20)), Some(hour(24 + 9)), Some(hour(24 + 9))]);
     }
 
+    #[test]
+    fn an_edited_schedule_that_is_overdue_stays_due_until_it_fires() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let hour = |hour: u64| hour * 3_600;
+        let next_wake = |daily_hour: u64, now: u64| {
+            let text = format!("[archons.herald]\nschedule = {{ daily_hours = [{daily_hour}] }}\n");
+            let config = DaemonConfig::parse(&text).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").expect("cursor")
+        };
+        let started = next_wake(20, hour(8));
+        let fired = egregore_swarm_core::AgentScheduleState {
+            last_fired_at: Some(hour(20)),
+            next_due_at: Some(hour(44)),
+            ..started
+        };
+        store.upsert_schedule(&fired).expect("fired");
+
+        // Execute
+        let edited = next_wake(9, hour(24 + 15));
+        let overdue = next_wake(9, hour(48 + 10));
+
+        // Assert
+        assert_eq!([edited.next_due_at, overdue.next_due_at], [Some(hour(48 + 9)); 2]);
+        assert_eq!(overdue, edited);
+    }
+
     impl WakeTurnExecutor for ScriptedExecutor<'_> {
         fn check_availability(
             &self,

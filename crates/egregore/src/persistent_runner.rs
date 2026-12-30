@@ -2093,6 +2093,73 @@ nighttime_slots = 1
     }
 
     #[test]
+    fn the_warm_worker_of_an_archon_that_left_the_config_stops_and_another_stays() {
+        // Setup
+        use std::time::Duration;
+
+        use egregore_harness_core::HarnessKind;
+        use egregore_swarm_runtime::worker_pool::WorkerSpawnConfig;
+
+        let dir = egregore_test_support::temp_socket_dir("runner-left");
+        let script = dir.join("fake-claude.sh");
+        egregore_test_support::write_executable(
+            &script,
+            r#"#!/bin/sh
+while IFS= read -r _line; do
+  printf '{"type":"result","subtype":"success","session_id":"sess","result":"ok","usage":{"input_tokens":5,"output_tokens":5}}\n'
+done
+"#,
+        )
+        .expect("write script");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let pool = super::PersistentPoolHandle::new().expect("pool");
+        for archon in ["herald", "scribe"] {
+            drop(store.ensure_agent(archon, AgentLifecycle::OnDemand, 100).expect("archon"));
+            let spawn = WorkerSpawnConfig {
+                agent_name: archon.to_owned(),
+                harness: HarnessKind::Claude,
+                model: "sonnet".to_owned(),
+                scope: Vec::new(),
+                argv: vec![script.display().to_string()],
+                cwd: dir.clone(),
+                idle_ttl_secs: 600,
+                stall_after: Duration::from_secs(30),
+                context_limit: ContextLimit::Default,
+            };
+            let turn = pool.runtime.block_on(async { pool.pool.lock().await.run_turn(&spawn, "warm", 100).await });
+            drop(turn.expect("warm turn"));
+        }
+        let mut runner = super::PersistentRunner::new(
+            pool.clone(),
+            None,
+            sandbox_host(&dir),
+            super::ManualWakeQueue::default(),
+            StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0)),
+            ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let lines = Lines::default();
+        let services = super::ArchonServices {
+            config: &DaemonConfig::parse("[archons.herald]\n").expect("cfg"),
+            store: &store,
+            divining: &DiviningSpecStore::in_memory(),
+            ledger: &SqliteLedger::open_in_memory().expect("ledger"),
+            runtime_state: &InMemorySwarmState::new(),
+            log: &StructuredDaemonLog::new(&lines),
+        };
+
+        // Execute
+        let settled = runner.settle_turns(services, 200);
+        let warm: Vec<String> = pool.pool.blocking_lock().active_models().into_iter().map(|(name, ..)| name).collect();
+        runner.shutdown();
+
+        // Assert
+        assert!(settled.is_ok(), "{settled:?}");
+        assert_eq!(warm, ["herald"]);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
         use std::sync::{Arc, mpsc};

@@ -281,3 +281,48 @@ fn show_and_explain_name_the_file_and_line_of_each_archon_and_a_broken_file_hide
     let explain = String::from_utf8_lossy(&explain.stdout);
     assert!(explain.contains(&format!("In force: archons.smith.model = \"sonnet\"  {smith_file}:3")), "{explain}");
 }
+
+#[test]
+fn a_manifest_inherits_defaults_from_a_machine_config_whose_role_slots_name_an_archon_file() {
+    // Setup
+    let home = ScratchHome::new("config-archon-defaults").expect("scratch home");
+    let folder = home.0.join(".config/egregore/archons");
+    fs::create_dir_all(&folder).expect("archon folder");
+    fs::write(folder.join("smith.toml"), "").expect("smith");
+    let slots = MACHINE.replace("role = \"aeon\"", "role = \"smith\"");
+    let machine = format!("{slots}[defaults.review]\nmax_diff_lines = 900\n");
+    fs::write(home.0.join(".config/egregore/config.toml"), machine).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let show = home.show(&["manifest.review.max_diff_lines"]).expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(out.contains("review.max_diff_lines = 900"), "{out}");
+}
+
+#[test]
+fn handed_over_defaults_load_without_the_archon_files_of_the_machine() {
+    // Setup
+    let home = ScratchHome::new("config-archon-handed-over").expect("scratch home");
+    let folder = home.0.join(".config/egregore/archons");
+    fs::create_dir_all(&folder).expect("archon folder");
+    fs::write(folder.join("smith.toml"), "harness = \"claude\"\nmodel = \"sonnet\"\n").expect("smith");
+    fs::write(home.0.join(".config/egregore/config.toml"), MACHINE).expect("machine config");
+    let handed_over = home.0.join("manifest_defaults.toml");
+    fs::write(&handed_over, "[defaults.review]\nmax_diff_lines = 900\n").expect("handed-over defaults");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let show = isolated::egregore(&home.0)
+        .args(["config", "show", "manifest.review.max_diff_lines", "--manifest"])
+        .arg(home.0.join("egregore.toml"))
+        .env(MANIFEST_DEFAULTS_ENV, &handed_over)
+        .output()
+        .expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(out.contains("review.max_diff_lines = 900"), "{out}");
+}
