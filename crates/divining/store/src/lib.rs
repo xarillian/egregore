@@ -8,6 +8,7 @@ mod attention;
 mod cursors;
 mod held;
 mod learning;
+mod metrics;
 mod migrate;
 mod questions;
 mod reads;
@@ -28,6 +29,7 @@ use egregore_contracts::xdg::xdg_path;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub use held::{Application, BoardWrite, UndoPeriod};
+pub use metrics::{GivenAnswer, SpecVerdictGiven};
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
 
 /// Persistent SQLite store backing the `divining` subsystem in WAL mode.

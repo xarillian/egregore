@@ -9,6 +9,7 @@ pub mod error;
 pub mod ingest;
 pub mod log;
 pub mod mask;
+pub mod metrics;
 pub mod project;
 pub mod query;
 pub mod role;

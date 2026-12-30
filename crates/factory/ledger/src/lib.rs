@@ -3,6 +3,7 @@
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
 mod daemon_state;
+mod metrics;
 mod query;
 mod runs;
 mod schema;
@@ -33,6 +34,9 @@ use egregore_factory_rules::ports::{
     TriageVerdictRecord,
 };
 
+pub use metrics::{
+    RecordedIssue, RecordedPullRequest, RecordedRun, RecordedSnag, RecordedStay, RecordedUsageLimit, RecordedVerdict,
+};
 pub use query::{StateReader, Table};
 pub use stage_store::SqliteStageStore;
 

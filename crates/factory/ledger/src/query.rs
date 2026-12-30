@@ -23,7 +23,7 @@ pub struct Table {
 /// A connection that cannot write to the database it reads.
 #[derive(Debug)]
 pub struct StateReader {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl StateReader {
