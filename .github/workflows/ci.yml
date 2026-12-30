@@ -8,48 +8,10 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  suite:
-    name: Suite
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ui
-          shared-key: ui-tests
-          save-if: false
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
-      - run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap time
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: ui/scripts/ci-apt
-      - name: Time the suite with the old helper and the new one
-        run: |
-          unset CARGO_INCREMENTAL
-          new=$(git rev-parse HEAD)
-          run=(cargo nextest run --manifest-path ui/Cargo.toml --package egregore-ui --locked --cargo-quiet)
-          for helper in old new old new; do
-            git checkout -q "$new" -- ui/src
-            if [ "$helper" = old ]; then git checkout 543f8158 -- ui/src/daemon.rs ui/src/daemon/reader.rs ui/src/window/daemon_tests.rs; fi
-            touch ui/src/main.rs
-            "${run[@]}" --no-run
-            for round in 1 2 3; do
-              code=0
-              "${run[@]}" --profile mutants --no-fail-fast --status-level retry --final-status-level slow > out.txt 2>&1 || code=$?
-              echo "MEASURE $helper round $round exit $code: $(grep -E 'Summary' out.txt | tail -1)"
-              grep -E 'TRY [0-9] FAIL|FLAKY|FAIL \[' out.txt | sort -u | head -20 | sed 's/^/MEASURE   /' || true
-            done
-          done
-
   mutants:
     name: Mutants (${{ matrix.helper }} ${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -57,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        helper: [old, new]
+        helper: [new]
         shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
