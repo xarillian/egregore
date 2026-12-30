@@ -174,7 +174,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 
 A thread about an issue links the issue numbers in its text to the issues of its project. A thread about a pull request, or one whose [[divining#What a thread is about|reference]] has no kind, links only the issues with a `unique_key`, because on GitLab the number can also be that of a pull request. A link to an issue that `work()` lists opens [[#The page of one issue]]. Any other link opens the forge.
 
-A pull request that the lints hold and an issue that triage asks about are threads, so they are not among the pull requests and issues of `workForOperator()`. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
+A pull request that the lints hold, an issue that triage asks about, and work whose agent kept stalling are threads, so they are not among the pull requests and issues of `workForOperator()`. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
 
 ## The page of one issue
 

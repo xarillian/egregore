@@ -16,6 +16,7 @@ use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 mod forge_effects;
 mod launch;
 mod review_effects;
+mod stall_effects;
 mod worktree_effects;
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
@@ -193,7 +194,14 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
-            Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
+            Effect::StopAgent(report) => self.stop_agent(report, overlay, summary)?,
+            Effect::AskAboutStall { stalled, question } => {
+                self.ask_about_stall(stalled, question, snapshot, overlay)?
+            }
+            Effect::EndStall(stalled) => self.withdraw_stall(stalled, snapshot, overlay)?,
+            Effect::SendBackStalled { stalled, issue_id, note } => {
+                self.send_back_stalled(stalled, issue_id, note, snapshot, overlay)?
+            }
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::RecheckIssueQuestion { issue_id, thread } => {

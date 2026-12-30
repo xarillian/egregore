@@ -24,5 +24,7 @@ pub struct LaunchSpec {
     pub heading: String,
     pub cwd: PathBuf,
     pub prompt: PromptDelivery,
+    /// The ID of the session to continue, or `None` for a new one.
+    pub resume_session_id: Option<String>,
     pub environment: EnvironmentSpec,
 }

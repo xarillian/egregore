@@ -470,11 +470,12 @@ fn hook_verdict(
 /// nothing outside an agent, or when the payload names no transcript. A failed report goes to stderr, because an error
 /// here would make `secrets` refuse the call.
 fn report_transcript(harness: HarnessKind, payload: &serde_json::Value) {
-    let HookSession { session_id, transcript, .. } = from_hook(harness, payload);
+    let HookSession { session_id, root_session_id, transcript, .. } = from_hook(harness, payload);
     let Some(socket) = agent_socket().filter(|_| !transcript.as_os_str().is_empty()) else {
         return;
     };
-    if let Err(err) = report_session(&socket, &ReportedSession { harness, session_id, transcript }) {
+    let session = ReportedSession { harness, session_id, root_session_id, transcript };
+    if let Err(err) = report_session(&socket, &session) {
         // The verdict must stand even when stderr takes nothing.
         drop(writeln!(io::stderr().lock(), "egregore: the session's transcript was not reported: {err}"));
     }

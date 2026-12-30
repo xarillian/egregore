@@ -57,6 +57,7 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--name".to_owned(), spec.heading.clone()]);
+    push_resumed_session(&mut cmd, "--resume", spec);
     match &spec.prompt {
         PromptDelivery::InitialMessage(prompt) => cmd.push(prompt.clone()),
         PromptDelivery::SystemContext(prompt) => {
@@ -79,6 +80,7 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
     push_flag_if_set(&mut cmd, "--model", &cli_model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
+    push_resumed_session(&mut cmd, "--resume", spec);
     if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
         cmd.extend(["--prompt-interactive".to_owned(), prompt.clone()]);
     }
@@ -114,10 +116,17 @@ fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnviro
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--thinking", &spec.effort);
+    // `--session-id` would start a new session where the ID names none.
+    push_resumed_session(&mut cmd, "--session", spec);
     if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
         cmd.push(prompt.clone());
     }
     cmd
+}
+
+/// Appends `flag` and the ID of the session that `spec` continues, if any.
+fn push_resumed_session(cmd: &mut Vec<String>, flag: &str, spec: &LaunchSpec) {
+    push_flag_if_set(cmd, flag, spec.resume_session_id.as_deref().unwrap_or_default());
 }
 
 /// Appends `flag value` unless `value` is blank, so a blank setting leaves the harness on its own default.
@@ -181,6 +190,7 @@ mod tests {
             heading: "(#86) Title".to_owned(),
             cwd: PathBuf::from("/wt/issue-86"),
             prompt: PromptDelivery::InitialMessage("Implement #86".to_owned()),
+            resume_session_id: None,
             environment: env_spec("implementation"),
         }
     }
@@ -194,6 +204,7 @@ mod tests {
             heading: "aeon".to_owned(),
             cwd: PathBuf::from("/workspace"),
             prompt: PromptDelivery::SystemContext("Run the factory".to_owned()),
+            resume_session_id: None,
             environment: env_spec("aeon"),
         }
     }
@@ -327,6 +338,34 @@ mod tests {
         assert_eq!(settings["title"]["command"], "printf '%s' '(#86) Title'");
         assert_eq!(settings["trustedWorkspaces"][0], "/wt/issue-86");
         assert_eq!(cmd[cmd.len() - 2..], ["--prompt-interactive", "Implement #86"]);
+    }
+
+    #[test]
+    fn a_resumed_session_and_its_next_message_are_all_that_a_resume_adds_to_each_command_line() {
+        // Setup
+        let heading_extension = Path::new("/state/heading.ts");
+        let command = |spec: &LaunchSpec| match spec.harness {
+            HarnessKind::Claude => claude_command(spec, &bare()),
+            HarnessKind::Antigravity => antigravity_command(spec, &bare()),
+            HarnessKind::Pi => pi_command(spec, heading_extension, &bare()),
+        };
+        let expected = [
+            (HarnessKind::Claude, vec!["--resume", "8ee3ad3c", "Implement #86"]),
+            (HarnessKind::Antigravity, vec!["--resume", "8ee3ad3c", "--prompt-interactive", "Implement #86"]),
+            (HarnessKind::Pi, vec!["--session", "8ee3ad3c", "Implement #86"]),
+        ];
+
+        for (harness, tail) in expected {
+            // Execute
+            let new = agent_spec(harness, "model");
+            let resumed = LaunchSpec { resume_session_id: Some("8ee3ad3c".to_owned()), ..new.clone() };
+            let [new, resumed] = [new, resumed].map(|spec| command(&spec));
+
+            // Assert
+            assert_eq!(resumed[resumed.len() - tail.len()..], tail, "{resumed:?}");
+            let without_session = [&resumed[..resumed.len() - tail.len()], &resumed[resumed.len() - tail.len() + 2..]];
+            assert_eq!(without_session.concat(), new);
+        }
     }
 
     #[test]

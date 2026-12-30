@@ -342,7 +342,7 @@ impl Executor<'_> {
         why: &str,
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
-        let withdrawn = self.deps.board.withdraw_issue_question(thread, why, self.now_epoch_secs);
+        let withdrawn = self.deps.board.withdraw_question(thread, why, self.now_epoch_secs);
         attempt("withdraw issue question", withdrawn)?;
         overlay.withdraw_question(thread);
         Ok(Applied::Done)

@@ -39,6 +39,8 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 |---|---|---|
 | `start_with_operator` | Operator | [[triage issue#Ask the operator\|Issue triage]] asked on the board whether to start it, and the operator has not answered |
 | `spec_with_operator` | Operator | The operator must rule on its spec |
+| `stalled_with_operator` | Operator | Its agent stalled as often as `max_session_stalls` allows, and the operator has not said how the work goes on (see [[Stall watch#Asking the operator]]) |
+| `left_to_operator` | Operator | Its agent stalled, and the operator keeps the pull request |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |

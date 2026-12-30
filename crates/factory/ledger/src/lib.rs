@@ -9,9 +9,12 @@ mod runs;
 mod schema;
 mod snags;
 mod stage_store;
+mod stalls;
 mod state;
 mod triage;
 
+#[cfg(test)]
+mod stalls_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]

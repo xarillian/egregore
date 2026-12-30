@@ -15,6 +15,10 @@ use super::{skill_read, str_at, text_event, tokens_at};
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "conversationId").to_owned();
+    let root_session_id = match str_at(payload, "rootConversationId") {
+        "" => session_id.clone(),
+        root => root.to_owned(),
+    };
     let raw_transcript = str_at(payload, "transcriptPath");
     let named = expand_tilde(raw_transcript);
     let transcript = fs::canonicalize(&named).unwrap_or(named);
@@ -22,7 +26,7 @@ pub fn from_hook(payload: &serde_json::Value) -> HookSession {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
-    HookSession { session_id, transcript, cwd }
+    HookSession { session_id, root_session_id, transcript, cwd }
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {

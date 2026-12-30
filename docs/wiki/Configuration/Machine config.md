@@ -204,6 +204,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
 | `interface.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
 | `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
+| `max_session_stalls` | integer | `2` | Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the operator after the last. At `1`, it asks after the first. |
 | `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |

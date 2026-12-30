@@ -564,6 +564,7 @@ mod tests {
                     let session = ReportedSession {
                         harness: HarnessKind::Claude,
                         session_id: "s1".to_owned(),
+                        root_session_id: "s1".to_owned(),
                         transcript: PathBuf::from("/s1.jsonl"),
                     };
                     tokio::task::spawn_blocking(move || report_session(&path, &session))

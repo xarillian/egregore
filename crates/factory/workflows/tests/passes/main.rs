@@ -15,4 +15,5 @@ mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;
 mod spec_store;
+mod stalled_runs;
 mod world;

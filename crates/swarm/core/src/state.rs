@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
-    ActivityMark, AgentReadings, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, PressureSpan, RepoId,
-    Result, SwarmRuntimeState,
+    ActivityMark, AgentReadings, AgentSession, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo,
+    PressureSpan, RepoId, Result, SwarmRuntimeState,
 };
 use egregore_harness_core::HarnessKind;
 
@@ -29,8 +29,21 @@ const MAX_SESSIONS: usize = 64;
 pub struct ReportedSession {
     pub harness: HarnessKind,
     pub session_id: String,
+    /// The session that started this one as a subagent, or `session_id` itself when none did.
+    pub root_session_id: String,
     /// The absolute path of the session's transcript, which may not exist yet.
     pub transcript: PathBuf,
+}
+
+impl ReportedSession {
+    /// Returns the session as the ledger stores it, or `None` for a subagent's session, which is not the agent's own.
+    fn as_agent_session(&self) -> Option<AgentSession> {
+        (self.session_id == self.root_session_id).then(|| AgentSession {
+            harness: self.harness.as_str().to_owned(),
+            session_id: self.session_id.clone(),
+            transcript: self.transcript.clone(),
+        })
+    }
 }
 
 /// The aeon's usage limit as a pass last saw it.
@@ -374,13 +387,17 @@ impl InMemorySwarmState {
         Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
-    /// Keeps `session` as the newest one of `agent`. Beyond 64 sessions, the oldest one drops out.
+    /// Keeps `session` as the newest one of `agent`. Beyond 64 sessions, the oldest one drops out. The first session that
+    /// no other one started stays the agent's own in [`AgentReadings::sessions`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn report_session(&self, agent: &str, session: ReportedSession) -> Result<()> {
         let mut inner = self.lock()?;
+        if let Some(own) = session.as_agent_session() {
+            inner.readings.sessions.entry(agent.to_owned()).or_insert(own);
+        }
         let sessions = inner.sessions.entry(agent.to_owned()).or_default();
         sessions.retain(|kept| *kept != session);
         sessions.push_back(session);
@@ -411,6 +428,7 @@ impl InMemorySwarmState {
         let mut inner = self.lock()?;
         inner.sessions.remove(agent);
         inner.readings.last_entries.remove(agent);
+        inner.readings.sessions.remove(agent);
         drop(inner);
         Ok(())
     }
@@ -944,7 +962,36 @@ pub(crate) mod tests {
 
     fn session(session_id: &str) -> ReportedSession {
         let transcript = format!("/transcripts/{session_id}.jsonl").into();
-        ReportedSession { harness: HarnessKind::Claude, session_id: session_id.to_owned(), transcript }
+        ReportedSession {
+            harness: HarnessKind::Claude,
+            session_id: session_id.to_owned(),
+            root_session_id: session_id.to_owned(),
+            transcript,
+        }
+    }
+
+    #[test]
+    fn the_first_session_that_no_other_one_started_stays_the_agents_own_until_it_is_forgotten() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let subagent = ReportedSession { root_session_id: "s1".to_owned(), ..session("sub") };
+        let own = || {
+            let sessions = state.agent_readings().expect("readings").sessions;
+            sessions.get("ldthmrgp").map(|session| session.session_id.clone())
+        };
+
+        // Execute
+        let owned = [subagent, session("s1"), session("s2")].map(|reported| {
+            state.report_session("ldthmrgp", reported).expect("report");
+            own()
+        });
+        let reported = state.reported_sessions().expect("sessions").len();
+        state.forget_sessions("ldthmrgp").expect("forget");
+
+        // Assert
+        assert_eq!(owned, [None, Some("s1".to_owned()), Some("s1".to_owned())]);
+        assert_eq!(reported, 3, "the activity watch still reads the subagent's transcript");
+        assert_eq!(own(), None);
     }
 
     #[test]
