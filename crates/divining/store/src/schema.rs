@@ -382,6 +382,25 @@ fn start_mentions_after_old_replies(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Adds `threads.parent_kind`, which says what `parent_ref` names. The references of older threads keep `NULL`, because
+/// nothing in the database says whether one names an issue or a pull request. The `divining` version 11 row marks it
+/// done.
+fn add_parent_kind(conn: &Connection) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    if !table_has_column(&tx, "threads", "parent_kind")? {
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN parent_kind TEXT CHECK(parent_kind IN ('issue', 'pull_request'));",
+        )
+        .db()?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 11, 0)",
+        [],
+    )
+    .db()?;
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -404,6 +423,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     .db()?;
     replace_snoozes(conn)?;
     start_mentions_after_old_replies(conn)?;
+    add_parent_kind(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

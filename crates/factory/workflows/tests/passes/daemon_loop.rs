@@ -1030,6 +1030,25 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
 }
 
 #[test]
+fn a_published_issue_has_a_unique_key_only_where_one_system_numbers_issues_and_pull_requests() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.file(41, "Name the store");
+    let published = Published::new("work-unique-keys");
+    let unique = || published.work.issues(DaemonPollingState::Polling).map(|issues| issues[0].unique_key);
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+    let with_gitlab_issues = unique();
+    factory.app.triage_at_pickup();
+    factory.pass_with(1_060, &published.context())?;
+
+    // Assert
+    assert_eq!((with_gitlab_issues, unique()), (Some(false), Some(true)));
+    Ok(())
+}
+
+#[test]
 fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
     // Setup
     let factory = Factory::new("", "[labels]\npriority = [\"urgent\", \"soon\"]\n")?;

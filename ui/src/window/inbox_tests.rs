@@ -1425,6 +1425,41 @@ fn inbox_show_now(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_thread_about_a_pull_request_has_no_link_to_the_issue_with_its_number() {
+    with_a_runtime_dir("inbox_shared_number");
+}
+
+#[gpui::test]
+fn inbox_shared_number(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_shared_number") {
+        return;
+    }
+    // Setup
+    let about_7 = |id: &str, parent_kind| FakeThread { parent_ref: "acme/app#7".into(), parent_kind, ..note_thread(id) };
+    let threads = vec![
+        about_7("thr-issue", egregore_client::divining_capnp::ParentKind::Issue),
+        about_7("thr-pull", egregore_client::divining_capnp::ParentKind::PullRequest),
+    ];
+    let daemon = inbox_daemon(threads);
+    daemon.answers().issues = Some(vec![egregore_client::WorkIssue {
+        id: "acme/app#7".into(),
+        issue: "#7".into(),
+        unique_key: false,
+        url: Some("https://gitlab.example/acme/app/-/issues/7".into()),
+        ..issue("Name the store")
+    }]);
+
+    // Execute: once the first thread has its link, the page knows the issue.
+    let (_view, cx) = open_inbox_page(cx, "Inbox");
+    once_drawn(cx, "from-thr-issue");
+    click(cx, "row-title-thr-pull");
+    once_current(cx, "thr-pull");
+
+    // Assert
+    assert!(drawn(cx, "from-thr-pull").is_none());
+}
+
+#[test]
 fn a_reminder_that_a_change_ends_does_not_move_the_operator_to_its_item() {
     with_a_runtime_dir("inbox_reminder_changed");
 }

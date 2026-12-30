@@ -6,9 +6,9 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, Message,
-    NewAttachment, NewReply, NewThread, NewVerdict, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
-    ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
-    validate_resolver_for_kind, validate_verdict_for_kind,
+    NewAttachment, NewReply, NewThread, NewVerdict, ParentKind, ParentRef, ReactionKind, ReactionTarget, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags,
+    validate_author_tags, validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter};
@@ -86,6 +86,7 @@ impl DiviningStore {
         }
         validate_author_tags(&request.tags)?;
         let created_at = to_i64(request.created_at, "created_at")?;
+        let parent = request.parent_ref.as_ref();
 
         let tx = write_transaction(&self.conn)?;
         for att in &request.attachments {
@@ -106,9 +107,9 @@ impl DiviningStore {
         .db()?;
         tx.execute(
             "INSERT INTO threads
-             (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref,
+             (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref, parent_kind,
               created_at, updated_at, last_activity_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?9, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?10, ?10)",
             params![
                 thread_id.as_str(),
                 request.board_id.as_str(),
@@ -117,7 +118,8 @@ impl DiviningStore {
                 title,
                 request.body.trim(),
                 request.urgency.as_str(),
-                request.parent_ref.as_deref(),
+                parent.map(|parent| &parent.name),
+                parent.and_then(|parent| parent.kind).map(ParentKind::as_str),
                 created_at,
             ],
         )
@@ -129,7 +131,7 @@ impl DiviningStore {
         }
         insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
         insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
-        raise_question(&tx, request.parent_ref.as_deref(), thread_id.as_str())?;
+        raise_question(&tx, parent.map(|parent| parent.name.as_str()), thread_id.as_str())?;
         if request.author_role == AuthorRole::Operator {
             mark_read(&tx, thread_id.as_str(), created_at)?;
         }
@@ -961,7 +963,8 @@ SELECT
     (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id),
     (SELECT COUNT(*) FROM attachments a LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
      WHERE a.thread_id = t.id AND v.attachment_id IS NULL),
-    (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id)
+    (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id),
+    t.parent_kind
 FROM threads t";
 
 type RawSummaryRow = (
@@ -979,6 +982,7 @@ type RawSummaryRow = (
     i64,
     i64,
     i64,
+    Option<String>,
     Option<String>,
 );
 
@@ -999,10 +1003,12 @@ pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
+        r.get(15)?,
     ))
 }
 
 pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
+    let parent_kind = row.15.as_deref().map(ParentKind::parse).transpose()?;
     Ok(ThreadSummary {
         tags: sorted_tags(row.14.as_deref()),
         id: ThreadId::parse(&row.0)?,
@@ -1013,7 +1019,7 @@ pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
         body: row.5,
         status: ThreadStatus::parse(&row.6)?,
         urgency: Urgency::parse(&row.7)?,
-        parent_ref: row.8,
+        parent_ref: row.8.map(|name| ParentRef { name, kind: parent_kind }),
         created_at: to_u64(row.9, "created_at")?,
         updated_at: to_u64(row.10, "updated_at")?,
         last_activity_at: to_u64(row.11, "last_activity_at")?,

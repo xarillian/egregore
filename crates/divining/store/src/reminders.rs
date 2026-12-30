@@ -600,7 +600,7 @@ mod tests {
             vec![format!("{active} pin")],
             vec![EngagementKind::ReminderSet],
             vec!["pin"],
-            vec!["10".to_owned()],
+            vec!["11".to_owned()],
             7.0,
         );
         assert_eq!(upgraded, expected);
