@@ -573,8 +573,8 @@ pub enum AntigravityHooksFile<'a> {
 
 /// Reports, as `check`, whether agents on Antigravity can start with a hooks file.
 ///
-/// A missing file only skips: `agents.<role>` already warns about it, and another machine that runs diagnose, such as
-/// CI, does not have the factory machine's files.
+/// A missing file only skips, since another machine that runs diagnose, such as CI, does not have the factory machine's
+/// files. For a built-in role, `agents.<role>` also warns about it.
 #[must_use]
 pub fn check_antigravity_hooks_file(check: &str, file: AntigravityHooksFile<'_>) -> DoctorFinding {
     match file {
