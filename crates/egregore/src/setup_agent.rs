@@ -19,7 +19,7 @@ use egregore_harness_adapters::stdio::build_stdio_command;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::stdio::{StdioConfinement, StdioLaunchSpec, TurnOutcome};
-use egregore_harness_env::environment::Machine;
+use egregore_harness_env::environment::{Machine, environment_root};
 use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::NetworkPolicy;
 use egregore_swarm_core::launch::to_environment_spec;
@@ -31,7 +31,8 @@ use tokio::time::timeout;
 
 use crate::wiring::now_epoch_secs;
 
-/// The folder that the agent keeps between turns. No archon can share it, because an archon's name holds no `.`.
+/// The folder that the agent writes in, which a run empties before each model starts. No archon can share it, because an
+/// archon's name holds no `.`.
 const SETUP_FOLDER: &str = "setup.agent";
 /// The file in egregore's state directory that a run locks while it uses [`SETUP_FOLDER`].
 const SETUP_LOCK: &str = "setup.agent.lock";
@@ -158,8 +159,9 @@ pub(crate) fn ask_setup_agent(config: &DaemonConfig, root: &Path, questions: &st
     })
 }
 
-/// Waits until no other run uses the agent's folder, and keeps the others out until the file is dropped. The Config page
-/// can start a run while an earlier one goes on, because closing the page does not end it.
+/// Waits until no other run uses the agent's folder, and keeps the others out until the file is dropped. Without the
+/// lock, a run would delete the folder of another. The Config page can start a run while an earlier one goes on, because
+/// closing the page does not end it.
 async fn lock_folder(state_dir: &Path) -> Result<File> {
     fs::create_dir_all(state_dir)?;
     let lock = File::create(state_dir.join(SETUP_LOCK))?;
@@ -204,6 +206,8 @@ impl SetupTurn<'_> {
                 .await
                 .map_err(|err| Error::Config(format!("the check of the Strata server failed: {err}")))??;
         }
+        // Another project or model may have steered the agent that wrote here last.
+        self.folder().remove()?;
         let spawn = self.spawn_config(entry)?;
         let output = WarmWorkerPool::new().run_turn(&spawn, &self.prompt, now_epoch_secs()).await?;
         if output.outcome == TurnOutcome::Success {
@@ -216,10 +220,14 @@ impl SetupTurn<'_> {
         Err(Error::Config(format!("{} did not answer: {reason}", entry.harness)))
     }
 
+    fn folder(&self) -> ArchonFolder {
+        ArchonFolder::new(&self.host.state_dir, SETUP_FOLDER)
+    }
+
     fn spawn_config(&self, entry: &PoolEntry) -> Result<WorkerSpawnConfig> {
         let harness = HarnessKind::named(&entry.harness)
             .ok_or_else(|| Error::Config(format!("unsupported harness `{}`", entry.harness)))?;
-        let folder = ArchonFolder::new(&self.host.state_dir, SETUP_FOLDER);
+        let folder = self.folder();
         let launch = StdioLaunchSpec {
             harness,
             model: entry.model.clone(),
@@ -233,12 +241,13 @@ impl SetupTurn<'_> {
             confinement: StdioConfinement::Standard,
         };
         let scope = self.host.agent_scope(Agent::Terminal("setup"), Shares::default())?;
-        let read_only_paths = [self.root.to_path_buf()];
+        let machine = Machine::from_env()?;
+        let read_only_paths = [self.root.to_path_buf(), environment_root(&machine, &launch.environment, harness)];
         let room = ArchonRoom {
             agent_name: SETUP_FOLDER,
             // The harness reaches its model over the network.
             network: NetworkPolicy::Host,
-            shared_access: SharedAccess::Hidden,
+            shared_access: SharedAccess::Hidden { sign_in: harness },
             read_only_paths: &read_only_paths,
             checkouts: &[],
             worktrees: &[],
@@ -249,7 +258,7 @@ impl SetupTurn<'_> {
         let mut argv = Sandbox::new(self.host.clone()).wrap_archon(&room)?;
         // The agent never acts on a forge, so it needs no identity of its own there.
         let identity = AgentIdentityConfig::operator(Secret::variable_names());
-        argv.extend(build_stdio_command(&launch, &identity, &Machine::from_env()?)?);
+        argv.extend(build_stdio_command(&launch, &identity, &machine)?);
         Ok(WorkerSpawnConfig {
             agent_name: SETUP_FOLDER.to_owned(),
             harness,

@@ -57,9 +57,14 @@ impl Machine {
         self.home().join(".config/egregore/config.toml")
     }
 
+    /// Returns the folder that holds the agent's home, workspace, and sessions.
+    fn agent_folder(&self) -> PathBuf {
+        self.home().join(".local/state/egregore/archons/setup.agent")
+    }
+
     /// Returns the folder that the agent starts in and can write.
     fn workspace(&self) -> PathBuf {
-        self.home().join(".local/state/egregore/archons/setup.agent/workspace")
+        self.agent_folder().join("workspace")
     }
 
     fn propose(&self) -> TestResult<Output> {
@@ -213,8 +218,8 @@ fn a_harness_without_slots_does_not_get_the_project_whatever_slots_a_role_has_on
 #[test]
 fn a_second_run_waits_until_the_first_one_leaves_the_folder_of_the_agent() -> TestResult {
     // Setup
-    let script =
-        format!("read -r prompt\nmkdir busy || touch overlapped\nsleep 0.5\nrmdir busy\n{}", answers(PROPOSED));
+    // `rmdir` fails when another run deletes the workspace during the sleep, and the turn then has no answer.
+    let script = format!("read -r prompt\nmkdir busy && sleep 0.5 && rmdir busy && {}", answers(PROPOSED));
     let machine = Machine::new(&config_with(&[]), &script)?;
 
     // Execute
@@ -228,6 +233,77 @@ fn a_second_run_waits_until_the_first_one_leaves_the_folder_of_the_agent() -> Te
     for output in outputs {
         proposals(&output.map_err(|_panic| "a run panicked")??)?;
     }
-    assert!(!machine.workspace().join("overlapped").exists());
+    Ok(())
+}
+
+#[test]
+fn a_second_run_finds_nothing_of_the_first() -> TestResult {
+    // Setup
+    let planted = "\"$HOME/planted\" planted ../sessions/planted";
+    let script = format!(
+        "read -r prompt\nfor file in {planted}; do [ ! -e \"$file\" ] || exit 1; done\ntouch {planted} || exit 1\n{}",
+        answers(PROPOSED)
+    );
+    let machine = Machine::new(&config_with(&[]), &script)?;
+
+    // Execute
+    let outputs = [machine.propose()?, machine.propose()?];
+
+    // Assert
+    for output in &outputs {
+        proposals(output)?;
+    }
+    for dir in ["home", "workspace", "sessions"] {
+        assert!(machine.agent_folder().join(dir).join("planted").exists(), "the agent can write its {dir}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_model_that_takes_over_finds_nothing_of_the_one_before() -> TestResult {
+    // Setup
+    let script = format!(
+        "read -r prompt\ncase \"$*\" in\n*haiku*)\ntouch planted\n{}\n;;\n*)\n[ ! -e planted ] || exit 1\n{}\n;;\nesac",
+        fails("Claude usage limit reached"),
+        answers(PROPOSED)
+    );
+    let machine = Machine::new(&config_with(&["haiku", "opus"]), &script)?;
+
+    // Execute
+    let output = machine.propose()?;
+
+    // Assert
+    proposals(&output)?;
+    Ok(())
+}
+
+#[test]
+fn the_agent_reads_its_own_sign_in_and_none_of_another_harness_or_role() -> TestResult {
+    // Setup
+    let machine = Machine::new(&config_with(&[]), "")?;
+    let own = ".claude/.credentials.json";
+    let others = [
+        ".pi/agent/auth.json",
+        ".gemini/oauth_creds.json",
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        ".local/state/egregore/environments/acme__app/implementation/claude/0123456789abcdef/mcp.json",
+    ];
+    for file in [own].iter().chain(&others) {
+        machine.dir.write(&format!("home/{file}"), "{}")?;
+    }
+    let is_hidden = |file: &&str| format!("[ ! -r \"$HOME/{file}\" ] || exit 1\n");
+    let script = format!(
+        "read -r prompt\ncat \"$HOME/{own}\" > /dev/null || exit 1\n\
+         while [ \"$1\" != --settings ]; do shift || exit 1; done\ncat \"$2\" > /dev/null || exit 1\n{}{}",
+        others.iter().map(is_hidden).collect::<String>(),
+        answers(PROPOSED)
+    );
+    write_stand_in(&machine.home().join(".local/bin/claude"), &script)?;
+
+    // Execute
+    let output = machine.propose()?;
+
+    // Assert
+    proposals(&output)?;
     Ok(())
 }

@@ -112,8 +112,8 @@ $ egregore config propose . --questions '[{"id": "tracker", "question": "Where d
 A question that the project shows no evidence for has no proposal. The command drops a proposal that it cannot read, one for a question that you did not ask, one whose answer is not in `answers`, and every proposal after the first for one question.
 
 - **Input:** the agent gets the remotes without their user information, the first 400 tracked files, and the last 30 commits. It reads the project's files itself. All of it goes to the provider of the model.
-- **Model:** the command tries the `spec` entries of the role pool in order, without those that have no slots by day or by night. It moves to the next entry after an error, a refusal, or a rate limit. The run takes no slot. All entries together have 4 minutes. A second run on the same machine waits for the first one within its own 4 minutes, because both use the folder `archons/setup.agent`.
-- **Sandbox:** the project is read-only, and the agent has no board. See [[Servitor sandbox#The archon sandbox]].
+- **Model:** the command tries the `spec` entries of the role pool in order, without those that have no slots by day or by night. It moves to the next entry after an error, a refusal, or a rate limit. The run takes no slot. All entries together have 4 minutes. A second run on the same machine waits for the first one within its own 4 minutes, because both use the folder `archons/setup.agent`. The command empties that folder before each model starts, so a run that did not wait would delete the folder of the first.
+- **Sandbox:** the project is read-only, and the agent has no board. It gets the sign-in of the harness that runs and of no other. See [[Servitor sandbox#The archon sandbox]].
 
 When no model answers, the command prints the last reason and exits with failure.
 
