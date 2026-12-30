@@ -1350,42 +1350,6 @@
       },
       "type": "object"
     },
-    "digest": {
-      "additionalProperties": false,
-      "description": "The morning digest email.",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Sends the morning digest email.",
-          "type": "boolean"
-        },
-        "from": {
-          "description": "Address the digest comes from.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "hour": {
-          "description": "Local hour (0 to 23) the digest goes out.",
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "to": {
-          "description": "Address the digest goes to.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "github_app": {
       "additionalProperties": false,
       "description": "The GitHub App that agents act as when the machine runs as the servitor.",
