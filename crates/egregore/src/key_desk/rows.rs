@@ -98,7 +98,7 @@ impl KeyDesk {
         let needs: Vec<KeyNeed> = needs
             .iter()
             .filter(|need| need.secret == secret)
-            .map(|need| KeyNeed { project: need.project.as_ref().map(ToString::to_string), loss: need.without.loss() })
+            .map(|need| KeyNeed { project: need.project.to_string(), loss: need.without.loss() })
             .collect();
         let mut kept: Vec<Kept> = self.secrets.sources(secret).collect();
         let is_needed = !needs.is_empty();
@@ -134,6 +134,5 @@ fn listed(identity: Identity) -> Vec<Secret> {
         .into_iter()
         .chain(linear_secrets(identity).iter().copied())
         .chain(github_secrets(identity).iter().copied())
-        .chain([Secret::ResendApiKey])
         .collect()
 }

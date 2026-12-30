@@ -119,7 +119,7 @@ fn value_in(source: &str, secret: Secret) -> String {
 }
 
 fn forgejo_need() -> SecretNeed {
-    let project = Some(RepoId::parse("acme/billing").expect("repo"));
+    let project = RepoId::parse("acme/billing").expect("repo");
     SecretNeed {
         secret: Secret::ForgejoToken,
         project,
@@ -147,7 +147,7 @@ fn a_saved_value_goes_to_the_keyring_and_leaves_the_file() {
     assert_eq!(home.kept(Secret::ForgejoToken).as_deref(), Some("pasted"));
     assert_eq!(home.text().as_deref(), Some("# mine\nGL_TOKEN=glpat-x\n"));
     assert_eq!((row.state, row.source), (KeyState::Set, Some(KeySource::Keyring)));
-    assert_eq!(row.needs, [KeyNeed { project: Some("acme/billing".to_owned()), loss: KeyLoss::Agents }]);
+    assert_eq!(row.needs, [KeyNeed { project: "acme/billing".to_owned(), loss: KeyLoss::Agents }]);
     assert_eq!(desk.secrets.value(Secret::ForgejoToken).as_deref(), Some("pasted"), "in use at once");
 }
 

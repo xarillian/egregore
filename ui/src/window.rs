@@ -2286,14 +2286,19 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
         };
+        let dir = match folder.runnable_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                tracing::warn!("mod {} failed to load: {e}", copy.inst.name);
+                copy.error = Some(e.to_owned());
+                return copy;
+            }
+        };
         // A pane header is in the space of its pane.
         let node = slot.strip_suffix(PANE_HEADER).unwrap_or(slot);
         copy.id = mods::prepare_load(&copy.inst, self.model.space_of(node).and_then(|space| space.machine.clone()));
-        self.mod_stamps
-            .borrow_mut()
-            .entry(copy.inst.name.clone())
-            .or_insert_with(|| crate::files::mod_stamp(&folder.dir));
-        match runtime.try_load(&folder.dir, window, cx) {
+        self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(dir));
+        match runtime.try_load(dir, window, cx) {
             Ok(root) => {
                 if self.file_events.is_none() {
                     copy._watch = runtime
@@ -2785,7 +2790,13 @@ impl AppWindow {
         let handlers: Vec<_> = click
             .handlers
             .iter()
-            .map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone())))
+            .map(|(id, link)| {
+                let dir = match self.folders.get(id) {
+                    Some(folder) => folder.runnable_dir().map(std::path::Path::to_owned).map_err(str::to_owned),
+                    None => Err(format!("no mod folder {id:?}")),
+                };
+                (id.clone(), (dir, link.clone()))
+            })
             .collect();
         let native = click.native.clone();
         let id = mods::new_overlay_id();
@@ -2794,7 +2805,7 @@ impl AppWindow {
             let result = crate::links::dispatch(handlers, |name, (dir, link)| {
                 let call = this.update_in(cx, |this, window, cx| {
                     this.link_errors.remove(name);
-                    let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
+                    let dir = dir.map_err(anyhow::Error::msg)?;
                     let payload = json!({ "link": link, "source": source });
                     Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
@@ -3481,7 +3492,7 @@ impl AppWindow {
     }
 
     /// Shows the page called `name`, of mod `owner` when two pages share the
-    /// name: the pane of this computer that already shows it, else a new tab
+    /// name, else of a mod that the window supports: the pane of this computer that already shows it, else a new tab
     /// called `title` in a space of this computer. An open page takes `props`
     /// and `title` when the props differ from its own, and keeps both without `props`.
     fn open_page(
@@ -3493,7 +3504,8 @@ impl AppWindow {
     ) -> Result<Value, String> {
         let id = mods::pages(&self.folders)
             .into_iter()
-            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .filter(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .min_by_key(|(id, _)| self.unsupported(id).is_some())
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
         if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
@@ -5388,10 +5400,17 @@ impl AppWindow {
             let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(
+                    self.copies
+                        .values()
+                        // The folder's own line gives the reason for all of its copies.
+                        .filter(|c| self.unsupported(&c.inst.name).is_none())
+                        .filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))),
+                )
                 .chain(
                     self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))),
                 )
+                .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.api_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| {
                     s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))
@@ -5527,7 +5546,7 @@ impl AppWindow {
             crate::macos::refresh_menus(cx);
         }
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let edited: BTreeSet<String> = changed_mods
+        let mut edited: BTreeSet<String> = changed_mods
             .into_iter()
             .filter(|name| {
                 let Some(folder) = self.folders.get(name) else { return true };
@@ -5557,6 +5576,8 @@ impl AppWindow {
         if retry {
             self.sync(window, cx);
         }
+        // A mod that the window no longer supports keeps the code that it runs.
+        edited.retain(|name| self.unsupported(name).is_none());
         let Some(runtime) = self.runtime.clone() else { return };
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
@@ -5594,6 +5615,11 @@ impl AppWindow {
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
+    }
+
+    /// Returns why the window does not support the mod `name`, or `None` when it does.
+    fn unsupported(&self, name: &str) -> Option<&str> {
+        self.folders.get(name)?.api_error.as_deref()
     }
 
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -5696,6 +5722,8 @@ impl AppWindow {
             .copies
             .iter()
             .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
+            // A load would fail and end the version that still runs.
+            .filter(|(_, c)| c.root.is_none() || self.unsupported(&c.inst.name).is_none())
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
@@ -11061,6 +11089,7 @@ export default class Probe extends View {
     #[cfg(unix)]
     include!("window/config_keys_tests.rs");
     include!("window/page_tests.rs");
+    include!("window/api_version_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
     #[cfg(unix)]

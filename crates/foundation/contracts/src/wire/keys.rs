@@ -6,7 +6,7 @@ use crate::keys::{
 };
 use crate::keys_capnp as kc;
 use crate::keys_capnp::key_source::Which;
-use crate::wire::{list_len, read_optional, read_text, write_list};
+use crate::wire::{list_len, read_text, write_list};
 
 /// Writes `page` into `builder`.
 pub fn write_page(mut builder: kc::key_page::Builder<'_>, page: &KeyPage) {
@@ -50,15 +50,11 @@ fn write_row(mut builder: kc::key_row::Builder<'_>, row: &KeyRow) {
 }
 
 fn write_need(mut builder: kc::key_need::Builder<'_>, need: &KeyNeed) {
-    if let Some(project) = &need.project {
-        builder.set_has_project(true);
-        builder.set_project(project);
-    }
+    builder.set_project(&need.project);
     builder.set_loss(match need.loss {
         KeyLoss::Agents => kc::KeyLoss::Agents,
         KeyLoss::Triage => kc::KeyLoss::Triage,
         KeyLoss::Snags => kc::KeyLoss::Snags,
-        KeyLoss::Digest => kc::KeyLoss::Digest,
     });
 }
 
@@ -138,12 +134,11 @@ fn read_row(reader: kc::key_row::Reader<'_>) -> Result<KeyRow> {
 
 fn read_need(reader: kc::key_need::Reader<'_>) -> Result<KeyNeed> {
     Ok(KeyNeed {
-        project: read_optional(reader.get_has_project().then(|| reader.get_project()))?,
+        project: read_text(reader.get_project())?,
         loss: match reader.get_loss()? {
             kc::KeyLoss::Agents => KeyLoss::Agents,
             kc::KeyLoss::Triage => KeyLoss::Triage,
             kc::KeyLoss::Snags => KeyLoss::Snags,
-            kc::KeyLoss::Digest => KeyLoss::Digest,
         },
     })
 }
@@ -207,8 +202,8 @@ mod properties {
     }
 
     fn need() -> impl Strategy<Value = KeyNeed> {
-        let losses = vec![KeyLoss::Agents, KeyLoss::Triage, KeyLoss::Snags, KeyLoss::Digest];
-        (any::<Option<String>>(), prop::sample::select(losses)).prop_map(|(project, loss)| KeyNeed { project, loss })
+        let losses = vec![KeyLoss::Agents, KeyLoss::Triage, KeyLoss::Snags];
+        (any::<String>(), prop::sample::select(losses)).prop_map(|(project, loss)| KeyNeed { project, loss })
     }
 
     fn row() -> impl Strategy<Value = KeyRow> {

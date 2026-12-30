@@ -116,7 +116,6 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
@@ -125,15 +124,13 @@ mod tests {
         NewSpec, NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail,
         ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
+    use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
 
     use super::{DiviningStore, migrate_from_connection};
 
-    /// Returns the path of a database that does not exist yet.
-    pub(crate) fn new_database(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-{name}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
+    pub(crate) fn new_database(name: &str) -> TempDatabase {
+        TempDatabase::new(name).expect("directory")
     }
 
     /// Posts a thread of the servitor `author` that carries `attachments`.
@@ -211,7 +208,6 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -244,7 +240,6 @@ mod tests {
             )
             .expect("count");
         assert_eq!(tables, 0);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -286,7 +281,6 @@ mod tests {
         assert_eq!(active.weights, approved);
         assert_eq!(active.rationale, "approved reason");
         assert_eq!((active.based_on_seq, active.activated_at, active.learned_at), (Seq::new(9), 110, 110));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -341,7 +335,6 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -771,7 +764,6 @@ mod tests {
 
         // Assert
         assert_eq!(store.get_spec(&saved).expect("read").expect("spec").body, "# Spec");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -788,7 +780,6 @@ mod tests {
         // Assert
         ruled.expect("rule");
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -812,7 +803,6 @@ mod tests {
         // Assert
         let refusal = posted.expect_err("the spec is on the board").to_string();
         assert!(refusal.contains("already waits for the operator"), "{refusal}");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -824,22 +814,39 @@ mod tests {
         let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
 
         // Execute
-        store
-            .resolve_with_reply(&NewReply {
-                id: None,
-                thread_id: thread.summary.id,
-                parent_message_id: None,
-                author_id: "egregore".to_owned(),
-                author_role: AuthorRole::Factory,
-                body: "The issue closed.".to_owned(),
-                created_at: 200,
-            })
-            .expect("withdraw");
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
         let approved = store.submit_verdict(&approval);
 
         // Assert
         assert!(approved.is_err_and(|refusal| refusal.to_string().contains("no longer open")));
         assert_eq!(verdict_of(&store, &spec), None);
+    }
+
+    #[test]
+    fn a_spec_that_the_operator_approved_before_its_withdrawal_takes_no_reply() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 150);
+        store.submit_verdict(&approval).expect("approve");
+        let approved = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+
+        // Execute
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
+
+        // Assert
+        let withdrawn = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+        assert_eq!(withdrawn, approved);
+        assert_eq!(withdrawn.summary.status, ThreadStatus::Resolved);
+    }
+
+    fn withdrawal(thread: &ThreadId) -> NewReply {
+        NewReply {
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            ..NewReply::by_operator(thread.clone(), "The issue closed.".to_owned(), 200)
+        }
     }
 
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {

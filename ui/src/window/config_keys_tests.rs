@@ -8,7 +8,7 @@ struct KeysPage<'a> {
 }
 
 fn key_row(name: &str, projects: &[&str], state: KeyState, source: Option<KeySource>) -> KeyRow {
-    let needs = projects.iter().map(|project| KeyNeed { project: Some((*project).into()), loss: KeyLoss::Agents });
+    let needs = projects.iter().map(|project| KeyNeed { project: (*project).into(), loss: KeyLoss::Agents });
     let (source, unread) = if state == KeyState::Locked { (None, source) } else { (source, None) };
     KeyRow { name: name.into(), needs: needs.collect(), state, source, unread, overrides: Vec::new(), failure: None }
 }
@@ -274,7 +274,7 @@ fn keys_unlock(cx: &mut gpui::TestAppContext) {
     let window = keys.page.cx.update(|window, _| window.viewport_size());
     keys.page.cx.simulate_input("typed-");
     // The daemon's next reads leave what is typed alone.
-    keys.keys(|keys| keys.row("FORGEJO_TOKEN").needs.push(KeyNeed { project: Some("acme/web".into()), loss: KeyLoss::Agents }));
+    keys.keys(|keys| keys.row("FORGEJO_TOKEN").needs.push(KeyNeed { project: "acme/web".into(), loss: KeyLoss::Agents }));
     keys.sees("app and web need the Forgejo key.");
     keys.type_and_enter("wrong");
     keys.sees("Bitwarden did not accept this password.");

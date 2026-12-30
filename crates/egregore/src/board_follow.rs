@@ -10,6 +10,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::off_thread::off_thread;
+
 /// Hands `handle` each thread event after `consumer`'s checkpoint, then each live one, and moves the checkpoint past
 /// every event it handled, until `stop` fires or the board stops publishing.
 ///
@@ -39,10 +41,10 @@ pub(crate) async fn follow_thread_events(
     }
 }
 
-/// Lists Herdr's terminals on a blocking thread, since `hc` blocks.
+/// Lists Herdr's terminals.
 pub(crate) async fn list_terminals(list: &TerminalLister) -> Result<Vec<TerminalInfo>> {
     let list = Arc::clone(list);
-    tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))?
+    off_thread(move || list()).await
 }
 
 /// Finds the terminal of the running agent named `agent`.

@@ -768,7 +768,7 @@ impl Built {
                 }
             }),
             Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
-                MessagePurpose::CiRepair(candidate) => {
+                MessagePurpose::CiRepair { candidate, .. } => {
                     Some((issue_of(candidate.pr_number), Action::of_repair(candidate)))
                 }
                 MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
@@ -1225,7 +1225,7 @@ fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
         return None;
     };
     let is_told = match purpose {
-        MessagePurpose::CiRepair(candidate) => matches!(candidate.cause, RepairCause::SentBack(_)),
+        MessagePurpose::CiRepair { candidate, .. } => matches!(candidate.cause, RepairCause::SentBack(_)),
         MessagePurpose::Verdict(notice) => is_sent_back(&notice.status.verdict),
         MessagePurpose::Nudge(_)
         | MessagePurpose::Comments { .. }
