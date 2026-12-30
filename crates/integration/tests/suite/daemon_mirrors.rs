@@ -154,7 +154,9 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
                 200,
                 serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
             ),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => {
+                (200, "[]".to_owned())
+            }
             _ => (404, "{}".to_owned()),
         }
     })
