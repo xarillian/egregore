@@ -72,6 +72,8 @@ impl fc::work_viewer::Server for NoViewer {}
 
 impl fc::usage_viewer::Server for NoViewer {}
 
+impl fc::metrics_viewer::Server for NoViewer {}
+
 #[tokio::test]
 async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     // Setup
@@ -141,8 +143,11 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     let (snap, recent, cooling, paused, projects, fetched, all_graphs, shutdown_flag) = local
         .run_until(async {
             let swarm_srv = spawn_swarm_uds_server(&swarm_sock, swarm_handle).expect("swarm srv");
-            let viewers =
-                CallerViewers { work: capnp_rpc::new_client(NoViewer), usage: capnp_rpc::new_client(NoViewer) };
+            let viewers = CallerViewers {
+                work: capnp_rpc::new_client(NoViewer),
+                usage: capnp_rpc::new_client(NoViewer),
+                metrics: capnp_rpc::new_client(NoViewer),
+            };
             let factory_srv = spawn_factory_uds_server(&factory_sock, registry, viewers).expect("factory srv");
             let (swarm_svc, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
             let (factory_svc, factory_task) =

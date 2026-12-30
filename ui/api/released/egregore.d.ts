@@ -635,3 +635,242 @@ export function workItem(id: string): DaemonRead & { item: WorkItem | null };
 /** The dependency graph of a project, by its owner/repo. null until the daemon has answered, for a project egregore
  *  does not poll, and while its tracker has not been read. Mods re-render when it changes. */
 export function graph(project: string): DaemonRead & { graph: DependencyGraph | null };
+
+/** The tables that `queryMetrics` reads, each with the columns of one row. egregore keeps these names. Tables and columns
+ *  may be added, so name the columns you want in place of `select *`.
+ *
+ *  A `day` is "YYYY-MM-DD" and any other time "YYYY-MM-DD HH:MM:SS", both in the time zone of the computer that the daemon
+ *  runs on. A table with a `day` holds one row for each set of its other values, so sum its counts.
+ *
+ *  A `project` in the machine config has the name of its repository, or its owner/repo when two share that name. Any other
+ *  repository has its owner/repo, and what belongs to none is "other". */
+export interface MetricsTables {
+  /** How often agents used a skill. */
+  skill_uses: {
+    /** The calendar day of the use. */
+    day: string;
+    /** The name of the skill, such as "mending". */
+    skill: string | null;
+    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
+     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
+     *  is unknown. A subagent counts for the agent that started it. */
+    agent: string;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** How often it was used. */
+    uses: number;
+  };
+  /** The tokens of the requests to a model, as the harness reports them. */
+  tokens: {
+    /** The calendar day of the requests. */
+    day: string;
+    /** The harness's own name for the model. */
+    model: string;
+    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
+     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
+     *  is unknown. A subagent counts for the agent that started it. */
+    agent: string;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** How many requests were made. */
+    requests: number;
+    /** The input tokens that no cache held. */
+    input: number;
+    /** The input tokens that came from the cache. */
+    cache_read: number;
+    /** The input tokens that were written to the cache. */
+    cache_write: number;
+    /** The tokens that the model wrote. */
+    output: number;
+  };
+  /** How many sessions started. It leaves out a session whose start is unknown. */
+  sessions: {
+    /** The calendar day on which they started. */
+    day: string;
+    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
+     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
+     *  is unknown. A subagent counts for the agent that started it. */
+    agent: string;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** How many started. */
+    sessions: number;
+  };
+  /** How often agents called a tool. A call in neither `succeeded` nor `failed` has no recorded outcome. */
+  tool_calls: {
+    /** The calendar day of the calls. */
+    day: string;
+    /** The harness's own name for the tool, such as "Bash". */
+    tool: string | null;
+    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
+     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
+     *  is unknown. A subagent counts for the agent that started it. */
+    agent: string;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** How many calls were made. */
+    calls: number;
+    /** How many are known to have succeeded. */
+    succeeded: number;
+    /** How many are known to have failed. */
+    failed: number;
+  };
+  /** The verdicts on issues, pull requests, and specs. */
+  reviews: {
+    /** The calendar day of the verdict. */
+    day: string;
+    /** "issue_triage", "review_triage", or "spec_review". */
+    review: string;
+    /** The verdict: "ready" or "not_ready" for an issue, the state of the check, such as "success" or
+     *  "action_required", for a pull request, and "approved" or "denied" for a spec. */
+    result: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** The pull request of a "review_triage", such as "egregore#977", else null. */
+    pull_request: string | null;
+    /** How many verdicts were given. */
+    reviews: number;
+  };
+  /** The answers to requests on the board and to agents' questions. It never holds the chosen option or the note. */
+  answers: {
+    /** The calendar day of the answer. */
+    day: string;
+    /** Who answered, such as "operator" or "aeon". */
+    answered_by: string;
+    /** "approve", "refuse", "revise", "choice", or "ack", or "answered" for a question that never went on the board. */
+    answer: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** The issue, such as "egregore#528", or null when none is known. */
+    issue: string | null;
+    /** How many answers were given. */
+    answers: number;
+    /** The minutes from each request to its answer, added up. Divide it by `answers` for the mean. */
+    minutes: number;
+  };
+  /** The problems that agents recorded while they worked. */
+  snags: {
+    /** The calendar day on which the snag was first recorded. */
+    day: string;
+    /** "repair" or "improvement". */
+    kind: string;
+    /** The model that recorded it, as it named itself. */
+    model: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** How often they occurred. */
+    snags: number;
+  };
+  /** The issues of the projects egregore polls, as their tracker last held them. */
+  issues: {
+    /** The issue, such as "egregore#528" or "egregore/OPS-7". */
+    issue: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** Its title. */
+    title: string;
+    /** "open" or "closed". */
+    state: string;
+    /** When it was opened. */
+    opened: string;
+    /** When it was closed, or null while it is open. */
+    closed: string | null;
+  };
+  /** The pull requests that egregore saw open. */
+  pull_requests: {
+    /** The pull request, such as "egregore#977". */
+    pull_request: string;
+    /** The issue it is for, or null when none is known. */
+    issue: string | null;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** Its title, or null when an older egregore recorded it. */
+    title: string | null;
+    /** "open", "merged", or "closed". */
+    state: string;
+    /** When it was opened, or null when an older egregore recorded it. */
+    opened: string | null;
+    /** When it was merged, or null when it was not or when an older egregore recorded it. */
+    merged: string | null;
+  };
+  /** Each run of an agent on an issue or a pull request. */
+  runs: {
+    /** The issue, or the one its pull request is for. */
+    issue: string | null;
+    /** The pull request of a run on one, else null. */
+    pull_request: string | null;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** "spec", "implementation", or "repair". */
+    step: string | null;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** The harness's own name for the model, or null when none was chosen. */
+    model: string | null;
+    /** When it started. */
+    started: string;
+    /** When it ended, or null while it runs and when nobody saw its end. */
+    ended: string | null;
+    /** How it ended, "unknown" when nobody saw its end, or null while it runs. */
+    outcome: string | null;
+  };
+  /** Each stay of an issue at a step of the factory. */
+  step_changes: {
+    /** The issue, such as "egregore#528" or "egregore/OPS-7". */
+    issue: string;
+    /** The name of the project, such as "egregore". */
+    project: string;
+    /** A `WorkStep`. */
+    step: string;
+    /** Who it waited on last at the step, or waits on now: "operator", "aeon", "agent", or "egregore". */
+    waits_on: string | null;
+    /** When it came to the step. For its first row, when egregore first saw it. */
+    since: string;
+    /** When it left the step or was closed there, or null at the current step of an open issue. */
+    until: string | null;
+  };
+  /** Each time a harness reached a usage limit. */
+  usage_limits: {
+    /** When it reached the limit. */
+    time: string;
+    /** "claude", "antigravity", or "pi". */
+    harness: string;
+    /** When the limit ends, or null when the harness did not say. */
+    resets: string | null;
+  };
+}
+
+/** Runs one `select` over the `MetricsTables`, with SQLite's own syntax, joins, and functions. `:since` and `:project` are
+ *  parameters of every query. `since` is a day, such as "2026-12-22", and `:since` is "" without it, which comes before every
+ *  day. `project` is an owner/repo or a value of a `project` column, and `:project` is null without it. For example:
+ *
+ *      select day, sum(output) from tokens
+ *      where day >= :since and project = coalesce(:project, project) group by day
+ *
+ *  Each row is an array of values in the order of `columns`. An answer holds at most 2000 rows and 4 MiB, and `cut_short`
+ *  says whether rows were left out. It resolves once and does not draw the mod again.
+ *
+ *  A query that runs longer than 5 seconds is stopped. It rejects with the reason then, for any other statement, for an
+ *  unknown table or column, when no daemon runs, in a space on another machine, and in `egregore-ui check`. */
+export function queryMetrics(
+  sql: string,
+  options?: { since?: string; project?: string },
+): Promise<{ columns: string[]; rows: (string | number | null)[][]; cut_short: boolean }>;

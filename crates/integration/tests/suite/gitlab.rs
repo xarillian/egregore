@@ -325,6 +325,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     assert_eq!(
         open,
         [OpenPullRequest {
+            opened_at: None,
             lints: None,
             number: 7,
             approval: egregore_factory_rules::ports::Approval::None,

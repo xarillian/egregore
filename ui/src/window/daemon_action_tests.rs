@@ -22,7 +22,8 @@ const ACTION_PROBE: &str = r#"
       async ask() {
         const acted = [];
         for (const [name, ...args] of props().calls) {
-          const call = egregore[name](...args);
+          // A bad argument throws at once, and this makes a rejection of it.
+          const call = (async () => egregore[name](...args))();
           acted.push(await call.then((value) => ({ value }), (error) => ({ error: error.message })));
           setShared("acted", [...acted]);
         }
@@ -318,12 +319,14 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["setDaemon", "stopped"],
         ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
         ["removeWorkReaction", "issue:acme/app#4", "pin"],
+        ["queryMetrics", "SELECT 1"],
     ] }));
-    let acted = acted(cx, 8);
+    let acted = acted(cx, 9);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
     assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
+    assert_eq!(metrics_queries(&daemon), Vec::<String>::new());
 }
 
 #[test]
@@ -878,4 +881,107 @@ fn undo_bar_undoes_stop(cx: &mut gpui::TestAppContext) {
     wait_for(cx, "the bar to go", || block().filter(|found| found.size.height == px(0.)));
     assert_eq!(changes(&daemon), ["change_polling Stopped", "undo_polling 1"]);
     until(cx, "daemon", "/polling", json!("polling"));
+}
+
+/// Returns the metrics queries that reached the daemon.
+fn metrics_queries(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
+    daemon.answers().asked.iter().filter(|asked| asked.starts_with("metrics ")).cloned().collect()
+}
+
+#[test]
+fn a_metrics_query_resolves_with_its_rows_or_rejects_with_the_reason_of_the_daemon() {
+    with_a_runtime_dir("mod_queries_metrics");
+}
+
+#[gpui::test]
+fn mod_queries_metrics(cx: &mut gpui::TestAppContext) {
+    use egregore_client::{MetricsAnswer, MetricsValue};
+    use serde_json::json;
+    if !running_alone("mod_queries_metrics") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let answer = MetricsAnswer {
+        columns: vec!["day".into(), "issue".into(), "output".into(), "mean".into()],
+        rows: vec![vec![
+            MetricsValue::Text("2026-12-22".into()),
+            MetricsValue::Null,
+            MetricsValue::Integer(42),
+            MetricsValue::Real(1.5),
+        ]],
+        cut_short: true,
+    };
+    daemon.answers().metrics = [Ok(answer), Err("no such table: token".to_owned())].into();
+
+    // Execute
+    let calls = json!([["queryMetrics", "SELECT 1", { "since": "2026-12-22", "project": "acme/app" }], ["queryMetrics", "SELECT 2"], ["queryMetrics", "SELECT 3", { "since": 20_261_222 }]]);
+    let (_view, cx) = open_action_probe(cx, calls);
+    let acted = acted(cx, 3);
+
+    // Assert
+    let answer = json!({ "columns": ["day", "issue", "output", "mean"], "rows": [["2026-12-22", null, 42, 1.5]], "cut_short": true });
+    assert_eq!(acted[0], json!({ "value": answer }));
+    assert!(acted[1]["error"].as_str().unwrap().ends_with("no such table: token"), "{acted:?}");
+    assert!(acted[2]["error"].as_str().unwrap().contains("`since` must be a string"), "{acted:?}");
+    assert_eq!(
+        metrics_queries(&daemon),
+        [
+            r#"metrics SELECT 1 since Some("2026-12-22") project Some("acme/app")"#,
+            "metrics SELECT 2 since None project None",
+        ]
+    );
+}
+
+#[test]
+fn a_metrics_query_rejects_in_a_check_and_does_not_reach_the_daemon() {
+    with_a_runtime_dir("check_query_rejected");
+}
+
+#[gpui::test]
+fn check_query_rejected(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("check_query_rejected") {
+        return;
+    }
+    // Setup: as `egregore-ui check` starts, before any mod loads.
+    let daemon = daemon_with(&[]);
+    crate::mods::install_check_policy();
+
+    // Execute
+    let (_view, cx) = open_action_probe(cx, json!([["queryMetrics", "SELECT 1"]]));
+    let acted = acted(cx, 1);
+
+    // Assert
+    assert!(acted[0]["error"].as_str().unwrap().ends_with("A check reads nothing from the daemon."), "{acted:?}");
+    assert_eq!(metrics_queries(&daemon), Vec::<String>::new());
+}
+
+#[test]
+fn pause_reaches_the_daemon_at_once_while_a_metrics_query_runs() {
+    with_a_runtime_dir("pause_beside_query");
+}
+
+#[gpui::test]
+fn pause_beside_query(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pause_beside_query") {
+        return;
+    }
+    // Setup: the fake never answers a query.
+    let daemon = daemon_with(&[]);
+    let (view, cx) = open_action_probe(cx, json!([["queryMetrics", "SELECT 1"]]));
+    wait_for(cx, "the query", || (!metrics_queries(&daemon).is_empty()).then_some(()));
+    let started = std::time::Instant::now();
+
+    // Execute
+    view.update_in(cx, |this, window, cx| {
+        let pause = json!({ "mod": "action-probe", "props": { "calls": [["setDaemon", "paused"]] } });
+        this.open_overlay("popup".into(), pause, window, cx);
+    });
+    until(cx, "daemon", "/polling", json!("paused"));
+
+    // Assert
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "Pause waited for the query: {:?}", started.elapsed());
+    assert_eq!(changes(&daemon), ["change_polling Paused"]);
 }

@@ -3,13 +3,15 @@
 use capnp::capability::Rc;
 use egregore_client::{
     AttachmentPayload, DaemonPollingState, Dismissal, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState,
-    MentionName, MergedPullRequest, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId,
-    WorkForOperator, WorkIssue, WorkItem, WorkReactionKind, WorkReactionUndo, WorkReactions, divining_capnp as dc,
-    factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    MentionName, MergedPullRequest, MetricsAnswer, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder,
+    ThreadId, WorkForOperator, WorkIssue, WorkItem, WorkReactionKind, WorkReactionUndo, WorkReactions,
+    divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
-    list_len, text_str,
+    list_len,
+    metrics::{read_query, write_answer},
+    text_str,
     usage::write_usage,
     work::{
         work_reaction_from_wire, write_issue, write_item, write_mention_name, write_merged, write_work_for_operator,
@@ -23,7 +25,7 @@ use egregore_ipc::{
 };
 use jiff::tz::TimeZone;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::{sync::oneshot, task::LocalSet};
@@ -157,6 +159,8 @@ pub(crate) struct Answers {
     pub(crate) graphs: Vec<GraphSnapshot>,
     pub(crate) mention_names: Vec<MentionName>,
     pub(crate) usage: Vec<HarnessUsage>,
+    /// What the factory answers each metrics query with in turn. It never answers a query past the last.
+    pub(crate) metrics: VecDeque<Result<MetricsAnswer, String>>,
     /// Newest first.
     pub(crate) merged: Vec<MergedPullRequest>,
     /// What waits for the operator, or `None` while the factory has not read its projects.
@@ -167,8 +171,8 @@ pub(crate) struct Answers {
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
     /// `item acme/app#4`, `graph acme/app`, `merged 14`, `for_operator`, `mention_names`, `react_to_work issue:acme/app#4 1 Pin`,
-    /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, or `usage`. A `hold` shows its action as
-    /// JSON.
+    /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, or
+    /// `metrics SELECT 1 since None project None`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
     pub(crate) engaged_at: Vec<u64>,
@@ -781,6 +785,33 @@ impl fc::factory_service::Server for Server {
         mut results: fc::factory_service::UsageViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(self.client());
+        Ok(())
+    }
+
+    async fn metrics_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::MetricsViewerParams,
+        mut results: fc::factory_service::MetricsViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.client());
+        Ok(())
+    }
+}
+
+impl fc::metrics_viewer::Server for Server {
+    async fn query(
+        self: Rc<Self>,
+        params: fc::metrics_viewer::QueryParams,
+        mut results: fc::metrics_viewer::QueryResults,
+    ) -> capnp::Result<()> {
+        let query = read_query(params.get()?.get_query()?)?;
+        let answer = {
+            let mut answers = self.0.lock().unwrap();
+            answers.asked.push(format!("metrics {} since {:?} project {:?}", query.sql, query.since, query.project));
+            answers.metrics.pop_front()
+        };
+        let Some(answer) = answer else { return std::future::pending().await };
+        write_answer(results.get().init_answer(), &answer.map_err(|reason| refused(&reason))?);
         Ok(())
     }
 }
