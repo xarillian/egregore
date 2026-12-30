@@ -121,8 +121,10 @@ test("each author has a name, and every other role is egregore", () => {
 test("a thread is about its parent, or the issue of its spec", () => {
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
 
-  expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4" });
-  expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7" });
+  expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4", kind: null });
+  for (const kind of ["issue", "pull_request"])
+    expect(subjectOf(thread("one", { parent_ref: "acme/app#4", parent_kind: kind }), null)).toEqual({ project: "acme/app", issue: "#4", kind });
+  expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7", kind: "issue" });
   expect(subjectOf(thread("one", { parent_ref: "release" }), null)).toBe(null);
 });
 
@@ -140,19 +142,23 @@ test("only issues of the thread's project with a page become links, and none in 
   expect(issuePages(issues).has(undefined)).toBe(false);
 });
 
-test("a thread of the factory links its issue only when it asks about that issue's spec or whether to start it", () => {
+test("a thread about an issue links it, and any other thread only when no pull request can have its number", () => {
+  // Setup
   const pages = issuePages([{ project: "acme/app", issue: "#7", url: "https://x/7" }]);
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
-  const linked = (author_role: string, info: object | null, parent_ref: string | null = "acme/app#7") =>
-    pagesFor(thread("one", { author_role, parent_ref }), info, pages).has("#7");
+  const linked = (more: object, uniquePages: typeof pages, info: object | null = null) =>
+    ["factory", "aeon", "servitor"].map((author_role) =>
+      pagesFor(subjectOf(thread("one", { author_role, parent_ref: "acme/app#7", ...more }), info), pages, uniquePages).has("#7"));
+  const [all, none] = [[true, true, true], [false, false, false]];
 
-  expect(linked("factory", spec)).toBe(true);
-  expect(linked("factory", { attachments: [{ kind: "poll" }] })).toBe(true);
-  expect(linked("factory", { attachments: [] })).toBe(false);
-  expect(linked("factory", null)).toBe(false);
-  expect(linked("aeon", { attachments: [] })).toBe(true);
-  expect(linked("aeon", null, "acme/other#7")).toBe(false);
-  expect(linked("aeon", null, null)).toBe(false);
+  // Execute and assert
+  for (const [parent_kind, whenUnique, whenShared] of [["issue", all, all], ["pull_request", all, none], [null, all, none]] as const) {
+    expect(linked({ parent_kind }, pages), `${parent_kind}`).toEqual(whenUnique);
+    expect(linked({ parent_kind }, new Map()), `${parent_kind}`).toEqual(whenShared);
+  }
+  expect(linked({ parent_kind: null }, new Map(), spec)).toEqual(all);
+  expect(linked({ parent_kind: "issue", parent_ref: "acme/other#7" }, pages)).toEqual(none);
+  expect(linked({ parent_kind: null, parent_ref: null }, pages)).toEqual(none);
 });
 
 test("a title becomes Markdown only for a link, with its own marks kept as text", () => {

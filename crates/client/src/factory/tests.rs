@@ -67,6 +67,7 @@ fn work_issue() -> WorkIssue {
         id: WORK.to_owned(),
         project: "acme/app".to_owned(),
         issue: "#4".to_owned(),
+        unique_key: true,
         title: Some("Load the manifest".to_owned()),
         priority: None,
         step: Step::Queued,

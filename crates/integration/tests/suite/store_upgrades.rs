@@ -30,6 +30,7 @@ DROP TABLE waits;
 CREATE TABLE waits (repo TEXT NOT NULL, work TEXT NOT NULL, reason TEXT NOT NULL, since TEXT NOT NULL,
     PRIMARY KEY (repo, work));
 
+ALTER TABLE threads DROP COLUMN parent_kind;
 DROP TABLE held_answers;
 DROP INDEX idx_questions_issue;
 DROP TABLE rank_weights;
@@ -106,7 +107,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 10), ("ledger", 7), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 11), ("ledger", 7), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
     );
     drop(std::fs::remove_dir_all(&dir));
 }

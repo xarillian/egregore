@@ -152,7 +152,8 @@ fn read_answer((text, by, at): (String, String, i64)) -> Result<Answer> {
 #[cfg(test)]
 mod tests {
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, ParentRef, Urgency,
+        VerdictKind,
     };
 
     use crate::DiviningStore;
@@ -264,7 +265,7 @@ mod tests {
             title: "Which pull requests count as external?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(question.id.clone()),
+            parent_ref: Some(ParentRef::of_unknown_kind(question.id.clone())),
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::Poll {

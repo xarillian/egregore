@@ -221,6 +221,7 @@ impl ProjectSource<'_> {
             id,
             project: repo.to_string(),
             issue: key,
+            unique_key: self.handle.config.has_unique_issue_keys(),
             title,
             priority,
             step: state.step,
