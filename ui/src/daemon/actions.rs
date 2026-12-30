@@ -1,18 +1,18 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
-//! daemon may already have it. Changes of the board and of the daemon each have a queue and a socket of their own, so
-//! that Pause does not wait behind a slow board.
+//! daemon may already have it. Changes of the board, changes of the daemon, and metrics queries each have a queue and a
+//! socket of their own, so that Pause waits behind neither a slow board nor a slow query.
 use super::{
     Act, Failure,
-    json::{daemon_change_id, read_daemon_change_id},
+    json::{self, daemon_change_id, read_daemon_change_id},
     reader::Socket,
 };
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind,
-    RemindWhen, Result, ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold,
-    rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_send_again, rpc_undo, rpc_undo_polling,
-    swarm_capnp as sc,
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, MetricsQuery, NewEngagementEvent,
+    ReactionKind, RemindWhen, Result, ThreadId, VerdictKind, divining_capnp as dc, factory_capnp as fc,
+    rpc_change_polling, rpc_hold, rpc_query_metrics, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder,
+    rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ use tokio::sync::{Notify, mpsc};
 pub(super) enum Action {
     Board(BoardAction),
     Daemon(DaemonAction),
+    Metrics(MetricsQuery),
 }
 
 pub(super) enum BoardAction {
@@ -101,6 +102,7 @@ impl TryFrom<Act> for Action {
             },
             Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
             Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
+            Act::QueryMetrics { sql, since, project } => Self::Metrics(MetricsQuery { sql, since, project }),
         })
     }
 }
@@ -209,6 +211,11 @@ pub(super) async fn change_daemon(client: &sc::swarm_service::Client, action: &D
         }
         DaemonAction::Undo(id) => rpc_undo_polling(client, *id).await.map(|()| Value::Null),
     }
+}
+
+/// Returns what `queryMetrics` resolves with.
+pub(super) async fn query_metrics(client: &fc::factory_service::Client, query: &MetricsQuery) -> Result<Value> {
+    rpc_query_metrics(client, query).await.map(json::metrics_answer)
 }
 
 fn with_id(id: u64) -> Value {
