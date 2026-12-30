@@ -1072,9 +1072,14 @@ fn open_inbox_with_work(
     cx: &mut gpui::TestAppContext,
     threads: Vec<FakeThread>,
 ) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
+    let first = threads.first().map(|thread| format!("row-{}", thread.id));
     let daemon = inbox_daemon(threads);
-    daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue()]);
     let (view, cx) = open_inbox_page(cx, "Inbox");
+    // The page stays on the item that it lists first, so list the threads before the work.
+    if let Some(row) = first {
+        once_drawn(cx, &row);
+    }
+    daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue()]);
     once_drawn(cx, &format!("row-{ISSUE}"));
     (view, daemon, cx)
 }
