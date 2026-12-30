@@ -17,8 +17,8 @@ use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
-    SpecRuling, Stage, StatusVerdict,
+    Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment, HeldMessage,
+    IssueId, Letter, MergeBasis, RepoId, SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
 use crate::triage::review_rules::sent_back_findings;
@@ -291,6 +291,20 @@ impl MessagePurpose {
         }
     }
 
+    /// Returns the pull request the message is about, or `None` for a message about an issue or the agent itself.
+    #[must_use]
+    pub const fn pull_request(&self) -> Option<u64> {
+        match self {
+            Self::CiRepair(candidate) => Some(candidate.pr_number),
+            Self::Comments { batch, .. } => batch.work.pull_request(),
+            Self::StackSettled(settlement) => Some(settlement.pr_number),
+            Self::BranchUpdated(notice) => Some(notice.pr_number),
+            Self::Conflict(conflict) => Some(conflict.pr_number),
+            Self::Verdict(notice) => Some(notice.pr_number),
+            Self::Nudge(_) | Self::SpecReview(_) | Self::SpecDenied(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+        }
+    }
+
     /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
     /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last
     /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
@@ -306,6 +320,34 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
 
             Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+        }
+    }
+
+    /// Returns what tells the event behind the message from every other event, for a mailbox that takes each one once.
+    #[must_use]
+    pub fn event(&self) -> String {
+        match self {
+            Self::Comments { batch, .. } => {
+                let keys = batch.keys().map(|key| format!("{} {}", key.subject, key.event));
+                keys.collect::<Vec<_>>().join(", ")
+            }
+            Self::Verdict(notice) => {
+                let VerdictNotice { repo, pr_number, head_sha, status } = notice.as_ref();
+                let CommitStatus { verdict, created_at_epoch_secs, .. } = status;
+                format!("verdict {repo}#{pr_number} {head_sha} {} at {created_at_epoch_secs}", verdict.state)
+            }
+            Self::CiRepair(_)
+            | Self::Nudge(_)
+            | Self::StackSettled(_)
+            | Self::BranchUpdated(_)
+            | Self::Conflict(_)
+            | Self::SpecReview(_)
+            | Self::SpecDenied(_)
+            | Self::BoardMail(_)
+            | Self::Continue(_) => self.key().map_or_else(
+                || self.describe(),
+                |EffectKey { kind, subject, event }| format!("{kind:?} {subject} {event}"),
+            ),
         }
     }
 
@@ -403,6 +445,11 @@ pub enum Effect {
         terminal: String,
         purpose: MessagePurpose,
     },
+    /// Queues work on a pull request in the mailbox of the archon that owns its branch.
+    MailArchon {
+        owned: Box<ArchonWorktree>,
+        purpose: MessagePurpose,
+    },
     ClaimIssue {
         issue_id: IssueId,
     },
@@ -454,6 +501,11 @@ pub enum Effect {
     },
     /// Replies in a thread that no agent took the operator's mention.
     PostMentionNotice(MentionNotice),
+    /// Puts a reply that mentions an archon's work in the mailbox of the archon.
+    MailLetter {
+        archon: String,
+        letter: Letter,
+    },
     RecordStackedBase {
         pr_number: u64,
         base_ref: String,
@@ -558,6 +610,14 @@ impl Intent {
     #[must_use]
     pub(crate) fn message_agent(purpose: MessagePurpose, terminal: String) -> Self {
         Self { repo: purpose.repo().clone(), key: purpose.key(), effect: Effect::MessageAgent { terminal, purpose } }
+    }
+
+    /// Constructs the intent queueing `purpose`'s message for the archon that owns the pull request's branch in `owned`,
+    /// keyed as the purpose is.
+    #[must_use]
+    pub(crate) fn mail_archon(purpose: MessagePurpose, owned: &ArchonWorktree) -> Self {
+        let (repo, key) = (purpose.repo().clone(), purpose.key());
+        Self { repo, key, effect: Effect::MailArchon { owned: Box::new(owned.clone()), purpose } }
     }
 
     /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.
@@ -675,6 +735,14 @@ impl Intent {
     #[must_use]
     pub fn post_mention_notice(notice: MentionNotice) -> Self {
         Self { repo: notice.work.repo().clone(), key: Some(notice.key()), effect: Effect::PostMentionNotice(notice) }
+    }
+
+    /// Constructs the intent putting `letter` in the mailbox of the archon that owns the branch in `owned`. It carries no
+    /// key, because the executor records one for each addressee of the letter.
+    #[must_use]
+    pub(crate) fn mail_letter(letter: Letter, owned: &ArchonWorktree) -> Self {
+        let effect = Effect::MailLetter { archon: owned.archon.clone(), letter };
+        Self { repo: owned.repo.clone(), key: None, effect }
     }
 
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
@@ -1077,6 +1145,8 @@ pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{
         Intent, MessagePurpose, SpecReviewRequest, StackOutcome, StackSettlement, format_ci_repair_message,
         format_stack_message,
@@ -1085,11 +1155,13 @@ mod tests {
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, CommentSignature};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::reconciler::VerdictNotice;
     use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
+    use crate::daemon::world::testing::ci_verdict;
     use crate::daemon::{CiRepairCandidate, DaemonConfig, FailedCheck, RepairCause};
     use crate::fingerprint::Fingerprint;
-    use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
+    use crate::ports::{CommentKind, CommentTarget, CommitStatus, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
         StackSettlement {
@@ -1161,20 +1233,21 @@ mod tests {
         assert!(!with_url.contains("{{") && !without_url.contains("{{"), "{with_url}\n{without_url}");
     }
 
-    #[test]
-    fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
-        // Setup
-        let request = SpecReviewRequest {
+    fn spec_review() -> MessagePurpose {
+        MessagePurpose::SpecReview(Box::new(SpecReviewRequest {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue_id: IssueId::GitHub(21),
             title: "Add a {{title}} flag".to_owned(),
             episode: 2,
             revision: 1,
             aeon: "t-aeon".to_owned(),
-        };
+        }))
+    }
 
+    #[test]
+    fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
         // Execute
-        let message = MessagePurpose::SpecReview(Box::new(request)).message();
+        let message = spec_review().message();
 
         // Assert
         assert!(!message.contains('\n'), "{message}");
@@ -1225,6 +1298,63 @@ mod tests {
         };
         let signature = CommentSignature::new("", None, batch.work.marker());
         MessagePurpose::Comments { batch: Box::new(batch), signature }
+    }
+
+    fn verdict(pr_number: u64, state: &str, created_at_epoch_secs: u64) -> MessagePurpose {
+        MessagePurpose::Verdict(Box::new(VerdictNotice {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number,
+            head_sha: "deadbeef".to_owned(),
+            status: CommitStatus {
+                verdict: ci_verdict(state, "Classifier held diff"),
+                target_url: String::new(),
+                created_at_epoch_secs,
+            },
+        }))
+    }
+
+    #[test]
+    fn a_message_names_the_pull_request_it_is_about_and_a_spec_review_names_none() {
+        // Setup
+        let purposes = [
+            MessagePurpose::CiRepair(Box::new(candidate(""))),
+            comments(1),
+            MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
+            verdict(8, "failure", 900),
+            spec_review(),
+        ];
+
+        // Execute
+        let numbers = purposes.map(|purpose| purpose.pull_request());
+
+        // Assert
+        assert_eq!(numbers, [Some(47), Some(12), Some(105), Some(8), None]);
+        assert_eq!(BranchWork::PullRequest(47).pull_request(), Some(47));
+    }
+
+    #[test]
+    fn a_mailbox_tells_every_event_from_the_others_and_knows_one_that_it_already_took() {
+        // Setup
+        let second_attempt = CiRepairCandidate { attempt: 2, ..candidate("") };
+        let purposes = [
+            MessagePurpose::CiRepair(Box::new(candidate(""))),
+            MessagePurpose::CiRepair(Box::new(second_attempt)),
+            comments(1),
+            comments(2),
+            MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
+            verdict(8, "failure", 900),
+            verdict(8, "success", 900),
+            verdict(8, "failure", 901),
+            verdict(9, "failure", 900),
+        ];
+
+        // Execute
+        let events: BTreeSet<String> = purposes.iter().map(MessagePurpose::event).collect();
+        let repeated = verdict(8, "failure", 900).event();
+
+        // Assert
+        assert_eq!(events.len(), purposes.len(), "{events:?}");
+        assert!(events.contains(&repeated), "{repeated} in {events:?}");
     }
 
     #[test]

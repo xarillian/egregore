@@ -45,16 +45,17 @@ fn mount(args: &[String], flag: &str, path: &Path) -> Option<usize> {
 }
 
 #[test]
-fn a_reloaded_config_gives_the_host_its_shares_for_all_agents() {
+fn a_reloaded_config_gives_the_host_its_shares_for_all_agents_and_its_read_only_paths() {
     // Setup
-    let config = DaemonConfig::parse("cpu_share = 0.25").expect("config");
+    let config = DaemonConfig::parse("cpu_share = 0.25\n[sandbox]\nread_only = [\"secrets/\"]\n").expect("config");
 
     // Execute
-    let reloaded = host(Path::new("/home/me")).with_machine_shares(&config);
+    let reloaded = host(Path::new("/home/me")).with_machine_config(&config);
 
     // Assert
     let cpu = CpuShare::new(0.25).expect("a share");
     assert_eq!(reloaded.slice_shares, Shares { cpu: Some(cpu), memory: Some(config.memory_share) });
+    assert_eq!(reloaded.locked, ["secrets/"]);
 }
 
 #[test]

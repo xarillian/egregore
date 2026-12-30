@@ -166,7 +166,7 @@ mod tests {
             .expect("migration");
 
         // Assert
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(created.state, ArchonState::Sleeping);
         assert_eq!(failures, 1);
         assert_eq!((refused_day1_a, refused_day1_b, refused_day2), (1, 2, 1));
@@ -178,6 +178,46 @@ mod tests {
         assert_eq!(final_row.idle_until, Some(4_200));
         assert_eq!(final_row.consecutive_failures, 0);
         assert_eq!(store.list_agents().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_forgets_each_archons_session_once_and_keeps_its_handoff_note() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-swarm-v3-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let bind = |store: &SwarmStore, session: &str| {
+            let binding = SessionBinding {
+                terminal_address: None,
+                session_id: Some(session.to_owned()),
+                harness: None,
+                model: None,
+                updated_at: 1_005,
+            };
+            store.update_session("delvetown", &binding)
+        };
+        let session =
+            |store: &SwarmStore| store.get_agent("delvetown").expect("get").expect("present").active_session_id;
+        let before = SwarmStore::open(&path).expect("open");
+        drop(before.ensure_agent("delvetown", AgentLifecycle::OnDemand, 1_000).expect("ensure"));
+        bind(&before, "sess-old").expect("session");
+        before.save_handoff_note("delvetown", "Thread 7 is open.", Some("sess-old"), 1_010).expect("note");
+        let version_3 = "DELETE FROM schema_migrations WHERE component = 'swarm' AND version = 3";
+        assert_eq!(before.conn.execute(version_3, []).expect("downgrade"), 1);
+        drop(before);
+
+        // Execute
+        let upgraded = SwarmStore::open(&path).expect("upgrade");
+        let after_upgrade = session(&upgraded);
+        bind(&upgraded, "sess-new").expect("session");
+        drop(upgraded);
+        let reopened = SwarmStore::open(&path).expect("reopen");
+
+        // Assert
+        assert_eq!(after_upgrade, None);
+        assert_eq!(session(&reopened).as_deref(), Some("sess-new"));
+        let row = reopened.get_agent("delvetown").expect("get").expect("present");
+        assert_eq!(row.handoff_note.as_deref(), Some("Thread 7 is open."));
+        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -251,6 +291,76 @@ mod tests {
         assert_eq!(store.count_reoffers_since("delvetown", 1_000).expect("reoffers"), 0);
         assert_eq!(store.list_items_for_batch(&batch.batch_id).expect("batch items").len(), 2);
         assert_eq!(store.recent_batches("delvetown", 5).expect("recent").len(), 1);
+    }
+
+    #[test]
+    fn requeued_items_leave_their_batch_and_wait_until_the_later_of_both_times() {
+        for (released_until, waits_until) in [(1_000, 5_000), (9_000, 9_000)] {
+            // Setup: a batch with an item about a pull request and one from the board, released until `released_until`.
+            let store = SwarmStore::open_in_memory().expect("open store");
+            let ids = ["pull_request", "divining"].map(|source| {
+                let item = sample_mailbox_item(source, MailboxPriority::Waking, 1_000);
+                let queued = store.enqueue_item(&NewMailboxItem { source: source.to_owned(), ..item });
+                let EnqueueResult::Queued { item_id } = queued.expect("enqueue") else { panic!("expected queued") };
+                item_id
+            });
+            let batch = NewWakeBatch {
+                agent_name: "delvetown".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::Exempt,
+                fired_at: 1_500,
+                attempt: 1,
+            };
+            let batch_id = store.start_batch(&batch).expect("start batch").batch_id;
+            store.claim_items_for_batch(&ids, &batch_id).expect("claim");
+            store
+                .release_untouched_batch_items(&batch_id, released_until, ReofferCountUpdate::Increment)
+                .expect("release");
+
+            // Execute
+            store.requeue_items_from("pull_request", &batch_id, 5_000).expect("requeue");
+
+            // Assert
+            let after = ids.map(|id| {
+                let item = store.get_mailbox_item(&id).expect("get").expect("present");
+                (item.batch_id, item.next_eligible_at)
+            });
+            assert_eq!(after, [(None, waits_until), (Some(batch_id), released_until)]);
+        }
+    }
+
+    #[test]
+    fn open_threads_are_those_of_the_pending_and_claimed_items_from_one_source() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let about = |source: &str, thread: &str| {
+            let item = sample_mailbox_item(thread, MailboxPriority::Waking, 1_000);
+            let (source, thread_id) = (source.to_owned(), Some(thread.to_owned()));
+            let queued = store.enqueue_item(&NewMailboxItem { source, thread_id, ..item }).expect("enqueue");
+            let EnqueueResult::Queued { item_id } = queued else { panic!("expected queued") };
+            item_id
+        };
+        drop(about("pull_request", "acme/app#1"));
+        let claimed = about("pull_request", "acme/app#2");
+        let closed = about("pull_request", "acme/app#3");
+        drop(about("divining", "thr-42"));
+        let batch = NewWakeBatch {
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::Exempt,
+            fired_at: 1_500,
+            attempt: 1,
+        };
+        let batch_id = store.start_batch(&batch).expect("start batch").batch_id;
+        store.claim_items_for_batch(&[claimed], &batch_id).expect("claim");
+        drop(store.close_item("delvetown", &closed, ItemClosure::Dismissed, "done", 1_520).expect("close"));
+
+        // Execute
+        let mut open = store.open_threads_from("pull_request").expect("open threads");
+        open.sort();
+
+        // Assert
+        assert_eq!(open, ["acme/app#1", "acme/app#2"]);
     }
 
     #[test]
@@ -575,7 +685,7 @@ mod tests {
         let still_there = store2.get_batch("batch-old").expect("get again").expect("present");
 
         // Assert
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(upgraded.source, WakeSource::Exempt);
         assert_eq!(still_there.source, WakeSource::Exempt);
         assert_eq!(agent_count, 0);

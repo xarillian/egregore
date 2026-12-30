@@ -14,6 +14,7 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::labels::{LabelSpec, Priority};
 use egregore_factory_rules::ports::*;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 use egregore_factory_workflows::daemon::{
     DaemonDeps, InMemoryMirrorStore, PassContext, PassSummary, ProjectHandle, run_pass,
 };
@@ -85,6 +86,7 @@ pub(crate) struct Factory {
     other: Project,
     pub(crate) herdr: Herdr,
     pub(crate) worktrees: Worktrees,
+    pub(crate) archons: Archons,
     pub(crate) runtime: Runtime,
     pub(crate) ledger: SqliteLedger,
     pub(crate) specs: MemorySpecStore,
@@ -104,8 +106,10 @@ impl Factory {
             herdr.seed_aeon();
         }
         let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
+        let archons = Archons { journal: Arc::clone(&herdr.journal), ..Archons::default() };
         let writes = Journal::default();
         Ok(Self {
+            archons,
             config,
             app: Project::new("acme/app", manifest, &writes)?,
             other: Project::new("acme/other", "", &writes)?,
@@ -136,6 +140,7 @@ impl Factory {
             log: &self.log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: Some(&self.archons),
             machine_templates: None,
         }
     }
@@ -215,8 +220,10 @@ impl Project {
                 closed_down: Mutex::default(),
                 runs: Mutex::default(),
                 runs_down: Mutex::default(),
+                triage_posted_at: Mutex::default(),
                 reviews: Mutex::default(),
                 label_events: Mutex::default(),
+                feedback: Mutex::default(),
                 unlisted_threads: Mutex::default(),
                 origin: Mutex::new(PullRequestOrigin::SameRepository),
                 auto_merge: Mutex::new(AutoMerge::Off),
@@ -502,8 +509,12 @@ pub(crate) struct Forge {
     runs: Mutex<Vec<FinishedRun>>,
     /// The error every listing of finished CI runs answers with, while set.
     runs_down: Mutex<Option<String>>,
+    /// When the `Review triage` status was posted, which only a test of its hand-over sets.
+    triage_posted_at: Mutex<Option<u64>>,
     reviews: Mutex<Vec<PrReview>>,
     label_events: Mutex<Vec<IssueEvent>>,
+    /// The comments a pass hands to agents.
+    feedback: Mutex<Vec<ForgeComment>>,
     /// Pull requests with an unresolved thread that the listing does not show.
     unlisted_threads: Mutex<BTreeSet<u64>>,
     origin: Mutex<PullRequestOrigin>,
@@ -526,6 +537,12 @@ impl Forge {
     /// Posts `verdict` as the `Review triage` status on every open pull request, or takes the status away.
     pub(crate) fn show_review_triage(&self, verdict: Option<&StatusVerdict>) {
         lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = verdict.cloned());
+    }
+
+    /// Posts `verdict` as [`Forge::show_review_triage`] does, and answers reads of the status with `at`.
+    pub(crate) fn post_review_triage(&self, verdict: &StatusVerdict, at: u64) {
+        self.show_review_triage(Some(verdict));
+        *lock(&self.triage_posted_at) = Some(at);
     }
 
     /// Returns the state, description, and login of the `Review triage` status on pull request `number`.
@@ -572,6 +589,7 @@ impl Forge {
     /// Makes every open pull request one from a fork.
     pub(crate) fn open_from_fork(&self) {
         *lock(&self.origin) = PullRequestOrigin::Fork;
+        lock(&self.open).iter_mut().for_each(|pr| pr.origin = PullRequestOrigin::Fork);
     }
 
     /// Has `actor` add `label` to every open pull request, after its CI ran.
@@ -595,6 +613,21 @@ impl Forge {
         let mut comments = lock(&self.reports);
         let id = u64::try_from(comments.len()).unwrap_or(u64::MAX);
         comments.push(ReportComment { id, author: author.to_owned(), body: body.to_owned() });
+    }
+
+    /// Leaves `body` as the maintainer's comment `id` on pull request `number`, for the agent that opened it.
+    pub(crate) fn give_feedback(&self, id: u64, number: u64, body: &str) {
+        lock(&self.feedback).push(ForgeComment {
+            id,
+            kind: CommentKind::Comment,
+            target: CommentTarget::PullRequest(number),
+            author: "maintainer".to_owned(),
+            author_can_write: true,
+            body: body.to_owned(),
+            url: String::new(),
+            created_at_epoch_secs: 1_000,
+            location: None,
+        });
     }
 
     /// Posts the `Lints` status as `creator` on every open pull request.
@@ -733,8 +766,19 @@ impl CodeForge for Forge {
     fn failed_job_logs(&self, _: u64) -> Result<Vec<JobLog>> {
         Ok(Vec::new())
     }
-    fn pull_request_for_branch(&self, _: &str) -> Result<Option<BranchPullRequest>> {
-        Ok(None)
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        if let Some(pr) = lock(&self.open).iter().find(|pr| pr.head_ref == branch) {
+            let (number, base_ref) = (pr.number, pr.base_ref.clone());
+            return Ok(Some(BranchPullRequest { number, base_ref, state: BranchPullRequestState::Open }));
+        }
+        Ok(lock(&self.closed).iter().rfind(|pr| pr.head_ref == branch).map(|pr| {
+            let state = if pr.merged {
+                BranchPullRequestState::Merged { merge_commit_sha: pr.number.to_string() }
+            } else {
+                BranchPullRequestState::Closed
+            };
+            BranchPullRequest { number: pr.number, base_ref: pr.base_ref.clone(), state }
+        }))
     }
     fn branch_head_sha(&self, _: &str) -> Result<String> {
         Ok("abc1234".to_owned())
@@ -758,7 +802,7 @@ impl CodeForge for Forge {
         }
     }
     fn list_comments_since(&self, _: u64, _: &WatchedTargets) -> Result<Vec<ForgeComment>> {
-        Ok(Vec::new())
+        Ok(lock(&self.feedback).clone())
     }
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         if let Some(error) = &*lock(&self.closed_down) {
@@ -766,8 +810,15 @@ impl CodeForge for Forge {
         }
         Ok(lock(&self.closed).iter().filter(|pr| pr.closed_at_epoch_secs >= since).cloned().collect())
     }
-    fn commit_status(&self, _: &str, _: &str) -> Result<Option<CommitStatus>> {
-        Ok(None)
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        let open = lock(&self.open);
+        let verdict = open.iter().find(|pr| pr.head_sha == sha).and_then(|pr| pr.review_triage.clone());
+        let posted_at = lock(&self.triage_posted_at).filter(|_| context == REVIEW_TRIAGE);
+        Ok(verdict.zip(posted_at).map(|(verdict, created_at_epoch_secs)| CommitStatus {
+            verdict,
+            target_url: "https://ci.example/triage".to_owned(),
+            created_at_epoch_secs,
+        }))
     }
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
         unused_write(&self.writes, "create_pull_request")
@@ -1016,6 +1067,8 @@ pub(crate) struct Worktrees {
     checkouts: Mutex<Vec<Checkout>>,
     /// What the next calls to bring guarded files answer, oldest first. With none left, nothing is brought.
     guarded: Mutex<VecDeque<Result<GuardedFiles>>>,
+    /// The worktrees that hold uncommitted changes.
+    dirty: Mutex<BTreeSet<PathBuf>>,
     /// Why the shared target directory cannot be created.
     shared_target_error: Mutex<Option<String>>,
 }
@@ -1031,6 +1084,16 @@ impl Worktrees {
         lock(&self.checkouts).push(checkout);
     }
 
+    /// Leaves uncommitted changes in the worktree at `path`.
+    pub(crate) fn soil(&self, path: &Path) {
+        lock(&self.dirty).insert(path.to_path_buf());
+    }
+
+    /// Returns the path of every checkout.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        lock(&self.checkouts).iter().map(|checkout| checkout.path.clone()).collect()
+    }
+
     /// Answers one later call to bring guarded files with `answer`.
     pub(crate) fn answer_guarded(&self, answer: Result<GuardedFiles>) {
         lock(&self.guarded).push_back(answer);
@@ -1044,7 +1107,7 @@ impl Worktrees {
 
 impl WorktreeManager for Worktrees {
     fn list_managed(&self, _: &Path) -> Result<Vec<Checkout>> {
-        Ok(lock(&self.checkouts).clone())
+        Ok(lock(&self.checkouts).iter().filter(|checkout| !checkout.path.starts_with("/archons")).cloned().collect())
     }
     fn list_checkouts(&self, _: &Path) -> Result<Vec<Checkout>> {
         Ok(lock(&self.checkouts).clone())
@@ -1061,8 +1124,8 @@ impl WorktreeManager for Worktrees {
     fn read_fingerprint(&self, _: &Path) -> Result<Option<Fingerprint>> {
         Ok(None)
     }
-    fn is_dirty(&self, _: &Path) -> Result<bool> {
-        Ok(false)
+    fn is_dirty(&self, worktree: &Path) -> Result<bool> {
+        Ok(lock(&self.dirty).contains(worktree))
     }
     fn unpushed_commits(&self, _: &Path) -> Result<Vec<CommitMessage>> {
         Ok(Vec::new())
@@ -1086,6 +1149,72 @@ impl WorktreeManager for Worktrees {
     fn bring_guarded_files(&self, worktree: &Path, _: &str, tip: &str) -> Result<GuardedFiles> {
         lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));
         lock(&self.guarded).pop_front().unwrap_or_else(|| Ok(GuardedFiles::Brought(Vec::new())))
+    }
+}
+
+/// The mailboxes of the machine's archons, which take each event once as the store does.
+#[derive(Default)]
+pub(crate) struct Archons {
+    journal: Journal,
+    queued: Mutex<Vec<PullRequestMail>>,
+    letters: Mutex<Vec<(String, Letter)>>,
+    unfinished: Mutex<BTreeSet<(RepoId, u64)>>,
+    occupied: Mutex<BTreeSet<String>>,
+}
+
+impl Archons {
+    /// Returns every message queued so far, oldest first.
+    pub(crate) fn queued(&self) -> Vec<PullRequestMail> {
+        lock(&self.queued).clone()
+    }
+
+    /// Returns every letter queued so far with the archon it is for, oldest first.
+    pub(crate) fn letters(&self) -> Vec<(String, Letter)> {
+        lock(&self.letters).clone()
+    }
+
+    /// Has every archon complete a turn on all of its mail.
+    pub(crate) fn complete_turns(&self) {
+        lock(&self.unfinished).clear();
+    }
+
+    /// Puts `archon` in a turn.
+    pub(crate) fn occupy(&self, archon: &str) {
+        lock(&self.occupied).insert(archon.to_owned());
+    }
+
+    /// Ends the turn of `archon`.
+    pub(crate) fn rest(&self, archon: &str) {
+        lock(&self.occupied).remove(archon);
+    }
+}
+
+impl ArchonMailbox for Archons {
+    fn queue(&self, mail: &PullRequestMail, _: u64) -> Result<()> {
+        let mut queued = lock(&self.queued);
+        if !queued.iter().any(|known| (&known.archon, &known.event) == (&mail.archon, &mail.event)) {
+            lock(&self.unfinished).insert((mail.repo.clone(), mail.pr_number));
+            queued.push(mail.clone());
+        }
+        Ok(())
+    }
+    fn queue_letter(&self, archon: &str, letter: &Letter, _: u64) -> Result<()> {
+        lock(&self.letters).push((archon.to_owned(), letter.clone()));
+        Ok(())
+    }
+    fn mailed_pull_requests(&self) -> Result<BTreeSet<(RepoId, u64)>> {
+        Ok(lock(&self.unfinished).clone())
+    }
+    fn activity(&self, archon: &str) -> Result<ArchonActivity> {
+        let occupied = lock(&self.occupied).contains(archon);
+        Ok(if occupied { ArchonActivity::Occupied } else { ArchonActivity::Resting })
+    }
+    fn hibernate(&self, archon: &str, _: u64) -> Result<ArchonActivity> {
+        let activity = self.activity(archon)?;
+        if activity == ArchonActivity::Resting {
+            lock(&self.journal).push(format!("hibernate {archon}"));
+        }
+        Ok(activity)
     }
 }
 

@@ -21,7 +21,9 @@ use egregore_factory_rules::config::{CiConfig, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
+use egregore_factory_rules::ports::{
+    ArchonWorktree, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager,
+};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -178,6 +180,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
@@ -264,7 +267,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, github_open_pull_requests(&pr).to_string())
             }
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("POST", "/graphql") => {
+                (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
+            }
             ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -298,7 +303,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
     } else {
         serde_json::json!([])
     };
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 7,
         "title": "Fix #7",
         "body": pr.body,
@@ -510,6 +515,34 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
     factory.pass(&forge, &factory.ledger()?)?;
     assert_eq!(factory.sends()?.len(), 1, "the notice holds across a restart");
     assert_eq!(writes_to(&server, GITHUB_UPDATE).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn github_brings_main_into_an_archons_pull_request_and_merges_it_like_any_other() -> TestResult {
+    // Setup
+    let factory = Factory::new("update-archon", "github")?;
+    let pr = factory.pull_request(&[Fact::TriagePassed]);
+    let (server, forge) = github(&pr)?;
+    let ledger = factory.ledger()?;
+    ledger.record_archon_worktree(&ArchonWorktree {
+        repo: RepoId::parse("acme/app")?,
+        branch: BRANCH.to_owned(),
+        archon: "herald".to_owned(),
+        path: factory.worktree.clone(),
+        fingerprint: Fingerprint::parse("fxldr-aaaaaa").ok_or("fingerprint")?,
+    })?;
+
+    // Execute
+    factory.pass(&forge, &ledger)?;
+    let updates = writes_to(&server, GITHUB_UPDATE).len();
+    land_branch_update(&pr);
+    lock(&pr).facts.insert(Fact::TriagePassed);
+    factory.pass(&forge, &ledger)?;
+
+    // Assert
+    assert_eq!((updates, writes_to(&server, GITHUB_MERGE).len()), (1, 1));
+    assert_eq!((factory.sends()?, factory.launches()?), (Vec::new(), Vec::new()));
     Ok(())
 }
 

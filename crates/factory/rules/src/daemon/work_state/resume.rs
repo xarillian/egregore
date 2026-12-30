@@ -53,6 +53,8 @@ impl ResumeWork {
                 self.pull_requests.insert((repo, pr_number));
             }
             Effect::MessageAgent { terminal, purpose } => self.add_message(world, &terminal, purpose),
+            // An archon has no terminal for `add_message` to find, and gets none of the purposes that look for one.
+            Effect::MailArchon { owned, purpose } => self.add_message(world, &owned.archon, purpose),
             Effect::LaunchAgent(launch) => {
                 if let LaunchIntent::Comments { batch, .. } = *launch {
                     self.add_comments(batch);
@@ -79,6 +81,7 @@ impl ResumeWork {
             // A lint hold on the board tells the operator of it and moves no step.
             | Effect::PostLintHold { .. }
             | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_)
             | Effect::RecordUsageLimit(_) => {}

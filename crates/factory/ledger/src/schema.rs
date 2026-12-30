@@ -124,6 +124,16 @@ CREATE TABLE IF NOT EXISTS pull_request_fingerprints (
     PRIMARY KEY (repo, pr_number)
 );
 
+CREATE TABLE IF NOT EXISTS archon_worktrees (
+    repo TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    archon TEXT NOT NULL,
+    path TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, branch)
+);
+
 CREATE TABLE IF NOT EXISTS resolutions (
     repo TEXT NOT NULL,
     issue TEXT NOT NULL,
@@ -273,6 +283,8 @@ CREATE TABLE IF NOT EXISTS step_changes (
     waited_on TEXT
 );
 
+CREATE INDEX IF NOT EXISTS step_changes_issue ON step_changes (repo, issue);
+
 CREATE TABLE IF NOT EXISTS usage_limits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,
@@ -340,7 +352,7 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0)",
         [],
     )
     .db()?;

@@ -9,6 +9,7 @@ use egregore_factory_rules::ports::{IssueId, LedgerStore as _, Letter, Mention};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 
+use crate::archon_pull_requests::{HERALD, with_pull_request};
 use crate::world::{Factory, TestResult};
 
 const AEON: &str = "[aeon]\nwatch_minutes = 60000\n";
@@ -109,6 +110,43 @@ fn the_agent_on_an_issue_hears_a_mention_of_its_pull_request() -> TestResult {
     // Assert
     assert_eq!(factory.herdr.take_sent(&agent), ["Reply 1."]);
     assert!(notices(&factory)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_mention_of_an_archons_pull_request_or_its_issue_reaches_the_archon_once_with_no_notice() -> TestResult {
+    for name in ["pr-7", "issue-42"] {
+        // Setup
+        let factory = with_pull_request(HERALD)?;
+        factory.app.rewrite_all("fix/loader", "Closes #42");
+        reply(&factory, 1, &[name])?;
+
+        // Execute
+        factory.pass(1_000)?;
+        factory.pass(1_060)?;
+
+        // Assert
+        let letters = factory.archons.letters();
+        let heard: Vec<_> = letters.iter().map(|(archon, letter)| (archon.as_str(), letter.text.as_str())).collect();
+        assert_eq!(heard, [("herald", "Reply 1.")], "{name}");
+        assert!(notices(&factory)?.is_empty(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mention_of_a_pull_request_whose_archon_may_not_change_the_project_waits_with_one_notice() -> TestResult {
+    // Setup
+    let factory = with_pull_request("[archons.herald]\n")?;
+    reply(&factory, 1, &["pr-7"])?;
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.archons.letters().is_empty());
+    assert_eq!(notices(&factory)?, ["No agent is working on #7. The next one gets this reply."]);
     Ok(())
 }
 

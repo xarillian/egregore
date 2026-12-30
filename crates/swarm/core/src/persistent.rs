@@ -1,4 +1,4 @@
-//! Domain specifications for persistent agents: lifecycle, sandbox profile,
+//! Domain specifications for persistent agents: lifecycle, network,
 //! capability grants, schedules, wake policies, budgets, and prompt composition.
 
 use std::collections::BTreeSet;
@@ -102,49 +102,6 @@ impl ArchonState {
 }
 
 impl fmt::Display for ArchonState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Isolation profile applied when launching an agent process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SandboxProfile {
-    Worktree,
-    Workspace,
-    ReadOnly,
-    Unsandboxed,
-}
-
-impl SandboxProfile {
-    /// Returns the canonical string identifier.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Worktree => "worktree",
-            Self::Workspace => "workspace",
-            Self::ReadOnly => "read_only",
-            Self::Unsandboxed => "unsandboxed",
-        }
-    }
-
-    /// Parses a sandbox profile name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` is not a recognized profile.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "worktree" => Ok(Self::Worktree),
-            "workspace" => Ok(Self::Workspace),
-            "read_only" => Ok(Self::ReadOnly),
-            "unsandboxed" => Ok(Self::Unsandboxed),
-            other => Err(Error::Validation(format!("unknown sandbox profile `{other}`"))),
-        }
-    }
-}
-
-impl fmt::Display for SandboxProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -479,7 +436,6 @@ pub struct WakeUsage {
 pub struct ArchonSpec {
     pub name: String,
     pub lifecycle: AgentLifecycle,
-    pub sandbox: SandboxProfile,
     pub network: NetworkPolicy,
     pub slot_mode: SlotMode,
     pub idle_ttl_secs: u64,
@@ -496,7 +452,6 @@ impl ArchonSpec {
         Self {
             name: "aeon".to_owned(),
             lifecycle: AgentLifecycle::Resident,
-            sandbox: SandboxProfile::Unsandboxed,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::Slotless,
             idle_ttl_secs: 0,
@@ -551,8 +506,8 @@ mod tests {
     use jiff::tz::TimeZone;
 
     use super::{
-        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, SandboxProfile, ScheduleSpec, SlotMode,
-        SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
+        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, ScheduleSpec, SlotMode, SwarmCapability,
+        SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
     };
 
     #[test]
@@ -611,14 +566,6 @@ mod tests {
         assert!(!ArchonState::WarmIdle.is_busy());
         assert!(!ArchonState::Error.is_busy());
         assert!(ArchonState::parse("paused").is_err());
-
-        for profile in
-            [SandboxProfile::Worktree, SandboxProfile::Workspace, SandboxProfile::ReadOnly, SandboxProfile::Unsandboxed]
-        {
-            assert_eq!(SandboxProfile::parse(profile.as_str()).expect("parse"), profile);
-            assert_eq!(profile.to_string(), profile.as_str());
-        }
-        assert!(SandboxProfile::parse("container").is_err());
 
         for network in [NetworkPolicy::None, NetworkPolicy::Host] {
             assert_eq!(NetworkPolicy::parse(network.as_str()).expect("parse"), network);

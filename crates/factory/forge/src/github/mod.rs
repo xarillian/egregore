@@ -372,6 +372,29 @@ impl GitHubAdapter {
             crate::http::read_json_response("POST", &self.graphql_url, response)?;
         envelope.into_data("GraphQL", Error::Forge)
     }
+
+    fn repository_not_found(&self) -> Error {
+        Error::Forge(format!("GitHub has no repository {}", self.repo))
+    }
+
+    /// Returns the nodes of every page of the list that `page_of` takes from an answer. `query` must read the cursor
+    /// from `$after`.
+    fn graphql_pages<Resp: DeserializeOwned, T>(
+        &self,
+        query: &str,
+        mut variables: serde_json::Value,
+        page_of: impl Fn(Resp) -> Result<Page<T>>,
+    ) -> Result<Vec<T>> {
+        let mut nodes = Vec::new();
+        loop {
+            let page = page_of(self.graphql(query, &variables)?)?;
+            nodes.extend(page.nodes);
+            match page.page_info.end_cursor.filter(|_| page.page_info.has_next_page) {
+                Some(cursor) => variables["after"] = cursor.into(),
+                None => return Ok(nodes),
+            }
+        }
+    }
 }
 
 /// Adds the headers every GitHub REST and GraphQL request carries, authenticated with `token`.

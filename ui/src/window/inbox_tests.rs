@@ -141,6 +141,7 @@ fn note() -> AttachmentPayload {
 fn file_request() -> AttachmentPayload {
     let change = FileChange { before: Some("a\nb\n".into()), after: "a\nc\n".into() };
     AttachmentPayload::FileRequest {
+        fingerprint: None,
         files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change: Some(change) }],
     }
 }
@@ -1228,8 +1229,8 @@ fn inbox_empty(cx: &mut gpui::TestAppContext) {
     once_counted(cx, "inbox", json!(null));
 }
 
-/// Serves the items of the page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
-/// so that a screenshot can be compared with the prototype's.
+/// Serves the items of the Inbox's and the issue page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
+/// so that a screenshot can be compared with the prototype's. The sessions show the terminal in `EGREGORE_SAMPLE_TERMINAL`.
 #[test]
 #[ignore = "runs until it is stopped"]
 fn serve_the_items_of_the_prototype() {
@@ -1302,7 +1303,7 @@ fn serve_the_items_of_the_prototype() {
             12,
             "Change mutants-pr.yml to run the window's mutation tests on 4 runners",
             "",
-            vec![("att-file", AttachmentPayload::FileRequest { files })],
+            vec![("att-file", AttachmentPayload::FileRequest { files, fingerprint: None })],
         ),
         guarded,
         spec,
@@ -1328,17 +1329,8 @@ fn serve_the_items_of_the_prototype() {
         for merged in &mut answers.merged {
             merged.merged_at = now - (41 - merged.number) * 5400;
         }
-        answers.issues = Some(
-            ["#585", "#528", "#547"]
-                .map(|number| egregore_client::WorkIssue {
-                    id: format!("acme/egregore{number}"),
-                    project: "acme/egregore".into(),
-                    issue: number.into(),
-                    url: Some(format!("https://github.com/acme/egregore/issues/{}", &number[1..])),
-                    ..issue("An issue")
-                })
-                .into(),
-        );
+        answers.items = items_of_the_prototype(now);
+        answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
     }
     loop {
         std::thread::park();

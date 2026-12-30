@@ -166,6 +166,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let summary =
@@ -277,7 +278,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
         ("POST", "/graphql") if req.body.contains("search(") => {
             // The search excludes Backlog, as `-status:Backlog` does on GitHub.
             let nodes: Vec<_> = (scene.status != "Backlog").then_some(issue).into_iter().collect();
-            (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
@@ -297,7 +298,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
                 })
             });
             let nodes: Vec<_> = open.into_iter().collect();
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } } }).to_string())
         }
         ("DELETE", p) if p.starts_with("/repos/acme/app/issues/53/labels/") => (404, "{}".to_owned()),
         _ => (404, "{}".to_owned()),

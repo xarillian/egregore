@@ -34,11 +34,12 @@ pub use egregore_contracts::graph::{
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     MentionKind, MentionName, MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
-    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
+    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
-    PollingUndo, Result, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, swarm_capnp,
+    PollingUndo, Result, SpecRuling, SpecVerdict, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp,
+    factory_capnp, swarm_capnp,
 };
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,

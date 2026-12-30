@@ -12,9 +12,9 @@ use crate::aeon::AEON_TERMINAL_NAME;
 use crate::daemon::comment_handover::AgentMarker;
 use crate::daemon::effect::{EffectKey, EffectKind, issue_subject, pr_subject};
 use crate::daemon::implementing_agent::is_errored;
-use crate::daemon::work_state::issue_of_agent;
+use crate::daemon::work_state::{issue_of_agent, issue_of_pull_request};
 use crate::daemon::world::{MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of};
-use crate::ports::{IssueId, Letter, Mention, RepoId, TerminalInfo};
+use crate::ports::{ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
 
 /// The work a mention names in one project.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +84,8 @@ pub enum Unheard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reception<'a> {
     Agent(&'a TerminalInfo),
+    /// The archon that owns the branch of the pull request, which reads the reply in its mailbox.
+    Archon(&'a ArchonWorktree),
     Unheard(Unheard),
     /// The tracker has not said whether the issue is closed.
     Unread,
@@ -140,23 +142,38 @@ pub fn subjects_of(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> V
 #[must_use]
 pub fn mention_letters(world: &WorldView<'_>) -> Vec<(String, Letter)> {
     let mut letters = Vec::new();
-    for mention in &world.ledger.mentions {
-        for name in &mention.names {
-            let reader = if name == AEON_TERMINAL_NAME {
-                Some((AEON_TERMINAL_NAME, AEON_TERMINAL_NAME.to_owned()))
-            } else {
-                match resolve(world, mention, name) {
-                    Some((work, Reception::Agent(terminal))) => board_name(terminal).zip(Some(work.subject())),
-                    Some((_, Reception::Unheard(_) | Reception::Unread)) | None => None,
-                }
-            };
-            if let Some((agent, subject)) = reader {
-                let letter = Letter { addressees: BTreeSet::from([subject]), ..mention.letter.clone() };
-                letters.push((agent.to_owned(), letter));
+    for (mention, name) in named_mentions(world) {
+        let reader = if name == AEON_TERMINAL_NAME {
+            Some((AEON_TERMINAL_NAME, AEON_TERMINAL_NAME.to_owned()))
+        } else {
+            match resolve(world, mention, name) {
+                Some((work, Reception::Agent(terminal))) => board_name(terminal).zip(Some(work.subject())),
+                Some((_, Reception::Archon(_) | Reception::Unheard(_) | Reception::Unread)) | None => None,
             }
+        };
+        if let Some((agent, subject)) = reader {
+            letters.push((agent.to_owned(), addressed(mention, subject)));
         }
     }
     letters
+}
+
+/// Returns the letter of each mention of work that an archon owns, with the archon's worktree.
+pub(crate) fn archon_letters<'a>(world: &WorldView<'a>) -> Vec<(&'a ArchonWorktree, Letter)> {
+    let owned = named_mentions(world).filter_map(|(mention, name)| match resolve(world, mention, name)? {
+        (work, Reception::Archon(owned)) => Some((owned, addressed(mention, work.subject()))),
+        (_, Reception::Agent(_) | Reception::Unheard(_) | Reception::Unread) => None,
+    });
+    owned.collect()
+}
+
+fn addressed(mention: &Mention, subject: String) -> Letter {
+    Letter { addressees: BTreeSet::from([subject]), ..mention.letter.clone() }
+}
+
+/// Returns each unheard mention with each name in it.
+fn named_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mention, &'a String)> + use<'a> {
+    world.ledger.mentions.iter().flat_map(|mention| mention.names.iter().map(move |name| (mention, name)))
 }
 
 /// Returns the issues of `project` that the tracker has to look up before a mention of them gets an answer.
@@ -179,7 +196,7 @@ pub fn mention_notices(world: &WorldView<'_>) -> Vec<MentionNotice> {
             letter: mention.letter.id.clone(),
             unheard,
         }),
-        Reception::Agent(_) | Reception::Unread => None,
+        Reception::Agent(_) | Reception::Archon(_) | Reception::Unread => None,
     });
     unheard.collect()
 }
@@ -198,8 +215,7 @@ pub fn mentionable_work(world: &WorldView<'_>) -> Vec<MentionedWork> {
 
 /// Returns each unheard mention that names work and has no notice, with what becomes of it.
 fn unanswered_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mention, MentionedWork, Reception<'a>)> {
-    let named = world.ledger.mentions.iter().flat_map(|mention| mention.names.iter().map(move |name| (mention, name)));
-    named.filter_map(|(mention, name)| {
+    named_mentions(world).filter_map(|(mention, name)| {
         let posted =
             |subject: &String| world.ledger.mention_notices.contains(&mention_notice_key(subject, &mention.letter.id));
         if subjects_of(world.snapshot, mention, name).iter().any(posted) {
@@ -213,13 +229,16 @@ fn unanswered_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a M
 /// Returns the work `name` stands for in `mention`, and what becomes of the mention. `None` when `name` names no work, or
 /// when a listing that decides the project was not read.
 ///
-/// The project is the first one where a live agent does that work or where the work is open, starting with the thread's
-/// project. With no such project, it is the first one.
+/// The project is the first one where a live agent or an archon does that work or where the work is open, starting with
+/// the thread's project. With no such project, it is the first one.
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
     let candidates = candidates(world.snapshot, mention, name);
     for (project, work) in &candidates {
         if let Some(agent) = live_agent(world, work) {
             return Some((work.clone(), Reception::Agent(agent)));
+        }
+        if let Some(owned) = owning_archon(world, project, work) {
+            return Some((work.clone(), Reception::Archon(owned)));
         }
         if work.is_open(project)? {
             return Some((work.clone(), Reception::Unheard(Unheard::Waits)));
@@ -286,6 +305,21 @@ fn live_agent<'a>(world: &WorldView<'a>, work: &MentionedWork) -> Option<&'a Ter
         .into_iter()
         .filter(|terminal| board_name(terminal).is_some() && !has_finished(terminal))
         .min_by_key(|terminal| (is_errored(terminal), &terminal.address))
+}
+
+/// Returns the worktree of the archon that owns an open pull request of `work`, or `None` when the archon may no longer
+/// change the project.
+fn owning_archon<'a>(
+    world: &WorldView<'a>,
+    project: &ProjectWorld,
+    work: &MentionedWork,
+) -> Option<&'a ArchonWorktree> {
+    let belongs = |pr: &&OpenPullRequest| match work {
+        MentionedWork::PullRequest(_, number) => pr.number == *number,
+        MentionedWork::Issue(_, issue) => issue_of_pull_request(world, project, pr).as_ref() == Some(issue),
+    };
+    let mut open = project.open_prs.as_ref()?.iter().filter(belongs);
+    open.find_map(|pr| world.archon_worktree_of(&project.repo, pr)).filter(|owned| !world.is_barred(owned))
 }
 
 /// Returns the work the agent in `terminal` does: its issue, else the pull request its fingerprint is stored for.
@@ -381,6 +415,7 @@ mod tests {
         let (work, reception) = resolve(&view, mention, name)?;
         let reception = match reception {
             Reception::Agent(terminal) => terminal.address.clone(),
+            Reception::Archon(owned) => owned.archon.clone(),
             Reception::Unheard(Unheard::Waits) => "waits".to_owned(),
             Reception::Unheard(Unheard::Closed) => "closed".to_owned(),
             Reception::Unread => "unread".to_owned(),

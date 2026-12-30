@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::ports::{Checkout, TerminalInfo};
+use crate::ports::{ArchonWorktree, Checkout, TerminalInfo};
 
 /// Whether an agent carries a fingerprint, and whether it can take a message now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +13,10 @@ pub enum ImplementingAgent<'a> {
     Busy,
     /// An agent that stopped on an error. It keeps its fingerprint until someone closes its terminal.
     Errored(&'a TerminalInfo),
+    /// The archon that owns the branch, which takes the work through its mailbox and holds no slot.
+    Archon(&'a ArchonWorktree),
+    /// The archon that owns the branch left the machine config, or may no longer change the project.
+    BarredArchon(&'a ArchonWorktree),
     /// No live agent.
     Absent,
 }
