@@ -43,6 +43,7 @@ fn the_issue_of_a_snag_has_the_summary_on_one_line_and_cut_to_72_characters_as_i
         summary: "cargo is not on PATH\nin shells that the daemon launches, so every build step of the agent fails"
             .to_owned(),
         hypothesis: None,
+        reporter: None,
     };
 
     // Execute
@@ -84,6 +85,7 @@ fn a_snag_carries_the_label_that_the_manifest_gives_its_kind() {
             model: "claude-sonnet".to_owned(),
             summary: "cargo is not on PATH".to_owned(),
             hypothesis: None,
+            reporter: None,
         };
         report_snag(
             &ledger,
@@ -126,6 +128,7 @@ fn an_issue_fills_in_every_placeholder_that_the_snag_template_declares() {
         model: "claude-sonnet".to_owned(),
         summary: "cargo is not on PATH".to_owned(),
         hypothesis: None,
+        reporter: None,
     };
 
     // Execute

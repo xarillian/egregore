@@ -223,6 +223,30 @@ interface UsageDesk {
   report @0 (limits :List(AllowanceLimit)) -> ();
 }
 
+enum SnagKind {
+  repair @0;
+  improvement @1;
+}
+
+struct SnagReport {
+  kind @0 :SnagKind;
+  summary @1 :Text;
+  model @2 :Text;
+  hasHypothesis @3 :Bool;
+  hypothesis @4 :Text;
+  hasProject @5 :Bool;
+  project @6 :Text;
+  # The repository of the directory that the agent ran the command in. The daemon uses it only for the aeon and archons.
+  here @7 :Text;
+  fileIssue @8 :Bool;
+}
+
+# Records and files the snags of one agent. `recorded` is false when no project was named and the machine config does not
+# list `here`. Nothing has changed then. `hasIssue` is true when the snag has an issue, whichever report filed it.
+interface SnagDesk {
+  report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);
