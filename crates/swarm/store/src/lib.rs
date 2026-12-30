@@ -294,6 +294,76 @@ mod tests {
     }
 
     #[test]
+    fn requeued_items_leave_their_batch_and_wait_until_the_later_of_both_times() {
+        for (released_until, waits_until) in [(1_000, 5_000), (9_000, 9_000)] {
+            // Setup: a batch with an item about a pull request and one from the board, released until `released_until`.
+            let store = SwarmStore::open_in_memory().expect("open store");
+            let ids = ["pull_request", "divining"].map(|source| {
+                let item = sample_mailbox_item(source, MailboxPriority::Waking, 1_000);
+                let queued = store.enqueue_item(&NewMailboxItem { source: source.to_owned(), ..item });
+                let EnqueueResult::Queued { item_id } = queued.expect("enqueue") else { panic!("expected queued") };
+                item_id
+            });
+            let batch = NewWakeBatch {
+                agent_name: "delvetown".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::Exempt,
+                fired_at: 1_500,
+                attempt: 1,
+            };
+            let batch_id = store.start_batch(&batch).expect("start batch").batch_id;
+            store.claim_items_for_batch(&ids, &batch_id).expect("claim");
+            store
+                .release_untouched_batch_items(&batch_id, released_until, ReofferCountUpdate::Increment)
+                .expect("release");
+
+            // Execute
+            store.requeue_items_from("pull_request", &batch_id, 5_000).expect("requeue");
+
+            // Assert
+            let after = ids.map(|id| {
+                let item = store.get_mailbox_item(&id).expect("get").expect("present");
+                (item.batch_id, item.next_eligible_at)
+            });
+            assert_eq!(after, [(None, waits_until), (Some(batch_id), released_until)]);
+        }
+    }
+
+    #[test]
+    fn open_threads_are_those_of_the_pending_and_claimed_items_from_one_source() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let about = |source: &str, thread: &str| {
+            let item = sample_mailbox_item(thread, MailboxPriority::Waking, 1_000);
+            let (source, thread_id) = (source.to_owned(), Some(thread.to_owned()));
+            let queued = store.enqueue_item(&NewMailboxItem { source, thread_id, ..item }).expect("enqueue");
+            let EnqueueResult::Queued { item_id } = queued else { panic!("expected queued") };
+            item_id
+        };
+        drop(about("pull_request", "acme/app#1"));
+        let claimed = about("pull_request", "acme/app#2");
+        let closed = about("pull_request", "acme/app#3");
+        drop(about("divining", "thr-42"));
+        let batch = NewWakeBatch {
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::Exempt,
+            fired_at: 1_500,
+            attempt: 1,
+        };
+        let batch_id = store.start_batch(&batch).expect("start batch").batch_id;
+        store.claim_items_for_batch(&[claimed], &batch_id).expect("claim");
+        drop(store.close_item("delvetown", &closed, ItemClosure::Dismissed, "done", 1_520).expect("close"));
+
+        // Execute
+        let mut open = store.open_threads_from("pull_request").expect("open threads");
+        open.sort();
+
+        // Assert
+        assert_eq!(open, ["acme/app#1", "acme/app#2"]);
+    }
+
+    #[test]
     fn schedules_pacing_muted_peers_briefings_and_action_ledger_round_trip() {
         // Setup
         let store = SwarmStore::open_in_memory().expect("open store");

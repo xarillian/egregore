@@ -1085,6 +1085,8 @@ pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{
         Intent, MessagePurpose, SpecReviewRequest, StackOutcome, StackSettlement, format_ci_repair_message,
         format_stack_message,
@@ -1093,11 +1095,13 @@ mod tests {
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, CommentSignature};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::reconciler::VerdictNotice;
     use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
+    use crate::daemon::world::testing::ci_verdict;
     use crate::daemon::{CiRepairCandidate, DaemonConfig};
     use crate::fingerprint::Fingerprint;
-    use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
+    use crate::ports::{CommentKind, CommentTarget, CommitStatus, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
         StackSettlement {
@@ -1166,20 +1170,21 @@ mod tests {
         assert!(!with_url.contains("{{") && !without_url.contains("{{"), "{with_url}\n{without_url}");
     }
 
-    #[test]
-    fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
-        // Setup
-        let request = SpecReviewRequest {
+    fn spec_review() -> MessagePurpose {
+        MessagePurpose::SpecReview(Box::new(SpecReviewRequest {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue_id: IssueId::GitHub(21),
             title: "Add a {{title}} flag".to_owned(),
             episode: 2,
             revision: 1,
             aeon: "t-aeon".to_owned(),
-        };
+        }))
+    }
 
+    #[test]
+    fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
         // Execute
-        let message = MessagePurpose::SpecReview(Box::new(request)).message();
+        let message = spec_review().message();
 
         // Assert
         assert!(!message.contains('\n'), "{message}");
@@ -1230,6 +1235,63 @@ mod tests {
         };
         let signature = CommentSignature::new("", None, batch.work.marker());
         MessagePurpose::Comments { batch: Box::new(batch), signature }
+    }
+
+    fn verdict(pr_number: u64, state: &str, created_at_epoch_secs: u64) -> MessagePurpose {
+        MessagePurpose::Verdict(Box::new(VerdictNotice {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number,
+            head_sha: "deadbeef".to_owned(),
+            status: CommitStatus {
+                verdict: ci_verdict(state, "Classifier held diff"),
+                target_url: String::new(),
+                created_at_epoch_secs,
+            },
+        }))
+    }
+
+    #[test]
+    fn a_message_names_the_pull_request_it_is_about_and_a_spec_review_names_none() {
+        // Setup
+        let purposes = [
+            MessagePurpose::CiRepair(Box::new(candidate(""))),
+            comments(1),
+            MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
+            verdict(8, "failure", 900),
+            spec_review(),
+        ];
+
+        // Execute
+        let numbers = purposes.map(|purpose| purpose.pull_request());
+
+        // Assert
+        assert_eq!(numbers, [Some(47), Some(12), Some(105), Some(8), None]);
+        assert_eq!(BranchWork::PullRequest(47).pull_request(), Some(47));
+    }
+
+    #[test]
+    fn a_mailbox_tells_every_event_from_the_others_and_knows_one_that_it_already_took() {
+        // Setup
+        let second_attempt = CiRepairCandidate { attempt: 2, ..candidate("") };
+        let purposes = [
+            MessagePurpose::CiRepair(Box::new(candidate(""))),
+            MessagePurpose::CiRepair(Box::new(second_attempt)),
+            comments(1),
+            comments(2),
+            MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
+            verdict(8, "failure", 900),
+            verdict(8, "success", 900),
+            verdict(8, "failure", 901),
+            verdict(9, "failure", 900),
+        ];
+
+        // Execute
+        let events: BTreeSet<String> = purposes.iter().map(MessagePurpose::event).collect();
+        let repeated = verdict(8, "failure", 900).event();
+
+        // Assert
+        assert_eq!(events.len(), purposes.len(), "{events:?}");
+        assert!(events.contains(&repeated), "{repeated} in {events:?}");
     }
 
     #[test]

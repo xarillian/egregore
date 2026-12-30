@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use egregore_contracts::error::Result;
+use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{Checkout, WorktreeManager};
 use egregore_test_support::git::{TempRepo, git_in};
@@ -215,6 +215,33 @@ fn a_missing_worktree_outside_the_managed_directory_keeps_its_record_and_its_bra
     assert!(opened.is_err(), "{opened:?}");
     std::fs::rename(&unmounted, &elsewhere)?;
     assert_eq!(git_in(&elsewhere, &["rev-parse", "HEAD"])?, pushed.head);
+    Ok(())
+}
+
+#[test]
+fn a_new_branch_takes_only_a_name_git_accepts_and_that_neither_the_checkout_nor_origin_has() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-names")?;
+    pushed.repo.git(&["branch", "--quiet", "local-only", "main"])?;
+    pushed.repo.git(&["branch", "--quiet", "-D", "feature/x"])?;
+    let folder = TempRepo::new("prwt-names-folder")?;
+    let refused = [
+        ("two..dots", "does not accept"),
+        ("-dash", "does not accept"),
+        ("local-only", "already exists"),
+        ("feature/x", "already exists"),
+    ];
+    for (branch, reason) in refused {
+        // Execute
+        let worktree = folder.path.join("fix");
+        let opened = LocalWorktreeManager.open_on_new_branch(&pushed.repo.path, "main", &worktree, branch);
+
+        // Assert
+        let error = opened.expect_err(branch);
+        assert!(matches!(error, Error::Validation(_)), "{error:?}");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!worktree.exists(), "{branch}");
+    }
     Ok(())
 }
 
