@@ -50,6 +50,15 @@ impl<'a> KeysPage<'a> {
         self.page.until(&format!("no {drawn}"), |page| page.bounds(drawn).is_none());
     }
 
+    /// Types one half of the password before the window learns that a read was refused, and the other half after it.
+    #[track_caller]
+    fn type_over_a_refused_read(&mut self) {
+        self.page.cx.simulate_input("ses");
+        self.keys(|keys| keys.unread = Some("the daemon is busy".into()));
+        self.sees_no("key-FORGEJO_TOKEN");
+        self.type_and_enter("ame");
+    }
+
     #[track_caller]
     fn type_and_enter(&mut self, text: &str) {
         self.page.cx.simulate_input(text);
@@ -291,6 +300,74 @@ fn keys_unlock(cx: &mut gpui::TestAppContext) {
         assert!(!logged(&log).contains(typed));
         assert_eq!(files_with(typed), Vec::<std::path::PathBuf>::new());
     }
+}
+
+#[test]
+fn the_request_of_the_start_keeps_what_is_typed_while_the_daemon_refuses_to_show_its_keys() {
+    with_a_config_page("keys_unread_at_start");
+}
+
+#[gpui::test]
+fn keys_unread_at_start(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_unread_at_start") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.type_over_a_refused_read();
+
+    // Assert
+    keys.sees_no("unlock");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn the_request_of_the_page_keeps_what_is_typed_while_the_daemon_refuses_to_show_its_keys() {
+    with_a_config_page("keys_unread_in_page");
+}
+
+#[gpui::test]
+fn keys_unread_in_page(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_unread_in_page") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.page.press("key-FORGEJO_TOKEN-unlock");
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.type_over_a_refused_read();
+
+    // Assert
+    keys.sees_no("unlock");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn the_request_closes_when_the_daemon_stops() {
+    with_a_config_page("keys_stopped");
+}
+
+#[gpui::test]
+fn keys_stopped(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_stopped") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock");
+
+    // Execute
+    keys.daemon.stop();
+
+    // Assert
+    keys.sees_no("unlock");
 }
 
 #[test]
