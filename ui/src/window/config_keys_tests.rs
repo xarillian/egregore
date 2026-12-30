@@ -368,6 +368,8 @@ fn keys_skip_unread(cx: &mut gpui::TestAppContext) {
     // Execute
     keys.page.press("unlock-skip");
     let is_open = keys.page.bounds("unlock").is_some();
+    // The skip goes to the daemon on another thread, and a readable daemon would accept it.
+    keys.page.until("a refused skip", |_| keys.daemon.answers().keys.as_ref().unwrap().refused_skips == 1);
     keys.keys(|keys| keys.unread = None);
 
     // Assert
