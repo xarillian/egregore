@@ -25,7 +25,47 @@ tags: [egregore/daemon]
   ```
 - **Dispatch gating:** On GitHub, the daemon triages a Todo issue at pickup and dispatches it only when it passes, so under-specified issues never launch an agent. The red-branch pause stops dispatch to a repository while its default branch CI is failing. The daemon triages only an issue that the dispatch forecast would launch now, so an issue that waits for a slot costs no classifier call, and a failed triage moves the issue to Backlog so no later pass repeats it. GitLab and Linear keep their ready stages, and the daemon dispatches their ready issues as before.
 - **Stall windows:** Each harness has `stall_minutes` (default `30`, never `0`), the time its agents may go without the step their stage expects before the [[Stall watch|stall watch]] nudges them, and again after the nudge before it stops them. A stopped agent frees its slot and no longer holds the sleep inhibitor.
-- **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
+- **Shared build cache:** When `[worktree].shared_target_dir` is enabled, agents copy compiled dependencies between worktrees. See [[Usage optimization#Shared build cache]].
+
+## Shared build cache
+
+Each worktree builds in its own `target/` directories. The worktrees of a project share the dependencies they compiled through `.agents/target` in the main checkout. The daemon creates that directory at launch and names it in `EGREGORE_SHARED_TARGET` in the agent's own environment. If the daemon cannot create the directory, it logs the error and starts the agent without sharing.
+
+- **At `start`**, the hook copies the units that the worktree lacks into its `target/`. A unit is one crate that Cargo compiled, or one run of a build script.
+- **At `stop`**, the hook copies newly compiled units to the store, after the checks.
+
+Two agents that start with an empty store both compile everything. The first one to stop fills the store for later agents.
+
+### What is shared
+
+A unit is shared when its package depends on no path package, directly or through others. The hooks read the packages from each `Cargo.lock` that git tracks, so `ui/` shares its dependencies as the main workspace does. A worktree keeps these units to itself:
+
+- The workspace's own crates, with their build scripts, macros, tests, and programs
+- Path dependencies outside the workspace, such as the crates that `ui/` uses from `crates/`
+- Registry and git packages that depend on a crate patched to a path, such as the `llrt` crates, which depend on the patched `rquickjs`
+
+Cargo gives a workspace's own crate the same file name in every worktree. Worktrees that build in one directory, with `CARGO_TARGET_DIR` or `build.build-dir`, therefore run each other's programs. A different `RUSTC_WORKSPACE_WRAPPER` for each worktree does not prevent that, because Cargo ignores it for a patched crate and `cargo clippy` replaces it.
+
+### Limits of the store
+
+- **A unit is there whole or not at all.** The hook renames a finished copy into the store, and moves a unit's fingerprint into `target/` last. Cargo ignores a unit without a fingerprint.
+- **The hook skips a `target/` that Cargo is building in.** The next `start` or `stop` copies its units.
+- **The `start` hook deletes a store older than 14 days.** Every toolchain and every change to `Cargo.lock` adds units, and nothing says which ones a build still needs. A copied unit never goes back to the store, so a new store holds only units that a build compiled. Deleting `.agents/target` by hand is safe too.
+- **A failed copy never stops an agent.** The hook writes the error to stderr, and Cargo compiles what is missing.
+- **The layout of `target/` is private to Cargo.** Only `crates/harness/env/src/shared_units.rs` relies on it. The tests beside it build packages with the pinned toolchain, so an update that changes the layout fails there.
+
+### Disk use and duration
+
+The first `cargo test --workspace --no-run --locked -j 4` of a second worktree, measured on 2026-12-29 with Rust 1.99.1 and `CARGO_INCREMENTAL=0`. Each build ran once, on a machine with 16 cores where other agents also worked.
+
+| Workspace | Nothing shared | Dependencies shared |
+|---|---|---|
+| Main workspace | 54 s, 174 crates, 2.9 GiB | 30 s, 34 crates, 1.7 GiB |
+| `ui/` | 12 min 46 s, 697 crates, 15 GiB | 2 min 22 s, 31 crates, 9.3 GiB |
+
+The disk use with shared dependencies counts only what the worktree adds. The file system was Btrfs, where a copy shares its blocks with the original. The store of 6.1 GiB added about 20 MB. On a file system without shared blocks, such as ext4, the store and each worktree hold full copies, so sharing saves time and no disk. That case is not measured.
+
+With an unoptimized `egregore`, the first `stop` took 0.27 s and the first `start` 0.25 s. A `stop` with nothing new took about 55 ms, compared with 17 ms without sharing.
 
 ## CPU and memory limits
 
@@ -95,7 +135,7 @@ Eight cold `cargo build --locked --workspace --all-targets` runs started at once
 | Shared by all eight | 8 of 8 | 28 s | 3.3 GiB | 0 | 0 | 0 |
 | One for each build | 8 of 8 | 342 s | 14.0 GiB | 48140 | 0 | 0 |
 
-With a shared target directory, cargo's lock on the build directory lets one build compile at a time, so the peak is that of one build. With a directory for each, the builds reached `MemoryHigh`, where the kernel slowed them down and stopped no process. Other agents and the real-limit tests ran at the same time, outside the slice, so the durations are not those of an idle machine. The lowest `MemAvailable` sampled was 3.0 GiB.
+Agents do not build in one directory, because they would run each other's programs. See [[Usage optimization#Shared build cache]]. With a shared target directory, cargo's lock on the build directory lets one build compile at a time, so the peak is that of one build. With a directory for each, the builds reached `MemoryHigh`, where the kernel slowed them down and stopped no process. Other agents and the real-limit tests ran at the same time, outside the slice, so the durations are not those of an idle machine. The lowest `MemAvailable` sampled was 3.0 GiB.
 
 A runaway `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. The load of the machine changes that time: with the eight builds running, a test run that stopped the same runaway took 346 seconds instead of 20. The time for a slice of the default size is not measured.
 

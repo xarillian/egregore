@@ -8,6 +8,7 @@ pub mod guardrails;
 pub mod identity;
 pub mod output_filter;
 pub mod secret_guard;
+pub mod shared_units;
 pub mod tool_wrappers;
 pub mod usage_limit;
 

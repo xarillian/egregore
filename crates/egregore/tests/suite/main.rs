@@ -25,6 +25,7 @@ mod project_scope;
 mod run_once;
 mod sandbox_restart;
 mod secret_guard;
+mod shared_units;
 mod snag_report;
 mod spec_destination;
 mod spec_pending_links;

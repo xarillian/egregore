@@ -87,7 +87,7 @@ impl Lab {
             worktree: self.dir.path.clone(),
             branch: "main".to_owned(),
             prompt: "Implement #421".to_owned(),
-            cargo_target_dir: None,
+            shared_target_dir: None,
             environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
             fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
             issue: None,

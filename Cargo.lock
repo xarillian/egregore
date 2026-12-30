@@ -755,6 +755,7 @@ dependencies = [
  "proptest",
  "ring",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
