@@ -2,7 +2,7 @@
 //! tool call, and `egregore diagnose` without one.
 
 use crate::isolated;
-use crate::support;
+use crate::support::{self, stderr, stdout};
 
 use std::env;
 use std::fs;
@@ -70,10 +70,6 @@ fn claude_bash(command: &str) -> String {
     serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}).to_string()
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 #[test]
 fn claude_is_refused_the_2026_12_09_command_with_exit_2_and_the_reason_on_stderr() {
     let scratch = Scratch::with_betterleaks("incident").expect("scratch");
@@ -83,7 +79,7 @@ fn claude_is_refused_the_2026_12_09_command_with_exit_2_and_the_reason_on_stderr
         .expect("hook");
 
     assert_eq!(out.status.code(), Some(2));
-    assert!(text(&out.stderr).contains("Put the text in a file and pass the file"), "{}", text(&out.stderr));
+    assert!(stderr(&out).contains("Put the text in a file and pass the file"), "{}", stderr(&out));
 }
 
 #[test]
@@ -92,7 +88,7 @@ fn claude_runs_a_clean_command() {
 
     let out = scratch.hook("claude", &claude_bash("ls -la")).expect("hook");
 
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
 #[test]
@@ -121,7 +117,7 @@ fn antigravity_gets_no_decision_for_a_clean_call_so_its_own_checks_still_apply()
 
     let out = scratch.hook("antigravity", &payload.to_string()).expect("hook");
 
-    assert_eq!(text(&out.stdout).trim(), "{}");
+    assert_eq!(stdout(&out).trim(), "{}");
 }
 
 #[test]
@@ -145,9 +141,9 @@ fn without_betterleaks_a_forge_command_is_refused_and_diagnose_fails_with_the_sa
     let diagnose = scratch.egregore(&["diagnose", "--repo-path", "."]).expect("diagnose");
 
     assert_eq!(hook.status.code(), Some(2));
-    assert!(text(&hook.stderr).contains(BETTERLEAKS_MISSING), "{}", text(&hook.stderr));
+    assert!(stderr(&hook).contains(BETTERLEAKS_MISSING), "{}", stderr(&hook));
     assert_eq!(other.status.code(), Some(0));
-    let report = text(&diagnose.stdout);
+    let report = stdout(&diagnose);
     let line = report.lines().find(|line| line.contains("secret-scanner")).expect("secret-scanner line");
     assert!(line.contains("FAIL") && line.contains(BETTERLEAKS_MISSING), "{report}");
     assert!(!diagnose.status.success());
@@ -173,6 +169,6 @@ fn a_forge_host_that_only_the_defaults_name_is_guarded() {
     let unguarded = scratch.hook("claude", &payload.to_string()).expect("hook without defaults");
 
     // Assert
-    assert_eq!(guarded.status.code(), Some(2), "{}", text(&guarded.stderr));
-    assert_eq!(unguarded.status.code(), Some(0), "{}", text(&unguarded.stderr));
+    assert_eq!(guarded.status.code(), Some(2), "{}", stderr(&guarded));
+    assert_eq!(unguarded.status.code(), Some(0), "{}", stderr(&unguarded));
 }
