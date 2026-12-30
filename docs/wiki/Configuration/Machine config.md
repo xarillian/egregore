@@ -200,7 +200,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `identity` | string |  | Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as `servitor` and any other machine as `operator`. Allowed: `operator`, `servitor`. |
 | `interface` | table |  | Terminal interface presentation settings (`show` and `interface_mode`). |
 | `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
-| `interface.show` | string | `"daemon"` | Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or the aeon. egregore's own window shows [[Desktop window#Home page\|Home]] in front of that tab. Allowed: `daemon`, `aeon`. |
+| `interface.show` | string | `"daemon"` | Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or the aeon. egregore's own window shows its Home page in front of that tab. Allowed: `daemon`, `aeon`. |
 | `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
 | `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
