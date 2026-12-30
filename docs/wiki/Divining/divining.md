@@ -59,6 +59,7 @@ The text alone is not enough on GitLab, nor when the tracker and the forge are d
 |---|---|
 | A pull request that the lints hold | `pull_request` |
 | A spec, and the question whether to start an issue | `issue` |
+| A question about a stalled agent | `issue`, or `pull_request` for a repair |
 | A decision or spec review that `egregore divine migrate` copied | `issue` |
 | A thread from `egregore divine post` or `record` | What `--parent-kind` gives, else unknown |
 
