@@ -92,7 +92,7 @@ impl EgregoreHooks {
             let Value::Array(entries) = entries else {
                 return Err(Error::Config(format!("Claude Code settings hold `hooks.{}` that is not a list", hook.on)));
             };
-            entries.push(self.entry("claude", &hook));
+            entries.push(grouped(&self.handler("claude", &hook), hook.tools));
         }
         self.wrap_status_line(settings);
         Ok(())
@@ -114,13 +114,15 @@ impl EgregoreHooks {
         settings.insert("statusLine".to_owned(), Value::Object(status_line));
     }
 
-    /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds.
+    /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds. agy groups only
+    /// the handlers of tool events, and ignores the whole file when another event holds a group.
     pub(super) fn join_antigravity_hooks(&self, hooks: &mut Map<String, Value>) {
         let mut named = Map::from_iter([("enabled".to_owned(), Value::Bool(true))]);
         for hook in self.enabled(HarnessKind::Antigravity, ANTIGRAVITY_EDIT_TOOLS) {
             let entries = named.entry(hook.on).or_insert_with(|| json!([]));
             if let Value::Array(entries) = entries {
-                entries.push(self.entry("antigravity", &hook));
+                let handler = self.handler("antigravity", &hook);
+                entries.push(if hook.tools.is_some() { grouped(&handler, hook.tools) } else { handler });
             }
         }
         hooks.insert(ANTIGRAVITY_HOOK_NAME.to_owned(), Value::Object(named));
@@ -162,14 +164,19 @@ impl EgregoreHooks {
         format!("{} hook {args}", shell_quote(&self.bin.display().to_string()))
     }
 
-    fn entry(&self, harness: &str, hook: &Hook) -> Value {
+    fn handler(&self, harness: &str, hook: &Hook) -> Value {
         let command = self.hook_command(&format!("{harness} {}", hook.event.name()));
-        let mut entry = json!({ "hooks": [{ "type": "command", "command": command, "timeout": hook.timeout }] });
-        if let (Some(tools), Value::Object(object)) = (hook.tools, &mut entry) {
-            object.insert("matcher".to_owned(), Value::String(tools.to_owned()));
-        }
-        entry
+        json!({ "type": "command", "command": command, "timeout": hook.timeout })
     }
+}
+
+/// Returns `handler` in a group of its own, which watches `tools` when there are any.
+fn grouped(handler: &Value, tools: Option<&str>) -> Value {
+    let mut group = json!({ "hooks": [handler] });
+    if let (Some(tools), Value::Object(group)) = (tools, &mut group) {
+        group.insert("matcher".to_owned(), Value::String(tools.to_owned()));
+    }
+    group
 }
 
 /// Returns the running binary's path. On Linux a binary replaced while it runs, as by `egregore update`, reads as
@@ -279,13 +286,13 @@ mod tests {
         let ours = &hooks[ANTIGRAVITY_HOOK_NAME];
         assert_eq!(hooks["lint"], lint);
         assert_eq!(ours["enabled"], true);
-        assert_eq!(command(&ours["SessionStart"][0]), "'/bin/egregore' hook antigravity start");
+        assert_eq!(ours["SessionStart"][0]["command"], "'/bin/egregore' hook antigravity start");
         assert_eq!(ours["PreToolUse"][0]["matcher"], super::ANTIGRAVITY_EDIT_TOOLS);
         assert_eq!(command(&ours["PreToolUse"][0]), "'/bin/egregore' hook antigravity guard");
         assert_eq!(command(&ours["PreToolUse"][1]), "'/bin/egregore' hook antigravity secrets");
         assert_eq!(ours["PostToolUse"][0]["matcher"], "run_command");
         assert_eq!(command(&ours["PostToolUse"][0]), "'/bin/egregore' hook antigravity filter");
-        assert_eq!(command(&ours["Stop"][0]), "'/bin/egregore' hook antigravity stop");
+        assert_eq!(ours["Stop"][0]["command"], "'/bin/egregore' hook antigravity stop");
     }
 
     #[test]

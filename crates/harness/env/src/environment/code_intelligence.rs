@@ -3,13 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::git::git_in;
 use egregore_harness_core::environment::CodeIntelligence;
-
-/// Variables through which git would read another repository than the one `-C` names.
-pub(super) const GIT_LOCATION_VARS: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
 /// Each language's file extensions and the plugin that serves it.
 const LANGUAGES: [(&[&str], &str); 3] = [
@@ -31,12 +28,7 @@ pub(super) fn plugins(mode: CodeIntelligence, root: &Path) -> Result<BTreeSet<&'
     if mode == CodeIntelligence::Disabled {
         return Ok(BTreeSet::new());
     }
-    let mut git = Command::new("git");
-    for var in GIT_LOCATION_VARS {
-        git.env_remove(var);
-    }
-    let listed =
-        git.arg("-C").arg(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output()?;
+    let listed = git_in(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output()?;
     if !listed.status.success() {
         return Ok(BTreeSet::new());
     }

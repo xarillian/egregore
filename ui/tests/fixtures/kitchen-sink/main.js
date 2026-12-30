@@ -140,6 +140,7 @@ import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
   setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, remind, removeReminder, undo, sendAgain,
   recordEngagement, setDaemon,
+  configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
 class ChildCard extends View {
@@ -440,6 +441,9 @@ export default class KitchenSink extends View {
     setFloatClearance({ right: 0, bottom: 0 });
     void terminals();
     void resolvedConfig("s1");
+    void configPlaces();
+    void configRevision();
+    void prompts();
     void daemon();
     void inbox();
     void thread("thr-1");
@@ -499,6 +503,9 @@ export default class KitchenSink extends View {
       await react({ thread: "thr-1" }, "dismiss");
       await undo("1");
       await sendAgain("1");
+      await projectAt("/app");
+      await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
+      await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await removeReaction("thr-1", "pin");
       await remind("thr-1", "tomorrow_morning");
       await removeReminder("thr-1");

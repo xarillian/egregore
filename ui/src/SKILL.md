@@ -203,6 +203,10 @@ those files or the generated guide. The app rewrites them on start.
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
   `"page": {"name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": true}` in
   `mod.json` adds a sidebar page, which `page.open {name}` shows in a tab.
+  A page of your own replaces egregore's page of the same name.
+- The Config page is the mod `config`. `app.config {space}` opens it at the
+  project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
+  `previewConfig` and `saveConfig`. No command saves settings.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to egregore: duplicate with `mod.clone` before editing.

@@ -4,63 +4,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+pub use egregore_config::rules::{IssueClassifier, LINTS_DIR, Lint, ReviewClassifier};
+use egregore_config::rules::{RuleKind, no_rules_in};
 
-use crate::config::{LintThresholds, ProbabilityFloor};
+use crate::config::ProbabilityFloor;
 use crate::error::{Error, Result};
-use crate::guardrails::covers;
 use crate::ports::{ClassifierAnswer, ClassifierQuestion};
-
-/// Directory, relative to the repository root, holding the decision-model lints that `egregore lint` runs.
-pub const LINTS_DIR: &str = ".agents/lints";
-
-/// Issue readiness classifier loaded from `.agents/classifiers/issues/*.yml`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-pub struct IssueClassifier {
-    pub instructions: String,
-    pub criteria: BTreeMap<String, String>,
-    pub starts_on: Vec<String>,
-    /// Replaces the project's `[review].min_probability` for this classifier alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_probability: Option<ProbabilityFloor>,
-}
-
-/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the rubric of a lint in
-/// `.agents/lints/*.yml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ReviewClassifier {
-    pub instructions: String,
-    pub criteria: BTreeMap<String, String>,
-    pub merges_on: Vec<String>,
-}
-
-/// Decision-model lint loaded from `.agents/lints/*.yml`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Lint {
-    #[serde(flatten)]
-    pub rubric: ReviewClassifier,
-    /// Whether the lint runs at all.
-    #[serde(default = "lint_enabled")]
-    enabled: bool,
-    /// Path patterns, in `.agents/guardrails` syntax, of the files the lint judges. Empty means every file.
-    #[serde(default)]
-    pub files: Vec<String>,
-    /// Replaces the project's `[lint] thresholds` for this lint alone.
-    #[serde(default)]
-    pub thresholds: Option<LintThresholds>,
-}
-
-impl Lint {
-    /// Returns whether the lint judges the file at `path`.
-    #[must_use]
-    pub fn judges(&self, path: &Path) -> bool {
-        self.files.is_empty() || self.files.iter().any(|pattern| covers(pattern, path))
-    }
-}
-
-const fn lint_enabled() -> bool {
-    true
-}
 
 /// Highest-probability answer outside the passing set, surfaced when a classifier falls below the floor.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,13 +38,7 @@ pub struct ClassifierScore {
 ///
 /// Returns [`Error::Classifier`] if the directory is missing, empty, or contains invalid YAML/keys.
 pub fn load_issue_classifiers(repo_path: &Path) -> Result<BTreeMap<String, IssueClassifier>> {
-    let dir = repo_path.join(".agents").join("classifiers").join("issues");
-    load_classifiers_from_dir(&dir, |name, raw| {
-        let parsed: IssueClassifier = serde_yaml_ng::from_str(raw)
-            .map_err(|err| Error::Classifier(format!("invalid issue classifier `{name}`: {err}")))?;
-        validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.starts_on, "starts_on")?;
-        Ok(parsed)
-    })
+    load_classifiers_from_dir(&repo_path.join(RuleKind::Issues.dir()), IssueClassifier::parse)
 }
 
 /// Loads and validates all review classifiers under `<repo_path>/.agents/classifiers/review/*.yml`.
@@ -104,13 +47,7 @@ pub fn load_issue_classifiers(repo_path: &Path) -> Result<BTreeMap<String, Issue
 ///
 /// Returns [`Error::Classifier`] if the directory is missing, empty, or contains invalid YAML/keys.
 pub fn load_review_classifiers(repo_path: &Path) -> Result<BTreeMap<String, ReviewClassifier>> {
-    let dir = repo_path.join(".agents").join("classifiers").join("review");
-    load_classifiers_from_dir(&dir, |name, raw| {
-        let parsed: ReviewClassifier = serde_yaml_ng::from_str(raw)
-            .map_err(|err| Error::Classifier(format!("invalid review classifier `{name}`: {err}")))?;
-        validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.merges_on, "merges_on")?;
-        Ok(parsed)
-    })
+    load_classifiers_from_dir(&repo_path.join(RuleKind::Review.dir()), ReviewClassifier::parse)
 }
 
 /// Loads and validates the lints under `<repo_path>/.agents/lints/*.yml` and returns the enabled ones. A repository
@@ -124,14 +61,8 @@ pub fn load_lints(repo_path: &Path) -> Result<BTreeMap<String, Lint>> {
     if !dir.is_dir() {
         return Ok(BTreeMap::new());
     }
-    let mut lints = load_classifiers_from_dir(&dir, |name, raw| {
-        let lint: Lint =
-            serde_yaml_ng::from_str(raw).map_err(|err| Error::Classifier(format!("invalid lint `{name}`: {err}")))?;
-        let ReviewClassifier { instructions, criteria, merges_on } = &lint.rubric;
-        validate_classifier(name, instructions, criteria, merges_on, "merges_on")?;
-        Ok(lint)
-    })?;
-    lints.retain(|_, lint| lint.enabled);
+    let mut lints = load_classifiers_from_dir(&dir, Lint::parse)?;
+    lints.retain(|_, lint| lint.is_enabled());
     Ok(lints)
 }
 
@@ -255,36 +186,10 @@ fn load_classifiers_from_dir<T>(dir: &Path, parse: impl Fn(&str, &str) -> Result
     }
 
     if result.is_empty() {
-        return Err(Error::Classifier(format!("no .yml classifiers found in {}", dir.display())));
+        return Err(no_rules_in(dir));
     }
 
     Ok(result)
-}
-
-fn validate_classifier(
-    name: &str,
-    instructions: &str,
-    criteria: &BTreeMap<String, String>,
-    passing_keys: &[String],
-    field_name: &str,
-) -> Result<()> {
-    if instructions.trim().is_empty() {
-        return Err(Error::Classifier(format!("classifier `{name}` has empty instructions")));
-    }
-    if criteria.is_empty() {
-        return Err(Error::Classifier(format!("classifier `{name}` has empty criteria")));
-    }
-    if passing_keys.is_empty() {
-        return Err(Error::Classifier(format!("classifier `{name}` has empty `{field_name}`")));
-    }
-    for key in passing_keys {
-        if !criteria.contains_key(key) {
-            return Err(Error::Classifier(format!(
-                "classifier `{name}` lists `{key}` in `{field_name}`, which is missing from `criteria`"
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn sum_selected_probabilities(

@@ -172,7 +172,8 @@ impl PathKind {
 }
 
 /// Returns `path` when it is a skill, or else the subdirectories of `path` that are skills, sorted by name.
-fn skills_in(path: &Path) -> Vec<PathBuf> {
+#[must_use]
+pub fn skills_in(path: &Path) -> Vec<PathBuf> {
     let is_skill = |dir: &Path| dir.join("SKILL.md").is_file();
     if is_skill(path) {
         return vec![path.to_path_buf()];
