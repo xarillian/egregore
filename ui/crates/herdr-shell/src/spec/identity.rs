@@ -7,7 +7,8 @@
 //! An element without a name is therefore counted among the elements of its own kind in the nearest landmark, and not
 //! by its place in the description. A banner or a row that appears elsewhere on the page then changes no other
 //! identity, and neither does a handler that an element gets while the button is down. One more element of the same kind,
-//! earlier in the same landmark, still does. Only a name rules that out.
+//! earlier in the same landmark, still does, and so does a call of a lasting method that comes or goes. Only a name rules
+//! that out.
 
 use std::collections::HashMap;
 

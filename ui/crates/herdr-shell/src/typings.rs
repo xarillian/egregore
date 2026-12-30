@@ -1744,10 +1744,12 @@ const ELEMENT_METHODS: &str = r#"    /**
     /**
      * A stable name for this element, used as its identity.
      *
-     * Without one, an element is counted among the elements of its kind around
-     * it — which shifts the moment one more of them appears before it, taking
-     * the pressed state, the focus and anything else keyed by identity with it.
-     * Name anything whose identity has to survive that.
+     * Without one, an element is counted among those around it with the same
+     * component and role, and the same scroll, focus and key context calls. Its
+     * identity shifts the moment one more of them appears before it, or one of
+     * those calls comes or goes, taking the pressed state, the focus and
+     * anything else keyed by identity with it. Name anything whose identity has
+     * to survive that.
      *
      * Any component whose factory takes an id is already identified by that id
      * and ignores this.
