@@ -36,6 +36,11 @@ pub(crate) fn record_stall(conn: &Connection, terminal: &str, stall: &StallRecor
     Ok(())
 }
 
+pub(crate) fn record_resume_timeout(conn: &Connection, id: u64) -> Result<()> {
+    conn.execute("UPDATE stalls SET resume_timeouts = resume_timeouts + 1 WHERE run = ?1", [id_to_sql(id)?]).db()?;
+    Ok(())
+}
+
 pub(crate) fn record_resume_failure(conn: &Connection, id: u64, reason: &str) -> Result<()> {
     conn.execute("UPDATE stalls SET resume_failure = ?2 WHERE run = ?1", params![id_to_sql(id)?, reason]).db()?;
     Ok(())
@@ -61,7 +66,7 @@ pub(crate) fn open_stalls(conn: &Connection) -> Result<Vec<StalledRun>> {
             "SELECT runs.id, repo, issue, pull_request, stage, agent, terminal, harness, model, effort, worktree, branch,
                     COALESCE(state, '') AS state, status_message, fingerprint, session_id, transcript,
                     CAST(strftime('%s', at) AS INTEGER) AS at, reason, next_step, report, last_message, head_sha,
-                    resume_failure, thread
+                    resume_timeouts, resume_failure, thread
              FROM stalls JOIN runs ON runs.id = stalls.run
              WHERE stalls.ended_at IS NULL ORDER BY runs.id",
         )
@@ -90,6 +95,7 @@ fn open_stall(conn: &Connection, row: &Row<'_>) -> Result<StalledRun> {
         run,
         stall,
         session_stalls,
+        resume_timeouts: row.get("resume_timeouts").db()?,
         resume_failure: row.get("resume_failure").db()?,
         thread: row.get("thread").db()?,
     })

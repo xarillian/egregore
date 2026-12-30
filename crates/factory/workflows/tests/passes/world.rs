@@ -966,7 +966,7 @@ pub(crate) struct Herdr {
     /// The last message of every session, while set.
     last_message: Mutex<Option<String>>,
     /// Why no session can be resumed, while set.
-    resume_failure: Mutex<Option<String>>,
+    resume_failure: Mutex<Option<(NotResumedCause, String)>>,
     /// Why every launch is refused, if it is.
     launch_refusal: Mutex<Option<String>>,
     journal: Journal,
@@ -1067,9 +1067,14 @@ impl Herdr {
         *lock(&self.launch_refusal) = Some(reason.to_owned());
     }
 
-    /// Refuses to resume any session, because of `reason`.
-    pub(crate) fn refuse_resumes(&self, reason: &str) {
-        *lock(&self.resume_failure) = Some(reason.to_owned());
+    /// Refuses to resume any session, because of `cause` and with `reason` as its text.
+    pub(crate) fn refuse_resumes(&self, cause: NotResumedCause, reason: &str) {
+        *lock(&self.resume_failure) = Some((cause, reason.to_owned()));
+    }
+
+    /// Resumes sessions again after [`Self::refuse_resumes`].
+    pub(crate) fn accept_resumes(&self) {
+        *lock(&self.resume_failure) = None;
     }
 
     /// Returns the prompts agents were launched with, oldest first.
@@ -1127,8 +1132,8 @@ impl HarnessLauncher for Herdr {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
         lock(&self.issues).push(spec.issue.clone());
         lock(&self.launches).push(spec.clone());
-        if let Some(reason) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
-            return Ok(LaunchOutcome::NotResumed { reason });
+        if let Some((cause, reason)) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
+            return Ok(LaunchOutcome::NotResumed { reason, cause });
         }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),

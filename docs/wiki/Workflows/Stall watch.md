@@ -46,6 +46,8 @@ Work no longer needs the agent when its issue is no longer claimed, its pull req
 
 The daemon starts the harness again with the ID of the same session, in the same worktree and with the same model and effort. Its first message names what the daemon saw, the step the agent owes, and what the next stall does. No spec agent starts, and a resume counts neither a claim nor a repair attempt.
 
+When the session does not start working in time, the next pass resumes it once more, because a machine under load can start it slowly. The ledger counts these timeouts, so a daemon restart adds no try. After the second timeout, a new agent takes the work over.
+
 The session goes on only on its own harness, so it waits for a slot there even when another harness has one free. While the harness cools down, the issue has the condition `no_free_slot`.
 
 ### Starting a new agent
@@ -53,7 +55,7 @@ The session goes on only on its own harness, so it waits for a slot there even w
 A session cannot go on in these cases:
 
 - The agent reported no session, or its transcript is gone.
-- The harness ended at once, or did not start working in time, when the daemon tried to resume the session. The log says why. After such a failure, the daemon tries no other session on that harness until the next pass, because a harness that hangs holds the pass up for its whole start time.
+- The harness ended at once when the daemon tried to resume the session, or the session twice did not start working in time. The log says why. After each failed try, the daemon resumes no other session on that harness until the next pass, because a harness that hangs holds the pass up for its whole start time.
 - The harness left the role's pool.
 - The worktree is gone, or no longer carries the fingerprint of the work.
 

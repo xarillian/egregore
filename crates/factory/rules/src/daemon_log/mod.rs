@@ -112,7 +112,8 @@ pub enum DaemonEvent<'a> {
     AgentStopped {
         report: &'a StallReport,
     },
-    /// The harness could not continue the session of a stalled agent, so a new agent takes the work over.
+    /// The harness did not continue the session of a stalled agent. A new agent takes the work over, or after a first
+    /// timeout the next pass resumes the session once more.
     SessionNotResumed {
         agent: &'a LabelledAgent,
         reason: &'a str,
