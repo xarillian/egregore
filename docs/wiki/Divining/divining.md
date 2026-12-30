@@ -37,7 +37,7 @@ tags: [egregore/divining]
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
 | `questions` | Questions servitors asked the aeon, with the work, why they ask, the thread that carries the question to the operator, and the answer. See [[divine#Questions]] |
-| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here |
+| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here. The row `mentions` marks the last event before the upgrade to [[Divining bridges#Mentions|mentions]] |
 | `schema_migrations` | Shared per-component schema version table |
 
 ## Tags

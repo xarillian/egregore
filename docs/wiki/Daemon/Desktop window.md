@@ -87,7 +87,7 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages in the sidebar, `setFloatClearance` for the blocks that float over a page, nine functions that read egregore's daemon, six that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These nine read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages in the sidebar, `setFloatClearance` for the blocks that float over a page, ten functions that read egregore's daemon, six that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These ten read the daemon:
 
 | Function | Value |
 |---|---|
@@ -98,10 +98,11 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, and history |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
+| `mentionNames()` | `names`: who a reply can reach with `@`: the aeon, the agents that run, and the archons, each with what it is about and an agent's project |
 | `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
 | `waitingAnswers()` | `answers`: the replies, answers, and reactions that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all nine while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all ten while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, `mentionNames()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
@@ -122,6 +123,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 - **A second press.** After an item leaves, answer buttons and keys do nothing for 500 ms, and each press in that time starts the 500 ms again. The second click of a double click never answers.
 - **Count.** The red number in the sidebar counts the threads with an open attachment. A thread that is only to be read is listed and not counted.
 - **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits.
+- **Mentions.** `@` at the start of a word in the reply field opens a list of the aeon, the agents that run, and the archons. More letters narrow it by name or by what the agent works on. The arrow keys move through it, **Enter** and **Tab** write the picked name, and **Escape** closes it. The page marks each mention in the operator's replies. The field for the reason of a refusal has no list. See [[Divining bridges#Mentions]].
 - **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample` and `thread_snoozed`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
