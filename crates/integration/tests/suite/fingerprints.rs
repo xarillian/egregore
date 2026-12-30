@@ -92,6 +92,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         Ok(run_pass(&config, &projects, &deps, 14, 1_796_602_200, &PassContext::default())?)

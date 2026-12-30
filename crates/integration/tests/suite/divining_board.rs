@@ -149,6 +149,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
                                 reason: "add workspace crate".to_owned(),
                                 change: None,
                             }],
+                            fingerprint: None,
                         },
                     }],
                     created_at: 2_000,

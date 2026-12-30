@@ -4,18 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_config::DaemonConfig;
-use egregore_config::persistent::{
-    ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SandboxProfileConfig, SwarmCapabilityConfig,
-};
+use egregore_config::persistent::{ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SwarmCapabilityConfig};
 use egregore_config::roles::ArchonModelCandidate;
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome, CooldownState,
-    HoldReason, LocalDay, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole, SandboxProfile,
-    ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision, WakeEnvelope,
-    WakeEvaluator, WakePlan, WakePolicy, WakeUsage,
+    HoldReason, LocalDay, MailboxStatus, ManualWakeRequest, NetworkPolicy, PULL_REQUEST_SOURCE, PairwisePacer,
+    PeerRole, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision,
+    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy, WakeUsage,
 };
 use egregore_swarm_runtime::worker_pool::HandoffCapture;
 use egregore_swarm_store::{
@@ -36,11 +34,6 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
         ArchonLifecycleConfig::Resident => AgentLifecycle::Resident,
         ArchonLifecycleConfig::OnDemand => AgentLifecycle::OnDemand,
     };
-    let sandbox = match cfg.sandbox {
-        SandboxProfileConfig::Workspace => SandboxProfile::Workspace,
-        SandboxProfileConfig::ReadOnly => SandboxProfile::ReadOnly,
-        SandboxProfileConfig::Unsandboxed => SandboxProfile::Unsandboxed,
-    };
     let network = match cfg.network {
         NetworkPolicyConfig::None => NetworkPolicy::None,
         NetworkPolicyConfig::Host => NetworkPolicy::Host,
@@ -56,7 +49,6 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
     ArchonSpec {
         name: cfg.name.clone(),
         lifecycle,
-        sandbox,
         network,
         slot_mode,
         idle_ttl_secs: cfg.idle_ttl_secs,
@@ -444,10 +436,9 @@ impl WakeRouter {
         store.set_agent_state(&spec.name, ArchonState::Working, Some(now_secs), now_secs)?;
 
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
-        let ephemeral_hibernated = spec.sandbox == SandboxProfile::ReadOnly && agent.state != ArchonState::WarmIdle;
         let harness_changed =
             chosen.is_some_and(|c| agent.session_harness.as_deref().is_some_and(|prev| prev != c.harness));
-        let starting_fresh = agent.active_session_id.is_none() || ephemeral_hibernated || harness_changed;
+        let starting_fresh = agent.active_session_id.is_none() || harness_changed;
         let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
@@ -557,6 +548,14 @@ fn settle_batch(
             error_text: delivery.error_text.clone(),
         },
     )?);
+    // The daemon holds back all other work on a pull request while it has an open item, so no later mail would bring a
+    // stranded one along.
+    if matches!(batch_outcome, BatchOutcome::Failed | BatchOutcome::RateLimited)
+        && plan.retry_attempt >= spec.wake.max_retry_attempts
+    {
+        let next_eligible = now_secs.saturating_add(spec.wake.reoffer_after_secs);
+        store.requeue_items_from(PULL_REQUEST_SOURCE, batch_id, next_eligible)?;
+    }
 
     match delivery.outcome {
         TurnOutcome::Success => {
@@ -673,7 +672,8 @@ mod tests {
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState,
-        ItemClosure, LocalDay, MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind, WakeSource,
+        ItemClosure, LocalDay, MailboxPriority, ManualWakeRequest, PULL_REQUEST_SOURCE, PeerRole, SlotAvailability,
+        TriggerKind, WakeSource,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
     use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SessionBinding, SwarmStore};
@@ -691,6 +691,75 @@ mod tests {
         handoff: Option<HandoffCapture>,
         seen_envelopes: Vec<String>,
         seen_sessions: Vec<Option<String>>,
+    }
+
+    /// An executor whose every turn fails, as during an outage of the model's API.
+    struct FailingExecutor;
+
+    impl WakeTurnExecutor for FailingExecutor {
+        fn check_availability(
+            &self,
+            _spec: &ArchonSpec,
+            _runtime_state: &dyn SwarmRuntimeState,
+            _now_secs: u64,
+        ) -> Result<(SlotAvailability, CooldownState)> {
+            Ok((SlotAvailability::Open, CooldownState::Ready))
+        }
+
+        fn execute(
+            &mut self,
+            _spec: &ArchonSpec,
+            _envelope: &str,
+            _active_session_id: Option<&str>,
+            _now_secs: u64,
+        ) -> Result<WakeTurnDelivery> {
+            Err(egregore_contracts::Error::Database("the API is down".to_owned()))
+        }
+    }
+
+    #[test]
+    fn mail_about_a_pull_request_wakes_the_archon_again_after_its_retries_ran_out() {
+        // Setup
+        let cfg = DaemonConfig::parse("[archons.herald]\nlifecycle = \"on_demand\"\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: PULL_REQUEST_SOURCE.to_owned(),
+                    dedupe_key: "sha-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: None,
+                    peer_role: Some(PeerRole::System),
+                    thread_id: Some("acme/app#7".to_owned()),
+                    reply_channel: None,
+                    title: "Your pull request".to_owned(),
+                    body: "CI failed.".to_owned(),
+                    payload_json: String::new(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new(TimeZone::UTC);
+
+        // Execute
+        let triggers: Vec<TriggerKind> = (1_u64..=8)
+            .filter_map(|hour| {
+                let now = 1_000 + hour * 3_600;
+                let routed = router.route_agent(&store, &specs[0], &state, &mut FailingExecutor, None, now);
+                match routed.expect("route") {
+                    RouteOutcome::Dispatched { trigger, .. } => Some(trigger),
+                    RouteOutcome::Slept { .. } | RouteOutcome::Held { .. } => None,
+                }
+            })
+            .collect();
+
+        // Assert
+        let cycle = [TriggerKind::Mailbox, TriggerKind::Retry, TriggerKind::Retry];
+        assert_eq!(triggers[..6], [cycle, cycle].concat());
     }
 
     impl WakeTurnExecutor for ScriptedExecutor<'_> {
@@ -751,7 +820,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-sandbox = "workspace"
 idle_ttl_secs = 300
 
 [archons.herald.wake]
@@ -1148,7 +1216,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-sandbox = "workspace"
 idle_ttl_secs = 0
 agent_wakes_per_day = 2
 
@@ -1269,7 +1336,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-sandbox = "workspace"
 idle_ttl_secs = 300
 
 [archons.herald.schedule]
@@ -1461,6 +1527,38 @@ nighttime_slots = 1
         assert!(store.list_pending_alarms("herald").expect("pending").is_empty());
         assert_eq!(exec.seen_envelopes.len(), 1);
         assert!(exec.seen_envelopes[0].contains(&format!("- [{}] check factory PR #99", alarm.id)));
+    }
+
+    #[test]
+    fn the_daemons_alarm_wakes_at_once_beside_a_full_set_of_the_archons_own_and_a_settling_item() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        for _ in 0..SwarmStore::MAX_PENDING_ALARMS_PER_AGENT {
+            drop(store.schedule_alarm("herald", 9_000, "look again", "herald", 1_000).expect("own alarm"));
+        }
+        let refused = store.schedule_alarm("herald", 9_000, "one more", "herald", 1_000);
+        let ready = "Your worktree is ready";
+        drop(store.schedule_alarm("herald", 1_000, ready, SwarmStore::DAEMON, 1_000).expect("daemon alarm"));
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let woken = WakeRouter::new(TimeZone::UTC)
+            .route_agent(&store, &specs[0], &InMemorySwarmState::new(), &mut exec, None, 1_000)
+            .expect("route");
+
+        // Assert
+        assert!(refused.is_err());
+        assert!(matches!(woken, RouteOutcome::Dispatched { trigger: TriggerKind::Alarm, .. }), "{woken:?}");
+        assert!(exec.seen_envelopes[0].contains(ready), "{:?}", exec.seen_envelopes);
     }
 
     #[test]

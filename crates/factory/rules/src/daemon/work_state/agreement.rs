@@ -22,11 +22,12 @@ use crate::daemon::{CiRepairCandidate, DaemonConfig, QueuedIssue, RepairCause, S
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
+    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
     DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
     PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest,
     TerminalActivity, TerminalInfo,
 };
+use crate::triage::review_rules::is_sent_back;
 
 const NOW: u64 = 10_000;
 /// Added to an issue's number to number its pull request.
@@ -658,19 +659,7 @@ impl Setting {
             if let Some(pull) = pull {
                 reports.insert(PULL_REQUEST + number, None);
                 failing_since.extend(pull.failing_since.map(|since| (PULL_REQUEST + number, since)));
-                if pull.attempts == Attempts::UsedUp {
-                    let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
-                    ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
-                    ledger.conflict_repair_attempts.insert(head, u64::from(CiConfig::default().max_repair_attempts));
-                }
-                let sent_back: BTreeSet<String> = match pull.attempts {
-                    Attempts::Left => BTreeSet::new(),
-                    Attempts::HeadTaken => BTreeSet::from([format!("sha-{number}")]),
-                    Attempts::UsedUp => {
-                        (0..CiConfig::default().max_repair_attempts).map(|head| format!("old-{head}")).collect()
-                    }
-                };
-                ledger.sent_back_heads.insert((repo(), PULL_REQUEST + number), sent_back);
+                record_attempts(&mut ledger, pull.attempts, number);
                 if pull.tip == Tip::Contained {
                     current.insert(PULL_REQUEST + number);
                 }
@@ -778,7 +767,7 @@ impl Built {
                     (issue_of(conflict.pr_number), Action::ResolveConflict)
                 }
             }),
-            Effect::MessageAgent { purpose, .. } => match purpose {
+            Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
                 MessagePurpose::CiRepair(candidate) => {
                     Some((issue_of(candidate.pr_number), Action::of_repair(candidate)))
                 }
@@ -1114,6 +1103,217 @@ proptest! {
                 condition.waits_on() == WaitsOn::Agent && !matches!(condition, Condition::FingerprintLive { .. })
             });
             prop_assert!(at_work.is_none(), "#{number}: {at_work:?} for {case:?}");
+        }
+    }
+}
+
+/// The first number of the pull requests archons opened, past those of every generated case.
+const ARCHON_PULL_REQUEST: u64 = 900;
+
+/// Whether the archon that owns a branch may still change its project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    MayChange,
+    LostTheProject,
+    LeftTheConfig,
+}
+
+/// A pull request on an archon's branch.
+#[derive(Debug, Clone, Copy)]
+struct ArchonPull {
+    pull: Pull,
+    waiting: Waiting,
+    mailed: bool,
+    /// Whether a terminal carries the fingerprint of the branch and which status it has.
+    terminal: Option<&'static str>,
+}
+
+fn archon_pull() -> impl Strategy<Value = ArchonPull> {
+    // Only a branch in the repository itself is an archon's.
+    let own = pull().prop_map(|pull| Pull { origin: PullRequestOrigin::SameRepository, ..pull });
+    (own, select(vec![Waiting::Nothing, Waiting::Comment]), any::<bool>(), proptest::option::of(status()))
+        .prop_map(|(pull, waiting, mailed, terminal)| ArchonPull { pull, waiting, mailed, terminal })
+}
+
+/// Records the `attempts` spent on the pull request of issue `number`, whose head is `sha-<number>`.
+fn record_attempts(ledger: &mut LedgerSnapshot, attempts: Attempts, number: u64) {
+    let limit = CiConfig::default().max_repair_attempts;
+    if attempts == Attempts::UsedUp {
+        let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
+        ledger.ci_repair_attempts.insert(head.clone(), limit);
+        ledger.conflict_repair_attempts.insert(head, u64::from(limit));
+    }
+    let sent_back: BTreeSet<String> = match attempts {
+        Attempts::Left => BTreeSet::new(),
+        Attempts::HeadTaken => BTreeSet::from([format!("sha-{number}")]),
+        Attempts::UsedUp => (0..limit).map(|head| format!("old-{head}")).collect(),
+    };
+    ledger.sent_back_heads.insert((repo(), PULL_REQUEST + number), sent_back);
+}
+
+fn push_fresh<T>(observed: &mut Observed<Vec<T>>, item: T) {
+    if let Observed::Fresh(items) = observed {
+        items.push(item);
+    }
+}
+
+impl Built {
+    /// Adds `pulls` on branches of an archon with `standing`, numbered from [`ARCHON_PULL_REQUEST`].
+    fn with_archon_pulls(mut self, standing: Standing, pulls: &[ArchonPull]) -> Self {
+        let archon = match standing {
+            Standing::MayChange => "implement_in = [\"acme/app\"]\n",
+            Standing::LostTheProject | Standing::LeftTheConfig => "",
+        };
+        let archons =
+            DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\n{archon}"))
+                .expect("config")
+                .archons;
+        self.config.archons = if standing == Standing::LeftTheConfig { Vec::new() } else { archons };
+        for (number, archon_pull) in (ARCHON_PULL_REQUEST..).zip(pulls) {
+            self.add_archon_pull(number, *archon_pull);
+        }
+        self
+    }
+
+    fn add_archon_pull(&mut self, number: u64, archon_pull: ArchonPull) {
+        let ArchonPull { pull, waiting, mailed, terminal } = archon_pull;
+        let issue = number - PULL_REQUEST;
+        let branch = format!("herald/{number}");
+        let checkout = Checkout {
+            path: PathBuf::from(format!("/archons/herald/worktrees/{number}")),
+            branch: branch.clone(),
+            head: format!("sha-{issue}"),
+            fingerprint: Some(fingerprint(issue)),
+        };
+        self.ledger.archon_worktrees.push(ArchonWorktree {
+            repo: repo(),
+            branch: branch.clone(),
+            archon: "herald".to_owned(),
+            path: checkout.path.clone(),
+            fingerprint: fingerprint(issue),
+        });
+        if mailed {
+            self.ledger.mailed_pull_requests.insert((repo(), number));
+        }
+        if let Some(status) = terminal {
+            let case = Case { agent: Agent::Implement(status), ..Case::default() };
+            self.snapshot.terminals.extend(case.terminal(issue));
+        }
+        record_attempts(&mut self.ledger, pull.attempts, issue);
+        let opened = open_pull_request(pull, issue, branch);
+        let project = &mut self.snapshot.projects[0];
+        if let Some(verdict) = opened.review_triage.clone() {
+            let status = CommitStatus { verdict, target_url: String::new(), created_at_epoch_secs: 100 };
+            let mut statuses = project.triage_statuses.as_ref().cloned().unwrap_or_default();
+            statuses.insert(number, status);
+            project.triage_statuses = Observed::Fresh(statuses);
+        }
+        push_fresh(&mut project.open_prs, opened);
+        push_fresh(&mut project.checkouts, checkout.clone());
+        let pull_request = PullRequestBranchState::Open;
+        push_fresh(&mut project.worktrees, WorktreeState { worktree: checkout, pull_request, dirty: false });
+        if waiting == Waiting::Comment {
+            push_fresh(&mut project.comments, comment(number, CommentTarget::PullRequest(number)));
+        }
+    }
+}
+
+/// Returns the pull request whose archon `effect` tells that review triage sent the change back.
+fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
+    let Effect::MailArchon { purpose, .. } = effect else {
+        return None;
+    };
+    let is_told = match purpose {
+        MessagePurpose::CiRepair(candidate) => matches!(candidate.cause, RepairCause::SentBack(_)),
+        MessagePurpose::Verdict(notice) => is_sent_back(&notice.status.verdict),
+        MessagePurpose::Nudge(_)
+        | MessagePurpose::Comments { .. }
+        | MessagePurpose::StackSettled(_)
+        | MessagePurpose::BranchUpdated(_)
+        | MessagePurpose::Conflict(_)
+        | MessagePurpose::SpecReview(_)
+        | MessagePurpose::SpecDenied(_)
+        | MessagePurpose::BoardMail(_)
+        | MessagePurpose::Continue(_) => false,
+    };
+    is_told.then(|| purpose.pull_request()).flatten()
+}
+
+/// Returns the pull request that `effect` would have a servitor work on.
+fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
+    match effect {
+        Effect::LaunchAgent(launch) => match launch.as_ref() {
+            LaunchIntent::CiRepair { candidate, .. } => Some(candidate.pr_number),
+            LaunchIntent::ConflictRepair { conflict, .. } => Some(conflict.pr_number),
+            LaunchIntent::Comments { batch, .. } => batch.work.pull_request(),
+            LaunchIntent::Spec(_)
+            | LaunchIntent::Implement(_)
+            | LaunchIntent::HandOver { .. }
+            | LaunchIntent::Respec { .. } => None,
+        },
+        Effect::MessageAgent { purpose, .. } => purpose.pull_request(),
+        Effect::RemoveWorktree { .. }
+        | Effect::MailArchon { .. }
+        | Effect::ClaimIssue { .. }
+        | Effect::RemoveIssueLabels { .. }
+        | Effect::MoveIssueStage(_)
+        | Effect::TriageIssue { .. }
+        | Effect::RecheckIssueQuestion { .. }
+        | Effect::WithdrawIssueQuestion { .. }
+        | Effect::DispatchTriage { .. }
+        | Effect::JudgeReview { .. }
+        | Effect::PostReviewVerdict { .. }
+        | Effect::RecordPause { .. }
+        | Effect::PostLintHold { .. }
+        | Effect::RecordStackedBase { .. }
+        | Effect::ChangePullRequestBase { .. }
+        | Effect::ConcludeHandover
+        | Effect::SkipComment { .. }
+        | Effect::MergePullRequest { .. }
+        | Effect::UpdatePullRequestBranch { .. }
+        | Effect::NotifyReapprovalNeeded { .. }
+        | Effect::RevertReadyStage { .. }
+        | Effect::SendSpecToOperator { .. }
+        | Effect::HoldMessage(_)
+        | Effect::StopAgent(_)
+        | Effect::RecordUsageLimit(_) => None,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1_000))]
+
+    #[test]
+    fn no_servitor_gets_work_on_a_branch_an_archon_owns_even_after_the_archon_left_the_config(
+        setting in setting(),
+        standing in select(vec![Standing::MayChange, Standing::LostTheProject, Standing::LeftTheConfig]),
+        pulls in proptest::collection::vec(archon_pull(), 1..4),
+    ) {
+        let built = setting.build().with_archon_pulls(standing, &pulls);
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        for intent in DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| reconciler.reconcile(&view)) {
+            let taken = handed_to_a_servitor(&intent.effect).filter(|number| *number >= ARCHON_PULL_REQUEST);
+            prop_assert!(taken.is_none(), "{intent:?}");
+            let mailed = matches!(intent.effect, Effect::MailArchon { .. });
+            prop_assert!(!mailed || standing == Standing::MayChange, "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_review_triage_sent_back_reaches_its_archon_once_per_head_while_attempts_are_left(
+        setting in setting(),
+        pulls in proptest::collection::vec(archon_pull(), 1..4),
+    ) {
+        let built = setting.build().with_archon_pulls(Standing::MayChange, &pulls);
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let intents: Vec<_> =
+            DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| reconciler.reconcile(&view)).collect();
+        for (number, archon_pull) in (ARCHON_PULL_REQUEST..).zip(&pulls) {
+            let told = intents.iter().filter(|intent| sent_back_to_an_archon(&intent.effect) == Some(number)).count();
+            let is_due = archon_pull.pull.verdict == Some(SENT_BACK) && archon_pull.pull.attempts == Attempts::Left;
+            prop_assert!(told <= usize::from(is_due), "#{number} told {told} times: {intents:?}");
         }
     }
 }

@@ -167,6 +167,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let summary =
@@ -196,6 +197,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let summary =
@@ -295,6 +297,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -405,6 +408,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
@@ -428,6 +432,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     run_pass(
@@ -513,6 +518,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -667,6 +673,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -894,6 +901,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -1006,6 +1014,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -1054,6 +1063,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");

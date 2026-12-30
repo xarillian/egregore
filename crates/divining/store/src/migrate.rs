@@ -129,7 +129,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
 
         let att_id = AttachmentId::parse(&format!("legacy-decision-{id}-att"))?;
         let payload = if !files.is_empty() {
-            AttachmentPayload::FileRequest { files }
+            AttachmentPayload::FileRequest { files, fingerprint: None }
         } else if options.len() >= 2 {
             AttachmentPayload::Poll { question: question.clone(), why_now: why, options, recommendation }
         } else {

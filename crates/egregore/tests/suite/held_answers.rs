@@ -35,7 +35,10 @@ fn file_request(daemon: &Daemon) -> TestResult<ThreadDetail> {
         urgency: Urgency::Blocking,
         parent_ref: None,
         tags: Vec::new(),
-        attachments: vec![NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files: vec![file] } }],
+        attachments: vec![NewAttachment {
+            id: None,
+            payload: AttachmentPayload::FileRequest { files: vec![file], fingerprint: None },
+        }],
         created_at: 5,
     };
     Ok(DiviningStore::open(&daemon.database())?.post_thread(&thread)?)

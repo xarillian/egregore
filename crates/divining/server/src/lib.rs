@@ -182,6 +182,7 @@ mod tests {
                         reason: "refactor".to_owned(),
                         change: None,
                     }],
+                    fingerprint: None,
                 },
             }],
             created_at: 10_000,

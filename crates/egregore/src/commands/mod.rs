@@ -26,3 +26,4 @@ pub(crate) mod triage;
 pub(crate) mod update;
 pub(crate) mod verify;
 pub(crate) mod workspace;
+pub(crate) mod worktree;

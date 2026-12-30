@@ -141,6 +141,7 @@ fn note() -> AttachmentPayload {
 fn file_request() -> AttachmentPayload {
     let change = FileChange { before: Some("a\nb\n".into()), after: "a\nc\n".into() };
     AttachmentPayload::FileRequest {
+        fingerprint: None,
         files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change: Some(change) }],
     }
 }
@@ -1111,7 +1112,7 @@ fn serve_the_items_of_the_prototype() {
             12,
             "Change mutants-pr.yml to run the window's mutation tests on 4 runners",
             "",
-            vec![("att-file", AttachmentPayload::FileRequest { files })],
+            vec![("att-file", AttachmentPayload::FileRequest { files, fingerprint: None })],
         ),
         guarded,
         spec,
