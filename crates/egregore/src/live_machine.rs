@@ -340,6 +340,13 @@ mod tests {
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
 
+    /// A Claude Code transcript in which the agent wrote `on it`.
+    const SAID_ON_IT: &str = concat!(
+        r#"{"type":"assistant","uuid":"u1","sessionId":"s1","timestamp":"2026-12-07T00:00:00.000Z","#,
+        r#""message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+        "\n"
+    );
+
     /// A live machine started on a config, whose Strata markers sit in a directory of their own.
     struct Fixture {
         dir: PathBuf,
@@ -671,6 +678,28 @@ mod tests {
         // Assert
         assert!(cleared.is_ok(), "{cleared:?}");
         assert_eq!(fixture.tended(), [("local/old".to_owned(), server.base_url())]);
+    }
+
+    #[test]
+    fn the_last_message_of_a_session_is_read_from_its_transcript() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let launcher = LiveLauncher::new(fixture.live.strata.clone());
+        let transcript = fixture.dir.join("s1.jsonl");
+        fs::write(&transcript, SAID_ON_IT).expect("transcript");
+        let session = |harness: &str| egregore_factory_rules::ports::AgentSession {
+            harness: harness.to_owned(),
+            session_id: "s1".to_owned(),
+            transcript: transcript.clone(),
+        };
+
+        // Execute
+        let written = launcher.last_message(&session("claude"));
+        let unknown = launcher.last_message(&session("abacus"));
+
+        // Assert
+        assert_eq!(written.expect("last_message").as_deref(), Some("on it"));
+        assert!(unknown.is_err_and(|refused| refused.to_string().contains("`abacus` is no harness")));
     }
 
     #[test]

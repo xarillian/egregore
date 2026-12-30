@@ -1235,8 +1235,8 @@ mod tests {
             fn finished_at(&self, _: &str) -> Result<Option<u64>> {
                 Ok(Some(7))
             }
-            fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
-                Ok(None)
+            fn last_message(&self, session: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+                Ok(Some(format!("on it in {}", session.session_id)))
             }
 
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -1253,6 +1253,12 @@ mod tests {
         let tabs = wrapper.name_pending_tabs(&terminals).expect("name_pending_tabs");
         wrapper.kill_and_remove("t-42").expect("kill_and_remove");
         let finished_at = wrapper.finished_at("t-42").expect("finished_at");
+        let session = egregore_contracts::AgentSession {
+            harness: "claude".to_owned(),
+            session_id: "s1".to_owned(),
+            transcript: std::path::PathBuf::from("/s1.jsonl"),
+        };
+        let last_message = wrapper.last_message(&session).expect("last_message");
         let killed = inner.killed.lock().expect("lock").clone();
         pool.shutdown();
 
@@ -1263,5 +1269,6 @@ mod tests {
         assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(killed, vec!["t-42".to_owned()]);
         assert_eq!(finished_at, Some(7));
+        assert_eq!(last_message.as_deref(), Some("on it in s1"));
     }
 }
