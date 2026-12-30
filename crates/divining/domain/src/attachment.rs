@@ -253,14 +253,15 @@ pub fn validate_verdict_for_kind(kind: AttachmentKind, verdict: VerdictKind, cho
 }
 
 /// Checks that someone in `role` may resolve an attachment of `kind`. Only the operator resolves a file request, since an
-/// approval writes past the guardrails.
+/// approval writes past the guardrails, and a spec draft, since it is on the board to get the operator's own approval.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] when anyone else resolves a file request.
+/// Returns [`Error::Validation`] when anyone else resolves a file request or a spec draft.
 pub fn validate_resolver_for_kind(kind: AttachmentKind, role: AuthorRole) -> Result<()> {
-    if kind == AttachmentKind::FileRequest && role != AuthorRole::Operator {
-        return Err(Error::Validation("only the operator approves or refuses a file_request".to_owned()));
+    let for_the_operator = matches!(kind, AttachmentKind::FileRequest | AttachmentKind::SpecDraft);
+    if for_the_operator && role != AuthorRole::Operator {
+        return Err(Error::Validation(format!("only the operator resolves a {}", kind.as_str())));
     }
     Ok(())
 }
@@ -404,16 +405,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_operator_resolves_a_file_request() {
+    fn only_the_operator_resolves_a_file_request_or_a_spec_draft() {
         // Setup
         let roles = [AuthorRole::Operator, AuthorRole::Aeon, AuthorRole::Servitor];
 
         // Execute
-        let allowed: Vec<bool> =
-            roles.iter().map(|role| validate_resolver_for_kind(AttachmentKind::FileRequest, *role).is_ok()).collect();
+        let allowed = [AttachmentKind::FileRequest, AttachmentKind::SpecDraft, AttachmentKind::Poll]
+            .map(|kind| roles.map(|role| validate_resolver_for_kind(kind, role).is_ok()));
 
         // Assert
-        assert_eq!(allowed, [true, false, false]);
-        assert!(validate_resolver_for_kind(AttachmentKind::SpecDraft, AuthorRole::Aeon).is_ok());
+        assert_eq!(allowed, [[true, false, false], [true, false, false], [true, true, true]]);
     }
 }

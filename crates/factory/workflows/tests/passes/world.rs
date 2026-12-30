@@ -149,7 +149,13 @@ impl Factory {
     }
 
     pub(crate) fn desk(&self) -> SpecDesk<'_> {
-        SpecDesk { tracker: &self.app.tracker, ledger: &self.ledger, specs: &self.specs, log: &self.log }
+        SpecDesk {
+            tracker: &self.app.tracker,
+            ledger: &self.ledger,
+            specs: &self.specs,
+            log: &self.log,
+            approval: self.app.config.spec.approval,
+        }
     }
 
     /// Returns each change the ledger kept, as `<subject> <field> <new value>`.

@@ -276,7 +276,7 @@ impl SpecStore for TestSpecStore {
     fn rule_on_spec(&self, _: &StoredSpec, _: &SpecRuling) -> Result<()> {
         Ok(())
     }
-    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }

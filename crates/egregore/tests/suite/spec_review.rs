@@ -116,6 +116,13 @@ impl Project {
         Ok(project)
     }
 
+    /// Sets `[spec] approval` in the manifest.
+    fn approved_by(&self, approval: &str) -> TestResult {
+        let manifest = self.root.join(".agents/egregore.toml");
+        let text = fs::read_to_string(&manifest)?;
+        Ok(fs::write(manifest, format!("{text}\n[spec]\napproval = \"{approval}\"\n"))?)
+    }
+
     fn store(&self) -> TestResult<DiviningStore> {
         Ok(DiviningStore::open(&self.root.join("egregore.db"))?)
     }
@@ -197,6 +204,46 @@ fn a_denial_from_the_aeons_session_is_the_aeons() -> TestResult {
     // Assert
     assert!(said.ends_with("\nDenied spec for acme/app #7 (episode 0).\n"), "{said}");
     assert_eq!(project.ruling()?, ("AC1: use forks.".to_owned(), SpecVerdict::Denied, "aeon".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn a_spec_the_aeon_approved_waits_for_the_operator_and_takes_no_second_approval_when_both_approve() -> TestResult {
+    // Setup
+    let project = Project::new("both")?;
+    project.approved_by("both")?;
+    let approve = || {
+        let mut command = project.egregore();
+        command.args(["spec", "review", "7", "--approve"]);
+        command.env("EGREGORE_BOARD_SOCKET", project.root.join("aeon.sock"));
+        project.printed(&mut command)
+    };
+
+    // Execute
+    let first = approve()?;
+    let second = approve();
+
+    // Assert
+    assert!(first.contains("waits for the operator on the board"), "{first}");
+    assert!(second.is_err_and(|error| error.to_string().contains("already waits for the operator")));
+    let store = project.store()?;
+    let spec = store.latest_spec("acme/app", "#7", None)?.ok_or("no spec")?;
+    assert_eq!(store.spec_review(&spec.id)?, SpecReview::WithOperator);
+    Ok(())
+}
+
+#[test]
+fn a_review_is_refused_naming_the_setting_when_only_the_operator_approves_specs() -> TestResult {
+    // Setup
+    let project = Project::new("operator")?;
+    project.approved_by("operator")?;
+
+    // Execute
+    let refused = project.printed(project.egregore().args(["spec", "review", "7", "--approve"]));
+
+    // Assert
+    assert!(refused.is_err_and(|error| error.to_string().contains("`[spec] approval` is `operator`")));
+    assert!(project.ruling().is_err(), "no one ruled");
     Ok(())
 }
 
