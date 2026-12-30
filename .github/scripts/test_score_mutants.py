@@ -86,7 +86,7 @@ class ScoreMutantsTests(unittest.TestCase):
         # Setup
         policy = dataclasses.replace(self.policy, pr_max_mutants={"ui": 150}, pr_mutants_per_shard={"ui": 10})
 
-        for count, expected in [(0, 0), (1, 1), (10, 1), (11, 2), (150, 15), (7223, 15)]:
+        for count, expected in [(0, 0), (1, 1), (10, 1), (11, 2), (150, 15), (151, 8), (7223, 15)]:
             with self.subTest(count=count):
                 # Execute
                 shards = sm.pr_shards(policy, {"ui": count})

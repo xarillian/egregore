@@ -1680,14 +1680,13 @@ nighttime_slots = 1
         use egregore_factory_rules::fingerprint::Fingerprint;
         use egregore_factory_rules::ports::ArchonWorktree;
         use egregore_harness_env::environment::Machine;
+        use egregore_test_support::git::git_in;
 
         let dir = std::env::temp_dir().join(format!("egregore-runner-resume-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let worktree = dir.join("state/archons/herald/worktrees/acme__app/fix");
         std::fs::create_dir_all(&worktree).expect("worktree");
-        let app = dir.join("app").display().to_string();
-        let made = std::process::Command::new("git").args(["init", "--quiet", &app]).status().expect("git");
-        assert!(made.success());
+        git_in(&dir, &["init", "--quiet", "app"]).expect("git init");
         let config = DaemonConfig::parse(&format!(
             "[projects.\"acme/app\"]\npath = {:?}\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
              [projects.\"acme/moved\"]\npath = {:?}\n\

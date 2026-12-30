@@ -20,6 +20,7 @@ use egregore_swarm_server::TerminalLister;
 use tokio::sync::oneshot;
 
 use crate::board_follow::{follow_thread_events, list_terminals, terminal_of};
+use crate::off_thread::off_thread;
 use crate::wiring::now_epoch_secs;
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
@@ -101,18 +102,14 @@ impl ApprovalWriter {
         } else {
             self.worktree_of(&thread.author_id).await?
         };
-        let applied = tokio::task::spawn_blocking(move || write_all(&worktree, &files))
-            .await
-            .map_err(|err| Error::Config(err.to_string()))??;
-        Ok(applied)
+        off_thread(move || write_all(&worktree, &files)).await
     }
 
     /// Returns the worktree of `archon` that carries `fingerprint`, as the ledger records it. An archon has several
     /// worktrees and no terminal label, and can write any fingerprint into its request, so only its own count.
     async fn archon_worktree(&self, archon: &str, fingerprint: Option<&str>) -> Result<PathBuf> {
         let list = Arc::clone(&self.list_archon_worktrees);
-        let recorded =
-            tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
+        let recorded = off_thread(move || list()).await?;
         let mut own = recorded.into_iter().filter(|owned| owned.archon == archon);
         own.find(|owned| Some(owned.fingerprint.as_str()) == fingerprint).map(|owned| owned.path).ok_or_else(|| {
             Error::Config(format!(
