@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use proptest::prelude::*;
 
-use super::{project_archon_name, require_settled_paths};
+use super::{project_archon_name, require_bindable_socket, require_settled_paths};
 use crate::error::Result;
 use crate::machine::DaemonConfig;
 use crate::persistent::{ArchonConfig, SwarmCapabilityConfig};
@@ -300,6 +300,23 @@ fn a_project_archon_is_named_after_its_repository_and_file_within_64_characters(
     assert_eq!(named, ["acme__app-js__docs", "group__sub__app__docs"]);
     assert_eq!(longest.len(), 64);
     assert!(refusal.contains("65 characters") && refusal.contains("Shorten the file's name"), "{refusal}");
+}
+
+#[test]
+fn a_socket_path_over_107_bytes_is_refused_with_how_much_to_shorten_the_name() {
+    // Setup
+    let machine = Machine::new();
+    let archon = machine.archon("").expect("archon");
+    let socket = |bytes: usize| PathBuf::from("/".to_owned() + &"r".repeat(bytes - 1));
+
+    // Execute
+    let longest = require_bindable_socket(&archon, &socket(107));
+    let refused = require_bindable_socket(&archon, &socket(110));
+
+    // Assert
+    assert!(longest.is_ok(), "{longest:?}");
+    let refusal = refused.expect_err("too long").to_string();
+    assert!(refusal.contains("docs.toml") && refusal.contains("by 3 characters"), "{refusal}");
 }
 
 proptest! {

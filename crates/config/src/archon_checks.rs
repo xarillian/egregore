@@ -65,3 +65,6 @@ fn check_each(
         Err(err) => vec![CheckedFile { path: dir.to_path_buf(), archon: Err(err) }],
     }
 }
+
+#[cfg(test)]
+mod tests;

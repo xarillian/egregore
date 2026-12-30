@@ -120,3 +120,18 @@ fn an_archon_whose_socket_path_is_too_long_for_the_machine_is_refused() -> io::R
     assert!(said.contains("docs.toml") && said.contains("longer than 107 bytes"), "{said}");
     Ok(())
 }
+
+#[test]
+fn diagnose_reports_the_archons_of_the_machine_and_of_its_projects() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/docs.toml", "moddel = \"opus\"\n")?;
+
+    // Execute
+    let diagnosed = home.egregore(&["diagnose", "--repo-path", "app"])?;
+
+    // Assert
+    let said = String::from_utf8_lossy(&diagnosed.stdout);
+    assert!(said.contains("archon:herald") && said.contains("archon:docs"), "{said}");
+    Ok(())
+}

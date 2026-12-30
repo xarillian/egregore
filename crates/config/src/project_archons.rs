@@ -141,14 +141,13 @@ pub(crate) fn settle_project_archon(archon: &ArchonConfig, project: &ProjectEntr
         watch.repos = vec![project.repo.clone()];
     }
     settled.validate()?;
-    require_bindable_socket(&settled)?;
+    require_bindable_socket(&settled, &agent_socket_path(&settled.name)?)?;
     Ok(settled)
 }
 
-/// Refuses a name that is too long for the runtime directory of this machine, whose path contains the user id or the
-/// home directory.
-fn require_bindable_socket(archon: &ArchonConfig) -> Result<()> {
-    let socket = agent_socket_path(&archon.name)?;
+/// Refuses a name that makes the path of the archon's `socket` too long. The path starts with the runtime directory of this
+/// machine, which contains the user id or the home directory.
+fn require_bindable_socket(archon: &ArchonConfig, socket: &Path) -> Result<()> {
     let excess = socket.as_os_str().len().saturating_sub(MAX_SOCKET_PATH);
     if excess == 0 {
         return Ok(());

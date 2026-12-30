@@ -268,3 +268,14 @@ fn take(value: &mut toml::Value, steps: &[Step]) -> Option<toml::Value> {
         _ => None,
     }
 }
+
+#[test]
+fn an_archon_file_is_checked_against_the_keys_of_an_archon() {
+    // Execute
+    let [known, unknown] = ["effort = \"low\"\n", "moddel = \"opus\"\n"]
+        .map(|text| check(ConfigFile::Archon, text, &ArchonFiles::default()));
+
+    // Assert
+    assert!(known.is_ok(), "{known:?}");
+    assert!(unknown.expect_err("unknown key").to_string().contains("moddel"));
+}

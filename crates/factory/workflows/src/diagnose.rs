@@ -1078,6 +1078,7 @@ mod tests {
     use std::fs;
 
     use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
+    use egregore_factory_rules::archon_checks::CheckedArchons;
     use egregore_factory_rules::config::ManifestDefaults;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::environment::AgentsConfig;
@@ -1089,10 +1090,43 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        AgyHooks, CheckStatus, check_aeon_config, check_agy_hooks, check_app_permissions, check_compose_networks,
-        check_git_version, check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
+        AgyHooks, CheckStatus, check_aeon_config, check_agy_hooks, check_app_permissions, check_archons,
+        check_compose_networks, check_git_version, check_issue_statuses, check_secret_scanner, check_strata,
+        check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
+    use egregore_test_support::temp_socket_dir;
+
+    #[test]
+    fn each_archon_gets_a_finding_and_so_does_a_setting_for_a_project_archon_without_a_file() {
+        // Setup
+        let dir = temp_socket_dir("doctor-archons");
+        let archons = dir.join(".agents/archons");
+        fs::create_dir_all(&archons).expect("archon folder");
+        fs::write(archons.join("docs.toml"), "").expect("docs");
+        fs::write(archons.join("broken.toml"), "moddel = \"opus\"\n").expect("broken");
+        let text = format!(
+            "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"opus\"\n\
+             [archons.herald]\n[projects.\"acme/app\"]\npath = {dir:?}\n[agents.spec]\nno_context = true\n\
+             [agents.acme__app__docs]\nno_context = true\n[agents.acme__app__gone]\nno_context = true\n"
+        );
+
+        // Execute
+        let findings = check_archons(&CheckedArchons::read(&dir.join("config.toml"), &text));
+
+        // Assert
+        let found: Vec<_> = findings.iter().map(|finding| (finding.check.as_str(), finding.status)).collect();
+        assert_eq!(
+            found,
+            [
+                ("archon:broken", CheckStatus::Fail),
+                ("archon:herald", CheckStatus::Pass),
+                ("archon:acme__app__docs", CheckStatus::Pass),
+                ("archon:acme__app__gone", CheckStatus::Warn),
+            ]
+        );
+        drop(fs::remove_dir_all(&dir));
+    }
 
     #[test]
     fn git_older_than_configured_hooks_warns_and_an_unreadable_version_is_skipped() {
