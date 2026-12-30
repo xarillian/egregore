@@ -3,8 +3,8 @@
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::{LinesChanged, OperatorAsk, PullRequestHold, WorkForOperator};
 use egregore_factory_rules::ports::{
-    HeadCi, IssueReadiness, LedgerStore as _, RepoId, SentBackBy, Stage, StatusSource, StatusVerdict, TriageFeedback,
-    TriageVerdict, TriageVerdictRecord,
+    FeedbackVerdict, HeadCi, IssueReadiness, LedgerStore as _, RepoId, SentBackBy, Stage, StatusSource, StatusVerdict,
+    TriageFeedback, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -179,6 +179,12 @@ fn an_issue_that_triage_only_commented_on_is_published_while_it_keeps_its_label(
     Ok(())
 }
 
+/// Returns the feedback with which `by` sent an issue back at `at`.
+fn sent_back_by(by: SentBackBy, reasons: &[&str], at: u64) -> TriageFeedback {
+    let reasons = reasons.iter().map(|reason| (*reason).to_owned()).collect();
+    TriageFeedback { verdict: FeedbackVerdict::SentBack { by, reasons }, at }
+}
+
 #[test]
 fn the_feedback_of_issue_triage_gives_the_reasons_where_triage_runs_in_ci() -> TestResult {
     for (by, reasons) in [(SentBackBy::IssueTriage, vec!["No criteria".to_owned()]), (SentBackBy::SpecAgent, vec![])] {
@@ -186,7 +192,7 @@ fn the_feedback_of_issue_triage_gives_the_reasons_where_triage_runs_in_ci() -> T
         let factory = Factory::new("", "")?;
         factory.app.file(42, "Load the manifest");
         factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
-        let feedback = TriageFeedback::SentBack { by, reasons: vec!["No criteria".to_owned()], at: 900 };
+        let feedback = sent_back_by(by, &["No criteria"], 900);
         *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
         let published = Published::new("ask-feedback");
 
@@ -212,7 +218,7 @@ fn feedback_that_cannot_be_read_is_logged_and_read_again_on_the_next_pass() -> T
     // Execute
     factory.pass_with(1_000, &published.context())?;
     let without = listed_ids(&published)?;
-    let feedback = TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons: Vec::new(), at: 900 };
+    let feedback = sent_back_by(SentBackBy::IssueTriage, &[], 900);
     *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
     factory.pass_with(1_060, &published.context())?;
 
@@ -230,7 +236,7 @@ fn the_tracker_is_asked_for_feedback_once_an_hour_and_its_last_answer_stands_whe
     factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
     let published = Published::new("ask-feedback-again");
     let answer = |answer| *lock(&factory.app.tracker.triage_feedback) = answer;
-    let sent_back = |at| Some(Ok(TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons: Vec::new(), at }));
+    let sent_back = |at| Some(Ok(sent_back_by(SentBackBy::IssueTriage, &[], at)));
     let after = |now| -> TestResult<(Vec<String>, usize)> {
         factory.pass_with(now, &published.context())?;
         let revisions = listed(&published)?.into_iter().map(|work| work.revision).collect();
@@ -259,13 +265,14 @@ fn the_tracker_is_asked_for_feedback_once_an_hour_and_its_last_answer_stands_whe
 #[test]
 fn the_newer_of_the_stored_verdict_and_the_comment_counts_where_triage_runs_in_ci() -> TestResult {
     let newer = u64::MAX;
-    let sent_back = |by, at| TriageFeedback::SentBack { by, reasons: vec!["Written".to_owned()], at };
+    let written = |by, at| sent_back_by(by, &["Written"], at);
+    let passed = |at| TriageFeedback { verdict: FeedbackVerdict::Passed, at };
     for (feedback, reasons) in [
-        (sent_back(SentBackBy::IssueTriage, 0), vec!["Stored"]),
-        (sent_back(SentBackBy::IssueTriage, newer), vec!["Written"]),
-        (sent_back(SentBackBy::SpecAgent, newer), vec![]),
-        (TriageFeedback::Passed { at: 0 }, vec!["Stored"]),
-        (TriageFeedback::Passed { at: newer }, vec![]),
+        (written(SentBackBy::IssueTriage, 0), vec!["Stored"]),
+        (written(SentBackBy::IssueTriage, newer), vec!["Written"]),
+        (written(SentBackBy::SpecAgent, newer), vec![]),
+        (passed(0), vec!["Stored"]),
+        (passed(newer), vec![]),
     ] {
         // Setup
         let factory = Factory::new("", "")?;
