@@ -215,7 +215,7 @@ impl ManifestRoster<'_> {
                     PolledProject::Connected(_) | PolledProject::Waiting(_) => {}
                 }
                 let refusal = same.map(|watched| std::mem::take(&mut watched.refusal)).unwrap_or_default();
-                Watched { project, refusal }
+                Watched { refusal, ..Watched::new(project) }
             })
             .collect();
     }
@@ -366,10 +366,6 @@ impl ProjectRoster for MachineRoster<'_> {
 struct Refusal(Option<String>);
 
 impl Refusal {
-    const fn stands(&self) -> bool {
-        self.0.is_some()
-    }
-
     /// Returns what changed in a file just read, or calls `refused` when its error differs from the standing one. A
     /// file that reads as valid ends the standing refusal.
     fn settle<T>(&mut self, reread: Result<Option<T>>, refused: impl FnOnce(&Error)) -> Option<T> {
@@ -422,11 +418,13 @@ impl<'a> WatchedKeys<'a> {
 struct Watched {
     project: PolledProject,
     refusal: Refusal,
+    /// Whether `connect` last got a manifest that the project does not run by.
+    is_refused_after_connect: bool,
 }
 
 impl Watched {
     fn new(project: PolledProject) -> Self {
-        Self { project, refusal: Refusal::default() }
+        Self { project, refusal: Refusal::default(), is_refused_after_connect: false }
     }
 
     fn reload(
@@ -450,17 +448,20 @@ impl Watched {
             (PolledProject::Waiting(_), PolledProject::Waiting(_)) => {}
         }
         self.project = project;
+        self.is_refused_after_connect = false;
     }
 
     /// Returns the project rebuilt from its manifest over `defaults`, or `None` while the two still read as the running
     /// config. A waiting project is rebuilt every time, since its key can arrive from outside. One whose changed manifest
-    /// was refused is rebuilt once the change is taken back, so that `connect` learns what it needs again.
-    fn reread(&self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<PolledProject>> {
+    /// `connect` got and the roster refused is rebuilt once the change is taken back, because `connect` keeps what each
+    /// project needs.
+    fn reread(&mut self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<PolledProject>> {
         let config = ProjectConfig::load_layered(self.project.path(), defaults)?;
         let is_running = self.project.connected().is_some();
-        if is_running && !self.refusal.stands() && config == *self.project.config() {
+        if is_running && !self.is_refused_after_connect && config == *self.project.config() {
             return Ok(None);
         }
+        self.is_refused_after_connect = true;
         match connect(self.project.repo(), self.project.path(), config)? {
             PolledProject::Waiting(waiting) if is_running => Err(Error::Config(waiting.reason)),
             project @ (PolledProject::Connected(_) | PolledProject::Waiting(_)) => Ok(Some(project)),
