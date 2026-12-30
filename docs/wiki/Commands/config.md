@@ -1,5 +1,5 @@
 ---
-summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, prints their keys, values, and schemas, and has an agent propose a project's settings.
+summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, and prints their keys, values, and schemas.
 tags: [egregore/commands]
 ---
 # config
@@ -9,7 +9,6 @@ Usage:
 - `egregore config show [<prefix>] [--config <path>] [--manifest <path>]`
 - `egregore config schema <machine|manifest|archon>`
 - `egregore config explain <key> [--config <path>] [--manifest <path>]`
-- `egregore config propose <folder> --questions <json> [--config <path>]`
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml`, the `.agents/egregore.toml` of the checkout that holds the current directory, and the `.agents/egregore.toml` of each project the machine config lists. `--config` and `--manifest` name other files. The command leaves rewritten manifests uncommitted.
 
@@ -99,23 +98,6 @@ For a key of an archon, write `archons.<name>.<key>`, whichever file defines the
 A key that no file sets and that has no default, or a file that does not load, gets a line that says why there is no value. The documentation still prints.
 
 [[Machine config]] and [[Project manifest]] list every key in a table generated from the same schema.
-
-## Propose
-
-`egregore config propose <folder>` starts an agent that reads the project at `<folder>` and proposes answers to questions about its settings. The Setup panel of [[Desktop window#Setup]] runs it. The command writes no setting. The folder must be in a Git repository, and the project does not have to be in the machine config.
-
-```text
-$ egregore config propose . --questions '[{"id": "tracker", "question": "Where do its issues live?", "answers": ["GitHub", "Linear"]}]'
-{"proposals":[{"id":"tracker","answer":"GitHub","reason":"The origin remote is on github.com."}]}
-```
-
-A question that the project shows no evidence for has no proposal. The command drops a proposal that it cannot read, one for a question that you did not ask, one whose answer is not in `answers`, and every proposal after the first for one question.
-
-- **Input:** the agent gets the remotes without their user information, the first 400 tracked files, and the last 30 commits. It reads the project's files itself. All of it goes to the provider of the model.
-- **Model:** the command tries the `spec` entries of the role pool in order, without those that have no slots by day or by night. It moves to the next entry after an error, a refusal, or a rate limit. The run takes no slot. All entries together have 4 minutes. A second run on the same machine waits for the first one within its own 4 minutes, because both use the folder `archons/setup.agent`.
-- **Sandbox:** the project is read-only, and the agent has no board. See [[Servitor sandbox#The archon sandbox]].
-
-When no model answers, the command prints the last reason and exits with failure.
 
 ## See also
 
