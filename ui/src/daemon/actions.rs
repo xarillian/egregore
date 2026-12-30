@@ -16,8 +16,7 @@ use egregore_client::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::rc::Rc;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 
 /// One action, checked and ready to send.
 pub(super) enum Action {
