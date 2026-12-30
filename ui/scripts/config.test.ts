@@ -395,7 +395,7 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^projects\.<name>\.archons\./, "the Archons page, which writes the approval with the archon"],
   [/^notify\.herdr\./, "the Archons page, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "the Archons page, because only the aeon and the archons take one"],
-  [/^pickup\./, "#617, the filter on Home"],
+  [/^pickup\./, "#959, the Filter panel on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],

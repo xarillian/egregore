@@ -1486,7 +1486,7 @@
         },
         "show": {
           "default": "daemon",
-          "description": "Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon.",
+          "description": "Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or\nthe aeon. egregore's own window shows its Home page in front of that tab.",
           "enum": [
             "daemon",
             "aeon"

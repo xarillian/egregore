@@ -29,6 +29,7 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
         builder.set_has_url(true);
         builder.set_url(url);
     }
+    write_texts(builder.reborrow().init_labels(list_len(issue.labels.len())), &issue.labels);
     let conditions = builder.init_conditions(list_len(issue.conditions.len()));
     write_list(conditions, &issue.conditions, write_condition);
 }
@@ -197,6 +198,7 @@ pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
         step: step_from_wire(reader.get_step()?),
         conditions: reader.get_conditions()?.iter().map(read_condition).collect::<Result<_>>()?,
         url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
+        labels: read_texts(reader.get_labels()?)?,
     })
 }
 
@@ -522,10 +524,22 @@ mod properties {
             (optional(), optional(), optional()),
             step(),
             prop::collection::vec(condition(), 0..3),
+            prop::collection::vec(text(), 0..3),
         )
-            .prop_map(|((id, project, issue, unique_key), (title, priority, url), step, conditions)| {
-                WorkIssue { id, project, issue, unique_key, title, priority, step, conditions, url }
-            })
+            .prop_map(
+                |((id, project, issue, unique_key), (title, priority, url), step, conditions, labels)| WorkIssue {
+                    id,
+                    project,
+                    issue,
+                    unique_key,
+                    title,
+                    priority,
+                    step,
+                    conditions,
+                    url,
+                    labels,
+                },
+            )
     }
 
     fn agent() -> impl Strategy<Value = WorkAgent> {

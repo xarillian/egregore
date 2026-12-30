@@ -224,6 +224,11 @@ impl View {
         }
     }
 
+    /// Stops a later [`Self::apply_machine`] from showing the saved space.
+    pub fn forget_shown_space(&mut self) {
+        self.active = None;
+    }
+
     pub fn preserve_unloaded(&mut self, saved: &Self, loaded: impl Fn(Option<&str>) -> bool) {
         let unloaded = |id: &str| !loaded(id.split_once('/').map(|(m, _)| m));
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));

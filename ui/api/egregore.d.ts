@@ -548,6 +548,8 @@ export interface WorkIssue {
   conditions: WorkCondition[];
   /** The issue's web page. */
   url: string | null;
+  /** The issue's labels. Empty for an issue that its tracker no longer lists, and from a daemon older than the window. */
+  labels: string[];
 }
 
 /** One issue with what is known about its work. */
