@@ -291,10 +291,13 @@ impl ForgejoAdapter {
         self.rest_pages(&format!("{}/issues?state=closed&type=issues", self.encoded_repo()))
     }
 
-    /// Returns the issues that block `number`, read from its dependencies.
+    /// Returns the issues that block `number`, read from its dependencies, or none when the repository has turned
+    /// dependencies off.
     fn dependencies(&self, number: u64) -> Result<Vec<ForgejoIssue>> {
-        let path = format!("{}/issues/{number}/dependencies?limit={PAGE_SIZE}", self.encoded_repo());
-        self.rest_get_optional(&path).map(|found| found.unwrap_or_default())
+        let path = format!("{}/issues/{number}/dependencies", self.encoded_repo());
+        crate::http::read_all_pages(&path, "limit", PAGE_SIZE, |paged| {
+            Ok(self.rest_get_optional(paged)?.unwrap_or_default())
+        })
     }
 
     /// Returns whether the repository carries at least one workflow other than the triage stub. Forgejo runs the workflows

@@ -37,7 +37,7 @@ fn a_dismissed_or_stale_review_never_reads_as_an_approval() {
         body: None,
         state: state.to_owned(),
         commit_id: Some("abc".to_owned()),
-        submitted_at: Some("2026-12-13T00:00:00Z".to_owned()),
+        updated_at: Some("2026-12-13T00:00:00Z".to_owned()),
         stale,
         dismissed,
     };
@@ -51,6 +51,30 @@ fn a_dismissed_or_stale_review_never_reads_as_an_approval() {
     assert_eq!(live.state, "APPROVED");
     assert_eq!(dismissed.state, "DISMISSED");
     assert_eq!(stale.state, "STALE");
+}
+
+#[test]
+fn a_push_leaves_a_comment_and_a_review_request_unable_to_replace_an_approval() {
+    // Setup
+    use egregore_factory_rules::ports::{Approval, CodeForge as _};
+
+    let reviews = |later: &str| {
+        format!(
+            r#"[{{"id":1,"user":{{"login":"maintainer"}},"state":"APPROVED","commit_id":"abc"}},
+                {{"id":2,"user":{{"login":"maintainer"}},"state":"{later}","commit_id":"old","stale":true}}]"#
+        )
+    };
+
+    for later in ["COMMENT", "REQUEST_REVIEW"] {
+        let (_server, forge) =
+            forge_with_one_pull_request(&[NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", &reviews(later))]);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].approval, Approval::Maintainer, "{later}");
+    }
 }
 
 #[test]
@@ -324,7 +348,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                     "body": "LGTM",
                     "state": "APPROVED",
                     "commit_id": "sha-head",
-                    "submitted_at": "2026-12-13T02:00:00Z",
+                    "updated_at": "2026-12-13T02:00:00Z",
                     "stale": false,
                     "dismissed": false
                 },
@@ -334,7 +358,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                     "body": "   ",
                     "state": "COMMENTED",
                     "commit_id": "sha-head",
-                    "submitted_at": "2026-12-13T02:00:00Z"
+                    "updated_at": "2026-12-13T02:00:00Z"
                 }
             ]"#,
         ),
@@ -929,7 +953,7 @@ fn a_closed_dependency_blocks_an_issue_in_the_graph_but_is_not_an_open_blocker()
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let server = MockHttpServer::with_handler(|req| match req.path.as_str() {
-        "/api/v1/repos/acme/app/issues/7/dependencies?limit=50" => MockResponse::json(
+        "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1" => MockResponse::json(
             200,
             r#"[{"number":5,"title":"Five","state":"closed","created_at":"2026-12-13T00:00:00Z"},
                 {"number":6,"title":"Six","state":"open","created_at":"2026-12-13T00:00:00Z"}]"#,
@@ -950,6 +974,81 @@ fn a_closed_dependency_blocks_an_issue_in_the_graph_but_is_not_an_open_blocker()
     // Assert
     assert_eq!(open, ["#6"]);
     assert_eq!(all, ["#5", "#6"]);
+}
+
+#[test]
+fn an_open_dependency_after_a_full_page_of_closed_ones_still_blocks_the_issue() {
+    // Setup
+    let closed = r#"{"number":5,"title":"Five","state":"closed","created_at":"2026-12-13T00:00:00Z"}"#;
+    let closed_page = format!("[{}]", vec![closed; super::PAGE_SIZE].join(","));
+    let (_server, forge) = forge_with_one_pull_request(&[
+        ("/issues/7/dependencies?limit=50&page=1", &closed_page),
+        (
+            "/issues/7/dependencies?limit=50&page=2",
+            r#"[{"number":6,"title":"Six","state":"open","created_at":"2026-12-13T00:00:00Z"}]"#,
+        ),
+    ]);
+
+    // Execute
+    let open = forge.open_blockers(7).expect("open blockers");
+
+    // Assert
+    assert_eq!(open, ["#6"]);
+}
+
+#[test]
+fn a_comment_counts_from_the_submission_of_its_review_and_a_draft_is_left_out() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, WatchedTargets};
+
+    let comment = |id: u64| {
+        format!(
+            r#"[{{"id":{id},"body":"Note","created_at":"2026-12-13T10:00:00Z","user":{{"login":"dev"}},"path":"a.rs","position":5}}]"#
+        )
+    };
+    let submitted_at = crate::http::parse_rfc3339_epoch_secs("2026-12-13T10:20:00Z").expect("time");
+    let (_server, forge) = forge_with_one_pull_request(&[
+        ("/issues/7/comments?limit=50&page=1", "[]"),
+        (
+            "/pulls/7/reviews?limit=50&page=1",
+            r#"[{"id":1,"state":"COMMENT","submitted_at":"2026-12-13T10:00:00Z","updated_at":"2026-12-13T10:20:00Z"},
+                {"id":2,"state":"PENDING","submitted_at":"2026-12-13T10:00:00Z","updated_at":"2026-12-13T10:20:00Z"}]"#,
+        ),
+        ("/pulls/7/reviews/1/comments", &comment(11)),
+        ("/pulls/7/reviews/2/comments", &comment(12)),
+        ("/collaborators/dev/permission", r#"{"permission":"write"}"#),
+    ]);
+    let watched = WatchedTargets { pull_requests: vec![7], issues: vec![] };
+
+    // Execute
+    let before_submission = forge.list_comments_since(submitted_at - 60, &watched).expect("comments");
+    let after_submission = forge.list_comments_since(submitted_at + 60, &watched).expect("comments");
+
+    // Assert
+    let read: Vec<_> = before_submission.iter().map(|comment| (comment.id, comment.created_at_epoch_secs)).collect();
+    assert_eq!(read, [(11, submitted_at)]);
+    assert_eq!(after_submission, []);
+}
+
+#[test]
+fn a_draft_holds_no_unresolved_thread() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let (_server, forge) = forge_with_one_pull_request(&[
+        (
+            "/commits/abc/status",
+            r#"{"statuses":[{"id":1,"status":"success","context":"Review triage","created_at":"2026-12-13T01:00:00Z"}]}"#,
+        ),
+        ("/pulls/7/reviews?limit=50&page=1", r#"[{"id":1,"state":"PENDING"}]"#),
+        ("/pulls/7/reviews/1/comments", r#"[{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5}]"#),
+    ]);
+
+    // Execute
+    let open = forge.list_open_pull_requests().expect("open pull requests");
+
+    // Assert
+    assert!(!open[0].unresolved_threads);
 }
 
 #[test]

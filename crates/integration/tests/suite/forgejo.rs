@@ -30,7 +30,7 @@ fn issue_server() -> std::io::Result<MockServer> {
         ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
         ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
         ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
-        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => (200, "[]".to_owned()),
         ("PATCH", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -85,7 +85,7 @@ fn a_closed_issue_without_a_recorded_stage_is_outside_the_triage_stage() {
 fn only_an_open_dependency_blocks_an_issue() {
     // Setup
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => {
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => {
             let closed = ISSUE.replace(r#""number":7"#, r#""number":5"#).replace("open", "closed");
             let open = ISSUE.replace(r#""number":7"#, r#""number":6"#);
             (200, format!("[{closed},{open}]"))
@@ -206,7 +206,7 @@ fn an_issue_reads_a_priority_label_the_project_renamed() {
             (200, format!("[{labelled}]"))
         }
         ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
-        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
