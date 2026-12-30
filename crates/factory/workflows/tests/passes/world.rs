@@ -205,7 +205,7 @@ pub(crate) struct Project {
     pub(crate) repo: RepoId,
     /// Checkout the daemon reads lints from. No directory is there unless a test makes one.
     pub(crate) path: PathBuf,
-    config: ProjectConfig,
+    pub(crate) config: ProjectConfig,
     pub(crate) tracker: Tracker,
     pub(crate) forge: Forge,
 }
@@ -288,6 +288,7 @@ impl Project {
     /// Opens a pull request for `issue` whose CI still runs.
     pub(crate) fn open_pull_request(&self, number: u64, issue: u64) {
         lock(&self.forge.open).push(OpenPullRequest {
+            opened_at: None,
             lints: None,
             number,
             title: "Load the manifest".to_owned(),
@@ -379,6 +380,12 @@ pub(crate) struct Tracker {
     lookups: Mutex<usize>,
     /// The error every such question answers with, while set.
     lookup_down: Mutex<Option<String>>,
+    /// What every read of the updated issues answers with.
+    pub(crate) updated: Mutex<Vec<TrackedIssue>>,
+    /// The time each read of the updated issues asked for, oldest first.
+    pub(crate) updates_asked: Mutex<Vec<Option<u64>>>,
+    /// The error every read of the updated issues answers with, while set.
+    pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
 }
@@ -458,6 +465,13 @@ impl IssueTracker for Tracker {
                     .cloned()
                     .collect())
             }
+        }
+    }
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        lock(&self.updates_asked).push(since);
+        match &*lock(&self.updates_down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.updated).clone()),
         }
     }
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {

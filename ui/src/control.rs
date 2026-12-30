@@ -227,7 +227,13 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(&daemon).read_line(&mut reply).unwrap();
         daemon.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-        let held = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
+        // Read again after a signal, which can end a read before its timeout.
+        let held = loop {
+            let error = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                break error;
+            }
+        };
         drop(daemon);
 
         assert_eq!(reply, "{\"ok\":true}\n");

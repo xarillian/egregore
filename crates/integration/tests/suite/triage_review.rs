@@ -1107,6 +1107,17 @@ impl StateStore for VerdictLedger {
     ) -> Result<Vec<Change>, Error> {
         Err(unused_ledger_method())
     }
+    fn observe_issues(
+        &self,
+        _: &RepoId,
+        _: &str,
+        _: &[egregore_factory_rules::ports::TrackedIssue],
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn issues_read_until(&self, _: &RepoId, _: &str) -> Result<Option<u64>, Error> {
+        Err(unused_ledger_method())
+    }
     fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
         Err(unused_ledger_method())
     }

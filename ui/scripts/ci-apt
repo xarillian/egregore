@@ -32,7 +32,9 @@ for next in "${fallbacks[@]}" ""; do
   fi
   [ -n "$next" ] || break
   echo "package archive $current failed; using $next"
-  sudo sed -i "s|$current|$next|g" /etc/apt/sources.list
+  # Ubuntu images name the mirror in sources.list or, since 24.04, in a file under sources.list.d.
+  sudo find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
+    -exec sed -i "s|$current|$next|g" {} +
   current=$next
   # An install cut off by the timeout can leave packages half set up.
   sudo dpkg --configure -a || true

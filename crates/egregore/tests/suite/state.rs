@@ -178,6 +178,8 @@ fn agent(repo: &RepoId, issue: u64, stage: AgentStage, sigil: &str) -> AgentObse
 
 fn pull_request(number: u64) -> PullRequestObservation {
     PullRequestObservation {
+        opened_at: None,
+        title: "Load the manifest".to_owned(),
         number,
         issue: None,
         head_sha: "abc123".to_owned(),

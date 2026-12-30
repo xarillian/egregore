@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState, issue_of_pull_request};
 use egregore_factory_rules::daemon::world::{
@@ -16,7 +17,7 @@ use egregore_factory_rules::ports::{
     PullRequestObservation, RepoId, RunWork, StepObservation, StopProgress, TerminalInfo, WaitObservation,
 };
 
-use super::{DaemonDeps, PassSummary};
+use super::{DaemonDeps, PassSummary, ProjectHandle};
 
 /// Records the agents and pull requests a pass observed, then logs each change and each label change.
 ///
@@ -213,6 +214,29 @@ fn observed_agent(
     })
 }
 
+/// Records the issues that each project's tracker updated since the last read. A tracker that cannot be read is logged
+/// and read again in the next pass, since only the published tables hold these issues.
+pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>]) -> Result<()> {
+    for ProjectHandle { repo, tracker, config, .. } in projects {
+        let source = issue_source(config);
+        let read_until =
+            deps.check(Some(repo), "read recorded issues", deps.ledger.issues_read_until(repo, &source))?;
+        let updated = tracker.list_issues_updated_since(read_until);
+        if let Some(issues) = deps.tolerate(Some(repo), "list updated issues", updated)? {
+            deps.check(Some(repo), "record issues", deps.ledger.observe_issues(repo, &source, &issues))?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns what decides which issues a project's tracker lists, so that a change to it reads every issue again.
+fn issue_source(config: &ProjectConfig) -> String {
+    let tracker = &config.tracker;
+    let project = config.pickup.as_ref().and_then(|pickup| pickup.project());
+    let scope = [tracker.host.as_deref(), tracker.team_key.as_deref(), project];
+    scope.into_iter().flatten().fold(tracker.kind.as_str().to_owned(), |source, part| format!("{source}, {part}"))
+}
+
 fn observed_pull_requests(
     view: &WorldView<'_>,
     project: &ProjectWorld,
@@ -220,6 +244,8 @@ fn observed_pull_requests(
     let open = project.open_prs.as_ref().into_iter().flatten().map(|pr| PullRequestObservation {
         number: pr.number,
         issue: issue_of_pull_request(view, project, pr),
+        title: pr.title.clone(),
+        opened_at: pr.opened_at,
         head_sha: pr.head_sha.clone(),
         ci: pr.ci.summary().describe().to_owned(),
         ci_run: match &pr.ci {

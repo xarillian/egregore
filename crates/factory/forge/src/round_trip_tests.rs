@@ -8,8 +8,8 @@ use egregore_factory_rules::config::{LinearStates, TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FinishedIssues, HeadCi, IssueId, IssueTracker,
-    Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore, StatusSource,
-    StatusState, StatusVerdict, TriageFeedback,
+    Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore,
+    StatusSource, StatusState, StatusVerdict, TriageFeedback,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -88,7 +88,7 @@ fn read_status(state: &str, creator: Option<&str>) -> CommitStatus {
 }
 
 const GITHUB_OPEN: &str = r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{
-    "number":7,"title":"Seven","body":"","headRefOid":"abc","headRefName":"egregore/7","baseRefName":"main",
+    "number":7,"title":"Seven","body":"","createdAt":"2026-12-13T01:00:00Z","headRefOid":"abc","headRefName":"egregore/7","baseRefName":"main",
     "isDraft":false,"mergeable":"MERGEABLE","reviewThreads":{"totalCount":0,"nodes":[]},"labels":{"nodes":[]},
     "labeled":{"nodes":[]},"unlabeled":{"nodes":[]},
     "commits":{"nodes":[{"commit":{"checkSuites":{"nodes":[]},"status":{"contexts":[
@@ -125,6 +125,7 @@ fn github_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedbac
     // Assert
     let [pr] = open.as_slice() else { panic!("one pull request, got {open:?}") };
     assert_eq!(pr.review_triage.as_ref().map(|v| v.state.as_str()), Some("success"));
+    assert_eq!(pr.opened_at, Some(1_797_123_600));
     assert_eq!(pr.lints, Some(read_status("failure", Some("github-actions[bot]"))));
     assert_eq!(reports, [report(11, "github-actions[bot]")]);
     assert_eq!(github.pull_request_url(7), format!("{base}/acme/app/pull/7"));
@@ -153,7 +154,7 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
         (
             "/api/v4/projects/acme%2Fapp/merge_requests?state=opened",
             r#"[{"iid":7,"title":"Seven","sha":"abc","source_branch":"egregore/7","target_branch":"main",
-                "merge_status":"can_be_merged"}]"#,
+                "merge_status":"can_be_merged","created_at":"2026-12-13T01:00:00Z"}]"#,
         ),
         ("/api/v4/projects/acme%2Fapp/pipelines", "[]"),
         (
@@ -175,6 +176,7 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
 
     // Assert
     let [mr] = open.as_slice() else { panic!("one merge request, got {open:?}") };
+    assert_eq!(mr.opened_at, Some(1_797_123_600));
     assert_eq!(mr.lints, Some(read_status("failed", None)));
     assert_eq!(reports, [report(11, "writer")]);
     assert_eq!(gitlab.pull_request_url(7), format!("{base}/acme/app/-/merge_requests/7"));
@@ -304,6 +306,7 @@ fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs()
 /// threads.
 fn listed(number: u64) -> OpenPullRequest {
     OpenPullRequest {
+        opened_at: None,
         number,
         title: "Seven".to_owned(),
         body: String::new(),
@@ -721,6 +724,49 @@ fn forgejo_lists_an_issue_that_triage_sent_back_at_its_under_specified_status() 
     // Assert
     let statuses: Vec<_> = related.iter().map(|issue| issue.status.as_str()).collect();
     assert_eq!(statuses, [tracker.under_specified_status()]);
+}
+
+#[test]
+fn linear_lists_the_issues_of_every_page_and_each_blocker_from_another_team() {
+    // Setup
+    let issue = |key: &str, team: &str, blockers: &[serde_json::Value]| {
+        serde_json::json!({
+            "identifier": key, "title": "Load", "url": format!("https://linear.example/{key}"),
+            "state": { "name": "Todo", "type": "unstarted" }, "project": null, "team": { "key": team },
+            "inverseRelations": { "nodes": blockers }
+        })
+    };
+    let relation = |kind: &str, issue: serde_json::Value| serde_json::json!({ "type": kind, "issue": issue });
+    let related = [relation("blocks", issue("WEB-1", "WEB", &[])), relation("related", issue("WEB-2", "WEB", &[]))];
+    let page = |issue: serde_json::Value, next: Option<&str>| {
+        let info = serde_json::json!({ "hasNextPage": next.is_some(), "endCursor": next });
+        serde_json::json!({ "data": { "issues": { "pageInfo": info, "nodes": [issue] } } }).to_string()
+    };
+    let (first, last) = (page(issue("OPS-7", "OPS", &related), Some("next")), page(issue("OPS-8", "OPS", &[]), None));
+    let server = MockHttpServer::with_handler(move |request| {
+        let asked = serde_json::from_str::<serde_json::Value>(&request.body).expect("GraphQL body");
+        let is_last = asked["variables"]["after"] == "next";
+        MockResponse::json(200, if is_last { last.clone() } else { first.clone() })
+    })
+    .expect("mock tracker");
+    let auth = LinearAuth::ApiKey("lin_key".to_owned());
+    let linear = LinearAdapter::with_graphql_url(auth, server.base_url(), LinearStates::default())
+        .with_team_key(Some("OPS".to_owned()));
+
+    // Execute
+    let related = linear.list_blocking_relations(FinishedIssues::Blocking).expect("relations");
+
+    // Assert
+    let read: Vec<_> = related.iter().map(|issue| (issue.key.as_str(), issue.membership, &*issue.blocked_by)).collect();
+    let blocker = ["WEB-1".to_owned()];
+    assert_eq!(
+        read,
+        [
+            ("OPS-7", Membership::Inside, &blocker[..]),
+            ("OPS-8", Membership::Inside, &[]),
+            ("WEB-1", Membership::Outside, &[])
+        ]
+    );
 }
 
 /// Returns a Linear server that answers every read with issue `OPS-7`, which has `comments`, and takes every write.

@@ -372,6 +372,7 @@ fn run_recorded_pass(
     record_blocking_requests(deps, &view, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     publish_graphs_and_work(projects, (&view, &states), context, deps)?;
+    observations::record_issues(deps, projects)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
@@ -412,7 +413,8 @@ fn run_observation(
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
     let states = work_states(&view, &forecast_dispatch(&view));
     record_blocking_requests(deps, &view, &states)?;
-    publish_graphs_and_work(projects, (&view, &states), context, deps)
+    publish_graphs_and_work(projects, (&view, &states), context, deps)?;
+    observations::record_issues(deps, projects)
 }
 
 /// Tells the board which requests to the operator hold work, so that a reminder can end once its thread starts to. A pass

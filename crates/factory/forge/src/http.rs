@@ -141,6 +141,11 @@ pub(crate) fn forge_epoch_secs(what: &dyn std::fmt::Display, iso: &str) -> Resul
     parse_rfc3339_epoch_secs(iso).ok_or_else(|| Error::Forge(format!("{what} has an unreadable time {iso}")))
 }
 
+/// Reads the time a forge gave for the opening of pull request `number`, if it gave one.
+pub(crate) fn opened_at(number: u64, iso: Option<&str>) -> Result<Option<u64>> {
+    iso.map(|iso| forge_epoch_secs(&format!("pull request {number}"), iso)).transpose()
+}
+
 pub(crate) use egregore_contracts::time::parse_rfc3339_epoch_secs;
 pub(crate) use egregore_contracts::xdg_path;
 

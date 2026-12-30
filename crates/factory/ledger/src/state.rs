@@ -7,9 +7,9 @@ use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId,
+    AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
     PullRequestEnding, PullRequestObservation, RepoId, RunWork, StallOutcome, StallRecord, StalledRun, StateStore,
-    StepObservation, UsageLimitObservation, WaitObservation,
+    StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
@@ -106,6 +106,27 @@ impl StateStore for SqliteLedger {
             open.iter().try_for_each(|pr| writer.observe_open(repo, pr))?;
             closed.iter().try_for_each(|pr| writer.close_pull_request(repo, pr))
         })
+    }
+
+    fn observe_issues(&self, repo: &RepoId, source: &str, issues: &[TrackedIssue]) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        issues.iter().try_for_each(|issue| record_issue(&tx, repo, issue))?;
+        tx.execute("INSERT OR REPLACE INTO issue_sources (repo, source) VALUES (?1, ?2)", [&repo.to_string(), source])
+            .db()?;
+        tx.commit().db()
+    }
+
+    fn issues_read_until(&self, repo: &RepoId, source: &str) -> Result<Option<u64>> {
+        let newest: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%s', MAX(updated_at)) AS INTEGER) FROM issues JOIN issue_sources USING (repo)
+                 WHERE repo = ?1 AND source = ?2",
+                [&repo.to_string(), source],
+                |row| row.get(0),
+            )
+            .db()?;
+        newest.map(sql_to_epoch).transpose()
     }
 
     fn observe_waits(&self, repo: &RepoId, waits: &[WaitObservation], at: u64) -> Result<Vec<Change>> {
@@ -457,9 +478,19 @@ impl Writer<'_> {
         let before = self
             .tx
             .query_row(
-                "SELECT state, head_sha, ci, review FROM pull_requests WHERE repo = ?1 AND number = ?2",
+                "SELECT state, head_sha, ci, review, title, opened_at FROM pull_requests
+                 WHERE repo = ?1 AND number = ?2",
                 params![repo.to_string(), number],
-                |r| Ok(StoredPullRequest { state: r.get(0)?, head_sha: r.get(1)?, ci: r.get(2)?, review: r.get(3)? }),
+                |r| {
+                    Ok(StoredPullRequest {
+                        state: r.get(0)?,
+                        head_sha: r.get(1)?,
+                        ci: r.get(2)?,
+                        review: r.get(3)?,
+                        title: r.get(4)?,
+                        opened_at: r.get(5)?,
+                    })
+                },
             )
             .optional()
             .db()?;
@@ -468,18 +499,32 @@ impl Writer<'_> {
             head_sha: pr.head_sha.clone(),
             ci: pr.ci.clone(),
             review: pr.review.clone(),
+            title: Some(pr.title.clone()),
+            opened_at: pr.opened_at.map(rfc3339_utc).transpose()?,
         };
         if before.as_ref() == Some(&now) {
             return Ok(());
         }
         self.tx
             .execute(
-                "INSERT INTO pull_requests (repo, number, issue, head_sha, ci, review, state, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO pull_requests (repo, number, issue, head_sha, ci, review, state, updated_at, title,
+                                            opened_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(repo, number) DO UPDATE SET issue = excluded.issue, head_sha = excluded.head_sha,
                      ci = excluded.ci, review = excluded.review, state = excluded.state,
-                     updated_at = excluded.updated_at",
-                params![repo.to_string(), number, issue, now.head_sha, now.ci, now.review, now.state, self.at_text],
+                     updated_at = excluded.updated_at, title = excluded.title, opened_at = excluded.opened_at",
+                params![
+                    repo.to_string(),
+                    number,
+                    issue,
+                    now.head_sha,
+                    now.ci,
+                    now.review,
+                    now.state,
+                    self.at_text,
+                    now.title,
+                    now.opened_at
+                ],
             )
             .db()?;
         let subject = pull_request_subject(pr.number);
@@ -663,12 +708,15 @@ struct StoredPullRequest {
     head_sha: String,
     ci: String,
     review: Option<String>,
+    title: Option<String>,
+    opened_at: Option<String>,
 }
 
 type FieldChange = (&'static str, Option<String>, Option<String>);
 
 impl StoredPullRequest {
-    /// Lists the fields that differ from `before`. A pull request seen for the first time only opened.
+    /// Lists the fields that differ from `before`, but not the title or the opening time, which are no change of the
+    /// pull request's state. A pull request seen for the first time only opened.
     fn differences(&self, before: Option<&Self>) -> Vec<FieldChange> {
         let Some(before) = before else {
             return vec![("state", None, Some(self.state.clone()))];
@@ -684,6 +732,30 @@ impl StoredPullRequest {
         .map(|(field, old, new)| (field, old.cloned(), new.cloned()))
         .collect()
     }
+}
+
+fn record_issue(tx: &Transaction<'_>, repo: &RepoId, issue: &TrackedIssue) -> Result<()> {
+    let state = match issue.state {
+        IssueState::Open => OPEN,
+        IssueState::Closed => "closed",
+    };
+    tx.execute(
+        "INSERT INTO issues (repo, issue, title, state, opened_at, closed_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(repo, issue) DO UPDATE SET title = excluded.title, state = excluded.state,
+             opened_at = excluded.opened_at, closed_at = excluded.closed_at, updated_at = excluded.updated_at",
+        params![
+            repo.to_string(),
+            issue.id.to_string(),
+            issue.title,
+            state,
+            rfc3339_utc(issue.opened_at)?,
+            issue.closed_at.map(rfc3339_utc).transpose()?,
+            rfc3339_utc(issue.updated_at)?
+        ],
+    )
+    .db()?;
+    Ok(())
 }
 
 fn only(changes: Vec<Change>) -> Result<Change> {

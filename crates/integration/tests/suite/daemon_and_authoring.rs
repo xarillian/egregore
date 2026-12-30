@@ -373,6 +373,7 @@ esac
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready to build, #12 still has an open question)
+        ("POST", "/graphql") if req.body.contains("UPDATED_AT") => (200, support::NO_UPDATED_ISSUES.to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
@@ -888,7 +889,9 @@ fn daemon_pass_leaves_alone_an_unassigned_issue_a_colleague_moved_to_ready_under
 
     let pass = linear_pass("linear-viewer-unassigned", &viewer_only(), issue).expect("linear pass");
 
-    let listings = pass.requests_naming("issues(first");
+    // The published tables take every issue of the team, and that listing alone includes archived ones.
+    let mut listings = pass.requests_naming("issues(first");
+    listings.retain(|body| !body.contains("includeArchived"));
     assert!(!listings.is_empty(), "the pass lists the team");
     let filters: Vec<serde_json::Value> = listings
         .iter()

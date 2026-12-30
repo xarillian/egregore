@@ -2,10 +2,10 @@
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
     Dismissal, EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState,
-    LinesChanged, MentionName, MergedPullRequest, Message, NodeMembership, NodePlacement, OperatorAsk, ParentRef,
-    PollingUndo, PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary,
-    WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion,
-    WorkReactionUndo, WorkSpec, WorkStepChange,
+    LinesChanged, MentionName, MergedPullRequest, Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement,
+    OperatorAsk, ParentRef, PollingUndo, PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step,
+    ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem,
+    WorkQuestion, WorkReactionUndo, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -407,6 +407,25 @@ pub(super) fn usage(harnesses: &[HarnessUsage]) -> Value {
             })
         })
         .collect()
+}
+
+/// Returns what `queryMetrics` resolves with. JSON has no infinity, so an infinite number becomes null.
+pub(super) fn metrics_answer(answer: MetricsAnswer) -> Value {
+    let row = |row: Vec<MetricsValue>| row.into_iter().map(metrics_value).collect::<Value>();
+    json!({
+        "columns": answer.columns,
+        "rows": answer.rows.into_iter().map(row).collect::<Value>(),
+        "cut_short": answer.cut_short,
+    })
+}
+
+fn metrics_value(value: MetricsValue) -> Value {
+    match value {
+        MetricsValue::Null => Value::Null,
+        MetricsValue::Integer(number) => number.into(),
+        MetricsValue::Real(number) => number.into(),
+        MetricsValue::Text(text) => text.into(),
+    }
 }
 
 fn allowance_limit(limit: &AllowanceLimit) -> Value {

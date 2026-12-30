@@ -33,10 +33,11 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 |---|---|
 | `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. The fingerprint, the session ID, and the transcript path were added in `ledger` schema v9. |
 | `stalls` | One row for each run that the [[Stall watch#After a stop\|stall watch]] stopped: when and why, the step the agent owed, the report, its last message, the head of its pull request, why its session could not be resumed, the board thread, and how and when the stall ended. An open stall has no `ended_at`. Added in `ledger` schema v9. |
-| `pull_requests` | Each factory pull request's issue, head SHA, CI, review triage verdict, and state. |
+| `pull_requests` | Each factory pull request's issue, title, head SHA, CI, review triage verdict, state, and when it opened and merged. `opened_at`, added in `ledger` schema v8, is empty on older rows. |
+| `issues` | Each issue of a project as its tracker last held it: the title, the state, and when it opened, closed, and was last updated. Added in `ledger` schema v8. Only the [[Published tables]] read it. |
 | `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
-| `changes` | Every change to `runs`, `pull_requests`, `waits`, and `faults`, and every other daemon action on agent work, with the old and new values and the reason. |
+| `changes` | Every change to the tables above except `stalls` and `issues`, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |
 | `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as last recorded. A closed issue keeps its row. |
 | `step_changes` | One row for each change of step: the issue, the old and new step, who the issue waited on in the step it left, and when the pass saw the change. |
@@ -54,6 +55,8 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 - An issue that stays open after its pull request merges goes from `merged` back to `implementation`, as `egregore status` shows it.
 
 `usage_limits` holds one row for each harness and reset time, so two agents on one limit add one row. A report without a reset time adds a row each time. The cooldown end that `default_cooldown_minutes` gives is not a reset time, so it is never stored. An agent that does not start in time adds no row.
+
+Each pass and each observation asks the tracker for the issues updated since the newest `updated_at` in `issues`. The first one reads every issue, and so does the first one after the project's tracker, team, or Linear project changes. `issue_sources` holds which of these the last read used.
 
 ## Other factory tables (`ledger` component)
 
@@ -92,6 +95,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 - [[Daemon log and console]]
 - [[divining]]
 - [[Memory data model]]
+- [[Published tables]]
 - [[Self-repair loops]]
 - [[sync, diagnose, tally]]
 - [[Daemon pass]]

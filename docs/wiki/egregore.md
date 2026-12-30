@@ -184,4 +184,5 @@ The standalone memory binary that gives agents recall across sessions.
 What Egregore stores durably in `egregore.db`, and how it reports it.
 
 - [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how `/mend` reviews them.
+- [[Published tables]]: The tables that a mod queries with `queryMetrics`, their names and gaps, and the limits of a query.
 - [[SQLite ledger]]: The durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
