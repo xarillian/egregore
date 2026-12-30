@@ -736,6 +736,6 @@ fn sign_as(
 
 /// Returns the work of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_work(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> BranchWork {
-    let issues = snapshot.project(&project.repo).and_then(|world| world.issues.as_ref()).map_or(&[][..], Vec::as_slice);
+    let issues = snapshot.project(&project.repo).map_or(&[][..], |world| world.issues.as_slice());
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number)
 }
