@@ -63,6 +63,12 @@ esac
         fs::read_to_string(self.file()).ok()
     }
 
+    /// Installs a Bitwarden that accepts every password and gives `value` for every item.
+    fn install_bitwarden(&self, value: &str) {
+        let bw = format!("#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) echo {value} ;; esac\n");
+        write_executable(&self.0.join("bw"), &bw).expect("bw");
+    }
+
     fn keep(&self, secret: Secret, value: &str) {
         fs::write(self.0.join(format!("entry-{secret}")), value).expect("keyring entry");
     }
@@ -195,8 +201,7 @@ fn saving_the_same_reference_again_forgets_the_value_that_was_read_for_it() {
     // Setup
     let home = Home::new();
     home.write("FORGEJO_TOKEN=bw://forgejo\n");
-    let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) echo earlier ;; esac\n";
-    write_executable(&home.0.join("bw"), bw).expect("bw");
+    home.install_bitwarden("earlier");
     let desk = home.desk(Vec::new(), vec![forgejo_need()]);
     let unlocking = desk.unlock(PasswordManager::Bitwarden, &Password::new("typed".to_owned()));
     let read = desk.secrets.value(Secret::ForgejoToken);
@@ -287,7 +292,6 @@ fn undo_puts_back_the_keyring_entry_and_the_file_once() {
 
 #[test]
 fn undo_of_a_change_to_a_reference_needs_no_second_unlock() {
-    let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) echo earlier ;; esac\n";
     let changes: [fn(&KeyDesk) -> Result<()>; 3] = [
         |desk| desk.remove("FORGEJO_TOKEN"),
         |desk| desk.save("FORGEJO_TOKEN", "a-value"),
@@ -297,7 +301,7 @@ fn undo_of_a_change_to_a_reference_needs_no_second_unlock() {
         // Setup
         let home = Home::new();
         home.write("FORGEJO_TOKEN=bw://forgejo\n");
-        write_executable(&home.0.join("bw"), bw).expect("bw");
+        home.install_bitwarden("earlier");
         let desk = home.desk(Vec::new(), vec![forgejo_need()]);
         let unlocking = desk.unlock(PasswordManager::Bitwarden, &Password::new("typed".to_owned()));
         change(&desk).expect("changed");
@@ -312,6 +316,27 @@ fn undo_of_a_change_to_a_reference_needs_no_second_unlock() {
         assert_eq!(desk.secrets.value(Secret::ForgejoToken).as_deref(), Some("earlier"));
         assert_eq!(home.text().as_deref(), Some("FORGEJO_TOKEN=bw://forgejo\n"));
     }
+}
+
+#[test]
+fn undo_of_saving_the_same_reference_again_keeps_the_newer_value() {
+    // Setup
+    let home = Home::new();
+    home.write("FORGEJO_TOKEN=bw://forgejo\n");
+    home.install_bitwarden("earlier");
+    let desk = home.desk(Vec::new(), vec![forgejo_need()]);
+    let typed = Password::new("typed".to_owned());
+    let unlocking = desk.unlock(PasswordManager::Bitwarden, &typed);
+    home.install_bitwarden("newer");
+    desk.save("FORGEJO_TOKEN", "bw://forgejo").expect("saved");
+    let unlocking_again = desk.unlock(PasswordManager::Bitwarden, &typed);
+
+    // Execute
+    desk.undo(desk.page().change.expect("a change to undo").id).expect("undone");
+
+    // Assert
+    assert_eq!([unlocking, unlocking_again], [Unlocking::Unlocked, Unlocking::Unlocked]);
+    assert_eq!(desk.secrets.value(Secret::ForgejoToken).as_deref(), Some("newer"));
 }
 
 #[test]

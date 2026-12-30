@@ -80,8 +80,7 @@ impl KeyDesk {
         let before = self.stored(secret)?;
         let after = change(&before)?;
         self.put(secret, &before, &after)?;
-        let read = changing.read_for(secret);
-        changing.count(secret);
+        let read = changing.count(secret);
         changing.reread(&needs)?;
         self.keep_undoable(secret, kind, before, read, after.file);
         drop(changing);
@@ -103,11 +102,17 @@ impl KeyDesk {
             return Err(Error::Validation("secrets.env changed since, so egregore cannot undo this".to_owned()));
         }
         let (secret, read) = (*secret, read.clone());
+        let kept_in = || self.secrets.file().and_then(|file| file.source(secret).cloned());
+        let changed_to = kept_in();
         self.put(secret, &now, before)?;
         *undoable = None;
         drop(undoable);
-        changing.count(secret);
+        let read_since = changing.count(secret);
         changing.reread(&self.needs.current())?;
+        if kept_in() == changed_to {
+            // The password manager gave this one later, and for the same reference.
+            changing.hold_again(secret, read_since);
+        }
         changing.hold_again(secret, read);
         drop(changing);
         self.use_changed_keys();
