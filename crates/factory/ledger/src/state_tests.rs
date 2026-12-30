@@ -10,13 +10,13 @@ use super::SqliteLedger;
 use super::schema::init_schema;
 
 /// 2026-12-22T20:00:00Z.
-const T0: u64 = 1_797_969_600;
+pub(crate) const T0: u64 = 1_797_969_600;
 
 fn repo() -> RepoId {
     RepoId::parse("acme/app").expect("repo")
 }
 
-fn agent(terminal: &str, state: &str) -> AgentObservation {
+pub(crate) fn agent(terminal: &str, state: &str) -> AgentObservation {
     AgentObservation {
         repo: repo(),
         work: RunWork::Issue("#42".to_owned()),

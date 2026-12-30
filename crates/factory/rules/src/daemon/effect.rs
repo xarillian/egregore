@@ -17,8 +17,9 @@ use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment, HeldMessage,
-    IssueId, Letter, MergeBasis, OpenPullRequest, RepoId, SpecRuling, Stage, StallQuestion, StalledRun, StatusVerdict,
+    AgentWork, Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment,
+    HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest, RepoId, SpecRuling, Stage, StallQuestion, StalledRun,
+    StatusVerdict,
 };
 use crate::template::fill;
 use crate::triage::review_rules::sent_back_findings;
@@ -243,6 +244,7 @@ pub enum LaunchIntent {
     /// The session of a stalled agent, continued in the `worktree` where the agent worked, on `branch`.
     Resume {
         stalled: Box<StalledRun>,
+        work: AgentWork,
         title: String,
         issue: Option<IssueId>,
         worktree: PathBuf,

@@ -11,9 +11,7 @@ use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentWork, IssueId, RunWork, StallOutcome, StallQuestion, StalledRun,
-};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, IssueId, StallOutcome, StallQuestion, StalledRun};
 
 use super::launch::{AgentCheckout, RepairTarget};
 use super::{Applied, Executor, Failure, Outcome, PassSummary, attempt};
@@ -82,6 +80,7 @@ impl Executor<'_> {
     pub(super) fn resumed_agent(
         &self,
         stalled: &StalledRun,
+        work: &AgentWork,
         title: &str,
         checkout: AgentCheckout,
         entry: &PoolEntry,
@@ -89,15 +88,9 @@ impl Executor<'_> {
     ) -> Outcome<AgentLaunchSpec> {
         let run = &stalled.run;
         let project = self.project(&run.repo)?;
-        let (work, mut servitor) = match &run.work {
-            RunWork::Issue(label) => {
-                let issue = attempt("read issue", IssueId::parse_for_tracker(label, project.config.tracker.kind))?;
-                let servitor = Servitor::for_issue(&issue, title, taken);
-                (AgentWork::at_stage(run.stage, issue), servitor)
-            }
-            RunWork::PullRequest(number) => {
-                (AgentWork::Repair { pr_number: *number }, Servitor::for_pull_request(*number, title, taken))
-            }
+        let mut servitor = match work {
+            AgentWork::Spec(issue) | AgentWork::Implement(issue) => Servitor::for_issue(issue, title, taken),
+            AgentWork::Repair { pr_number } => Servitor::for_pull_request(*pr_number, title, taken),
         };
         if !taken.contains(&run.agent) {
             servitor.name.clone_from(&run.agent);
@@ -106,7 +99,7 @@ impl Executor<'_> {
         entry.model = run.model.clone().unwrap_or(entry.model);
         entry.effort = run.effort.clone().unwrap_or(entry.effort);
         let message = resume_message(stalled, self.config.max_session_stalls);
-        let spec = self.launch_spec(project, servitor, &entry, &work, message, checkout)?;
+        let spec = self.launch_spec(project, servitor, &entry, work, message, checkout)?;
         Ok(AgentLaunchSpec { resume: run.session.clone(), ..spec })
     }
 
@@ -157,7 +150,7 @@ impl Executor<'_> {
             return Err(Failure { call: "launch agent", error });
         };
         attempt("record failed resume", self.deps.ledger.record_resume_failure(stalled.id, reason))?;
-        overlay.fail_resume(stalled.id);
+        overlay.fail_resume(stalled.id, &stalled.run.harness);
         self.log(&DaemonEvent::SessionNotResumed { agent: &LabelledAgent::of_run(&stalled.run), reason })?;
         Ok(Applied::Deferred)
     }

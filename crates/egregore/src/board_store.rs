@@ -46,7 +46,7 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            let Some(earlier) = open.iter().find(|earlier| is_lint_hold(earlier, &thread.title)) else {
+            let Some(earlier) = open.iter().find(|earlier| is_of_factory(earlier, &thread.title)) else {
                 return store.post_thread(&thread).map(|_| HoldPost::Posted);
             };
             if names_head(store, earlier, &hold.head_sha)? {
@@ -80,11 +80,9 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let thread = stall_question_thread(question, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            let asks = |earlier: &&ThreadSummary| {
-                let is_same = earlier.author_role == AuthorRole::Factory && earlier.title == thread.title;
-                is_same && earlier.unresolved_attachments > 0
-            };
-            match open.iter().find(asks) {
+            let is_asked =
+                |earlier: &&ThreadSummary| is_of_factory(earlier, &thread.title) && earlier.unresolved_attachments > 0;
+            match open.iter().find(is_asked) {
                 Some(earlier) => Ok(earlier.id.to_string()),
                 None => Ok(store.post_thread(&thread)?.summary.id.to_string()),
             }
@@ -215,7 +213,7 @@ fn threads_of(store: &DiviningStore, request: &BlockingRequest) -> Result<Vec<Th
         BlockingRequest::LintHold { repo, pull_request } => {
             let title = lint_hold_title(repo, *pull_request);
             let open = store.list_threads(Some(&spec_board(repo)?), ThreadFilter::OpenOnly)?;
-            Ok(open.into_iter().filter(|thread| is_lint_hold(thread, &title)).map(|thread| thread.id).collect())
+            Ok(open.into_iter().filter(|thread| is_of_factory(thread, &title)).map(|thread| thread.id).collect())
         }
     }
 }
@@ -224,66 +222,78 @@ fn lint_hold_title(repo: &RepoId, pr_number: u64) -> String {
     format!("Lints hold {repo} pull request #{pr_number}")
 }
 
-/// Returns whether `thread` tells the operator of the lint hold that `title` names.
-fn is_lint_hold(thread: &ThreadSummary, title: &str) -> bool {
+/// Returns whether the factory posted `thread` with `title`.
+fn is_of_factory(thread: &ThreadSummary, title: &str) -> bool {
     thread.author_role == AuthorRole::Factory && thread.title == title
+}
+
+/// A poll with which the factory holds work until the operator answers.
+struct FactoryPoll<'a> {
+    repo: &'a RepoId,
+    parent: ParentRef,
+    title: String,
+    body: String,
+    question: String,
+    options: [&'a str; 2],
+}
+
+impl FactoryPoll<'_> {
+    fn into_thread(self, at: u64) -> Result<NewThread> {
+        Ok(NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: spec_board(self.repo)?,
+            author_id: FACTORY.to_owned(),
+            author_role: AuthorRole::Factory,
+            title: self.title,
+            body: self.body,
+            urgency: Urgency::Blocking,
+            parent_ref: Some(self.parent),
+            attachments: vec![NewAttachment {
+                id: None,
+                payload: AttachmentPayload::Poll {
+                    question: self.question,
+                    why_now: String::new(),
+                    options: self.options.map(str::to_owned).to_vec(),
+                    recommendation: String::new(),
+                },
+            }],
+            created_at: at,
+        })
+    }
 }
 
 /// Builds the board thread that asks the operator whether to start an issue.
 fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread> {
     let IssueQuestion { repo, issue_id, title, reasons } = question;
     let reasons: String = reasons.iter().map(|reason| format!("- {reason}\n")).collect();
-    Ok(NewThread {
-        tags: Vec::new(),
-        id: None,
-        board_id: spec_board(repo)?,
-        author_id: FACTORY.to_owned(),
-        author_role: AuthorRole::Factory,
+    let poll = FactoryPoll {
+        repo,
+        parent: ParentRef::issue(repo, issue_id),
         title: format!("Start {repo} {issue_id}? {title}"),
         body: format!("Issue triage is not sure enough to start this issue by itself:\n\n{reasons}"),
-        urgency: Urgency::Blocking,
-        parent_ref: Some(ParentRef::issue(repo, issue_id)),
-        attachments: vec![NewAttachment {
-            id: None,
-            payload: AttachmentPayload::Poll {
-                question: format!("Start {issue_id}?"),
-                why_now: String::new(),
-                options: vec![START.to_owned(), SEND_BACK.to_owned()],
-                recommendation: String::new(),
-            },
-        }],
-        created_at: at,
-    })
+        question: format!("Start {issue_id}?"),
+        options: [START, SEND_BACK],
+    };
+    poll.into_thread(at)
 }
 
 /// Builds the board thread that asks the operator what becomes of a stalled agent's work.
 fn stall_question_thread(question: &StallQuestion, at: u64) -> Result<NewThread> {
     let StallQuestion { repo, work, title, body } = question;
-    let (parent_ref, hand_back) = match work {
+    let (parent, hand_back) = match work {
         AgentWork::Spec(issue) | AgentWork::Implement(issue) => (ParentRef::issue(repo, issue), SEND_BACK),
         AgentWork::Repair { pr_number } => (ParentRef::pull_request(repo, *pr_number), LEAVE),
     };
-    Ok(NewThread {
-        tags: Vec::new(),
-        id: None,
-        board_id: spec_board(repo)?,
-        author_id: FACTORY.to_owned(),
-        author_role: AuthorRole::Factory,
+    let poll = FactoryPoll {
+        repo,
+        parent,
         title: title.clone(),
         body: body.clone(),
-        urgency: Urgency::Blocking,
-        parent_ref: Some(parent_ref),
-        attachments: vec![NewAttachment {
-            id: None,
-            payload: AttachmentPayload::Poll {
-                question: "How does this work go on?".to_owned(),
-                why_now: String::new(),
-                options: vec![START_AGENT.to_owned(), hand_back.to_owned()],
-                recommendation: String::new(),
-            },
-        }],
-        created_at: at,
-    })
+        question: "How does this work go on?".to_owned(),
+        options: [START_AGENT, hand_back],
+    };
+    poll.into_thread(at)
 }
 
 /// Reads the open threads with an attachment that has no verdict, on every board.

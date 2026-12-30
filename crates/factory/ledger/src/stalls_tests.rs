@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentSession, AgentStage, RepoId, RunWork, SessionStall, StallOutcome, StallRecord, StalledRun,
+    AgentObservation, AgentSession, AgentStage, RunWork, SessionStall, StallOutcome, StallRecord, StalledRun,
     StateStore as _,
 };
 use proptest::option;
@@ -11,9 +11,7 @@ use proptest::sample::select;
 
 use super::SqliteLedger;
 use super::schema::init_schema;
-
-/// 2026-12-22T20:00:00Z.
-const T0: u64 = 1_797_969_600;
+use super::state_tests::{self, T0};
 
 fn session(id: &str) -> AgentSession {
     AgentSession {
@@ -25,20 +23,9 @@ fn session(id: &str) -> AgentSession {
 
 fn agent(terminal: &str, session: Option<AgentSession>) -> AgentObservation {
     AgentObservation {
-        repo: RepoId::parse("acme/app").expect("repo"),
-        work: RunWork::Issue("#42".to_owned()),
-        stage: AgentStage::Implement,
-        agent: "ldthmrgp".to_owned(),
-        terminal: terminal.to_owned(),
-        harness: "claude".to_owned(),
-        model: Some("opus".to_owned()),
-        effort: Some("medium".to_owned()),
-        worktree: "/tmp/issue-42".to_owned(),
-        branch: Some("egregore/issue-42".to_owned()),
-        state: "working".to_owned(),
-        status_message: None,
         fingerprint: Fingerprint::parse("ldthmrgp-abc123"),
         session,
+        ..state_tests::agent(terminal, "working")
     }
 }
 

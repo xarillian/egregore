@@ -114,7 +114,13 @@ impl Executor<'_> {
                     assemble_conflict_repair_prompt(conflict, worktree, signature)
                 })?
             }
-            LaunchIntent::Resume { stalled, title, issue, worktree, branch, entry } => {
+            LaunchIntent::Resume { stalled, .. }
+                if overlay.failed_resumes.values().any(|harness| *harness == stalled.run.harness) =>
+            {
+                // A harness that hangs uses up its whole start timeout, so try it once in each pass.
+                return Ok(Applied::Deferred);
+            }
+            LaunchIntent::Resume { stalled, work, title, issue, worktree, branch, entry } => {
                 self.close_stalled(stalled, snapshot, overlay)?;
                 let checkout = AgentCheckout {
                     worktree: worktree.clone(),
@@ -122,7 +128,7 @@ impl Executor<'_> {
                     fingerprint: self.stalled_fingerprint(stalled)?,
                     issue: issue.as_ref().map(ToString::to_string),
                 };
-                self.resumed_agent(stalled, title, checkout, entry, &self.taken_names(snapshot, overlay))?
+                self.resumed_agent(stalled, work, title, checkout, entry, &self.taken_names(snapshot, overlay))?
             }
             LaunchIntent::Replace(replacement) => {
                 self.close_stalled(&replacement.stalled, snapshot, overlay)?;

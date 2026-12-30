@@ -53,7 +53,7 @@ The session goes on only on its own harness, so it waits for a slot there even w
 A session cannot go on in these cases:
 
 - The agent reported no session, or its transcript is gone.
-- The harness ended at once, or did not start working in time, when the daemon tried to resume the session. The log says why.
+- The harness ended at once, or did not start working in time, when the daemon tried to resume the session. The log says why. After such a failure, the daemon tries no other session on that harness until the next pass, because a harness that hangs holds the pass up for its whole start time.
 - The harness left the role's pool.
 - The worktree is gone, or no longer carries the fingerprint of the work.
 

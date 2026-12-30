@@ -185,7 +185,5 @@ fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fi
         (None, _, Some(carried)) => carried.clone(),
         (None, _, None) => Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title),
     };
-    let carried = Condition::fingerprint_carried(world, world.live_agents_with(&fingerprint));
-    let hold = carried.or_else(|| world.stall_hold(&fingerprint).map(|stall| stall.condition(world)));
-    hold.map_or(Ok(fingerprint), Err)
+    Condition::fingerprint_held(world, &fingerprint, world.live_agents_with(&fingerprint)).map_or(Ok(fingerprint), Err)
 }

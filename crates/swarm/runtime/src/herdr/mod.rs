@@ -209,15 +209,11 @@ impl HerdrAdapter {
         }
 
         let outcome = self.await_working(spec, place.as_ref())?;
-        match &outcome {
-            LaunchOutcome::Launched { .. } => Ok(outcome),
+        if spec.resume.is_some() && !matches!(outcome, LaunchOutcome::Launched { .. }) {
             // A later pass repeats the resume, and a terminal left here would pass for the agent until then.
-            LaunchOutcome::RateLimited { .. } | LaunchOutcome::NotResumed { .. } if spec.resume.is_some() => {
-                self.kill_and_remove(&spec.name)?;
-                Ok(outcome)
-            }
-            LaunchOutcome::RateLimited { .. } | LaunchOutcome::NotResumed { .. } => Ok(outcome),
+            self.kill_and_remove(&spec.name)?;
         }
+        Ok(outcome)
     }
 
     /// Waits for the terminal of `spec` to start working. A resumed session that ends first, or that does not start in

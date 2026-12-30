@@ -234,7 +234,5 @@ pub(crate) fn handover_fingerprint<'a>(
     let fingerprint = world.issue_fingerprint(repo, issue_id).ok_or(Condition::NoFingerprint)?;
     let closing = |terminal: &TerminalInfo| spec_agents.iter().any(|spec| spec.address == terminal.address);
     let others = world.live_agents_with(fingerprint).filter(|terminal| !closing(terminal));
-    let carried = Condition::fingerprint_carried(world, others);
-    let hold = carried.or_else(|| world.stall_hold(fingerprint).map(|stall| stall.condition(world)));
-    hold.map_or(Ok(fingerprint), Err)
+    Condition::fingerprint_held(world, fingerprint, others).map_or(Ok(fingerprint), Err)
 }

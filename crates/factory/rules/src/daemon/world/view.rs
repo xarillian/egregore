@@ -13,7 +13,8 @@ use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
     Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview,
-    StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::*;
@@ -30,6 +31,15 @@ pub struct SubmittedSpec {
 }
 
 impl SubmittedSpec {
+    /// Returns the ruling that denied this revision, or `None` when it has another ruling or none.
+    #[must_use]
+    pub fn denied_ruling(&self) -> Option<&SpecRuling> {
+        match &self.review {
+            SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied => Some(ruling),
+            SpecReview::Ruled(_) | SpecReview::WithAeon | SpecReview::WithOperator => None,
+        }
+    }
+
     /// Returns whether this revision was denied and a spec agent has the reason.
     #[must_use]
     pub fn is_returned(&self) -> bool {
@@ -177,8 +187,8 @@ pub struct PassOverlay {
     pub ended_stalls: BTreeMap<u64, StallOutcome>,
     /// Board threads on which this pass asked the operator about a stall, by run.
     pub asked_stalls: BTreeMap<u64, String>,
-    /// Runs whose session this pass could not resume.
-    pub failed_resumes: BTreeSet<u64>,
+    /// Harnesses of the runs whose session this pass could not resume, by run.
+    pub failed_resumes: BTreeMap<u64, String>,
 }
 
 /// What holds the work of an agent that the daemon stopped for a stall.
@@ -351,9 +361,9 @@ impl PassOverlay {
         self.asked_stalls.insert(run, thread);
     }
 
-    /// Records that the harness could not resume the session of `run` in this pass.
-    pub fn fail_resume(&mut self, run: u64) {
-        self.failed_resumes.insert(run);
+    /// Records that `harness` could not resume the session of `run` in this pass.
+    pub fn fail_resume(&mut self, run: u64, harness: &str) {
+        self.failed_resumes.insert(run, harness.to_owned());
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.
@@ -596,14 +606,12 @@ impl<'a> WorldView<'a> {
     }
 
     /// Returns the wait of `stalled` on the operator, who has yet to answer about it or keeps its pull request.
-    pub(crate) fn stall_with_operator(&self, stalled: &StalledRun) -> Option<Condition> {
-        let thread = stalled.thread.as_ref().or_else(|| self.overlay.asked_stalls.get(&stalled.id))?;
-        match self.ledger.stall_answers.get(thread) {
-            None | Some(StallAnswer::Unanswered) => Some(Condition::StalledWithOperator { thread: thread.clone() }),
-            Some(StallAnswer::HandBack { .. }) if stalled.run.stage == AgentStage::Repair => {
-                Some(Condition::LeftToOperator)
-            }
-            Some(StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. }) => None,
+    pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
+        let thread = self.stall_thread(stalled)?;
+        match self.stall_answer(stalled)? {
+            StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
+            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => Some(Condition::LeftToOperator),
+            StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
         }
     }
 

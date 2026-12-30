@@ -8,13 +8,12 @@ use super::{StallFollowUp, StalledWork, follow_up};
 use crate::daemon::effect::{Effect, LaunchIntent};
 use crate::daemon::reconciler::{Reconciler as _, StalledRuns};
 use crate::daemon::work_state::{Condition, state_of};
-use crate::daemon::world::testing::{empty_project, passed_pr};
+use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
 use crate::daemon::world::{
     LedgerSnapshot, Observed, PassOverlay, ProjectWorld, SourceFailure, WorldDiff, WorldSnapshot, WorldView,
 };
-use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+use crate::daemon::{DaemonConfig, Stage};
 use crate::fingerprint::Fingerprint;
-use crate::labels::Priority;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Checkout, IssueId, RepoId, RunWork, SessionStall, StallAnswer,
     StallRecord, StalledRun, TerminalActivity, TerminalInfo,
@@ -47,21 +46,7 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
-        let issue = QueuedIssue {
-            repo: repo(),
-            issue_id: IssueId::GitHub(21),
-            stage: Stage::InProgress,
-            title: "Add a flag".to_owned(),
-            priority: Priority::Position(1),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
-        };
+        let issue = queued_issue(repo(), IssueId::GitHub(21), Stage::InProgress);
         let checkout = Checkout {
             path: PathBuf::from(WORKTREE),
             branch: "egregore/issue-21".to_owned(),

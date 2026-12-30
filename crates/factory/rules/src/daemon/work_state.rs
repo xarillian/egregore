@@ -37,7 +37,7 @@ use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentStage, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, SpecVerdict, TerminalInfo,
+    RequestKind, SpecReview, TerminalInfo,
 };
 use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
@@ -276,8 +276,7 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
     fn agent_waits(&self, issues: &ProjectIssues<'_>, issue: &IssueId, working: Condition) -> Vec<Wait> {
         let world = self.world;
-        let stalled = world.issue_fingerprint(&issues.project.repo, issue).and_then(|carried| self.stall_wait(carried));
-        if let Some(wait) = stalled {
+        if let Some(wait) = self.issue_stall_wait(&issues.project.repo, issue) {
             return vec![wait];
         }
         let agents = issue_agents(world, &issues.project.repo, issue);
@@ -286,9 +285,8 @@ impl<'p, 'w> Pass<'p, 'w> {
                 vec![self.work_wait(issue_agents(world, &issues.project.repo, issue), working)]
             }
             ImplementingAgent::Errored(agent) => vec![Wait::Now(Condition::agent_errored(world, agent))],
-            ImplementingAgent::Archon(_) => vec![Wait::Now(working)],
+            ImplementingAgent::Archon(_) | ImplementingAgent::Stalled(_) => vec![Wait::Now(working)],
             ImplementingAgent::BarredArchon(owned) => vec![Wait::Now(Condition::barred_archon(owned))],
-            ImplementingAgent::Stalled(stalled) => vec![Wait::Now(Condition::working_at(stalled.run.stage))],
             ImplementingAgent::Absent => {
                 let launch = self.comment_launch(issues, issue, working);
                 vec![launch.unwrap_or_else(|| Wait::Now(Condition::no_agent(world)))]
@@ -300,6 +298,10 @@ impl<'p, 'w> Pass<'p, 'w> {
                 vec![if due { self.delivery_wait(agent, working) } else { Wait::Now(working) }]
             }
         }
+    }
+
+    fn issue_stall_wait(&self, repo: &RepoId, issue: &IssueId) -> Option<Wait> {
+        self.stall_wait(self.world.issue_fingerprint(repo, issue)?)
     }
 
     /// Returns the wait of the work carrying `fingerprint` once its agent stalled: for the operator, or for the session or
@@ -364,14 +366,13 @@ impl<'p, 'w> Pass<'p, 'w> {
 
     fn spec_state(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> (Step, Vec<Wait>) {
         let world = self.world;
-        let denied = matches!(&spec.review, SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied);
+        let denied = spec.denied_ruling().is_some();
         let step = if denied { Step::Spec } else { Step::SpecReview };
         let spec_agents: Vec<&TerminalInfo> = world.agents_on(repo, issue, AgentStage::Spec).collect();
         if spec_agents.iter().any(|terminal| world.is_terminal_busy(terminal)) {
             return (step, vec![self.work_wait(spec_agents, Condition::WritingSpec)]);
         }
-        let stalled = world.issue_fingerprint(repo, issue).and_then(|carried| self.stall_wait(carried));
-        if let Some(wait) = stalled {
+        if let Some(wait) = self.issue_stall_wait(repo, issue) {
             return (step, vec![wait]);
         }
         let waits = match handover_fingerprint(world, repo, issue, &spec_agents) {
