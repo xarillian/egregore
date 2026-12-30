@@ -237,6 +237,10 @@ impl PersistentRunner {
 
         let mut outcomes = Vec::new();
         for archon in &config.archons {
+            // Claim no wake that this daemon can no longer send. The next daemon would find it failed.
+            if self.shutdown.requested() {
+                break;
+            }
             let routed = self.wake_archon(services, archon, now_secs);
             let routed = self.logged(services, &format!("wake archon `{}`", archon.name), routed).flatten();
             self.next_wakes.record(&archon.name, routed.as_ref())?;
