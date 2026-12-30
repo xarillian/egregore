@@ -15,6 +15,7 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
     builder.set_id(&issue.id);
     builder.set_project(&issue.project);
     builder.set_issue(&issue.issue);
+    builder.set_unique_key(issue.unique_key);
     if let Some(title) = &issue.title {
         builder.set_has_title(true);
         builder.set_title(title);
@@ -190,6 +191,7 @@ pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
         id: read_text(reader.get_id())?,
         project: read_text(reader.get_project())?,
         issue: read_text(reader.get_issue())?,
+        unique_key: reader.get_unique_key(),
         title: read_optional(reader.get_has_title().then(|| reader.get_title()))?,
         priority: read_optional(reader.get_has_priority().then(|| reader.get_priority()))?,
         step: step_from_wire(reader.get_step()?),
@@ -516,20 +518,13 @@ mod properties {
 
     fn issue() -> impl Strategy<Value = WorkIssue> {
         (
-            (text(), text(), text()),
+            (text(), text(), text(), any::<bool>()),
             (optional(), optional(), optional()),
             step(),
             prop::collection::vec(condition(), 0..3),
         )
-            .prop_map(|((id, project, issue), (title, priority, url), step, conditions)| WorkIssue {
-                id,
-                project,
-                issue,
-                title,
-                priority,
-                step,
-                conditions,
-                url,
+            .prop_map(|((id, project, issue, unique_key), (title, priority, url), step, conditions)| {
+                WorkIssue { id, project, issue, unique_key, title, priority, step, conditions, url }
             })
     }
 

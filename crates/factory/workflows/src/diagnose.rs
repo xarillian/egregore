@@ -526,6 +526,34 @@ pub fn check_agent_limits(limits: AgentLimits<'_>) -> DoctorFinding {
     }
 }
 
+/// Whether the installed `agy` loads egregore's hooks, for [`check_agy_hooks`].
+#[derive(Debug, Clone, Copy)]
+pub enum AgyHooks<'a> {
+    NotInstalled,
+    Loaded,
+    /// Why they are not loaded.
+    NotLoaded(&'a str),
+    /// Why nothing says which hooks are loaded, such as the error that `agy` answered instead.
+    Refused(&'a str),
+}
+
+/// Checks that agents on Antigravity run egregore's hooks. `version` is what `agy --version` printed, or `None` when it
+/// failed.
+#[must_use]
+pub fn check_agy_hooks(version: Option<&str>, hooks: AgyHooks<'_>) -> DoctorFinding {
+    const CHECK: &str = "agy-hooks";
+    let agy = version.map_or_else(|| "agy (version unknown)".to_owned(), |version| format!("agy {version}"));
+    match hooks {
+        AgyHooks::NotInstalled => DoctorFinding::skip(CHECK, "agy is not on PATH"),
+        AgyHooks::Loaded => DoctorFinding::pass(CHECK, format!("{agy} loads egregore's hooks")),
+        AgyHooks::NotLoaded(reason) => DoctorFinding::fail(
+            CHECK,
+            format!("{agy} does not load egregore's hooks, so do not run agents on Antigravity: {reason}"),
+        ),
+        AgyHooks::Refused(error) => DoctorFinding::skip(CHECK, format!("cannot read which hooks {agy} loads: {error}")),
+    }
+}
+
 /// Checks for Docker Compose projects that ran in an agent worktree under `worktrees` that no longer exists, as a
 /// removed worktree leaves behind when the manifest has no `[worktree] teardown_cmd` or the teardown failed.
 ///
@@ -1014,8 +1042,8 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_git_version,
-        check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
+        AgyHooks, CheckStatus, check_aeon_config, check_agy_hooks, check_app_permissions, check_compose_networks,
+        check_git_version, check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
 
@@ -1048,6 +1076,29 @@ mod tests {
         );
         assert!(findings[0].detail.contains("model attribution"), "{}", findings[0]);
         assert!(findings[5].detail.contains("No such file or directory"), "{}", findings[5]);
+    }
+
+    #[test]
+    fn agy_fails_only_when_it_runs_without_egregores_hooks_and_the_finding_names_its_version() {
+        // Setup
+        let cases = [
+            (None, AgyHooks::NotInstalled, CheckStatus::Skip, "not on PATH"),
+            (Some("1.6.6"), AgyHooks::Loaded, CheckStatus::Pass, "agy 1.6.6"),
+            (Some("1.6.5"), AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "agy 1.6.5"),
+            (Some("1.6.5"), AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "it lists no hook"),
+            (None, AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "version unknown"),
+            (Some("1.6.6"), AgyHooks::Refused("signed out"), CheckStatus::Skip, "agy 1.6.6"),
+            (Some("1.6.6"), AgyHooks::Refused("signed out"), CheckStatus::Skip, "signed out"),
+        ];
+
+        for (version, hooks, status, detail) in cases {
+            // Execute
+            let finding = check_agy_hooks(version, hooks);
+
+            // Assert
+            assert_eq!(finding.status, status, "{finding}");
+            assert!(finding.detail.contains(detail), "{finding}");
+        }
     }
 
     fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {

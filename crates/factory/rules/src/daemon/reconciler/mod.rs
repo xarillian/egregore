@@ -8,6 +8,7 @@ mod issue_questions;
 mod issue_return;
 mod lint_holds;
 mod mention_notices;
+mod missing_claims;
 mod resume_stopped;
 mod review_judgement;
 mod spec_handover;
@@ -30,6 +31,7 @@ pub use issue_questions::IssueQuestions;
 pub use issue_return::IssueReturn;
 pub use lint_holds::LintHolds;
 pub use mention_notices::MentionNotices;
+pub use missing_claims::MissingClaims;
 pub use resume_stopped::ResumeStopped;
 pub(crate) use review_judgement::judgement_due;
 pub use review_judgement::{JudgementCause, ReviewJudgement, failed_judgements};
@@ -73,8 +75,9 @@ pub trait Reconciler {
 /// agent instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a
 /// reopened pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered
 /// issues dispatch would launch, so dispatch claims those that pass in the same pass. Issue questions run before issue
-/// triage, so an issue whose text changed while it waited for the operator is triaged again in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 21] = [
+/// triage, so an issue whose text changed while it waited for the operator is triaged again in the same pass. Missing
+/// claims are apart from dispatch, so neither a claim the tracker refuses nor a launch that fails holds back the other.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &ResumeStopped,
@@ -95,5 +98,6 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 21] = [
     &StageGuard,
     &IssueQuestions,
     &IssueTriage,
+    &MissingClaims,
     &Dispatch,
 ];

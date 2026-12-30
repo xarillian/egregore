@@ -13,7 +13,7 @@ import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
 import {
-  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, placeWork,
+  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, pagesFor, placeWork,
   remindedThreads, replacementOf,
 } from "./items.js";
 import { listRows } from "./list.js";
@@ -139,7 +139,8 @@ class InboxPage extends AnsweringPage {
   }
 
   workItemOf(work) {
-    return { id: work.id, work, open: [], pages: this.pages.get(work.project) ?? new Map(), textSize: this.textSize };
+    const subject = { project: work.project, kind: work.kind === "under_specified_issue" ? "issue" : "pull_request" };
+    return { id: work.id, work, open: [], pages: pagesFor(subject, this.pages, this.uniquePages), textSize: this.textSize };
   }
 
   // Keeps the current item while the list changes around it.

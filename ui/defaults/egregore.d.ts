@@ -258,8 +258,12 @@ export interface ThreadHeader {
   body: string;
   status: "open" | "resolved" | "archived";
   urgency: "normal" | "blocking" | "urgent";
-  /** The issue or pull request the thread is about. */
+  /** The issue or pull request the thread is about, such as "acme/app#12", or the question of an agent that it puts
+   *  before the operator, such as "q-3". */
   parent_ref: string | null;
+  /** What `parent_ref` names. null for a question, and when it is not known, as for a thread from before egregore stored
+   *  it. On GitLab an issue and a pull request can have the same number, so do not take such a reference for either. */
+  parent_kind: "issue" | "pull_request" | null;
   tags: string[];
   created_at: number;
   updated_at: number;
@@ -436,6 +440,9 @@ export interface WorkIssue {
   project: string;
   /** "#12" or "OPS-7", which is also the key of its node in `graph`. */
   issue: string;
+  /** Whether no pull request of the project can have the key `issue`. False on GitLab, where an issue and a pull request
+   *  can have the same number. */
+  unique_key: boolean;
   title: string | null;
   /** The project's own name for the priority, such as "p0" or "urgent". */
   priority: string | null;

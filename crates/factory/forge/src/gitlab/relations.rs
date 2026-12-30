@@ -95,7 +95,7 @@ fn key(own: &str, reference: &str) -> String {
     }
 }
 
-fn is_closed(state: &str) -> bool {
+pub(super) fn is_closed(state: &str) -> bool {
     state.eq_ignore_ascii_case("closed")
 }
 

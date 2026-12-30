@@ -169,6 +169,35 @@ kind = "gitlab"
 }
 
 #[test]
+fn issue_keys_are_unique_only_on_linear_or_when_one_github_or_forgejo_numbers_issues_and_pull_requests() {
+    use ForgeKind as F;
+    use TrackerKind as T;
+    // Setup
+    let trackers = [T::GitHub, T::GitLab, T::Linear, T::Forgejo];
+    let forges = [F::GitHub, F::GitLab, F::Forgejo];
+    let pairs = trackers.into_iter().flat_map(|tracker| forges.map(|forge| (tracker, forge)));
+    let mut config = ProjectConfig::parse("").expect("defaults");
+
+    // Execute
+    let unique: Vec<_> = pairs
+        .filter(|&(tracker, forge)| {
+            (config.tracker.kind, config.forge.kind) = (tracker, forge);
+            config.has_unique_issue_keys()
+        })
+        .collect();
+
+    // Assert
+    let expected = [
+        (T::GitHub, F::GitHub),
+        (T::Linear, F::GitHub),
+        (T::Linear, F::GitLab),
+        (T::Linear, F::Forgejo),
+        (T::Forgejo, F::Forgejo),
+    ];
+    assert_eq!(unique, expected);
+}
+
+#[test]
 fn parses_linear_and_harness_configuration() {
     let toml = r#"
 default_branch = "master"

@@ -543,8 +543,7 @@ default_effort = "high"
     let environment = work_green.path.join("xdg-state/egregore/environments/xarillian__green/implementation");
     assert!(launches[0].contains(&format!("--plugin-dir\n{}/", environment.join("claude").display())), "{runs}");
     assert!(
-        launches[1]
-            .contains(&format!("env\nANTIGRAVITY_CONFIG_REL_DIR={}/", environment.join("antigravity").display())),
+        launches[1].contains(&format!("agy\n--gemini_dir\n{}/", environment.join("antigravity").display())),
         "{runs}"
     );
 

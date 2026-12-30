@@ -10,8 +10,8 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
-    pr_subject, reapproval_new_head,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, failed_judgement_key, handover_key,
+    issue_subject, pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
@@ -20,7 +20,7 @@ use egregore_factory_rules::daemon::mentions::{issues_to_look_up, mention_letter
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
+use egregore_factory_rules::daemon::stall::{EndedCooldown, LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MentionedIssue, MergeState, Observed, PassOverlay,
     ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
@@ -43,6 +43,7 @@ use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAG
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::cooldown::ended_cooldowns;
 use crate::lint::has_lints_job;
 use crate::triage::review::hold_release;
 
@@ -906,6 +907,7 @@ fn load_ledger_snapshot(
         issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
         specs_on_board,
         claim_episodes: issues.claim_episodes,
+        unclaimed_launches: issues.unclaimed_launches,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
         returns: pull_requests.returns,
@@ -917,6 +919,7 @@ fn load_ledger_snapshot(
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
+        ended_cooldowns: load_ended_cooldowns(deps, &snapshot.terminals)?,
         archon_worktrees: deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?,
         mailed_pull_requests: match deps.archons {
             Some(archons) => deps.check(None, "read archon mailboxes", archons.mailed_pull_requests())?,
@@ -1134,15 +1137,17 @@ impl PullRequestLedger {
     }
 }
 
-/// What the ledger holds on the issues the projects list: claim episodes and where specs stand.
+/// What the ledger holds on the issues the projects list: claim episodes, launches without a claim, and where specs stand.
 struct IssueLedger {
     claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     spec_stage: SpecStage,
 }
 
 impl IssueLedger {
     fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, specs_on_board: &[SpecOnBoard]) -> Result<Self> {
         let mut claim_episodes = BTreeMap::new();
+        let mut unclaimed_launches = BTreeSet::new();
         let mut spec_stage = SpecStage::default();
         for project in &snapshot.projects {
             let Some(issues) = project.issues.as_ref() else {
@@ -1155,7 +1160,13 @@ impl IssueLedger {
                 let count =
                     deps.ledger.count_effects(EffectKind::Claim, &issue_subject(&project.repo, &issue.issue_id));
                 let count = deps.check(Some(&project.repo), "count claim effects", count)?;
-                claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
+                let launch = episode_key(EffectKind::Launch, &project.repo, &issue.issue_id, count);
+                let launched = deps.ledger.is_effect_applied(&launch);
+                let key = (project.repo.clone(), issue.issue_id.clone());
+                if deps.check(Some(&project.repo), "read applied effects", launched)? {
+                    unclaimed_launches.insert(key.clone());
+                }
+                claim_episodes.insert(key, count);
             }
             if project.spec_enabled {
                 for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
@@ -1163,7 +1174,7 @@ impl IssueLedger {
                 }
             }
         }
-        Ok(Self { claim_episodes, spec_stage })
+        Ok(Self { claim_episodes, unclaimed_launches, spec_stage })
     }
 }
 
@@ -1330,6 +1341,22 @@ fn load_usage_limit_pauses(
         }
     }
     Ok(pauses)
+}
+
+/// Reads the ended cooldowns of each harness that an agent among `terminals` runs on.
+fn load_ended_cooldowns(
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+) -> Result<BTreeMap<String, Vec<EndedCooldown>>> {
+    let harnesses: BTreeSet<String> =
+        terminals.iter().filter_map(LabelledAgent::read).map(|agent| agent.harness).collect();
+    harnesses
+        .into_iter()
+        .map(|harness| {
+            let ended = ended_cooldowns(deps, &harness)?;
+            Ok((harness, ended))
+        })
+        .collect()
 }
 
 /// Reads the applied effects of `kind` for each labelled agent, paired with the agent's stall subject.

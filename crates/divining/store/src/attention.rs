@@ -7,7 +7,7 @@ use egregore_divining_rank::{AttentionSignals, EngagementTally};
 use rusqlite::params;
 
 use crate::reads::mark_read;
-use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
+use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64, write_transaction};
 
 /// How long high-frequency attention rows (impressions, skips, and dwell samples) are kept.
 pub(crate) const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
@@ -29,7 +29,7 @@ impl DiviningStore {
         if events.is_empty() {
             return self.latest_attention_seq();
         }
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let mut last_seq = 0_u64;
         for event in events {
             let high = i64::from(u8::from(event.kind.is_high_frequency()));

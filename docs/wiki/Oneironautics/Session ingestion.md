@@ -27,7 +27,7 @@ The row also takes these values when the session is first logged:
 
 ## Ingest
 
-1. Look up the file's **watermark**, the byte offset already ingested.
+1. Look up the file's **watermark**, the byte offset already ingested. Antigravity names a transcript through the agent's environment directory, which changes between launches, so its watermark belongs to the file that the path resolves to.
 2. Read from the watermark to the last newline. A line the agent is still writing is left for the next call.
 3. Parse each complete line as JSON and drop lines that are not objects.
 4. Turn records into events, and give each tool result the name of its tool by matching `call_id` against the calls in the same batch, or against earlier events in the database.

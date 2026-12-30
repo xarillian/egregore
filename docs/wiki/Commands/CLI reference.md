@@ -7,7 +7,7 @@ tags: [egregore/commands]
 | Command | Note |
 |---|---|
 | `egregore` | [[Aeon]], [[Daemon interface]] |
-| `egregore daemon run`, `pause`, `stop`, `resume`, `quit`, `log` | [[run]] |
+| `egregore daemon run`, `pause`, `stop`, `resume`, `end-cooldown`, `quit`, `log` | [[run]] |
 | `egregore archon list`, `status`, `enqueue`, `answer`, `dismiss`, `alarm`, `brief`, `mute`, `wake`, `attach`, `tail` | [[Aeon]], [[Capabilities and IPC]] |
 | `egregore worktree create` | [[Archons]] |
 | `egregore status` | [[status]] |

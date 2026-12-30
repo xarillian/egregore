@@ -234,7 +234,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let daemon = values.get("daemon").cloned().unwrap_or_else(|| daemon_read("polling", 0, &Value::Null));
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
-    let issue = json!({ "project": "acme/app", "issue": "#7", "url": "https://github.com/acme/app/issues/7" });
+    let url = "https://github.com/acme/app/issues/7";
+    let issue = json!({ "project": "acme/app", "issue": "#7", "unique_key": true, "url": url });
     HostModule::new("egregore")
         .function("inbox", move |_| Ok(to_host(&inbox)))
         .function("thread", move |arguments| {
@@ -1455,8 +1456,8 @@ fn describe_inbox_thread(cx: &mut TestAppContext, more: Value) -> String {
     let staged = Staged::new();
     let mut thread = json!({
         "id": "thr-1", "board": "egregore", "title": "The item", "body": "", "author": "alice", "author_role": "servitor",
-        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "tags": [], "created_at": 0, "updated_at": 0,
-        "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
+        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "parent_kind": "issue", "tags": [],
+        "created_at": 0, "updated_at": 0, "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
         "dismissed_at": null, "attachments": [], "messages": [],
     });
     thread.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());

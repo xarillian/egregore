@@ -1,14 +1,15 @@
 ---
-summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, prints its log, and decides which projects it polls.
+summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, ends a harness's cooldown, prints the log, and decides which projects it polls.
 tags: [egregore/commands]
 ---
-# daemon run, pause, stop, resume, quit, and log
+# daemon run, pause, stop, resume, end-cooldown, quit, and log
 
 Usage:
 - `egregore daemon run [--once] [--paused] [--foreground] [--all] [--interval-secs <N>] [--config <path>] [--ledger <path>]`
 - `egregore daemon pause [--ledger <path>]`
 - `egregore daemon stop [--ledger <path>]`
 - `egregore daemon resume <agent> [--ledger <path>]`
+- `egregore daemon end-cooldown <harness>`
 - `egregore daemon quit`
 - `egregore daemon log [--limit <N>] [--follow]`
 
@@ -24,7 +25,7 @@ The operator sets one of three states, which the ledger keeps across restarts:
 | Pause (`Paused`) | `egregore daemon pause`, `p` in the interface, or **Pause** in the window | Starts no agent, wakes no archon, merges nothing, repairs no CI, and sends agents no message. Running agents finish their work. |
 | Stop (`Stopped`) | `egregore daemon stop`, or **Stop** in the window | Does everything Pause does, and asks each working servitor to finish its step and end its turn. |
 
-While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
+While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play, except the claim of an issue whose agent it has just launched. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
 
 Pause after Stop leaves stopped agents stopped. Only Play or `egregore daemon resume` continues them.
 
@@ -54,6 +55,22 @@ On Play, each agent that was asked to stop hears that it can continue, in the te
 
 Without a running daemon, `egregore daemon stop` records the state and sends the messages itself through `hc`, and `egregore daemon resume` does the same. Because no daemon answers, a servitor's stop hook still runs its checks.
 
+## Ending a cooldown
+
+A harness that reached its usage limit cools down until the limit resets (see [[Stall watch#Agents paused at a usage limit]]). When the limit is gone earlier, for example because you reset your usage, run `egregore daemon end-cooldown <harness>`. `<harness>` is the name of its `[harnesses.<name>]` table.
+
+The command ends the cooldown of the harness and of every model on it. A pass then starts at once, launches agents on the harness, and sends the messages that the daemon held. A paused or stopped daemon does this only once it plays again. Mail from an archon turn that hit the limit still waits for the turn's retry backoff.
+
+The daemon log gets one line, `<harness> cooldown: ended (by the operator)`. The command prints one of these lines and exits 0:
+
+| Situation | Output |
+|---|---|
+| The harness or a model on it was cooling down | ``Ended the cooldown of `claude`. The daemon's next pass can start agents on it.`` |
+| Neither was cooling down | `` `claude` is not cooling down, so nothing changed.`` |
+| No daemon runs, so there are no cooldowns | `No daemon is running, so no harness is cooling down.` |
+
+A limit notice from before the end does not start the cooldown again, also after a daemon restart. A new limit does. The command does not wake the agents that stopped at the limit.
+
 ## Quitting and reading the log
 
 `egregore daemon quit` asks the daemon serving `swarm.sock` to end its process, as `q` in the [[Daemon interface]] does. The daemon finishes the step in progress first. Closing the [[Desktop window]] that the daemon runs in quits it the same way. Without a running daemon, the command says so and exits 0. Agents the daemon launched, the aeon included, keep running.
@@ -81,7 +98,7 @@ Nothing stops a daemon started inside a project from running beside an `--all` d
 
 The daemon stops the Strata servers that Egregore started once no agent uses them (see [[Strata launch check]]). At startup, and as a `--once` run exits, it stops only a server that no agent has used for the entry's `idle_stop_minutes`, so a `--once` run leaves alone the servers that a looping daemon beside it holds. A looping daemon checks every minute for servers that have gone unused that long. As it exits on SIGINT, SIGTERM, or SIGHUP, it stops every server no agent uses at once. More SIGTERM and SIGHUP signals do not cut that shutdown short, and a second SIGINT ends the daemon at once with status 1.
 
-Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the aeon or the standby daemon. Startup then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, and waits for the next pass. An error in one check of the wait between passes is logged with the name of the check, and the wait goes on, so a slot that frees afterwards still starts the next pass early (see [[Daemon pass]]). With `--once`, any pass, sleep inhibitor, or log error exits non-zero.
+Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the aeon or the standby daemon. Startup then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, and waits for the next pass. An error in one check of the wait between passes is logged with the name of the check, and the wait goes on, so a slot that frees afterwards still starts the next pass early (see [[Daemon pass]]). With `--once`, any pass, sleep inhibitor, or log error exits non-zero, and so does an archon turn that cannot be settled (see [[Archons#Work on an open pull request]]).
 
 ## Manifest changes
 
