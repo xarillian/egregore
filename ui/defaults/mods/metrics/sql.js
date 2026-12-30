@@ -1,5 +1,5 @@
 // The published tables as the menus offer them, and the queries that the page writes itself.
-import { quoted } from "./labels.js";
+import { SAME, quoted } from "./labels.js";
 
 export const TYPES = { bars: "Bars", columns: "Columns", line: "Line", grid: "Grid", number: "Number", table: "Table" };
 
@@ -77,9 +77,16 @@ export function settle(query, type) {
 const isNamed = columns => columns.filter(column => ["issue", "skill", "tool"].includes(column)).map(column => `${column} is not null`);
 const IN_PROJECT = "project = coalesce(:project, project)";
 
-function select({ table, columns, value, where, order }) {
+// How a query reads `column`. The page adds up the values that count together, which it cannot do with a ratio.
+function readAs(column, { addsUp }) {
+  if (addsUp || !Object.hasOwn(SAME, column)) return column;
+  const cases = Object.entries(SAME[column]).map(([value, as]) => `when ${quoted(value)} then ${quoted(as)}`);
+  return `case ${column} ${cases.join(" ")} else ${column} end`;
+}
+
+function select({ table, columns, value, where, order }, names = columns) {
   return [
-    `select ${[...columns, value].join(", ")}`, `from ${table}`, ...(where.length ? [`where ${where.join("\n  and ")}`] : []),
+    `select ${[...columns.map((column, i) => column === names[i] ? column : `${column} as ${names[i]}`), value].join(", ")}`, `from ${table}`, ...(where.length ? [`where ${where.join("\n  and ")}`] : []),
     ...(columns.length ? [`group by ${columns.join(", ")}`, `order by ${order}`] : []),
   ].join("\n");
 }
@@ -95,11 +102,12 @@ order by uses desc`;
 
 function sqlOver(query, columns, where = []) {
   const { table, measure, by } = query;
+  const read = columns.map(column => readAs(column, measureOf(query)));
   return select({
-    table, columns, value: `${measureOf(query).sql} as ${measure}`, where: ["day >= :since", IN_PROJECT, ...isNamed([by, query.split]), ...where],
+    table, columns: read, value: `${measureOf(query).sql} as ${measure}`, where: ["day >= :since", IN_PROJECT, ...isNamed([by, query.split]), ...where],
     // The newest day first, because an answer that is too long loses its last rows.
     order: by === "day" ? "day desc" : `${measure} desc`,
-  });
+  }, columns);
 }
 
 // The SQL of a query made with the menus.
@@ -124,7 +132,7 @@ export const wholeSql = query => sqlOver(query, [query.by]);
 // The measure for each name over the values of the split that are not in `names`.
 export function restSql(query, names) {
   const known = names.filter(name => name !== null).map(quoted).join(", ");
-  const isRest = `${query.split} not in (${known})`;
+  const isRest = `${readAs(query.split, measureOf(query))} not in (${known})`;
   // `not in` is null for a null value, which `where` leaves out.
   return sqlOver(query, [query.by], [names.includes(null) ? isRest : `(${isRest} or ${query.split} is null)`]);
 }

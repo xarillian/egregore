@@ -113,12 +113,14 @@ function listed({ columns, rows }, chart, { at, hasSplit }, { end, more }) {
   const { type } = chart;
   const [by, split] = columns;
   const measure = isOwn(chart) ? null : measureOf(chart.query);
+  // The values of a person's own query can be ratios, which do not add up.
+  const nameIn = measure ? merged : (_column, value) => value;
   const parts = new Map();
   const sums = new Map();
   for (const row of rows) {
     const value = row[at] ?? 0;
-    const key = merged(by, row[0]);
-    const name = hasSplit ? merged(split, row[1]) : null;
+    const key = nameIn(by, row[0]);
+    const name = hasSplit ? nameIn(split, row[1]) : null;
     if (!parts.has(key)) parts.set(key, new Map());
     sumBy(parts.get(key), name, value);
     sumBy(sums, name, value);

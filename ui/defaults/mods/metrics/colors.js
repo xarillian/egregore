@@ -1,8 +1,8 @@
 // The colors of the series and of the cells of a grid, for a light and a dark ground.
 const LIGHT = {
   series: ["#2f5fd0", "#1c8a56", "#7a4fb0", "#b06a14"],
-  rest: "#8f8a80",
-  heat: [["#eae6d8", "#1a1a18"], ["#d3def6", "#1a1a18"], ["#a3b9ec", "#1a1a18"], ["#4470d4", "#ffffff"], ["#1e3878", "#ffffff"]],
+  rest: "#a39e94",
+  heat: [["#eae6d8", "#1a1a18"], ["#d3def6", "#1a1a18"], ["#a3b9ec", "#1a1a18"], ["#4a74d8", "#ffffff"], ["#1e3878", "#ffffff"]],
 };
 const DARK = {
   series: ["#5f86ee", "#3f9c78", "#a47be0", "#c07a28"],
