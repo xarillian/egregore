@@ -37,21 +37,24 @@ function uniqueEdges(edges) {
   return [...new Map(edges.map((edge) => [`${edge.from}\n${edge.to}`, edge])).values()];
 }
 
-// Returns, for each issue, every issue that it leads to. An issue in a cycle leads to itself.
+// Returns every id that the steps of `nextOf` lead to from `id`, which is one of them only in a cycle.
+function reachFrom(id, nextOf) {
+  const reached = new Set();
+  const left = [...nextOf(id)];
+  while (left.length) {
+    const at = left.pop();
+    if (reached.has(at)) continue;
+    reached.add(at);
+    left.push(...nextOf(at));
+  }
+  return reached;
+}
+
+// Returns, for each issue, every issue that it leads to.
 function reachesOf(ids, edges) {
   const next = new Map(ids.map((id) => [id, []]));
   for (const { from, to } of edges) next.get(from).push(to);
-  return new Map(ids.map((id) => {
-    const reached = new Set();
-    const left = [...next.get(id)];
-    while (left.length) {
-      const at = left.pop();
-      if (reached.has(at)) continue;
-      reached.add(at);
-      left.push(...next.get(at));
-    }
-    return [id, reached];
-  }));
+  return new Map(ids.map((id) => [id, reachFrom(id, (at) => next.get(at))]));
 }
 
 // The edges to draw: those that no longer path implies, and every edge at a cycle.
@@ -122,25 +125,13 @@ export function queueGraph(issues, graphs, scope) {
 
 // Returns everything that `id` waits on and that waits on it, with the edges between them.
 export function pathOf(edges, id) {
-  const boxes = new Set([id]);
-  const lit = new Set();
-  const walk = (from, to) => {
-    const left = [id];
-    const visited = new Set();
-    while (left.length) {
-      const at = left.pop();
-      if (visited.has(at)) continue;
-      visited.add(at);
-      for (const edge of edges.filter((edge) => edge[from] === at)) {
-        lit.add(edge);
-        boxes.add(edge[to]);
-        left.push(edge[to]);
-      }
-    }
+  const along = (from, to) => (at) => edges.filter((edge) => edge[from] === at).map((edge) => edge[to]);
+  const blocked = reachFrom(id, along("from", "to")).add(id);
+  const blockers = reachFrom(id, along("to", "from")).add(id);
+  return {
+    boxes: new Set([...blocked, ...blockers]),
+    edges: new Set(edges.filter(({ from, to }) => blocked.has(from) || blockers.has(to))),
   };
-  walk("from", "to");
-  walk("to", "from");
-  return { boxes, edges: lit };
 }
 
 const LINE = 31;

@@ -35,7 +35,6 @@ class IssuePage extends AnsweringPage {
     this.items = [];
     this.picked = null;
     this.shown = null;
-    this.lastAsked = null;
     this.width = 0;
     this.height = 0;
     this.barHeight = 0;
@@ -91,14 +90,7 @@ class IssuePage extends AnsweringPage {
     this.mark = pickMark(this.item, needs);
     this.views = viewsOf(this.item, this.needs);
     if (!this.typedIn || this.asked?.thread.id !== this.typedIn) this.shown = viewShown(this.views, this.item.step, this.picked, this.mark);
-    this.followAsked();
-  }
-
-  // Pauses the answers when another thread takes the place of the one on screen, unless the operator changed the tab.
-  followAsked() {
-    const asked = this.asked?.thread.id ?? null;
-    if (this.lastAsked && asked !== this.lastAsked) this.pauseAnswers(this.now);
-    this.lastAsked = asked;
+    this.followAsked(this.asked?.thread.id ?? null);
   }
 
   // The thread that the shown view answers.
@@ -110,6 +102,7 @@ class IssuePage extends AnsweringPage {
   pick(view, cx) {
     this.picked = { view, mark: this.mark };
     this.refusing = null;
+    // A tab that the operator picks can answer at once.
     this.lastAsked = null;
     this.handle.focus();
     cx.notify();
