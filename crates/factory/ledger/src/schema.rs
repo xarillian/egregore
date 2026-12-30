@@ -1,8 +1,8 @@
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
 
 use egregore_factory_rules::error::Result;
 
-use super::DbResult as _;
+use super::{DbResult as _, write_transaction};
 
 /// Pure-RAM tables retired from SQLite in ledger schema v2.
 pub(crate) const RETIRED_RAM_TABLES: &[&str] = &[
@@ -334,7 +334,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
 /// Creates the state tables in one transaction, rebuilding a `runs` table that requires an issue number and, since v4,
 /// a `waits` table that names no condition.
 fn add_state_tables(conn: &Connection) -> Result<()> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()?;
+    let tx = write_transaction(conn)?;
     let has_legacy_runs = has_column(&tx, "runs", "issue_number")?;
     if has_legacy_runs {
         tx.execute_batch("ALTER TABLE runs RENAME TO legacy_runs;").db()?;
