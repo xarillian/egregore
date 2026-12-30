@@ -7,7 +7,7 @@ use egregore_config::secrets::Secret;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::keys::Password;
 
-use super::{UnlockFailure, launch_error, output_within, run_for_output};
+use super::{ReadEntries, UnlockFailure, launch_error, output_within, run_for_output};
 
 /// What `bw` is needed for, as errors say it.
 const NEEDED_FOR: &str = "the secrets file names Bitwarden items";
@@ -15,16 +15,16 @@ const NEEDED_FOR: &str = "the secrets file names Bitwarden items";
 /// What `bw unlock` says when it does not accept what it was handed, in the versions known so far.
 const REFUSALS: [&str; 2] = ["decryption operation failed", "invalid master password"];
 
-/// Returns the password of each `(secret, item)`.
+/// Returns the password of each `(secret, item)`, or why `bw` did not give it.
 ///
 /// A `session` handed in is used as it is. Otherwise `bw unlock` asks for the master password on this terminal, and the
 /// session it opens is locked again once every item is read.
-pub(super) fn read_all(bw: &Path, session: Option<&str>, items: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
+pub(super) fn read_all(bw: &Path, session: Option<&str>, items: &[(Secret, &str)]) -> Result<ReadEntries> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
     if let Some(session) = session {
-        return read_items(bw, session, items);
+        return Ok(read_items(bw, session, items));
     }
     read_and_lock(bw, &unlock(bw)?, items)
 }
@@ -35,33 +35,29 @@ pub(super) fn read_all_with(
     bw: &Path,
     typed: &Password,
     items: &[(Secret, &str)],
-) -> std::result::Result<Vec<(Secret, String)>, UnlockFailure> {
+) -> std::result::Result<ReadEntries, UnlockFailure> {
     let session = unlock_with(bw, typed)?;
     Ok(read_and_lock(bw, &session, items)?)
 }
 
-fn read_and_lock(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
-    let values = read_items(bw, session, items);
-    let locked = lock(bw, session);
-    let values = values?;
-    locked?;
-    Ok(values)
+fn read_and_lock(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
+    let read = read_items(bw, session, items);
+    lock(bw, session)?;
+    Ok(read)
 }
 
-fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
-    items
-        .iter()
-        .map(|(secret, item)| {
-            let mut command = Command::new(bw);
-            command.args(["get", "password", item]).env("BW_SESSION", session);
-            let value = run_for_output(&mut command, bw, NEEDED_FOR)?;
-            let value = value.trim().to_owned();
-            if value.is_empty() {
-                return Err(Error::Config(format!("Bitwarden item `{item}` has no password for {secret}")));
-            }
-            Ok((*secret, value))
-        })
-        .collect()
+fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> ReadEntries {
+    items.iter().map(|&(secret, item)| (secret, read_item(bw, session, secret, item))).collect()
+}
+
+fn read_item(bw: &Path, session: &str, secret: Secret, item: &str) -> Result<String> {
+    let mut command = Command::new(bw);
+    command.args(["get", "password", item]).env("BW_SESSION", session);
+    let value = run_for_output(&mut command, bw, NEEDED_FOR)?.trim().to_owned();
+    if value.is_empty() {
+        return Err(Error::Config(format!("Bitwarden item `{item}` has no password for {secret}")));
+    }
+    Ok(value)
 }
 
 /// Opens a session. `bw` prompts on this terminal's stdin and stderr and prints only the session key.

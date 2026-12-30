@@ -319,7 +319,7 @@ fn unlock_forgejo(file: &SecretsFile, bw: PathBuf, dir: &Path, typed: &str) -> R
     let tools = SecretTools { bw, ..tools(dir) };
     let typed = Password::new(typed.to_owned());
     unlock(file, PasswordManager::Bitwarden, &[Secret::ForgejoToken], &typed, &tools)
-        .map(|values| values.get(Secret::ForgejoToken).map(str::to_owned))
+        .map(|read| read.values.get(Secret::ForgejoToken).map(str::to_owned))
 }
 
 #[test]
@@ -396,6 +396,39 @@ fn values_read_later_replace_the_held_ones_and_only_the_wanted_ones_are_kept() {
 }
 
 #[test]
+fn an_entry_that_a_password_manager_does_not_give_leaves_only_its_own_secret_unset() {
+    // Setup
+    let dir = scratch("one-missing");
+    let bw = "case \"$1\" in unlock) echo s3 ;; get) [ \"$3\" = forgejo ] || { echo 'Not found.' >&2; exit 1; }; \
+              echo pw ;; esac\n";
+    let op = "sed -e 's#{{ op://vault/good/key }}#pw#' -e 's#{{ op://vault/empty/key }}##'\n";
+    let tools = SecretTools { bw: script(&dir, "bw-one", bw), op: script(&dir, "op-one", op), ..tools(&dir) };
+    let file = SecretsFile::parse(
+        "FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gone\nLINEAR_API_KEY=bw://gone-too\n\
+         TYPESAFE_API_KEY=op://vault/good/key\nGITHUB_TOKEN=op://vault/empty/key",
+    )
+    .expect("parses");
+    let typed = Password::new("sesame".to_owned());
+
+    // Execute
+    let at_start = resolve_all(&file, &tools);
+    let unlocked =
+        unlock(&file, PasswordManager::Bitwarden, &[Secret::ForgejoToken, Secret::GitLabToken], &typed, &tools);
+
+    // Assert
+    let unlocked = unlocked.expect("unlocks");
+    let failures = |resolved: &Resolved| -> Vec<Vec<Secret>> {
+        resolved.unread.iter().map(|unread| unread.secrets.clone()).collect()
+    };
+    for resolved in [&at_start, &unlocked] {
+        assert_eq!(resolved.values.get(Secret::ForgejoToken), Some("pw"));
+    }
+    assert_eq!(at_start.values.get(Secret::TypesafeApiKey), Some("pw"));
+    assert_eq!(failures(&at_start), [vec![Secret::GitHubToken], vec![Secret::GitLabToken, Secret::LinearApiKey]]);
+    assert_eq!(failures(&unlocked), [[Secret::GitLabToken]]);
+}
+
+#[test]
 fn unlocking_1password_reads_only_its_own_secrets_and_starts_no_bitwarden() {
     // Setup
     let dir = scratch("approve");
@@ -408,8 +441,8 @@ fn unlocking_1password_reads_only_its_own_secrets_and_starts_no_bitwarden() {
     let read = unlock(&file, PasswordManager::OnePassword, &wanted, &nothing, &tools(&dir)).expect("reads");
 
     // Assert
-    assert_eq!(read.get(Secret::TypesafeApiKey), Some("value-credential"));
-    assert_eq!(read.get(Secret::ForgejoToken), None);
+    assert_eq!(read.values.get(Secret::TypesafeApiKey), Some("value-credential"));
+    assert_eq!(read.values.get(Secret::ForgejoToken), None);
     assert_eq!(bw_calls(&dir), None);
 }
 
