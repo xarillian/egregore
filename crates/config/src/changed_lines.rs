@@ -89,7 +89,7 @@ impl CommonLines {
         if old.len().saturating_mul(new.len()) > MAX_COMPARED_PAIRS {
             return Self { lengths: Vec::new(), columns };
         }
-        let mut common = Self { lengths: vec![0; (old.len() + 1) * columns], columns };
+        let mut common = Self { lengths: vec![0; old.len() * columns], columns };
         for (row, old) in old.iter().enumerate().rev() {
             for (column, new) in new.iter().enumerate().rev() {
                 let length = if old == new {

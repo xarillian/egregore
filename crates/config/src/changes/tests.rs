@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Change, Plan, plan};
+use crate::changed_lines::LineKind;
 use crate::edit::Step;
 use crate::places::MachineFiles;
 
@@ -133,6 +134,11 @@ fn changes_to_several_files_are_written_together_and_keep_every_comment() {
 
     // Assert
     assert!(read(&setup.machine.config).contains("# How often the daemon polls.\npoll_interval_secs = 60 # seconds\n"));
+    let tables = |file: usize| plan.files[file].lines.iter().filter(|line| line.kind == LineKind::Table).count();
+    assert_eq!(
+        plan.files.iter().map(|file| file.path.as_path()).position(|path| path == manifest).map(tables),
+        Some(1)
+    );
     let expected = MANIFEST.replace("= 500 #", "= 900 #").replace("  \"docs/\",\n", "  \"docs/\",\n  \"*.svg\",\n");
     assert_eq!(read(&manifest), expected);
     assert_eq!(read(&setup.rule()), RULE.replace("b: Two.", "b: >-\n    Three."));
@@ -202,10 +208,9 @@ fn every_refused_change_is_named_and_changes_that_need_each_other_are_not() {
 }
 
 #[test]
-fn a_default_that_one_project_cannot_take_is_refused_with_the_name_of_the_project() {
+fn a_default_that_does_not_load_is_refused() {
     // Setup
     let setup = Setup::new("defaults");
-    write(&setup.manifest(), "[lint]\nrun = \"ci\"\n");
     let key = json!(["defaults", "forge", "kind"]);
 
     // Execute
@@ -260,23 +265,21 @@ fn a_write_that_fails_gives_the_files_before_it_their_old_text_back() {
         text(&setup.rule(), None),
         text(&setup.root.join(".agents/classifiers/issues/other.yml"), Some(RULE)),
     ];
-    let plan = setup.plan(&changes);
+    let mut plan = setup.plan(&changes);
     let seen = before(&plan);
-    let mut plan = plan;
-    // A folder cannot be deleted as a file, so the last step fails after the others are written.
-    let blocked = setup.root.join(".agents/protected");
-    fs::create_dir_all(blocked.join("folder")).expect("directory");
-    plan.files.push(super::FileChange { path: blocked, before: None, after: Some("x".to_owned()), lines: Vec::new() });
-    let mut seen = seen;
-    seen.insert(setup.root.join(".agents/protected"), None);
+    // The second deletion of one file fails, after every other file is written.
+    let deletion = plan.files.iter().find(|file| file.after.is_none()).cloned().expect("deletion");
+    plan.files.push(deletion);
 
     // Execute
     let written = plan.write(&seen);
 
     // Assert
-    assert!(written.is_err());
+    let message = written.expect_err("refuses").to_string();
+    assert!(message.ends_with("; no file changed"), "{message}");
     assert!(read(&setup.machine.config).contains("= 300"));
     assert!(!setup.root.join("AGENTS.md").exists());
+    assert!(!setup.root.join(".agents/classifiers/issues/other.yml").exists());
     assert_eq!(read(&setup.rule()), RULE);
 }
 
@@ -307,11 +310,14 @@ fn the_last_rule_of_a_step_stays_while_a_judge_reads_it() {
 
     // Execute
     let judged = setup.plan(std::slice::from_ref(&delete));
-    let unjudged = setup.plan(&[delete, off]);
+    let unjudged = setup.plan(&[delete.clone(), off]);
+    let off_everywhere = set(&setup.machine.config, json!(["defaults", "classifier", "backend"]), json!("none"));
+    let unjudged_by_default = setup.plan(&[off_everywhere, delete]);
 
     // Assert
     assert!(judged.refusals[0].reason.starts_with("no .yml classifiers found in "), "{:?}", judged.refusals);
     assert_eq!(refusals(&unjudged), []);
+    assert_eq!(refusals(&unjudged_by_default), []);
 }
 
 #[test]
@@ -320,12 +326,20 @@ fn the_folder_of_the_lints_goes_with_the_last_lint() {
     let setup = Setup::new("last-lint");
     let lint = setup.root.join(".agents/lints/names.yml");
     write(&lint, LINT);
-    let plan = setup.plan(&[text(&lint, None)]);
+    let other = setup.root.join(".agents/lints/other.yml");
+    write(&other, LINT);
+    let delete = |lint: &Path| {
+        let plan = setup.plan(&[text(lint, None)]);
+        plan.write(&before(&plan)).expect("writes");
+    };
 
     // Execute
-    plan.write(&before(&plan)).expect("writes");
+    delete(&lint);
+    let stays_with_another = other.exists();
+    delete(&other);
 
     // Assert
+    assert!(stays_with_another);
     assert!(!setup.root.join(".agents/lints").exists());
 }
 
@@ -339,6 +353,8 @@ fn a_file_outside_the_configuration_is_refused() {
         setup.root.join(".agents/lints/../../../config.yml"),
         setup.root.join(".agents/lints/deep/names.yml"),
         setup.root.join("vendor/AGENTS.md"),
+        setup.root.join(".github/notes.md"),
+        setup.root.join("src/pull_request_template.md"),
         setup.root.with_file_name("AGENTS.md"),
     ];
 

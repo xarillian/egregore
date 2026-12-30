@@ -16,7 +16,7 @@ use crate::config::{ManifestDefaults, ProjectConfig};
 use crate::edit::{self, Step};
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
-use crate::places::{Listing, MachineFiles, Place, Texts, listed_projects, places, rule_paths};
+use crate::places::{Listing, MachineFiles, Place, Texts, places, rule_paths};
 use crate::rules::{RuleKind, no_rules_in, with_rule_value};
 
 use scope::{Scope, Target};
@@ -183,7 +183,7 @@ impl Attempt {
             }
         }
         if attempt.refusal.is_none() {
-            attempt.refusal = attempt.joint_refusal(machine, &scope, &on_disk)?;
+            attempt.refusal = attempt.empty_rules_refusal(machine, &scope)?;
         }
         Ok(attempt)
     }
@@ -203,38 +203,6 @@ impl Attempt {
             }
         }
         Ok(())
-    }
-
-    /// Returns why egregore would refuse files that each load on their own.
-    fn joint_refusal(&self, machine: &MachineFiles, scope: &Scope, on_disk: &Texts) -> Result<Option<Refusal>> {
-        if let Some(refusal) = self.manifest_refusal(machine, on_disk)? {
-            return Ok(Some(refusal));
-        }
-        self.empty_rules_refusal(machine, scope)
-    }
-
-    /// Returns why a manifest no longer loads over the `[defaults]` of the machine config. A manifest that already did
-    /// not load does not count.
-    fn manifest_refusal(&self, machine: &MachineFiles, on_disk: &Texts) -> Result<Option<Refusal>> {
-        let (before, after) = (on_disk.read(&machine.config)?, self.texts.read(&machine.config)?);
-        let (old_defaults, defaults) = (defaults_in(before.as_deref()), defaults_in(after.as_deref()));
-        for (repo, root) in listed_projects(after.as_deref().unwrap_or_default()) {
-            let path = ProjectConfig::manifest_path(&root);
-            let (old, new) = (on_disk.read(&path)?, self.texts.read(&path)?);
-            if old == new && old_defaults == defaults {
-                continue;
-            }
-            let layered = |text: Option<String>, defaults: &ManifestDefaults| {
-                ProjectConfig::layered(text.as_deref().unwrap_or_default(), defaults)
-            };
-            if let Err(err) = layered(new, &defaults)
-                && layered(old, &old_defaults).is_ok()
-            {
-                let reason = format!("{repo} would not load: {}", reason(err));
-                return Ok(Some(Refusal { change: None, path, reason }));
-            }
-        }
-        Ok(None)
     }
 
     /// Returns why a triage step would have no rule left to judge by.
