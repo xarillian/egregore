@@ -31,7 +31,6 @@ impl Reconciler for Dispatch {
                 Some(Intent::record_pause(project.repo.clone(), failed_run_url.clone()))
             })
             .collect();
-        intents.extend(missing_claims(world));
 
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
             !project.tracker.triages_at_pickup()
@@ -49,6 +48,8 @@ impl Reconciler for Dispatch {
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
         }
+        // Claim these last, since a claim the tracker refuses drops the rest of the project's intents.
+        intents.extend(missing_claims(world));
         intents
     }
 }
@@ -59,7 +60,8 @@ fn missing_claims(world: &WorldView<'_>) -> Vec<Intent> {
     let mut claims = Vec::new();
     for project in &world.snapshot.projects {
         for issue in project.issues.as_ref().into_iter().flatten() {
-            if is_pickup_candidate(world, project, issue) && world.has_unclaimed_agent(&issue.repo, &issue.issue_id) {
+            if is_pickup_candidate(world, project, issue) && world.has_agent_without_claim(&issue.repo, &issue.issue_id)
+            {
                 let episode = world.claim_episode(&issue.repo, &issue.issue_id);
                 claims.push(Intent::claim_issue(issue.repo.clone(), issue.issue_id.clone(), episode));
             }

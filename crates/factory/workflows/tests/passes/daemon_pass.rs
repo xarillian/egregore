@@ -469,7 +469,7 @@ fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_and_claims_ea
 fn an_issue_whose_agent_launched_and_that_has_no_claim_is_claimed_once_while_that_agent_works() -> TestResult {
     // Setup
     let (factory, _agent) = implementing("")?;
-    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitHub(42), 0);
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
     factory.ledger.forget_effect(&claim)?;
     factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
     let writes_before = factory.writes().len();

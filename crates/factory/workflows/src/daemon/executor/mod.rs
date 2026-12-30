@@ -109,8 +109,14 @@ impl Executor<'_> {
             if skipped_scopes.contains(&scope) {
                 continue;
             }
-            if let Some(round) = self.end_before(&intent.effect, overlay)? {
-                return Ok(round);
+            // The issue's agent has started, and it cannot submit its work until the ledger has the claim.
+            let follows_launch = matches!(intent.effect, Effect::ClaimIssue { .. });
+            if !follows_launch && self.paused()? {
+                return Ok(Round::Paused);
+            }
+            if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
+                // Drop the round's remaining intents, since some follow from this one. A later pass plans them again.
+                return Ok(Round::Settled);
             }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
@@ -126,20 +132,6 @@ impl Executor<'_> {
             }
         }
         Ok(Round::Settled)
-    }
-
-    /// Returns how the round ends before `effect`, or `None` when `effect` goes ahead.
-    fn end_before(&self, effect: &Effect, overlay: &mut PassOverlay) -> Result<Option<Round>> {
-        // The agent of the issue has started, and it cannot submit its work until the ledger has the claim.
-        if matches!(effect, Effect::ClaimIssue { .. }) {
-            return Ok(None);
-        }
-        if self.paused()? {
-            return Ok(Some(Round::Paused));
-        }
-        // Drop the round's remaining intents, since some follow from this one. A later pass plans them again.
-        let is_held = reaches_an_agent(effect) && self.reached_memory_limit(overlay)?;
-        Ok(is_held.then_some(Round::Settled))
     }
 
     /// Returns whether the maintainer has paused or stopped the daemon since the pass began.
