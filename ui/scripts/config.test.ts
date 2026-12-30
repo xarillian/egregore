@@ -521,7 +521,7 @@ test("new priorities rename the ones in the filter, drafted or in the file", () 
 });
 
 test("new priorities rename the ones in every setting of the project, and a position past the end gets the last one", () => {
-  const settings = { "pickup.priority": file(["p0", "p2", "p3"]), "snags.repair_priority": file("p1"), "snags.improvement_priority": file("p3"), "review.thorough_priorities": file(["p0"]) };
+  const settings = { "pickup.priority": file(["p0", "p2", "p3"]), "snags.repair_priority": file("p1"), "snags.improvement_priority": file("p3"), "review.thorough_priorities": file([" P0"]) };
   const v = values(settings);
 
   choose(v, "priorities", "Urgent, soon, later");
