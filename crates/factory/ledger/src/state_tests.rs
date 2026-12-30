@@ -486,3 +486,28 @@ fn a_pull_request_change_says_which_issue_it_is_for_and_which_run_failed() {
     assert_eq!(reasons(&opened), [Some("for #42".to_owned())]);
     assert_eq!(reasons(&turned_red), [Some(run)]);
 }
+
+#[test]
+fn a_state_write_waits_for_the_write_of_another_connection_and_then_succeeds() {
+    // Setup
+    let path = std::env::temp_dir().join(format!("egregore-ledger-busy-{}.db", std::process::id()));
+    drop(std::fs::remove_file(&path));
+    let ledger = SqliteLedger::open(&path).expect("ledger");
+    let other = Connection::open(&path).expect("other connection");
+    other
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO change_reads (reader, last_id) VALUES ('other', 0);")
+        .expect("lock");
+
+    // Execute
+    let written = std::thread::spawn(move || ledger.observe_waits(&repo(), &[wait("#42", "every slot is busy")], T0));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    other.execute_batch("COMMIT;").expect("commit");
+    let written = written.join().expect("writer");
+
+    // Assert
+    assert!(written.is_ok(), "{written:?}");
+    drop(other);
+    for suffix in ["", "-wal", "-shm"] {
+        drop(std::fs::remove_file(format!("{}{suffix}", path.display())));
+    }
+}
