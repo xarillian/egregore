@@ -6,66 +6,82 @@
 //!
 //! An element without a name is therefore counted among the elements of its own kind in the nearest landmark, and not
 //! by its place in the description. A banner or a row that appears elsewhere on the page then changes no other
-//! identity. One more element of the same kind, earlier in the same landmark, still does. Only a name rules that out.
+//! identity, and neither does a handler that an element gets while the button is down. One more element of the same kind,
+//! earlier in the same landmark, still does. Only a name rules that out.
 
 use std::collections::HashMap;
 
 use gpui::ElementId;
 
-use super::{Component, SpecArena, SpecId, SpecNode, SpecOp, hashed, mix, static_name};
+use super::{Component, SpecArena, SpecId, SpecNode, SpecOp, hashed, mix};
+
+/// The methods for which `flex_element` gives an element an identity, except `id` and `role`.
+const IDENTIFYING_METHODS: [&str; 14] = [
+    "aria_active_descendant",
+    "aria_selected",
+    "drag_paths",
+    "key_context",
+    "overflow_scroll",
+    "overflow_scrollbar",
+    "overflow_x_scroll",
+    "overflow_x_scrollbar",
+    "overflow_y_scroll",
+    "overflow_y_scrollbar",
+    "tab_index",
+    "tab_stop",
+    "tooltip",
+    "track_focus",
+];
 
 impl SpecArena {
     /// Identifies every element that `roots` reach. Call it once the description is complete, before it is drawn.
     pub(crate) fn identify(&mut self, roots: &[SpecId]) {
-        let mut identities: Vec<u64> = (0..).take(self.nodes.len()).collect();
         let mut counts = HashMap::<(u64, u64), u64>::new();
         let mut pending: Vec<_> = roots.iter().rev().map(|root| (*root, 0)).collect();
         while let Some((id, landmark)) = pending.pop() {
-            let Some(node) = self.node(id) else { continue };
+            let Some(node) = usize::try_from(id).ok().and_then(|at| self.nodes.get_mut(at)) else { continue };
             let (kind, is_landmark) = node.kind();
             let count = counts.entry((landmark, kind)).or_default();
             let identity = mix(mix(landmark, kind), *count);
             *count += 1;
-            if let Some(of_node) = usize::try_from(id).ok().and_then(|at| identities.get_mut(at)) {
-                *of_node = identity;
-            }
+            node.identity = Some(identity);
             let around = if is_landmark { identity } else { landmark };
             pending.extend(node.children().iter().rev().chain(node.slots()).map(|inner| (*inner, around)));
         }
-        self.identities = identities;
     }
 
     /// Returns the identity of the element `id`, or its place in a description that was not identified.
     pub(crate) fn identity(&self, id: SpecId) -> u64 {
-        usize::try_from(id).ok().and_then(|at| self.identities.get(at).copied()).unwrap_or_else(|| u64::from(id))
+        self.node(id).and_then(|node| node.identity).unwrap_or_else(|| u64::from(id))
     }
 }
 
 impl SpecNode {
-    /// Returns what this element has in common with others of its kind, and whether it is a landmark: an element with a
-    /// name, a role, a handler, or any other behavior. GPUI needs the identity of those. Styles and texts are left out,
-    /// because they change while the element stays the same.
+    /// Returns what this element has in common with others of its kind, and whether it is a landmark: an element that GPUI
+    /// identifies. The name decides the kind, or else the role. What else is called on the element can change during a
+    /// press, so it only tells a landmark from an element that GPUI does not identify.
     fn kind(&self) -> (u64, bool) {
-        let name = self.ops.iter().rev().find_map(|op| match op {
-            SpecOp::Method("id", args) => {
-                args.first()?.as_str().ok().map(|name| ElementId::Name(name.to_owned().into()))
-            }
-            _ => None,
-        });
-        if let Some(name) = self.component().and_then(Component::own_id).or(name) {
+        if let Some(id) = self.component().and_then(Component::own_id) {
+            return (hashed(&id), true);
+        }
+        if let Some(name) = self.text_of("id") {
             return (hashed(&name), true);
         }
-        let marks = self.ops.iter().filter_map(|op| match op {
-            SpecOp::Method("role", args) => args.first()?.as_str().ok().map(|role| hashed(&role)),
-            SpecOp::Method(name, _) | SpecOp::Callback(name, _) | SpecOp::StateStyle(name, _) => {
-                Some(static_name(name))
-            }
-            SpecOp::RegisteredMethod(method) => Some(static_name(method.name())),
-            SpecOp::ActionCallback(name, _) => Some(hashed(name)),
-            SpecOp::NullaryStyle(_) | SpecOp::ParamStyle(..) | SpecOp::Slot(..) => None,
-        });
         let component = self.component().map_or(0, Component::shape);
-        marks.fold((component, false), |(kind, _), mark| (mix(kind, mark), true))
+        if let Some(role) = self.text_of("role") {
+            return (mix(component, hashed(&role)), true);
+        }
+        let is_landmark = matches!(self.component(), Some(Component::Registered(_) | Component::Image(_)))
+            || self.ops.iter().any(SpecOp::needs_identity);
+        (mix(component, u64::from(is_landmark)), is_landmark)
+    }
+
+    /// Returns the text that the last call of `method` took.
+    fn text_of(&self, method: &str) -> Option<&str> {
+        self.ops.iter().rev().find_map(|op| match op {
+            SpecOp::Method(name, args) if *name == method => args.first()?.as_str().ok(),
+            _ => None,
+        })
     }
 
     fn slots(&self) -> impl Iterator<Item = &SpecId> {
@@ -73,6 +89,18 @@ impl SpecNode {
             SpecOp::Slot(_, element) => Some(element),
             _ => None,
         })
+    }
+}
+
+impl SpecOp {
+    /// Returns whether GPUI identifies an element because of this call.
+    fn needs_identity(&self) -> bool {
+        match self {
+            SpecOp::Callback(..) | SpecOp::ActionCallback(..) => true,
+            SpecOp::StateStyle(state, _) => *state != "hover",
+            SpecOp::Method(name, _) => IDENTIFYING_METHODS.contains(name),
+            SpecOp::NullaryStyle(_) | SpecOp::ParamStyle(..) | SpecOp::RegisteredMethod(_) | SpecOp::Slot(..) => false,
+        }
     }
 }
 
@@ -99,26 +127,23 @@ impl Component {
             // An or-pattern has to agree on the bindings it makes, not on how many
             // fields each variant carries, so the picker's focus handle costs it
             // nothing to sit here.
-            | Component::DatePicker(id, _) => ElementId::Name(id.clone().into()),
-            // One arm for all seven: an or-pattern only has to agree on the
-            // bindings it makes, not on how many fields each variant carries, so
-            // the indexed three sit here beside the rest.
-            Component::Table(id)
+            | Component::DatePicker(id, _)
+            | Component::Table(id)
             | Component::TableHeader(id)
             | Component::TableBody(id)
             | Component::TableCaption(id)
             | Component::TableRow(id, _)
             | Component::TableHead(id, _)
-            | Component::TableCell(id, _) => ElementId::Name(id.clone().into()),
-            Component::Scrollbar(id) => ElementId::Name(id.clone().into()),
+            | Component::TableCell(id, _)
+            | Component::Scrollbar(id)
+            // The group's id is also where base files the panel sizes, so motion
+            // has to key off the same name rather than a tree position.
+            | Component::Resizable(id, _) => ElementId::Name(id.clone().into()),
             // The list's name is also the name a `Scrollbar` pairs with and the
             // key its scroll position is filed under, so motion has to follow the
             // same name rather than a tree position.
             Component::VirtualList(spec) => ElementId::Name(spec.id().to_owned().into()),
             Component::List(spec) => ElementId::Name(spec.id().to_owned().into()),
-            // The group's id is also where base files the panel sizes, so motion
-            // has to key off the same name rather than a tree position.
-            Component::Resizable(id, _) => ElementId::Name(id.clone().into()),
             // One state, four parts, so the handle alone would give all four the
             // same motion channel. `SliderThumb` is left out on purpose: a range
             // slider has two of them on one state, so the thumb has none here
@@ -171,6 +196,23 @@ mod tests {
         Handler(&'static str),
     }
 
+    /// What a page gains between two draws.
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        None,
+        /// A plain element with a text, in front of the children of an element.
+        Banner(usize),
+        /// A call on an element.
+        Call(usize, Call),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Call {
+        Handler,
+        HoverStyle,
+        Animation,
+    }
+
     fn marks() -> impl Strategy<Value = Mark> {
         prop_oneof![
             Just(Mark::Plain),
@@ -194,11 +236,23 @@ mod tests {
         id
     }
 
-    /// Describes a tree whose element `n + 1` is inside one of the elements before it, and returns the elements. The
-    /// one at `banner` gets a plain element with a text in front of its children, which the script made first.
-    fn tree(elements: &[(Mark, Index)], banner: Option<usize>) -> (SpecArena, Vec<SpecId>) {
+    fn call(arena: &mut SpecArena, id: SpecId, call: Call) {
+        let op = match call {
+            Call::Handler => SpecOp::Callback("on_mouse_move", 0),
+            Call::HoverStyle => SpecOp::StateStyle("hover", arena.push(Component::Div)),
+            Call::Animation => SpecOp::Method("loop", [Bridged::Str("opacity".to_owned())].into_iter().collect()),
+        };
+        arena.push_op(id, op).expect("an element without a parent takes ops");
+    }
+
+    /// Describes a tree whose element `n + 1` is inside one of the elements before it, after `change`, and returns the
+    /// elements. The script makes a banner first.
+    fn tree(elements: &[(Mark, Index)], change: Change) -> (SpecArena, Vec<SpecId>) {
         let mut arena = SpecArena::new();
-        let banner = banner.map(|at| (at, arena.push(Component::Div), arena.push(Component::Text("Saved".into()))));
+        let banner = match change {
+            Change::Banner(at) => Some((at, arena.push(Component::Div), arena.push(Component::Text("Saved".into())))),
+            Change::None | Change::Call(..) => None,
+        };
         let root = element(&mut arena, &Mark::Plain);
         let mut ids = vec![root];
         let mut inside = vec![Vec::new()];
@@ -206,6 +260,9 @@ mod tests {
             inside[parent.index(ids.len())].push(ids.len());
             ids.push(element(&mut arena, mark));
             inside.push(Vec::new());
+        }
+        if let Change::Call(at, made) = change {
+            call(&mut arena, ids[at], made);
         }
         // Attach from the last element to the first, because an element takes no children once it has a parent.
         for (at, children) in inside.iter().enumerate().rev() {
@@ -221,13 +278,20 @@ mod tests {
         (arena, ids)
     }
 
+    /// Returns the identity of each landmark of a tree, in the order of `elements`.
+    fn landmarks(elements: &[(Mark, Index)], change: Change) -> Vec<u64> {
+        let (arena, ids) = tree(elements, change);
+        let marked = elements.iter().zip(&ids[1..]).filter(|((mark, _), _)| !matches!(mark, Mark::Plain));
+        marked.map(|(_, id)| arena.identity(*id)).collect()
+    }
+
     proptest! {
         #[test]
         fn no_two_elements_of_a_page_share_an_identity(
             elements in prop::collection::vec((marks(), any::<Index>()), 0..40),
         ) {
             // Setup
-            let (arena, ids) = tree(&elements, None);
+            let (arena, ids) = tree(&elements, Change::None);
 
             // Execute
             let distinct: HashSet<_> = ids.iter().map(|id| arena.identity(*id)).collect();
@@ -242,17 +306,32 @@ mod tests {
             at in any::<Index>(),
         ) {
             // Setup
-            let banner = at.index(elements.len() + 1);
+            let banner = Change::Banner(at.index(elements.len() + 1));
 
             // Execute
-            let (before, ids) = tree(&elements, None);
-            let (after, ids_after) = tree(&elements, Some(banner));
+            let (before, after) = (landmarks(&elements, Change::None), landmarks(&elements, banner));
 
             // Assert
-            for (at, (mark, _)) in elements.iter().enumerate().filter(|(_, (mark, _))| !matches!(mark, Mark::Plain)) {
-                let (old, new) = (before.identity(ids[at + 1]), after.identity(ids_after[at + 1]));
-                prop_assert_eq!(old, new, "{:?} at {}", mark, at);
-            }
+            prop_assert_eq!(before, after);
+        }
+
+        #[test]
+        fn a_call_that_comes_during_a_press_changes_the_identity_of_no_landmark(
+            elements in prop::collection::vec((marks(), any::<Index>()), 1..40),
+            at in any::<Index>(),
+            made in prop_oneof![Just(Call::Handler), Just(Call::HoverStyle), Just(Call::Animation)],
+        ) {
+            // Setup
+            let at = at.index(elements.len());
+            // The first handler makes `flex_element` identify a plain element, which moves everything inside it.
+            prop_assume!(made != Call::Handler || !matches!(elements[at].0, Mark::Plain));
+
+            // Execute
+            let before = landmarks(&elements, Change::None);
+            let after = landmarks(&elements, Change::Call(at + 1, made));
+
+            // Assert
+            prop_assert_eq!(before, after);
         }
     }
 }
