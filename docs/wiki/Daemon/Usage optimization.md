@@ -43,6 +43,9 @@ A unit is shared when its package depends on no path package, directly or throug
 - The workspace's own crates, with their build scripts, macros, tests, and programs
 - Path dependencies outside the workspace, such as the crates that `ui/` uses from `crates/`
 - Registry and git packages that depend on a crate patched to a path, such as the `llrt` crates, which depend on the patched `rquickjs`
+- Runs of a build script that printed the path of another unit in the worktree, or wrote the worktree's path into a text file that is not a Rust source. That path would break when the worktree is removed.
+
+A crate that keeps its own `OUT_DIR` as a string, instead of including a file from it, is still shared. The string names the worktree that compiled it. No dependency of this project did so in December 2026.
 
 Cargo gives a workspace's own crate the same file name in every worktree. Worktrees that build in one directory, with `CARGO_TARGET_DIR` or `build.build-dir`, therefore run each other's programs. A different `RUSTC_WORKSPACE_WRAPPER` for each worktree does not prevent that, because Cargo ignores it for a patched crate and `cargo clippy` replaces it.
 
@@ -50,22 +53,24 @@ Cargo gives a workspace's own crate the same file name in every worktree. Worktr
 
 - **A unit is there whole or not at all.** The hook renames a finished copy into the store, and moves a unit's fingerprint into `target/` last. Cargo ignores a unit without a fingerprint.
 - **The hook skips a `target/` that Cargo is building in.** The next `start` or `stop` copies its units.
-- **The `start` hook deletes a store older than 14 days.** Every toolchain and every change to `Cargo.lock` adds units, and nothing says which ones a build still needs. A copied unit never goes back to the store, so a new store holds only units that a build compiled. Deleting `.agents/target` by hand is safe too.
+- **Copies at `start` stop after 20 seconds.** Harnesses stop the hook after 30. The next `start` copies the rest. On Btrfs the whole store takes less than a second, because the copies share their blocks. On a file system that cannot share blocks, such as ext4, every byte is copied, and a worktree gets only what fits in that time.
+- **Every file that one `start` copies gets the same modification time.** Cargo compiles a crate again when a dependency is newer, and the store mixes units from several worktrees. The hook leaves out a run of a build script when a file that the script asked Cargo to watch has changed since.
+- **A store lasts 14 days.** The next `start` takes an older one out of use, and the next `stop` deletes it. Every toolchain and every change to `Cargo.lock` adds units, and nothing says which ones a build still needs. A copied unit never goes back to the store, so a new store holds only units that a build compiled. Deleting `.agents/target` by hand is safe too.
 - **A failed copy never stops an agent.** The hook writes the error to stderr, and Cargo compiles what is missing.
 - **The layout of `target/` is private to Cargo.** Only `crates/harness/env/src/shared_units.rs` relies on it. The tests beside it build packages with the pinned toolchain, so an update that changes the layout fails there.
 
 ### Disk use and duration
 
-The first `cargo test --workspace --no-run --locked -j 4` of a second worktree, measured on 2026-12-29 with Rust 1.99.1 and `CARGO_INCREMENTAL=0`. Each build ran once, on a machine with 16 cores where other agents also worked.
+The first `cargo test --workspace --no-run --locked -j 4` of a worktree, measured on 2026-12-29 on Btrfs with Rust 1.99.1 and `CARGO_INCREMENTAL=0`. Disk use counts only the blocks that no other directory shares. Each build ran once, on a machine with 16 cores where other agents also worked.
 
 | Workspace | Nothing shared | Dependencies shared |
 |---|---|---|
-| Main workspace | 54 s, 174 crates, 2.9 GiB | 30 s, 34 crates, 1.7 GiB |
-| `ui/` | 12 min 46 s, 697 crates, 15 GiB | 2 min 22 s, 31 crates, 9.3 GiB |
+| Main workspace | 57 s, 209 crates, 1.8 GiB | 32 s, 34 crates, 1.0 GiB |
+| `ui/` | 10 min 1 s, 697 crates, 13.1 GiB | 3 min 10 s, 31 crates, 7.3 GiB |
 
-The disk use with shared dependencies counts only what the worktree adds. The file system was Btrfs, where a copy shares its blocks with the original. The store of 6.1 GiB added about 20 MB. On a file system without shared blocks, such as ext4, the store and each worktree hold full copies, so sharing saves time and no disk. That case is not measured.
+On Btrfs a copy shares its blocks with the original, so the store of 5.8 GiB held no blocks of its own. On a file system without shared blocks, such as ext4, the store and each worktree hold full copies. Sharing then saves time and costs disk. That case is not measured. A full copy of 5.4 GiB on the same machine took 72 s.
 
-With an unoptimized `egregore`, the first `stop` took 0.27 s and the first `start` 0.25 s. A `stop` with nothing new took about 55 ms, compared with 17 ms without sharing.
+With an unoptimized `egregore`, the first `stop` took 0.35 s and the first `start` 0.20 s. A `stop` with nothing new took 8 to 15 ms, compared with 5 ms without sharing.
 
 ## CPU and memory limits
 
