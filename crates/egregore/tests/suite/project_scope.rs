@@ -1,11 +1,12 @@
 //! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
 
 use crate::isolated;
+use crate::support::git;
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_test_support::write_executable;
@@ -86,12 +87,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.0));
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> io::Result<()> {
-    let identity = ["-c", "user.name=egregore", "-c", "user.email=test@egregore.invalid", "-c", "commit.gpgsign=false"];
-    let status = Command::new("git").args(identity).args(args).current_dir(dir).status()?;
-    if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
 }
 
 fn stderr(output: &Output) -> String {
