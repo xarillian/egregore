@@ -4,7 +4,7 @@ tags: [egregore/architecture]
 ---
 # Secrets
 
-Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, a Forgejo token, and API keys for [[Jev]] and Resend. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
+Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, a Forgejo token, and an API key for [[Jev]]. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
 
 ## The secrets file
 
@@ -31,7 +31,6 @@ The file accepts these names:
 | `GITLAB_TOKEN`, or its alias `GL_TOKEN` | GitLab |
 | `FORGEJO_TOKEN` | Forgejo |
 | `TYPESAFE_API_KEY` | [[Jev]] |
-| `RESEND_API_KEY` | The [[Morning digest]] email |
 
 A line with an unknown name, a repeated name, or an empty value fails with its line number. No error message holds a secret's value.
 
@@ -57,7 +56,6 @@ For the operator's GitHub token, `gh auth token` comes last.
 | `[snags]` that names a GitHub repository, when agents act as the operator | `GH_TOKEN` | The project's snags are not filed unless `gh` is logged in |
 | `[snags]` that names a Linear team | The identity's Linear secrets | The project's snags are not filed |
 | A project that triages with Jev in the daemon, which is so when the daemon triages its issues at pickup or [[triage review#Where it runs\|judges its pull requests]] | `TYPESAFE_API_KEY` | The project's triage fails |
-| `[digest]` that is enabled and has an `hour` and a recipient | `RESEND_API_KEY` | No digest is emailed |
 
 Before a password manager starts, Egregore names what needs it and asks whether to unlock it:
 
@@ -96,7 +94,7 @@ After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/b
 
 The socket answers for the `identity` and `[github_app]` in force when a client asks, so it follows a machine config that a looping daemon reloads (see [[run#Machine config changes]]). A change to `secrets.env` still needs a restart, because the daemon reads that file once.
 
-A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: [[token#The token of an agent|an App installation token that cannot post a commit status]] or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, the Linear client secret, or the App's private key.
+A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: [[token#The token of an agent|an App installation token that cannot post a commit status]] or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, the Linear client secret, or the App's private key.
 
 `egregore token` and every other Egregore command ask the socket first. When no daemon answers, or the daemon cannot make the credential, the command reads the secrets it needs itself. This lets a command in a project that the daemon does not poll use a secret that the daemon did not read. The command asks nothing before a password manager starts, and it looks each secret up at most once. When neither gives a credential, the error holds both reasons. For a credential that depends on `identity`, a command that finds no readable machine config returns the daemon's error instead of guessing the identity. A sandboxed agent cannot read the secrets file, so it gets the error. `broker.sock` stays separate from the Cap'n Proto RPC sockets (`divining.sock`, `swarm.sock`, and `factory.sock`) so credential issuance has no Cap'n Proto parser in its code path. See [[Capabilities and IPC]].
 
@@ -109,7 +107,6 @@ A client sends one line and reads one line back. The request is `github`, `linea
 
 An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
 - A password manager fails, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
-- `[digest]` is enabled and has an `hour` and a recipient, and `RESEND_API_KEY` is not set.
 - A project's `[snags]` names a Linear team, and the identity's Linear secrets are not set.
 - A project triages with Jev in the daemon, and `TYPESAFE_API_KEY` is not set.
 
@@ -127,4 +124,4 @@ Only an App token can be narrowed. With `identity = "operator"`, and on GitLab a
 - [[Agent terminals and Herdr]]
 - [[Secret guard]]
 - [[Forge and tracker contract]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]
