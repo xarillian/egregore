@@ -10,12 +10,13 @@ use egregore_contracts::{
 };
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
-    write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
-    write_held_message, write_log_record, write_polling_undo, write_terminal,
+    write_activity_mark, write_agent_counts, write_archon_activity, write_archon_alarm, write_archon_change,
+    write_archon_summary, write_cooldown, write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
 use egregore_swarm_core::{
-    AgentAlarm, AlarmStatus, ArchonSummary, AttachPreparation, ItemClosure, MailboxPriority, MuteAction, PeerRole,
-    RpcEnqueueOutcome, RpcMailboxItemRequest,
+    AgentAlarm, AlarmStatus, ArchonChangeKind, ArchonMail, ArchonSession, ArchonState, ArchonSummary, ArchonWake,
+    AttachPreparation, BatchOutcome, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome,
+    RpcMailboxItemRequest, TriggerKind,
 };
 use tokio::task::LocalSet;
 
@@ -119,6 +120,40 @@ fn archon_summary() -> ArchonSummary {
         wakes_today: 3,
         refused_wakes_today: 4,
         last_batch_outcome: "handled".to_owned(),
+    }
+}
+
+fn activity() -> ArchonActivity {
+    ArchonActivity {
+        name: "herald".to_owned(),
+        state: ArchonState::Sleeping,
+        session: ArchonSession::Kept,
+        next_wake_at: Some(500),
+        mail: vec![ArchonMail {
+            id: "item-1".to_owned(),
+            title: "Title".to_owned(),
+            body: "Body".to_owned(),
+            from_role: Some(PeerRole::Operator),
+            from_id: None,
+            source: "operator".to_owned(),
+            arrived_at: 30,
+        }],
+        wakes: vec![ArchonWake {
+            fired_at: 20,
+            trigger: TriggerKind::Schedule,
+            outcome: BatchOutcome::Completed,
+            tokens: 9_000,
+        }],
+    }
+}
+
+fn change() -> ArchonChange {
+    ArchonChange {
+        id: 4,
+        kind: ArchonChangeKind::Wake,
+        agent: "herald".to_owned(),
+        undo_until_ms: 9_000,
+        undo_ms: 8_000,
     }
 }
 
@@ -500,6 +535,61 @@ impl sc::archon_control::Server for FakeSwarm {
         write_archon_alarm(out.get(1), &alarm("alarm-2"));
         Ok(())
     }
+
+    async fn archon_activity(
+        self: Rc<Self>,
+        _params: sc::archon_control::ArchonActivityParams,
+        mut results: sc::archon_control::ArchonActivityResults,
+    ) -> capnp::Result<()> {
+        write_archon_activity(results.get().init_archons(1).get(0), &activity());
+        write_archon_change(results.get().init_changes(1).get(0), &change());
+        Ok(())
+    }
+
+    async fn wake_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::WakeArchonParams,
+        mut results: sc::archon_control::WakeArchonResults,
+    ) -> capnp::Result<()> {
+        let agent = text_str(params.get()?.get_agent()?)?;
+        self.record(format!("wake_archon {agent}"));
+        if agent == "herald" {
+            results.get().set_changed(true);
+            results.get().set_id(4);
+        }
+        Ok(())
+    }
+
+    async fn message_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::MessageArchonParams,
+        mut results: sc::archon_control::MessageArchonResults,
+    ) -> capnp::Result<()> {
+        let asked = params.get()?;
+        self.record(format!("message_archon {} {}", text_str(asked.get_agent()?)?, text_str(asked.get_text()?)?));
+        results.get().set_id(5);
+        Ok(())
+    }
+
+    async fn dismiss_mail(
+        self: Rc<Self>,
+        params: sc::archon_control::DismissMailParams,
+        mut results: sc::archon_control::DismissMailResults,
+    ) -> capnp::Result<()> {
+        let asked = params.get()?;
+        self.record(format!("dismiss_mail {} {}", text_str(asked.get_agent()?)?, text_str(asked.get_item_id()?)?));
+        results.get().set_id(6);
+        Ok(())
+    }
+
+    async fn undo_archon_change(
+        self: Rc<Self>,
+        params: sc::archon_control::UndoArchonChangeParams,
+        _results: sc::archon_control::UndoArchonChangeResults,
+    ) -> capnp::Result<()> {
+        self.record(format!("undo_archon_change {}", params.get()?.get_id()));
+        Ok(())
+    }
 }
 
 /// Decodes each record a subscription delivers.
@@ -820,6 +910,40 @@ async fn the_alarm_calls_schedule_cancel_and_list() {
             "cancel_alarm herald alarm-1",
             "cancel_alarm herald alarm-9",
             "list_alarms herald",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_operators_archon_calls_send_their_arguments_and_answer_the_id_to_undo() {
+    // Setup
+    let swarm = FakeSwarm::new(Limits::Clear);
+    let service = swarm.client();
+
+    // Execute
+    let (seen, woken, waits, ids) = LocalSet::new()
+        .run_until(async {
+            let seen = rpc_archon_activity(&service).await.expect("activity");
+            let woken = rpc_wake_archon(&service, "herald").await.expect("wake");
+            let waits = rpc_wake_archon(&service, "waiting").await.expect("wake again");
+            let message = rpc_message_archon(&service, "herald", "Hello").await.expect("message");
+            let dismissal = rpc_dismiss_mail(&service, "herald", "item-1").await.expect("dismiss");
+            rpc_undo_archon_change(&service, 5).await.expect("undo");
+            (seen, woken, waits, [message, dismissal])
+        })
+        .await;
+
+    // Assert
+    assert_eq!(seen, (vec![activity()], vec![change()]));
+    assert_eq!((woken, waits, ids), (Some(4), None, [5, 6]));
+    assert_eq!(
+        *swarm.asked.borrow(),
+        [
+            "wake_archon herald",
+            "wake_archon waiting",
+            "message_archon herald Hello",
+            "dismiss_mail herald item-1",
+            "undo_archon_change 5"
         ]
     );
 }

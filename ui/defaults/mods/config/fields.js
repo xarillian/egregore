@@ -16,6 +16,8 @@ export class Fields {
     this.asked.set(id, spec);
     const box = this.boxes.get(id);
     if (box) box.spec = spec;
+    // A text that was refused is in its box again, and Enter must send it as it is.
+    if (box && spec.adds && spec.value && box.text === spec.value) box.isTyping = true;
     return box?.state ?? null;
   }
 
@@ -43,7 +45,9 @@ export class Fields {
     const missing = [...this.asked.keys()].filter(id => !this.boxes.has(id));
     const stale = [...this.boxes].filter(([id, box]) => this.asked.has(id) && this.isStale(box));
     const unused = [...this.boxes.keys()].filter(id => !this.asked.has(id));
-    if (!missing.length && !stale.length && !unused.length) return;
+    const unfitted = [...this.boxes.values()].filter(box => !box.isFitted);
+    if (!missing.length && !stale.length && !unused.length && !unfitted.length) return;
+    for (const box of unfitted) this.fit(box);
     for (const id of unused) this.free(id);
     for (const [, box] of stale) this.fill(box);
     for (const id of missing) this.make(id);
@@ -64,12 +68,17 @@ export class Fields {
     box.state.set_value(box.text);
   }
 
+  // The window knows how many rows a text takes only after it drew the text once.
+  fit(box) {
+    box.isFitted = true;
+    box.state.set_auto_grow(box.spec.rows, box.spec.grows);
+  }
+
   make(id) {
     const spec = this.asked.get(id);
     const options = { value: spec.value, placeholder: spec.placeholder ?? "" };
     const state = spec.rows ? TextareaState.new({ ...options, rows: spec.rows }) : InputState.new(options);
-    if (spec.grows) state.set_auto_grow(spec.rows, spec.grows);
-    const box = { state, spec, text: spec.value, isTyping: false };
+    const box = { state, spec, text: spec.value, isTyping: false, isFitted: !spec.grows };
     state.on("change", (_e, cx) => this.type(box, cx));
     state.on("blur", (_e, cx) => { if (!box.spec.adds) this.settle(box, cx); });
     if (!spec.rows) state.on("submit", (_e, cx) => this.settle(box, cx));

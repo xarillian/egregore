@@ -23,6 +23,15 @@ export const DEFAULTED = new Set(["ci", "classifier", "forge", "graph", "lint", 
 const RULE_KEYS = { issues: "starts_on", review: "merges_on", lints: "merges_on" };
 export const RULE_FOLDERS = { issues: ".agents/classifiers/issues", review: ".agents/classifiers/review", lints: ".agents/lints" };
 
+// The tables of an archon that mean something without any key in them, so that the last key takes its table with it.
+const TABLES_OF_KEYS = [["schedule"], ["watch", "factory"]];
+// The tables that do something even when they are empty. Each has a key with a default, which has a value once the table is
+// there.
+const SET_WHEN_EMPTY = { aeon: "aeon.watch_minutes", "notify.herdr": "notify.herdr.action" };
+const NEW_PROMPT = "# Goal\n\n\n\n# Ask the operator when\n\n- \n";
+const folderOf = path => path.slice(0, path.lastIndexOf("/"));
+const startsWith = (key, start) => same(key.slice(0, start.length), start);
+
 const idOf = change => "text" in change ? change.path : `${change.path}\n${JSON.stringify(change.key)}`;
 const isText = change => "text" in change;
 // Whether a change writes the table at `key` of the file at `path`, or something in it.
@@ -58,6 +67,12 @@ export class Values {
     return this.preview?.places ?? this.live;
   }
 
+  // The name of a project without its owner, unless another project has it too.
+  shortName(project) {
+    const name = project.split("/").pop();
+    return this.places().filter(place => place.project?.split("/").pop() === name).length > 1 ? project : name;
+  }
+
   // The place of a project, or of this computer for null.
   place(project) {
     return this.places().find(place => place.project === project) ?? null;
@@ -81,11 +96,12 @@ export class Values {
 
   // The value that a change would replace: null for one the file does not set.
   onDisk(change) {
-    const place = this.known().find(place => place.path === change.path);
+    const place = this.known().find(place => place.path === change.path) ?? this.placedArchons().find(archon => archon.path === change.path);
     if (isText(change)) return this.textOnDisk(change.path);
     if (!place) return this.ruleValue(this.known().flatMap(place => place.rules).find(rule => rule.path === change.path), change.key);
     if (typeof change.key.at(-1) === "number") return this.entry(place, change.key);
     const setting = place.settings[dotted(change.key)];
+    if (place.archons?.some(({ key }) => key.length > 0 && same(key, change.key))) return [];
     if (!setting) return tableOnDisk(place, change.key);
     if (setting.source !== "file") return null;
     return "toml" in change ? tomlText(setting.value) : setting.value;
@@ -99,6 +115,10 @@ export class Values {
       if (file) return file.text;
       const template = place.templates.find(template => template.path === path);
       if (template) return template.source === "file" ? template.text : null;
+      // Only a delete asks for the text of an archon's file.
+      if (place.archons.some(archon => archon.path === path)) return "";
+      const written = place.archons.find(archon => archon.prompt.path === path);
+      if (written) return written.prompt.text;
     }
     return null;
   }
@@ -135,6 +155,11 @@ export class Values {
     this.touch();
   }
 
+  // Drops the change to exactly this key, so that a table drafted for removal stays.
+  keep({ path, key }) {
+    this.drop(idOf({ path, key }));
+  }
+
   touch() {
     this.version++;
     if (this.draft.size) return;
@@ -161,9 +186,15 @@ export class Values {
     return [...this.draft.values()];
   }
 
-  // How many changes the person made. A new rule is one, although it is written key by key.
+  // How many changes the person made. A new rule is one, although it is written key by key, and so is an archon that is
+  // added or removed.
   count() {
-    return new Set([...this.draft].map(([id, change]) => this.isNewRule(change.path) ? change.path : id)).size;
+    const whole = [...this.newArchons(), ...this.removedArchons()];
+    return new Set([...this.draft].map(([id, change]) => {
+      if (this.isNewRule(change.path)) return change.path;
+      const archon = whole.find(archon => this.owns(archon, change));
+      return archon ? `archon ${archon.full_name}` : id;
+    })).size;
   }
 
   // Keeps what `previewConfig` answered, unless the draft has changed since it was asked.
@@ -296,15 +327,19 @@ export class Values {
   setSlot(slot, field, value) {
     const { path } = this.livePlace(null);
     if (!slot.isNew) return this.put({ path, key: ["role_slots", slot.index, field], value });
-    const fields = Object.fromEntries(Object.entries({ ...slot.fields, [field]: value }).filter(([, v]) => v !== null));
-    this.put({ path, key: ["role_slots", slot.index], value: fields });
+    this.put({ path, key: ["role_slots", slot.index], value: withoutNulls({ ...slot.fields, [field]: value }) });
   }
 
   addSlot(fields) {
+    this.writeSlot(this.newSlot({}), fields);
+  }
+
+  // An entry after the last one, which the draft takes once one of its fields is set.
+  newSlot(fields) {
     const place = this.livePlace(null);
     let index = 0;
     while (this.entry(place, ["role_slots", index]) || this.draft.has(idOf({ path: place.path, key: ["role_slots", index] }))) index++;
-    this.put({ path: place.path, key: ["role_slots", index], value: fields });
+    return { index, isNew: true, fields };
   }
 
   removeSlot(slot) {
@@ -316,6 +351,202 @@ export class Values {
     const later = this.changes().filter(change => isEntry(change) && change.key.length === 2 && change.key[1] > slot.index && change.value);
     for (const change of later) this.draft.delete(idOf(change));
     for (const change of later) this.draft.set(idOf({ path, key: ["role_slots", change.key[1] - 1] }), { ...change, key: ["role_slots", change.key[1] - 1] });
+    this.touch();
+  }
+
+  // The entries of one role, in the order in which egregore tries them.
+  slotsOf(role) {
+    return this.slots().filter(slot => slot.fields.role === role);
+  }
+
+  // Puts `fields` in place of what an entry says.
+  writeSlot(slot, fields) {
+    const { path } = this.livePlace(null);
+    if (slot.isNew) return this.put({ path, key: ["role_slots", slot.index], value: withoutNulls(fields) });
+    for (const field of new Set([...Object.keys(slot.fields), ...Object.keys(fields)])) this.setSlot(slot, field, fields[field] ?? null);
+  }
+
+  // Moves an entry up or down among those of its role.
+  moveSlot(slot, by) {
+    const entries = this.slotsOf(slot.fields.role);
+    const other = entries[entries.findIndex(({ index }) => index === slot.index) + by];
+    if (!other) return;
+    this.writeSlot(slot, other.fields);
+    this.writeSlot(other, slot.fields);
+  }
+
+  // Archons -------------------------------------------------------------------
+
+  placedArchons() {
+    return this.known().flatMap(place => place.archons);
+  }
+
+  // The archons of a place with the new ones, without the removed ones.
+  archons(project) {
+    const placed = (this.livePlace(project)?.archons ?? []).filter(archon => !this.isRemoved(archon));
+    return [...placed, ...this.newArchons().filter(archon => archon.project === project)]
+      .map(archon => ({ ...archon, project })).sort((a, b) => a.name < b.name ? -1 : 1);
+  }
+
+  isRemoved(archon) {
+    const change = this.draft.get(idOf(archon.key.length ? archon : { path: archon.path, text: null }));
+    return change !== undefined && changed(change) === null;
+  }
+
+  removedArchons() {
+    return this.known().flatMap(place => place.archons.filter(archon => this.isRemoved(archon)).map(archon => ({ ...archon, project: place.project })));
+  }
+
+  // Where the files of a place's archons are.
+  archonsFolder(project) {
+    const place = this.livePlace(project);
+    return project === null ? `${folderOf(place.path)}/archons` : `${place.root}/.agents/archons`;
+  }
+
+  // The archons that only the draft has.
+  newArchons() {
+    const written = new Set(this.placedArchons().map(archon => archon.path));
+    const paths = new Set(this.changes().filter(change => change.key && /\/archons\/[^/]+\.toml$/.test(change.path) && !written.has(change.path)).map(change => change.path));
+    return this.known().filter(({ root, project }) => root !== null || project === null).flatMap(({ project }) => {
+      const folder = this.archonsFolder(project);
+      return [...paths].filter(path => folderOf(path) === folder).map(path => {
+        const name = path.slice(folder.length + 1, -5);
+        return { name, full_name: fullName(project, name), project, path, key: [], settings: {}, prompt: { path: `${folder}/${name}.md`, text: null }, error: null, isNew: true };
+      });
+    });
+  }
+
+  // Whether a change writes an archon: its settings, its prompt, or what the machine config says about it.
+  owns(archon, change) {
+    if (change.path === archon.prompt.path || (!archon.key.length && change.path === archon.path)) return true;
+    const { path } = this.livePlace(null);
+    if (archon.key.length && isUnder(change, archon)) return true;
+    if (change.path !== path || !change.key) return false;
+    const [table, name] = change.key;
+    if (table === "notify") return Boolean(archon.isAeon);
+    if (table === "role_slots") return this.slotRole(change) === archon.full_name;
+    return (table === "agents" && name === archon.full_name) || (archon.project !== null && startsWith(change.key, ["projects", archon.project, "archons", archon.name]));
+  }
+
+  // The role of the entry of `role_slots` that a change writes, moves, or removes.
+  slotRole({ key: [table, index], value }) {
+    return this.entry(this.livePlace(null), [table, index])?.role ?? value?.role ?? this.draft.get(idOf({ path: this.livePlace(null).path, key: [table, index] }))?.value?.role;
+  }
+
+  isArchonChanged(archon) {
+    return this.changes().some(change => this.owns(archon, change));
+  }
+
+  // A setting of an archon as it is shown. egregore's default stands where the archon's own file sets nothing.
+  readArchon(archon, key) {
+    const at = { path: archon.path, key: [...archon.key, ...key] };
+    const change = this.draft.get(idOf(at));
+    const setting = archon.settings[dotted(key)];
+    const isCut = key.some((_, i) => i > 0 && this.draft.get(idOf({ ...at, key: at.key.slice(0, -i) }))?.value === null);
+    const shown = { ...at, isChanged: change !== undefined || isCut, fromGlobal: false };
+    if (change && changed(change) !== null) return { ...shown, value: changed(change), own: true };
+    const isWritten = setting?.source === "file";
+    if (change || isCut) return { ...shown, value: isWritten || isCut ? null : setting?.value ?? null, own: false };
+    return { ...shown, value: setting?.value ?? null, own: isWritten };
+  }
+
+  setArchon(archon, key, value) {
+    const at = key => ({ path: archon.path, key: [...archon.key, ...key] });
+    const table = TABLES_OF_KEYS.find(table => startsWith(key, table));
+    if (table) this.keep(at(table));
+    this.put({ ...at(key), value });
+    if (table && value === null && !this.hasOwnIn(archon, table)) this.removeArchonTable(archon, table);
+  }
+
+  hasOwnIn(archon, table) {
+    const keys = [...Object.keys(archon.settings).map(steps), ...this.changes().filter(change => isUnder(change, { path: archon.path, key: archon.key })).map(({ key }) => key.slice(archon.key.length))];
+    return keys.some(key => key.length > table.length && startsWith(key, table) && this.readArchon(archon, key).own);
+  }
+
+  removeArchonTable(archon, table) {
+    const at = { path: archon.path, key: [...archon.key, ...table] };
+    for (const [id, change] of this.draft) if (isUnder(change, at)) this.draft.delete(id);
+    this.put({ ...at, value: null });
+  }
+
+  promptOf(archon) {
+    return this.text(archon.prompt.path);
+  }
+
+  // Drafts the prompt of an archon, and has an archon that names no prompt name it.
+  setPrompt(archon, text) {
+    const { path } = archon.prompt;
+    this.put({ path, text: archon.prompt.text === null && !archon.isNew && !text ? null : text });
+    if (this.isPromptNamed(archon)) return;
+    if (text && text !== archon.prompt.text) this.namePrompt(archon);
+    else this.put({ path: archon.path, key: [...archon.key, "prompt_file"], value: null });
+  }
+
+  // Whether the file of an archon says which prompt it reads. egregore gives an archon no other.
+  isPromptNamed(archon) {
+    return Boolean(archon.isNew) || archon.settings.prompt_file?.source === "file";
+  }
+
+  // Whether the prompt that the page shows does not reach the archon, with the draft too.
+  isPromptUnused(archon) {
+    return !this.isPromptNamed(archon) && Boolean(this.promptOf(archon)) && !this.readArchon(archon, ["prompt_file"]).own;
+  }
+
+  namePrompt(archon) {
+    const { path } = archon.prompt;
+    // A relative path in a table starts at the folder that the daemon runs in.
+    this.put({ path: archon.path, key: [...archon.key, "prompt_file"], value: archon.key.length ? path : path.slice(folderOf(path).length + 1) });
+  }
+
+  addArchon(project, name) {
+    const folder = this.archonsFolder(project);
+    const path = `${folder}/${name}.toml`;
+    this.put({ path, key: ["harness"], value: "claude" });
+    this.put({ path, key: ["prompt_file"], value: `${name}.md` });
+    this.put({ path: `${folder}/${name}.md`, text: NEW_PROMPT });
+    return fullName(project, name);
+  }
+
+  // Drafts the removal of an archon, with everything that names it alone.
+  removeArchon(archon) {
+    for (const slot of this.slotsOf(archon.full_name).reverse()) this.removeSlot(slot);
+    for (const [id, change] of this.draft) if (this.owns(archon, change) && change.key?.[0] !== "role_slots") this.draft.delete(id);
+    this.touch();
+    if (archon.isNew) return;
+    this.put(archon.key.length ? { path: archon.path, key: archon.key, value: null } : { path: archon.path, text: null });
+    const { prompt } = archon;
+    const isShared = this.placedArchons().some(other => other.full_name !== archon.full_name && other.prompt.path === prompt.path);
+    if (prompt.text !== null && !isShared && folderOf(prompt.path) === this.archonsFolder(archon.project)) this.put({ path: prompt.path, text: null });
+    this.removeTable(null, ["agents", archon.full_name]);
+    if (archon.project !== null) this.removeTable(null, ["projects", archon.project, "archons", archon.name]);
+  }
+
+  // The aeon in the shape of an archon. Its table is in the machine config, and its prompt is egregore's own.
+  aeon() {
+    return { name: "aeon", full_name: "aeon", project: null, path: this.livePlace(null).path, key: ["aeon"], settings: {}, prompt: { path: null, text: null }, error: null, isAeon: true };
+  }
+
+  // egregore runs the aeon while its table is there, even an empty one.
+  isAeonOn() {
+    const { own, value } = this.read(null, ["aeon", "watch_minutes"]);
+    return own || (value !== null && !this.isAeonRemoved());
+  }
+
+  isAeonRemoved() {
+    return this.draft.get(idOf({ path: this.livePlace(null).path, key: ["aeon"] }))?.value === null;
+  }
+
+  turnAeonOff() {
+    for (const slot of this.slotsOf("aeon").reverse()) this.removeSlot(slot);
+    this.removeTable(null, ["aeon"]);
+  }
+
+  turnAeonOn() {
+    if (!this.isAeonRemoved()) return this.set(null, ["aeon", "watch_minutes"], 15);
+    // Its entries of `role_slots` went with the table, and come back with it.
+    const { path } = this.livePlace(null);
+    const isOff = change => change.path === path && change.value === null && (same(change.key, ["aeon"]) || (change.key?.[0] === "role_slots" && this.slotRole(change) === "aeon"));
+    for (const [id, change] of this.draft) if (isOff(change)) this.draft.delete(id);
     this.touch();
   }
 
@@ -410,13 +641,22 @@ export class Values {
   }
 }
 
+// The name that egregore gives an archon of a project, which `configPlaces` gives once its file is written.
+function fullName(project, name) {
+  return project === null ? name : `${project.toLowerCase().replaceAll("/", "__").replace(/[^a-z0-9_-]/g, "-")}__${name}`;
+}
+
 // The keys that a place's own file sets in the table at `key`, or null for a table that it does not have. An MCP server
 // is known by its name alone.
 function tableOnDisk(place, key) {
   if (key.at(-2) === "mcp_servers") return place.settings[dotted(key.slice(0, -1))]?.value?.includes(key.at(-1)) ? [] : null;
+  const byDefault = same(key.slice(-2), ["watch", "factory"]) ? `${dotted(key)}.events` : SET_WHEN_EMPTY[dotted(key)];
+  if (byDefault) return (place.settings[byDefault]?.value ?? null) === null ? null : [];
   const names = Object.entries(place.settings).filter(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`)).map(([name]) => name);
   return names.length ? names : null;
 }
+
+const withoutNulls = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null));
 
 // What a change writes, or null for one that removes.
 export function changed(change) {

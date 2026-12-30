@@ -210,6 +210,57 @@ struct ArchonSummary {
   lastBatchOutcome @10 :Text;
 }
 
+# A pending mailbox item.
+struct ArchonMail {
+  id @0 :Text;
+  title @1 :Text;
+  body @2 :Text;
+  # Both are empty when the item has no sender, such as an event.
+  fromRole @3 :Text;
+  fromId @4 :Text;
+  source @5 :Text;
+  # Seconds since the epoch.
+  arrivedAt @6 :UInt64;
+}
+
+struct ArchonWake {
+  # Seconds since the epoch.
+  firedAt @0 :UInt64;
+  trigger @1 :Text;
+  outcome @2 :Text;
+  # Input, cached input, and output.
+  tokens @3 :UInt64;
+}
+
+struct ArchonActivity {
+  name @0 :Text;
+  state @1 :Text;
+  hasSession @2 :Bool;
+  hasNextWakeAt @3 :Bool;
+  # Seconds since the epoch.
+  nextWakeAt @4 :UInt64;
+  # Both lists have the newest first.
+  mail @5 :List(ArchonMail);
+  wakes @6 :List(ArchonWake);
+}
+
+enum ArchonChangeKind {
+  wake @0;
+  message @1;
+  dismiss @2;
+}
+
+# A change of the operator that can still be undone.
+struct ArchonChange {
+  id @0 :UInt64;
+  kind @1 :ArchonChangeKind;
+  agent @2 :Text;
+  # Milliseconds since the epoch.
+  undoUntilMs @3 :UInt64;
+  # The full undo time.
+  undoMs @4 :UInt64;
+}
+
 struct ArchonAlarmRecord {
   id @0 :Text;
   agentName @1 :Text;
@@ -236,6 +287,15 @@ interface ArchonControl {
   scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
   cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
   listAlarms @9 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
+  # Only the operator can call the methods below. No grant of an agent allows them.
+  archonActivity @10 () -> (archons :List(ArchonActivity), changes :List(ArchonChange));
+  # Wakes `agent` when the undo time ends. `changed` is false, and `id` is unset, while such a wake already waits.
+  wakeArchon @11 (agent :Text) -> (changed :Bool, id :UInt64);
+  # Queues `text` for `agent`, which gets it when the undo time ends.
+  messageArchon @12 (agent :Text, text :Text) -> (id :UInt64);
+  # Dismisses an item at once. It fails when the item is not pending, such as while a turn reads it.
+  dismissMail @13 (agent :Text, itemId :Text) -> (id :UInt64);
+  undoArchonChange @14 (id :UInt64) -> ();
 }
 
 interface SwarmService {

@@ -6,12 +6,13 @@ use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, PollingUndo, TerminalInfo,
 };
 use egregore_swarm_core::wire::{
-    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_archon_alarm,
-    read_archon_summary, read_cooldown, read_held_message, read_log_record, read_polling_undo, read_terminal,
-    to_capnp_closure, to_capnp_polling, write_mailbox_item_request,
+    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_archon_activity,
+    read_archon_alarm, read_archon_change, read_archon_summary, read_cooldown, read_held_message, read_log_record,
+    read_polling_undo, read_terminal, to_capnp_closure, to_capnp_polling, write_mailbox_item_request,
 };
 use egregore_swarm_core::{
-    AgentAlarm, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    AgentAlarm, ArchonActivity, ArchonChange, ArchonSummary, AttachPreparation, ItemClosure, MuteAction,
+    RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -480,6 +481,76 @@ pub async fn rpc_list_alarms(service: &sc::swarm_service::Client, agent: &str) -
         out.push(read_archon_alarm(reader).map_err(|err| Error::Ipc(err.to_string()))?);
     }
     Ok(out)
+}
+
+/// Reads what the operator sees of every archon, with the changes that can still be undone, oldest first.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or when the caller is an agent.
+pub async fn rpc_archon_activity(
+    service: &sc::swarm_service::Client,
+) -> Result<(Vec<ArchonActivity>, Vec<ArchonChange>)> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let resp = ctrl.archon_activity_request().send().promise.await?;
+    let answer = resp.get()?;
+    let archons = answer.get_archons()?.iter().map(read_archon_activity).collect::<capnp::Result<_>>()?;
+    let changes = answer.get_changes()?.iter().map(read_archon_change).collect::<capnp::Result<_>>()?;
+    Ok((archons, changes))
+}
+
+/// Wakes `agent` once the undo time ends, and returns the id for [`rpc_undo_archon_change`]. Returns `None` while such
+/// a wake already waits.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when no archon has this name, the caller is an agent, or the RPC fails.
+pub async fn rpc_wake_archon(service: &sc::swarm_service::Client, agent: &str) -> Result<Option<u64>> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.wake_archon_request();
+    req.get().set_agent(agent);
+    let resp = req.send().promise.await?;
+    let answer = resp.get()?;
+    Ok(answer.get_changed().then_some(answer.get_id()))
+}
+
+/// Sends `text` to `agent`, which gets it once the undo time ends, and returns the id for [`rpc_undo_archon_change`].
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when `text` is blank, no archon has this name, the caller is an agent, or the RPC fails.
+pub async fn rpc_message_archon(service: &sc::swarm_service::Client, agent: &str, text: &str) -> Result<u64> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.message_archon_request();
+    req.get().set_agent(agent);
+    req.get().set_text(text);
+    Ok(req.send().promise.await?.get()?.get_id())
+}
+
+/// Dismisses the pending mailbox item `item_id` of `agent`, and returns the id for [`rpc_undo_archon_change`].
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when the item is not pending, the caller is an agent, or the RPC fails.
+pub async fn rpc_dismiss_mail(service: &sc::swarm_service::Client, agent: &str, item_id: &str) -> Result<u64> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.dismiss_mail_request();
+    req.get().set_agent(agent);
+    req.get().set_item_id(item_id);
+    Ok(req.send().promise.await?.get()?.get_id())
+}
+
+/// Undoes the wake, message, or dismissal `id`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when the change can no longer be undone, the caller is an agent, or the RPC fails.
+pub async fn rpc_undo_archon_change(service: &sc::swarm_service::Client, id: u64) -> Result<()> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.undo_archon_change_request();
+    req.get().set_id(id);
+    req.send().promise.await?;
+    Ok(())
 }
 
 #[cfg(test)]

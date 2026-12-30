@@ -71,6 +71,22 @@ An archon that leaves the config is retired. It gets no wakes and no mail, `egre
 
 A changed schedule moves the next wake. An hour that passed before the change does not wake the archon. A changed prompt, model, or harness takes effect at the next wake, in a new process.
 
+[[Desktop window#The Archons page]] adds, changes, and removes archons too.
+
+## Wake, message, and dismiss
+
+The operator wakes an archon, sends it a message, and dismisses its mail from the window.
+
+| Action | When it applies | Undo |
+|---|---|---|
+| Wake | When the undo time ends. A second wake while one waits changes nothing. | The archon is not woken |
+| Message | When the undo time ends. The message goes to the mailbox as the operator's and wakes the archon. | The message is not sent |
+| Dismiss | At once, while the item is pending. An item that the archon reads cannot be dismissed. | The item is pending again |
+
+The undo time is `undo_secs` ([[Machine config]]). A daemon that stops in that time drops a wake, and delivers a message after it starts again. Neither can be undone after a restart.
+
+The window also shows when each archon wakes next. The daemon computes it with the rules that decide a wake. The time is unknown while the archon is at `agent_wakes_per_day` and only other agents' messages wait.
+
 ## The projects an archon may change
 
 ```toml

@@ -3,6 +3,7 @@
 //! Cap'n Proto RPC server implementing `SwarmObserver`, `LogStream`, `DaemonControl`, `SwarmControl`,
 //! `MailboxIngress`, `ArchonControl`, and per-agent grant attenuation.
 
+mod archon_changes;
 mod capabilities;
 mod handle;
 mod persistent;
@@ -16,7 +17,9 @@ pub use handle::{
     Clock, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister,
     SwarmHandle, TerminalLister, UndoTime,
 };
-pub use persistent::{ArchonSwarmBackend, CompleteAttachHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook};
+pub use persistent::{
+    ArchonSwarmBackend, CompleteAttachHook, NextWakeHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook,
+};
 
 #[cfg(test)]
 mod tests {

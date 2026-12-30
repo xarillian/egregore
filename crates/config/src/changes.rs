@@ -1,5 +1,6 @@
 //! Several changes to the machine config, manifests, rules, and instruction files, checked and written together.
 
+mod archons;
 mod scope;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -184,6 +185,9 @@ impl Attempt {
             }
         }
         if attempt.refusal.is_none() {
+            attempt.refusal = archons::refusal(machine, &attempt.texts)?;
+        }
+        if attempt.refusal.is_none() {
             attempt.refusal = attempt.empty_rules_refusal(machine, &scope)?;
         }
         Ok(attempt)
@@ -192,7 +196,7 @@ impl Attempt {
     /// Applies `changes` to the file at `path`, and leaves the file out when they are refused.
     fn apply(&mut self, scope: &Scope, path: &Path, changes: &[&Change], on_disk: &Texts) -> Result<()> {
         let before = on_disk.read(path)?;
-        match scope.target(path).and_then(|target| after(scope, &target, before.as_deref(), changes)) {
+        match scope.target(path).and_then(|target| after(&target, before.as_deref(), changes)) {
             Ok(after) => {
                 self.texts.draft(path.to_path_buf(), after.clone());
                 if before != after {
@@ -214,7 +218,7 @@ impl Attempt {
                 continue;
             }
             let manifest = self.texts.read(&ProjectConfig::manifest_path(&root))?.unwrap_or_default();
-            let defaults = defaults_in(&machine.config, self.texts.read(&machine.config)?.as_deref());
+            let defaults = self.defaults(&machine.config)?;
             if ProjectConfig::layered(&manifest, &defaults).is_ok_and(|config| kind.is_judged(&config)) {
                 let reason = reason(no_rules_in(&root.join(kind.dir())));
                 return Ok(Some(Refusal { change: None, path: file.path.clone(), reason }));
@@ -222,10 +226,18 @@ impl Attempt {
         }
         Ok(None)
     }
+
+    /// Returns the `[defaults]` of the machine config at `path`. A config that does not load has none.
+    fn defaults(&self, path: &Path) -> Result<ManifestDefaults> {
+        let text = self.texts.read(path)?.unwrap_or_default();
+        let archons = ArchonFiles::beside_with(path, &self.texts);
+        let config = archons.and_then(|archons| DaemonConfig::parse_beside(&text, &archons));
+        Ok(config.map_or_else(|_| ManifestDefaults::default(), |config| config.defaults))
+    }
 }
 
 /// Returns the text of a file after `changes`, checked as egregore loads it.
-fn after(scope: &Scope, target: &Target, before: Option<&str>, changes: &[&Change]) -> Result<Option<String>> {
+fn after(target: &Target, before: Option<&str>, changes: &[&Change]) -> Result<Option<String>> {
     let (mut removals, mut ordered): (Vec<&Change>, Vec<&Change>) =
         changes.iter().partition(|change| change.removed_index().is_some());
     removals.sort_by_key(|change| std::cmp::Reverse(change.removed_index()));
@@ -235,7 +247,7 @@ fn after(scope: &Scope, target: &Target, before: Option<&str>, changes: &[&Chang
         text = changed(target, text, change)?;
     }
     if let Some(text) = &text {
-        target.check(text, scope)?;
+        target.check(text)?;
     }
     Ok(text)
 }
@@ -272,12 +284,6 @@ fn names(key: &[Step]) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Returns the `[defaults]` in `text`, the machine config at `path`. A config that does not load has none.
-fn defaults_in(path: &Path, text: Option<&str>) -> ManifestDefaults {
-    let load = |text| DaemonConfig::parse_beside(text, &ArchonFiles::beside(path).ok()?).ok();
-    text.and_then(load).map(|config| config.defaults).unwrap_or_default()
-}
-
 /// Returns what went wrong, without the kind of error in front of it.
 fn reason(err: Error) -> String {
     if let Error::Classifier(reason) = err { reason } else { err.into_reason() }
@@ -312,9 +318,10 @@ impl Plan {
                 return Err(Error::Config(format!("{} changed since you opened it", file.path.display())));
             }
         }
-        let staged: Vec<(&FileChange, Option<StagedFile>)> = self
-            .files
-            .iter()
+        let mut files: Vec<&FileChange> = self.files.iter().collect();
+        files.sort_by_key(|file| WriteTurn::of(file));
+        let staged: Vec<(&FileChange, Option<StagedFile>)> = files
+            .into_iter()
             .map(|file| Ok((file, file.after.as_ref().map(|text| stage_through_links(&file.path, text)).transpose()?)))
             .collect::<Result<_>>()?;
         let mut written: Vec<&FileChange> = Vec::new();
@@ -344,6 +351,29 @@ impl Plan {
     }
 }
 
+/// When a plan writes a file. The daemon can reload between two writes, and it refuses a machine config that names an
+/// archon without a file, and an archon without its prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WriteTurn {
+    Prompt,
+    Archon,
+    Rest,
+    Deletion,
+}
+
+impl WriteTurn {
+    fn of(file: &FileChange) -> Self {
+        let is_beside_archons = file.path.parent().is_some_and(|dir| dir.ends_with("archons"));
+        let extension = file.path.extension().and_then(|extension| extension.to_str());
+        match (&file.after, extension) {
+            (None, _) => Self::Deletion,
+            (Some(_), Some("md")) if is_beside_archons => Self::Prompt,
+            (Some(_), Some("toml")) if is_beside_archons => Self::Archon,
+            (Some(_), _) => Self::Rest,
+        }
+    }
+}
+
 /// Gives each of `written` its old text back. Returns the end of an error message that names the ones that failed.
 fn restore(written: &[&FileChange]) -> String {
     let failed: Vec<String> = written
@@ -364,5 +394,7 @@ fn restore(written: &[&FileChange]) -> String {
     }
 }
 
+#[cfg(test)]
+mod archons_tests;
 #[cfg(test)]
 mod tests;
