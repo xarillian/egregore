@@ -147,6 +147,8 @@ pub(crate) struct FakeKeys {
     pub(crate) refusal: Option<String>,
     /// Why the fake refuses to show its keys and to skip one, when set.
     pub(crate) unread: Option<String>,
+    /// How many skips the fake refused.
+    pub(crate) refused_skips: usize,
     /// The row before the last change.
     before: Option<KeyRow>,
 }
@@ -160,6 +162,7 @@ impl FakeKeys {
             typed: Vec::new(),
             refusal: None,
             unread: None,
+            refused_skips: 0,
             before: None,
         }
     }
@@ -653,6 +656,7 @@ impl kc::key_desk::Server for Server {
     ) -> capnp::Result<()> {
         self.with_keys(|keys| {
             if let Some(reason) = &keys.unread {
+                keys.refused_skips += 1;
                 return Err(refused(reason));
             }
             keys.page.request = None;
