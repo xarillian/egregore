@@ -198,7 +198,7 @@ fn rewritten(old: &[String], indent: usize, value: &Value, style: TextStyle) -> 
     {
         return Some([vec![first.clone()], items].concat());
     }
-    let is_block_text = header.starts_with(['>', '|']);
+    let is_block_text = opens_block_text(header);
     // An emptied list has no item left for its comments to belong to.
     let is_emptied = matches!(value, Value::Sequence(items) if items.is_empty());
     if !is_block_text && !is_emptied && has_comment(rest) {
@@ -224,7 +224,7 @@ fn rewritten_items(old: &[String], items: &[Value]) -> Option<Vec<String>> {
             continue;
         }
         let changed = left.get_mut(index).filter(|_| keeps_length).and_then(Option::take);
-        if changed.as_ref().and_then(|old| old.lines.get(1..)).is_some_and(has_comment) {
+        if changed.as_ref().is_some_and(OldItem::has_comment_below_its_first_line) {
             return None;
         }
         let (above, comment) = changed.map(|old| (old.above, old.comment)).unwrap_or_default();
@@ -238,6 +238,11 @@ fn rewritten_items(old: &[String], items: &[Value]) -> Option<Vec<String>> {
 /// Takes the first of `items` that holds `value`.
 fn take_equal(items: &mut [Option<OldItem>], value: &Value) -> Option<OldItem> {
     items.iter_mut().find(|item| item.as_ref().is_some_and(|item| item.value == *value))?.take()
+}
+
+/// Returns whether `value` starts a text in which a `#` is no comment.
+fn opens_block_text(value: &str) -> bool {
+    value.trim_start().starts_with(['>', '|'])
 }
 
 fn has_comment(lines: &[String]) -> bool {
@@ -259,6 +264,14 @@ struct OldItem {
     /// The comment that ends its first line, with the spaces before it.
     comment: String,
     value: Value,
+}
+
+impl OldItem {
+    fn has_comment_below_its_first_line(&self) -> bool {
+        let Some((first, rest)) = self.lines.split_first() else { return false };
+        let is_block_text = first.trim_start().strip_prefix('-').is_some_and(opens_block_text);
+        !is_block_text && has_comment(rest)
+    }
 }
 
 fn old_list(lines: &[String]) -> Option<OldList> {

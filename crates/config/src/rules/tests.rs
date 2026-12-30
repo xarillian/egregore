@@ -417,6 +417,15 @@ fn an_item_over_several_lines_is_replaced_unless_a_comment_inside_it_would_go() 
 }
 
 #[test]
+fn an_item_of_block_text_with_a_number_sign_is_replaced() {
+    // Execute
+    let changed = changed("files:\n  - >-\n    docs/note #3.md\n  - b\n", &["files"], &json!(["docs/note.md", "b"]));
+
+    // Assert
+    assert_eq!(changed, "files:\n  - docs/note.md\n  - b\n");
+}
+
+#[test]
 fn a_dash_inside_an_item_starts_no_item() {
     // Setup
     let text = "files:\n  - >- # odd\n    -x.rs\n  - b\n";
