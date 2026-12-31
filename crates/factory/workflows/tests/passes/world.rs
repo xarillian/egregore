@@ -1460,6 +1460,8 @@ pub(crate) struct Runtime {
     memory_limit: Mutex<VecDeque<Option<u64>>>,
     /// The session each agent reported, by terminal name.
     sessions: Mutex<BTreeMap<String, AgentSession>>,
+    /// The models that answered each agent, with the time of the newest request to each, by terminal name.
+    models: Mutex<BTreeMap<String, BTreeMap<String, u64>>>,
     down: Mutex<Option<String>>,
 }
 
@@ -1467,6 +1469,11 @@ impl Runtime {
     /// Reports that the agent named `agent` runs in `session`.
     pub(crate) fn report_session(&self, agent: &str, session: &AgentSession) {
         lock(&self.sessions).insert(agent.to_owned(), session.clone());
+    }
+
+    /// Writes to the transcript of the agent named `agent` that `model` answered it at `at`.
+    pub(crate) fn answer_with(&self, model: &str, agent: &str, at: u64) {
+        lock(&self.models).entry(agent.to_owned()).or_default().insert(model.to_owned(), at);
     }
 
     /// Fails every pass with `error` once it has listed the terminals, until given `None`.
@@ -1510,7 +1517,8 @@ impl SwarmRuntimeState for Runtime {
         Ok(())
     }
     fn agent_readings(&self) -> Result<AgentReadings> {
-        Ok(AgentReadings { sessions: lock(&self.sessions).clone(), ..AgentReadings::default() })
+        let (sessions, models) = (lock(&self.sessions).clone(), lock(&self.models).clone());
+        Ok(AgentReadings { sessions, models, ..AgentReadings::default() })
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))

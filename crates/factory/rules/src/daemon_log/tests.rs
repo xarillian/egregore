@@ -775,6 +775,10 @@ impl StateStore for Ledger {
         Ok(None)
     }
 
+    fn record_run_model(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<()> {
         Ok(())
     }
