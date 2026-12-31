@@ -1,6 +1,7 @@
 //! Writes a change the operator approved, or a guarded file the default branch holds, into a servitor's worktree from
-//! outside its sandbox. The servitor controls every directory in its worktree, so each path resolves with `openat2` beneath the worktree and without following a
-//! symlink: a servitor that swaps a directory for a link to `~` gets a refusal, not a write to the operator's files.
+//! outside its sandbox. The servitor controls every directory in its worktree, so each path resolves beneath the
+//! worktree and without following a symlink, with `openat2` on Linux and one component at a time elsewhere: a servitor
+//! that swaps a directory for a link to `~` gets a refusal, not a write to the operator's files.
 //! The write lands in the file's own inode, since the sandbox mounts a guarded file by inode.
 
 use std::fs::File;
