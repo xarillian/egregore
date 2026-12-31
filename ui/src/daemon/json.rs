@@ -342,9 +342,7 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
         "url": issue.url,
         "labels": issue.labels,
-        // Mods bring back the removed issues of a whole project, and not one of them.
-        "actions": issue.actions.iter().filter(|action| **action != IssueActionKind::BringBack)
-            .map(|action| issue_function(*action)).collect::<Value>(),
+        "actions": issue.actions.iter().map(|action| issue_function(*action)).collect::<Value>(),
     })
 }
 

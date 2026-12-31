@@ -7,6 +7,7 @@
 //! `queryMetrics` and `issuesOutsideQueue` read too, but resolve once like an action, because no mod reads a query again
 //! and again.
 use crate::mods::to_host;
+use egregore_contracts::issue_control::IssueActionKind;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
 
@@ -52,12 +53,7 @@ pub(crate) enum Act {
     DismissMail { name: String, item: String },
     QueryMetrics { sql: String, since: Option<String>, project: Option<String> },
     StartIssue { id: String, options: Value },
-    PauseIssue { id: String },
-    ResumeIssue { id: String },
-    HoldIssue { id: String },
-    ReleaseIssue { id: String },
-    AddToQueue { id: String },
-    RemoveFromQueue { id: String },
+    ChangeIssue { id: String, action: IssueActionKind },
     BringBackRemoved { project: String },
     IssuesOutsideQueue { query: String },
 }

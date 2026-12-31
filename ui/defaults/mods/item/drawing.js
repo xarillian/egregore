@@ -2,7 +2,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { authorMark } from "./item.js";
-import { conditionText, isQuiet, placeOf, STEPS } from "./work.js";
+import { conditionText, placeOf, STEPS } from "./work.js";
+import { isQuiet } from "./waiting.js";
 
 const ALL_SHARES = STEPS.reduce((sum, { share }) => sum + share, 0);
 

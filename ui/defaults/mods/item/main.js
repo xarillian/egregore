@@ -12,9 +12,10 @@ import { answerBar, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressa
 import { ageOf } from "./items.js";
 import { Menu } from "./menus.js";
 import {
-  agentOf, answerableWork, approverOf, capitalized, conditionText, firstCondition, holdOf, isWaitingForOperator, lastAgentOf,
+  agentOf, answerableWork, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf,
   needsOf, pickMark, placeOf, specAndQuestions, viewShown, viewsOf,
 } from "./work.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 const TICK = 250;
 const NARROW = 900;
@@ -213,7 +214,7 @@ class IssuePage extends AnsweringPage {
   }
 
   workView(t) {
-    return this.text("work", [div().w_full().mt(-14).child(workBody(t, this.workItemOf(this.work), this))]);
+    return this.text("work", [div().w_full().mt(-14).child(workBody(t, this.workItemOf(this.work)))]);
   }
 
   approval(t) {

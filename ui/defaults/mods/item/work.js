@@ -1,5 +1,6 @@
 // What the page of one issue shows of its work. Every function here is pure.
 import { listedThreads, subjectOf } from "./items.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 // `share` is how wide a step is beside the others.
 export const STEPS = [
@@ -17,11 +18,6 @@ const STAGES = { spec: "spec", spec_review: "spec", implementation: "implement",
 
 // The live agent whose work fits the step, else the one that came last.
 export const agentOf = ({ step, agents }) => agents.find(({ stage }) => stage === STAGES[step]) ?? agents.at(-1) ?? null;
-
-// Whether nobody has to act on a condition. The operator paused the issue, so it does not ask them for anything.
-export const isQuiet = ({ name }) => name === "paused_by_operator";
-
-export const isWaitingForOperator = (condition) => condition.waits_on === "operator" && !isQuiet(condition);
 
 // The condition the head of the page names: what waits for the operator, else the first.
 export const firstCondition = (conditions) => conditions.find(isWaitingForOperator) ?? conditions[0] ?? null;

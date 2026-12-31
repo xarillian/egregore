@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The files of one mod that another mod uses too, as source, target, and files. A mod can only import from its own
 /// folder.
-const SHARED_FILES: [(&str, &str, &[&str]); 7] = [
+const SHARED_FILES: [(&str, &str, &[&str]); 9] = [
     ("inbox", "item", THREAD_FILES),
     ("inbox", "home", THREAD_FILES),
     ("item", "home", &["acts.js", "drawing.js", "work.js"]),
@@ -19,6 +19,8 @@ const SHARED_FILES: [(&str, &str, &[&str]); 7] = [
     ("home", "add-issue", &["keys.js"]),
     ("sheet-pane", "home", &["banner.js"]),
     ("config", "archons", CONFIG_FILES),
+    ("config", "item", &["waiting.js"]),
+    ("config", "home", &["waiting.js"]),
 ];
 
 /// The files that draw and answer a thread of the Inbox.

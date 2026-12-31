@@ -174,12 +174,7 @@ impl TryFrom<Act> for Action {
             Act::DismissMail { name, item } => Self::Daemon(DaemonAction::DismissMail(name, item)),
             Act::QueryMetrics { sql, since, project } => Self::Metrics(MetricsQuery { sql, since, project }),
             Act::StartIssue { id, options } => Self::Issue(start(id, options)?),
-            Act::PauseIssue { id } => Self::change(id, IssueActionKind::Pause),
-            Act::ResumeIssue { id } => Self::change(id, IssueActionKind::Resume),
-            Act::HoldIssue { id } => Self::change(id, IssueActionKind::Hold),
-            Act::ReleaseIssue { id } => Self::change(id, IssueActionKind::Release),
-            Act::AddToQueue { id } => Self::change(id, IssueActionKind::AddToQueue),
-            Act::RemoveFromQueue { id } => Self::change(id, IssueActionKind::RemoveFromQueue),
+            Act::ChangeIssue { id, action } => Self::Issue(IssueRequest::Change(id, action)),
             Act::BringBackRemoved { project } => Self::Issue(IssueRequest::BringBackRemoved(project)),
             Act::IssuesOutsideQueue { query } => Self::Issue(IssueRequest::FindOutsideQueue(query)),
         })
@@ -189,10 +184,6 @@ impl TryFrom<Act> for Action {
 impl Action {
     fn hold(action: HeldAction) -> Self {
         Self::Board(BoardAction::Hold(action))
-    }
-
-    fn change(issue: String, action: IssueActionKind) -> Self {
-        Self::Issue(IssueRequest::Change(issue, action))
     }
 }
 
@@ -258,9 +249,14 @@ impl BoardAction {
 }
 
 impl IssueRequest {
-    /// Returns whether the daemon asks the tracker before it answers.
-    pub(super) fn asks_tracker(&self) -> bool {
-        matches!(self, Self::Change(_, IssueActionKind::AddToQueue))
+    /// Returns whether the daemon may ask the tracker before it answers, as it does for an issue outside the queue.
+    pub(super) fn may_ask_tracker(&self) -> bool {
+        matches!(self, Self::Start(..) | Self::Change(_, IssueActionKind::AddToQueue))
+    }
+
+    /// Returns whether the request changes what the factory's functions give.
+    pub(super) fn changes_issues(&self) -> bool {
+        !matches!(self, Self::FindOutsideQueue(_))
     }
 }
 

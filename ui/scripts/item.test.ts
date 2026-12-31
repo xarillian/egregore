@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { isWaitingForOperator } from "../defaults/mods/config/waiting.js";
 import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
@@ -7,7 +8,7 @@ const {
   nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf,
 } = await load("item", "work.js",
   "({ actorOf, agentOf, answerableWork, approverOf, conditionText, firstCondition, holdShown, lastAgentOf, mainAct, moreActs, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
-  { listedThreads, subjectOf });
+  { isWaitingForOperator, listedThreads, subjectOf });
 const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
 const HOUR = 3_600_000;

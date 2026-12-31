@@ -21,9 +21,9 @@ use egregore_client::{
     rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_for_operator, rpc_work_item,
     swarm_capnp as sc,
 };
-use egregore_contracts::OPEN_TERMINAL_TIMEOUT;
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::{FORGE_REQUEST_TIMEOUT, OPEN_TERMINAL_TIMEOUT};
 use egregore_ipc::rpc::{RpcTask, connect_uds};
 use serde_json::Value;
 use std::{
@@ -46,7 +46,7 @@ pub(super) struct Reader {
     terminal_opens: mpsc::UnboundedSender<Queued<String>>,
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
     issue_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
-    issue_additions: mpsc::UnboundedSender<Queued<IssueRequest>>,
+    tracker_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
 }
 
 impl Reader {
@@ -57,7 +57,7 @@ impl Reader {
             Action::OpenTerminal(archon) => self.terminal_opens.send((archon, answer)).is_ok(),
             Action::Metrics(query) => self.metrics_queries.send((query, answer)).is_ok(),
             Action::Issue(request) => {
-                let queue = if request.asks_tracker() { &self.issue_additions } else { &self.issue_requests };
+                let queue = if request.may_ask_tracker() { &self.tracker_requests } else { &self.issue_requests };
                 queue.send((request, answer)).is_ok()
             }
         };
@@ -78,8 +78,8 @@ const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_W
 /// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
 const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
-/// The daemon waits up to a minute for a tracker and says so when it gives up, which the window has to wait for.
-const TRACKER_ANSWER_WITHIN: Duration = Duration::from_secs(60).saturating_add(ANSWER_WITHIN);
+/// The daemon gives up on a tracker at [`FORGE_REQUEST_TIMEOUT`] and says so.
+const TRACKER_ANSWER_WITHIN: Duration = FORGE_REQUEST_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
 /// Starts the thread, which runs until the returned senders are dropped.
 pub(super) fn start() -> std::result::Result<Reader, String> {
@@ -91,7 +91,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (terminal_opens, for_terminals) = mpsc::unbounded_channel();
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
     let (issue_requests, for_issues) = mpsc::unbounded_channel();
-    let (issue_additions, for_additions) = mpsc::unbounded_channel();
+    let (tracker_requests, for_tracker) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
@@ -110,8 +110,12 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                 let metrics = Socket::answering_within("factory", METRICS_ANSWER_WITHIN);
                 // A query changes nothing that the window reads again.
                 let on_metrics_action = |_: &MetricsQuery| {};
-                let additions = Socket::answering_within("factory", TRACKER_ANSWER_WITHIN);
-                let on_issue_request = |_: &IssueRequest| factory_changed.notify_one();
+                let tracker = Socket::answering_within("factory", TRACKER_ANSWER_WITHIN);
+                let on_issue_request = |request: &IssueRequest| {
+                    if request.changes_issues() {
+                        factory_changed.notify_one();
+                    }
+                };
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
@@ -121,7 +125,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = perform_actions(terminals, open_terminal, for_terminals, on_open_terminal) => {}
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
                     () = perform_actions(Socket::new("factory"), change_issue, for_issues, on_issue_request) => {}
-                    () = perform_actions(additions, change_issue, for_additions, on_issue_request) => {}
+                    () = perform_actions(tracker, change_issue, for_tracker, on_issue_request) => {}
                 }
             });
         })
@@ -133,7 +137,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
         terminal_opens,
         metrics_queries,
         issue_requests,
-        issue_additions,
+        tracker_requests,
     })
 }
 

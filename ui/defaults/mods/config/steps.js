@@ -1,6 +1,7 @@
 // The steps that an issue passes through, the arrows between them, and how many issues are at each. Draws nothing, so
 // tests can run it alone.
 import { HARNESSES, approver, forge, hasSlots, judge } from "./settings.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 const never = () => false;
 const noSpec = (v, p) => v.value(p, ["spec", "enabled"]) !== true;
@@ -107,7 +108,7 @@ export function placeOf(issue) {
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";
   if (has(issue, "answering_review")) return "fix";
-  if (issue.conditions.some(({ name, waits_on }) => waits_on === "operator" && name !== "paused_by_operator")) return "yours";
+  if (issue.conditions.some(isWaitingForOperator)) return "yours";
   if (has(issue, "review_triage")) return "review";
   if (has(issue, "merge")) return "merge";
   return "ci";

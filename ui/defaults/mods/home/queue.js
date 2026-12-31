@@ -1,5 +1,6 @@
 // What the queue lists, and in which order. Every function here is pure.
-import { isWaitingForOperator, placeOf } from "./work.js";
+import { isWaitingForOperator } from "./waiting.js";
+import { placeOf } from "./work.js";
 
 const RUNNING = ["spec", "spec_review", "implementation"];
 

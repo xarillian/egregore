@@ -5,7 +5,8 @@ import { act, issueActs } from "./acts.js";
 import { conditionList, conditionMark, stepBar } from "./drawing.js";
 import { issueLink, openLink, openThread, pressable, textButton } from "./item.js";
 import { inQueue } from "./queue.js";
-import { can, conditionText, firstCondition, has, isWaitingForOperator } from "./work.js";
+import { can, conditionText, firstCondition, has } from "./work.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 const STEP_BAR = { line: 5, gap: 3, padding: 3, textSize: 13 };
 

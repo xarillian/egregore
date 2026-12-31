@@ -311,7 +311,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             }],
             url: Some("https://example.com/4".into()),
             labels: vec!["bug".into(), "p1".into()],
-            actions: vec![IssueActionKind::Pause, IssueActionKind::Hold, IssueActionKind::BringBack],
+            actions: vec![IssueActionKind::Pause, IssueActionKind::Hold],
         },
         pull_request: Some(WorkPullRequest { number: 7, url: "https://example.com/pull/7".into() }),
         agents: vec![WorkAgent {

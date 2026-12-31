@@ -2,6 +2,7 @@
 //! egregore runs live (gpui-shell), plus the `herdr` module they import.
 
 use crate::{daemon, layout::Node, links};
+use egregore_contracts::issue_control::IssueActionKind;
 use gpui::App;
 use herdr_shell::{
     Capabilities, ExecuteGrant, HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, NetworkGrant,
@@ -1407,6 +1408,14 @@ fn daemon_action(
     }
 }
 
+/// The host function that takes `action` on the issue whose ID a mod gives.
+fn change_issue(
+    machine: Option<String>,
+    action: IssueActionKind,
+) -> impl Fn(&HostArguments) -> Result<Performed, HostError> + 'static {
+    daemon_action(machine, move |a| Ok(daemon::Act::ChangeIssue { id: a.string(0)?.to_owned(), action }))
+}
+
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     let terminal = args.string(0)?;
     let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
@@ -2082,30 +2091,12 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
                 })
             }),
         )
-        .async_function(
-            "pause",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::PauseIssue { id: a.string(0)?.to_owned() })),
-        )
-        .async_function(
-            "resume",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::ResumeIssue { id: a.string(0)?.to_owned() })),
-        )
-        .async_function(
-            "hold",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::HoldIssue { id: a.string(0)?.to_owned() })),
-        )
-        .async_function(
-            "release",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::ReleaseIssue { id: a.string(0)?.to_owned() })),
-        )
-        .async_function(
-            "addToQueue",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::AddToQueue { id: a.string(0)?.to_owned() })),
-        )
-        .async_function(
-            "removeFromQueue",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::RemoveFromQueue { id: a.string(0)?.to_owned() })),
-        )
+        .async_function("pause", change_issue(machine.clone(), IssueActionKind::Pause))
+        .async_function("resume", change_issue(machine.clone(), IssueActionKind::Resume))
+        .async_function("hold", change_issue(machine.clone(), IssueActionKind::Hold))
+        .async_function("release", change_issue(machine.clone(), IssueActionKind::Release))
+        .async_function("addToQueue", change_issue(machine.clone(), IssueActionKind::AddToQueue))
+        .async_function("removeFromQueue", change_issue(machine.clone(), IssueActionKind::RemoveFromQueue))
         .async_function(
             "bringBackRemoved",
             daemon_action(machine.clone(), |a| Ok(daemon::Act::BringBackRemoved { project: a.string(0)?.to_owned() })),
