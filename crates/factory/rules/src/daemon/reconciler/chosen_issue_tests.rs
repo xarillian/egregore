@@ -6,17 +6,20 @@ use std::path::PathBuf;
 use egregore_contracts::issue_control::{IssueTriageGate, SlotGate};
 
 use super::{Dispatch, IssueTriage, OfferAdded, Reconciler, StageGuard, forecast_dispatch};
-use crate::config::TrackerKind;
-use crate::daemon::effect::{Effect, Intent, LaunchIntent};
+use crate::config::{ForgeKind, TrackerKind};
+use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::overrule::is_overruled;
 use crate::daemon::work_state::{Condition, state_of};
 use crate::daemon::world::testing::{empty_project, queued_issue};
 use crate::daemon::world::{
-    HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot, WorldView,
+    HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff,
+    WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::ports::{
-    ChosenIssue, IssueAction, IssueChange, IssueChangeState, IssueChoice, IssueId, OpenIssueQuestion, RepoId,
-    StartChoice, TerminalActivity, TerminalInfo,
+    ChosenIssue, ChosenIssues, IssueAction, IssueChange, IssueChangeState, IssueChoice, IssueId, OpenIssueQuestion,
+    RepoId, StartChoice, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 1_000;
@@ -276,4 +279,56 @@ fn a_claim_ends_the_offers_of_an_added_issue_and_keeps_it_in_the_queue() {
 
     // Assert
     assert_eq!((claimed.is_added(), claimed.added_at()), (true, None));
+}
+
+#[test]
+fn a_choice_overrules_only_what_the_pass_planned_for_its_own_issue() {
+    // Setup
+    let planned = World::new(vec![issue(5, Stage::Ready), issue(7, Stage::Ready)]).choose(5, IssueAction::Hold);
+    let intents = [5, 7].map(|number| Intent::offer_issue(repo(), IssueId::GitHub(number), ADDED_AT));
+    let removed = World::new(Vec::new()).choose(5, IssueAction::Hold).choose(7, IssueAction::RemoveFromQueue);
+    let overruled = |chosen_now: &ChosenIssues| {
+        planned.see(|view| intents.each_ref().map(|intent| is_overruled(view, chosen_now, intent)))
+    };
+
+    // Execute
+    let unchanged = overruled(&planned.ledger.issue_choices);
+    let changed = overruled(&removed.ledger.issue_choices);
+
+    // Assert
+    assert_eq!(unchanged, [false, false]);
+    assert_eq!(changed, [false, true]);
+}
+
+#[test]
+fn a_pause_during_a_pass_overrules_the_message_to_its_own_agent_and_to_no_other() {
+    // Setup
+    let agent_on = |number: u64| {
+        let mut agent = TerminalInfo { address: format!("t-{number}"), ..working_agent() };
+        agent.labels.insert(ISSUE_LABEL.to_owned(), number.to_string());
+        agent
+    };
+    let planned = World::new(Vec::new()).change(|world| {
+        world.snapshot.projects[0].tracker = TrackerKind::GitHub;
+        world.snapshot.terminals = vec![agent_on(5), agent_on(7)];
+    });
+    let messages = [5, 7].map(|number| {
+        let notice = BranchUpdateNotice {
+            repo: repo(),
+            forge: ForgeKind::GitHub,
+            pr_number: number,
+            head_ref: format!("issue-{number}"),
+            default_branch: "main".to_owned(),
+            old_head_sha: "a1".to_owned(),
+            new_head_sha: "b2".to_owned(),
+        };
+        Intent::message_agent(MessagePurpose::BranchUpdated(Box::new(notice)), format!("t-{number}"))
+    });
+    let paused = World::new(Vec::new()).choose(7, IssueAction::Pause).ledger.issue_choices;
+
+    // Execute
+    let overruled = planned.see(|view| messages.each_ref().map(|message| is_overruled(view, &paused, message)));
+
+    // Assert
+    assert_eq!(overruled, [false, true]);
 }

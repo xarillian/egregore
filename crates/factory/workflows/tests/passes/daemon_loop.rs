@@ -594,6 +594,30 @@ fn a_paused_factory_observes_again_only_once_a_whole_interval_has_passed() -> Te
 }
 
 #[test]
+fn a_paused_factory_observes_at_its_next_step_once_it_is_asked_to() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+
+    // Execute
+    driven_by(
+        &factory,
+        &PassContext::default(),
+        || 1_000,
+        |controller| {
+            controller.stand_by();
+            factory.app.open_pull_request(7, 42);
+            controller.observe_next();
+            controller.stand_by();
+        },
+    )?;
+
+    // Assert
+    let changes = factory.changes()?;
+    assert!(changes.contains(&"PR 7 state open".to_owned()), "{changes:?}");
+    Ok(())
+}
+
+#[test]
 fn a_pull_request_observed_while_paused_stays_on_its_branch_when_the_forge_fails() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

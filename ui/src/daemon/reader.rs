@@ -71,6 +71,8 @@ impl Reader {
 
 #[cfg(test)]
 pub(crate) mod rounds;
+#[cfg(test)]
+mod tests;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.

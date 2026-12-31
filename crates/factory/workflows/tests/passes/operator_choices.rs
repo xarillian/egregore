@@ -1,14 +1,16 @@
 //! What the operator chose about single issues, through whole passes.
 
 use egregore_contracts::DaemonPollingState;
-use egregore_factory_rules::daemon::effect::STOP_REQUEST_MESSAGE;
-use egregore_factory_rules::daemon::world::is_busy_status;
+use egregore_contracts::work::Step;
+use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
+use egregore_factory_rules::daemon::world::{ISSUE_LABEL, is_busy_status};
 use egregore_factory_rules::ports::{
     HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
-    SlotGate, Stage, StartChoice, StopRequest, UndoTime,
+    SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
-use egregore_factory_workflows::work_registry::Reading;
+use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
+use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 
 use crate::daemon_loop::driven_with;
 use crate::published::Published;
@@ -338,5 +340,102 @@ fn an_issue_that_its_agent_sent_back_after_a_start_does_not_start_again() -> Tes
 
     // Assert
     assert_eq!(launched(&factory), ["#42"]);
+    Ok(())
+}
+
+/// Returns a factory with a working agent on issues 42 and 43, and what a pass published of them.
+fn with_an_agent_on_each_of_two_issues() -> TestResult<(Factory, Published)> {
+    let factory = with_two_slots_and_two_ready_issues()?;
+    let published = Published::new("issue-agents");
+    run_pass(&factory.config, &factory.projects(), &factory.deps(), 14, 1_000, &PassContext::default())?;
+    run_pass(&factory.config, &factory.projects(), &factory.deps(), 14, 1_100, &published.context())?;
+    sent_to_agents(&factory)?;
+    Ok((factory, published))
+}
+
+fn agents_on(factory: &Factory, number: u64, registry: Option<&WorkRegistry>) -> IssueAgents {
+    IssueAgents::on(factory.app.repo.clone(), IssueId::GitLab(number), registry)
+}
+
+/// Returns the terminals of the agents, in the order of their issues.
+fn by_issue(factory: &Factory) -> TestResult<Vec<TerminalInfo>> {
+    let mut terminals = factory.herdr.list_terminals()?;
+    terminals.sort_by_key(|terminal| terminal.labels.get(ISSUE_LABEL).cloned());
+    Ok(terminals)
+}
+
+/// Returns and forgets what each agent was sent, in the order of their issues.
+fn sent_to_agents(factory: &Factory) -> TestResult<Vec<Vec<String>>> {
+    let names = by_issue(factory)?.into_iter().filter_map(|terminal| terminal.name);
+    Ok(names.map(|name| factory.herdr.take_sent(&name)).collect())
+}
+
+#[test]
+fn a_pause_and_a_resume_reach_only_the_agents_of_their_own_issue_and_each_of_them_once() -> TestResult {
+    // Setup
+    let (factory, _published) = with_an_agent_on_each_of_two_issues()?;
+    let deps = factory.deps();
+    let [first, second] = [42, 43].map(|number| agents_on(&factory, number, None));
+    let pause = |agents, at| pause_issue(deps.launcher, deps.ledger, deps.log, agents, at);
+    let resume = |agents, since| resume_issue(deps.launcher, deps.ledger, deps.log, agents, since, 1_400);
+
+    // Execute
+    pause(&first, 1_200)?;
+    pause(&first, 1_210)?;
+    let first_paused = sent_to_agents(&factory)?;
+    pause(&second, 1_220)?;
+    let second_paused = sent_to_agents(&factory)?;
+    resume(&first, 1_201)?;
+    let resumed_too_late = sent_to_agents(&factory)?;
+    resume(&first, 1_200)?;
+    let first_resumed = sent_to_agents(&factory)?;
+
+    // Assert
+    let [stop, go_on] = [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE].map(|message| vec![message.to_owned()]);
+    assert_eq!(first_paused, [stop.clone(), Vec::new()]);
+    assert_eq!(second_paused, [Vec::new(), stop]);
+    assert_eq!(resumed_too_late, [Vec::<String>::new(), Vec::new()]);
+    assert_eq!(first_resumed, [go_on, Vec::new()]);
+    Ok(())
+}
+
+#[test]
+fn an_agent_whose_label_names_other_work_counts_for_the_issue_that_the_daemon_saw_it_on() -> TestResult {
+    // Setup
+    let (factory, published) = with_an_agent_on_each_of_two_issues()?;
+    let mut terminals = by_issue(&factory)?;
+    for terminal in &mut terminals {
+        terminal.labels.insert(ISSUE_LABEL.to_owned(), "99".to_owned());
+    }
+
+    // Execute
+    let [seen, unseen] = [Some(&published.work), None].map(|registry| {
+        let agents = agents_on(&factory, 42, registry);
+        terminals.iter().map(|terminal| agents.work_in(terminal)).collect::<Vec<_>>()
+    });
+
+    // Assert
+    assert_eq!((seen, unseen), (vec![true, false], vec![false, false]));
+    Ok(())
+}
+
+#[test]
+fn the_registry_locates_an_issue_only_in_a_published_project() -> TestResult {
+    // Setup
+    let (factory, published) = with_an_agent_on_each_of_two_issues()?;
+    let repo = &factory.app.repo;
+
+    // Execute
+    let located = ["#42", "#99"].map(|issue| published.work.locate(&format!("{repo}{issue}")).flatten());
+    let elsewhere = published.work.locate("elsewhere/app#42");
+    let trackers = published.work.trackers().ok_or("nothing was published")?;
+
+    // Assert
+    let [working, unread] = located.map(|issue| issue.map(|issue| (issue.repo, issue.issue_id, issue.step)));
+    assert_eq!(working, Some((repo.clone(), IssueId::GitLab(42), Some(Step::Implementation))));
+    assert_eq!(unread, Some((repo.clone(), IssueId::GitLab(99), None)));
+    assert_eq!(elsewhere, Some(None));
+    assert!(trackers.contains_key(repo), "{trackers:?}");
+    assert!(WorkRegistry::new().locate("elsewhere/app#42").is_none());
     Ok(())
 }

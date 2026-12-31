@@ -122,3 +122,25 @@ const fn holds_agent(condition: &Condition) -> bool {
             | Condition::Starting { .. }
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{IssueAction, IssueChoice};
+
+    #[test]
+    fn only_a_hold_keeps_a_mergeable_pull_request_from_merging() {
+        // Setup
+        let mergeable =
+            UnchosenState { step: Step::PullRequest, waits: vec![Wait::Now(Condition::Merge)], pull_request: Some(8) };
+        let choices = [IssueAction::AddToQueue, IssueAction::Hold]
+            .map(|action| ChosenIssue { choice: IssueChoice::default().after(action, 900), change: None });
+
+        // Execute
+        let conditions = choices.map(|chosen| mergeable.under(Some(&chosen), 1_000).map(|state| state.conditions));
+
+        // Assert
+        let expected = [Condition::Merge, Condition::HeldByOperator { until: None }];
+        assert_eq!(conditions, expected.map(|condition| Some(vec![condition])));
+    }
+}

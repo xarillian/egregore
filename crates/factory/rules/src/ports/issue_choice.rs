@@ -345,3 +345,111 @@ pub trait IssueChoiceStore {
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn drop_choices_of_closed_issues(&self, repo: &RepoId) -> Result<()>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: StartChoice = StartChoice { triage: IssueTriageGate::Skipped, slots: SlotGate::Respected, at: 900 };
+
+    /// Returns an issue whose last change, `action`, can be undone until millisecond 1,005,500.
+    fn changed(action: IssueAction, state: IssueChangeState) -> ChosenIssue {
+        let change = IssueChange {
+            id: 1,
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue: IssueId::GitHub(7),
+            action,
+            before: IssueChoice::default(),
+            undo_until_ms: 1_005_500,
+            undo_ms: 10_000,
+            state,
+        };
+        ChosenIssue { choice: IssueChoice::default(), change: Some(change) }
+    }
+
+    #[test]
+    fn only_a_start_and_a_resume_wait_for_the_undo_time() {
+        // Setup
+        let actions = [
+            IssueAction::Start(START),
+            IssueAction::Pause,
+            IssueAction::Resume,
+            IssueAction::Hold,
+            IssueAction::Release,
+            IssueAction::AddToQueue,
+            IssueAction::RemoveFromQueue,
+            IssueAction::BringBack,
+        ];
+
+        // Execute
+        let waiting = actions.map(IssueAction::waits);
+
+        // Assert
+        assert_eq!(waiting, [true, false, true, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_new_change_applies_the_one_before_it_only_when_that_waits_and_is_of_another_kind() {
+        // Setup
+        let resume = |state| changed(IssueAction::Resume, state).change.expect("change");
+        let cases = [
+            (IssueChangeState::Waiting, IssueActionKind::Hold),
+            (IssueChangeState::Waiting, IssueActionKind::Resume),
+            (IssueChangeState::Applied, IssueActionKind::Hold),
+            (IssueChangeState::Applied, IssueActionKind::Resume),
+            (IssueChangeState::NotApplied, IssueActionKind::Hold),
+        ];
+
+        // Execute
+        let settled = cases.map(|(state, next)| resume(state).is_settled_by(next));
+
+        // Assert
+        assert_eq!(settled, [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn an_undo_time_starts_in_the_second_of_its_change_and_ends_its_length_later() {
+        // Setup
+        let undo = UndoTime { from_ms: 900_500, length_ms: 10_000 };
+
+        // Execute
+        let times = (undo.from_secs(), undo.until_ms());
+
+        // Assert
+        assert_eq!(times, (900, 910_500));
+    }
+
+    #[test]
+    fn a_released_pull_request_stays_held_until_its_release_can_no_longer_be_undone() {
+        // Setup
+        let released = changed(IssueAction::Release, IssueChangeState::Applied);
+        let held = ChosenIssue { choice: IssueChoice::default().after(IssueAction::Hold, 900), change: None };
+        let paused = changed(IssueAction::Pause, IssueChangeState::Applied);
+
+        // Execute
+        let ends = [1_005, 1_006].map(|now| released.just_released(now));
+        let is_held = [&released, &held, &paused].map(|chosen| [1_005, 1_006].map(|now| chosen.is_held(now)));
+
+        // Assert
+        assert_eq!(ends, [Some(1_006), None]);
+        assert_eq!(is_held, [[true, false], [true, true], [false, false]]);
+    }
+
+    #[test]
+    fn the_queue_lists_an_issue_that_the_operator_added_or_whose_start_still_waits() {
+        // Setup
+        let added = ChosenIssue { choice: IssueChoice::default().after(IssueAction::AddToQueue, 900), change: None };
+        let start = IssueAction::Start(START);
+        let starts = [IssueChangeState::Waiting, IssueChangeState::Applied, IssueChangeState::NotApplied]
+            .map(|state| changed(start, state));
+
+        // Execute
+        let waiting = starts.each_ref().map(ChosenIssue::waiting_start);
+        let listed = starts.each_ref().map(ChosenIssue::is_in_queue);
+
+        // Assert
+        assert_eq!(waiting, [Some((START, 1_006)), None, None]);
+        assert_eq!(listed, [true, false, false]);
+        assert!(added.is_in_queue());
+    }
+}
