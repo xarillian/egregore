@@ -2,6 +2,7 @@
 
 mod choices;
 mod diff;
+mod reviews;
 mod view;
 
 #[cfg(test)]
@@ -14,12 +15,14 @@ pub use view::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
+use crate::config::{
+    AdversarialReviewConfig, AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail,
+};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment, IssueId,
-    OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
+    AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun,
+    ForgeComment, IssueId, OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
@@ -202,6 +205,8 @@ pub struct ProjectWorld {
     /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
     /// machine's `[aeon]` to it.
     pub spec_approval: SpecApproval,
+    /// Who reviews a change before its pull request opens, from the manifest's `[adversarial_review]`.
+    pub adversarial_review: AdversarialReviewConfig,
     /// When and how often the daemon hands a pull request to an agent for repair, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
@@ -317,6 +322,12 @@ impl WorldSnapshot {
 #[must_use]
 pub fn fingerprint_of(terminal: &TerminalInfo) -> Option<Fingerprint> {
     terminal.labels.get(FINGERPRINT_LABEL).and_then(|label| Fingerprint::parse(label))
+}
+
+/// Returns whether `terminal` is an agent that reviews the change of another agent.
+#[must_use]
+pub fn is_reviewer(terminal: &TerminalInfo) -> bool {
+    terminal.labels.get(STAGE_LABEL).is_some_and(|stage| stage == AgentStage::Review.as_str())
 }
 
 /// Returns whether `terminal` is an agent the daemon launched for `repo`.

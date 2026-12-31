@@ -23,7 +23,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::text::one_line;
 
 /// Order of agents in the pass summary; agents without a stage come after these.
-const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
+const STAGE_ORDER: [AgentStage; 4] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Review, AgentStage::Repair];
 
 use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 

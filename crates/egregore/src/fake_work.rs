@@ -87,6 +87,7 @@ pub(crate) fn listing(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         repo: repo.clone(),
         spec_enabled: false,
         spec_approval: Default::default(),
+        adversarial_review: Default::default(),
         ci: Default::default(),
         auto_merge: Default::default(),
         default_branch: "main".to_owned(),

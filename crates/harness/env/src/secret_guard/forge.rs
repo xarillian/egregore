@@ -7,7 +7,7 @@ use super::shell::{Command, Script, Word, valued_in_cluster};
 
 /// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. A group without
 /// verbs is a whole command. The guard checks every other one, and a new subcommand until this list names it.
-pub const SUBCOMMANDS_THAT_POST_NOTHING: [(&str, &[&str]); 19] = [
+pub const SUBCOMMANDS_THAT_POST_NOTHING: [(&str, &[&str]); 20] = [
     ("archon", &["alarm", "answer", "attach", "brief", "dismiss", "enqueue", "list", "mute", "status", "tail", "wake"]),
     ("config", &["explain", "migrate", "schema", "show"]),
     ("daemon", &["end-cooldown", "log", "pause", "quit", "resume", "stop"]),
@@ -18,6 +18,7 @@ pub const SUBCOMMANDS_THAT_POST_NOTHING: [(&str, &[&str]); 19] = [
     ("lint", &[]),
     ("pr", &["merge-default"]),
     ("prompt", &["list", "show"]),
+    ("review", &["request"]),
     ("spec", &["pending", "show"]),
     ("state", &[]),
     ("status", &[]),
@@ -301,6 +302,7 @@ mod tests {
         assert!(!forge("ghx issue view 3"));
         assert!(!forge("egregore status"));
         assert!(!forge("egregore pr merge-default abc123"));
+        assert!(!forge("egregore review request 3"));
         assert!(!forge("egregore divine show thr-3"));
         assert!(!forge("GH_TOKEN=\"$(egregore token)\" git push"));
         assert!(!forge("curl https://example.com/github.com"));

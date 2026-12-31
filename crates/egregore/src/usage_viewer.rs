@@ -92,7 +92,7 @@ fn role_tokens(configured: &[Role], output: &[RoleOutput], harness: &str) -> Vec
 fn tokens_of_role(role: &Role) -> RoleTokens {
     let (role, archon) = match role {
         Role::Archon(name) => (ARCHON, Some(name.clone())),
-        Role::Spec | Role::Implementation | Role::Aeon => (role.as_str(), None),
+        Role::Spec | Role::Implementation | Role::Reviewer | Role::Aeon => (role.as_str(), None),
     };
     RoleTokens { role: role.to_owned(), archon, output: 0 }
 }

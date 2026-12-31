@@ -9,8 +9,13 @@ use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::{Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, pull_requests_held_for_operator, state_of};
+use crate::adversarial_review::{
+    AgentModel, ChangeReview, ClaimedChange, ReviewCase, ReviewId, ReviewQuestion, ReviewState,
+};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
+use crate::config::{
+    AdversarialReviewConfig, AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind,
+};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
@@ -30,8 +35,8 @@ use crate::ports::{
     ChosenIssue, CiFailure, CommentKind, CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi,
     IssueAction, IssueChange, IssueChoice, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
     PullRequestAction, PullRequestBranchState, PullRequestChange, PullRequestChangeState, PullRequestOrigin,
-    QueueChoice, RepoId, RequestKind, RunWork, SessionStall, ShownPullRequest, SpecReview, SpecRuling, SpecVerdict,
-    StallAnswer, StallRecord, StalledRun, StartChoice, StopRequest, TerminalActivity, TerminalInfo,
+    QueueChoice, RepoId, RequestKind, ReviewAnswer, RunWork, SessionStall, ShownPullRequest, SpecReview, SpecRuling,
+    SpecVerdict, StallAnswer, StallRecord, StalledRun, StartChoice, StopRequest, TerminalActivity, TerminalInfo,
 };
 use crate::triage::review_rules::is_sent_back;
 
@@ -61,6 +66,9 @@ enum Action {
     AnswerComments,
     /// Resumes the session of a stalled agent, or starts a new agent in its place.
     GoOnAfterStall,
+    StartReviewer,
+    /// Tells the implementing agent how a review ended, or starts a new one that goes on after it.
+    TellReviewOutcome,
 }
 
 impl Action {
@@ -173,6 +181,25 @@ impl Action {
                         | Condition::NoAgent { .. }
                 )
             }),
+            Self::StartReviewer => {
+                matches!(state.step, Step::Implementation | Step::PullRequest) && holds(&Condition::ReviewingChange)
+            }
+            // The conditions of a pull request from another branch say nothing about the change in review.
+            Self::TellReviewOutcome => {
+                state.step == Step::PullRequest
+                    || (state.step == Step::Implementation
+                        && !held.any(|condition| {
+                            matches!(
+                                condition,
+                                Condition::ReviewingChange
+                                    | Condition::ReviewWithOperator { .. }
+                                    | Condition::ReviewerAwaitsOperator { .. }
+                                    | Condition::StalledWithOperator { .. }
+                                    | Condition::FingerprintLive { .. }
+                                    | Condition::NoFreeSlot { .. }
+                            )
+                        }))
+            }
         }
     }
 }
@@ -435,7 +462,9 @@ impl OpenStall {
                 repo: repo(),
                 work: match self.stage {
                     AgentStage::Repair => RunWork::PullRequest(PULL_REQUEST + number),
-                    AgentStage::Spec | AgentStage::Implement => RunWork::Issue(format!("#{number}")),
+                    AgentStage::Spec | AgentStage::Implement | AgentStage::Review => {
+                        RunWork::Issue(format!("#{number}"))
+                    }
                 },
                 stage: self.stage,
                 agent: format!("issue-{number}"),
@@ -475,6 +504,66 @@ impl OpenStall {
             FollowUp::HandBack(at) => Some(StallAnswer::HandBack { note: String::new(), at }),
             FollowUp::SentBack => Some(StallAnswer::HandBack { note: String::new(), at: 400 }),
         }
+    }
+}
+
+/// A review of the change for an issue, which the implementing agent has not heard the end of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Review {
+    state: ReviewState,
+    /// The status of the reviewer's terminal, or `None` when it is gone.
+    reviewer: Option<&'static str>,
+    /// The harness of the implementing agent. Only the reviewer of `antigravity` has slots.
+    author: &'static str,
+    failed_starts: u32,
+    question: Option<(ReviewCase, ReviewAnswer)>,
+    /// How often the issue was claimed. The review belongs to the first claim.
+    claims: u64,
+}
+
+impl Review {
+    const REQUESTED: Self = Self {
+        state: ReviewState::Requested,
+        reviewer: None,
+        author: "antigravity",
+        failed_starts: 0,
+        question: None,
+        claims: 1,
+    };
+
+    fn of_issue(self, number: u64, issue: &IssueId, branch: String) -> ChangeReview {
+        let has_started = !matches!(self.state, ReviewState::Requested | ReviewState::Skipped);
+        ChangeReview {
+            id: ReviewId { change: ClaimedChange { repo: repo(), issue: issue.clone(), episode: 0 }, number: 1 },
+            branch,
+            commit: format!("sha-{number}"),
+            author: AgentModel { harness: self.author.to_owned(), model: None },
+            reviewer: has_started.then(|| AgentModel { harness: "claude".to_owned(), model: None }),
+            terminal: has_started.then(|| format!("r{number}")),
+            state: self.state,
+            failed_starts: self.failed_starts,
+            question: self.question.map(|(case, _)| ReviewQuestion { thread: format!("thr-review-{number}"), case }),
+            answered_case: None,
+            delivered_at: None,
+            closed_at: None,
+            findings: Vec::new(),
+        }
+    }
+
+    fn terminal(self, number: u64) -> Option<TerminalInfo> {
+        Some(TerminalInfo {
+            address: format!("r{number}"),
+            name: Some(format!("issue-{number}-review-1")),
+            cwd: PathBuf::from(format!("/reviews/{number}")),
+            status_state: self.reviewer?.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), repo().to_string()),
+                (ISSUE_LABEL.to_owned(), format!("#{number}")),
+                (STAGE_LABEL.to_owned(), "review".to_owned()),
+            ]),
+            activity: TerminalActivity::default(),
+        })
     }
 }
 
@@ -554,6 +643,7 @@ struct Case {
     stall: Option<OpenStall>,
     chosen: Chosen,
     staged: Staged,
+    review: Option<Review>,
 }
 
 /// Whether issue triage asked the operator to say if the issue starts, and has no answer.
@@ -580,6 +670,7 @@ impl Default for Case {
             stall: None,
             chosen: Chosen::NOTHING,
             staged: Staged::Yes,
+            review: None,
         }
     }
 }
@@ -625,7 +716,15 @@ struct Setting {
     delay_minutes: u64,
     filter_query: FilterQuery,
     memory: Memory,
+    adversarial_review: ReviewStep,
     cases: Vec<Case>,
+}
+
+/// Whether the project has changes reviewed before their pull requests open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewStep {
+    Off,
+    On,
 }
 
 impl Default for Setting {
@@ -644,6 +743,7 @@ impl Default for Setting {
             delay_minutes: 0,
             filter_query: FilterQuery::Answered,
             memory: Memory::Free,
+            adversarial_review: ReviewStep::On,
             cases: Vec::new(),
         }
     }
@@ -672,13 +772,15 @@ impl Case {
         self.stage.is_claimed() && !matches!(self.spec, Spec::Absent | Spec::Unwritten)
     }
 
-    /// Returns whether the issue has an agent that was asked to stop and has ended its turn.
+    /// Returns whether the issue has an agent that was asked to stop and has ended its turn, and no reviewer, which was
+    /// not asked.
     fn has_rested_after_stop_request(&self) -> bool {
         let resting = match self.agent {
             Agent::Absent => false,
             Agent::Spec(status) | Agent::Implement(status) => !is_busy_status(status),
         };
-        resting && self.stop == Stop::Asked
+        let has_reviewer = self.review.is_some_and(|review| review.reviewer.is_some());
+        resting && self.stop == Stop::Asked && !has_reviewer
     }
 
     /// Returns whether the pull request was opened by hand for an issue no one has claimed: its body carries no marker
@@ -805,7 +907,10 @@ impl Setting {
 
     fn project(&self) -> ProjectWorld {
         let red = (self.branch == Branch::Red).then(|| "https://ci.example/9".to_owned());
+        let mut adversarial_review = AdversarialReviewConfig::default();
+        adversarial_review.enabled = self.adversarial_review == ReviewStep::On;
         ProjectWorld {
+            adversarial_review,
             spec_enabled: self.spec_stage == SpecStage::On,
             spec_approval: self.spec_approval,
             ci: CiConfig { repair_delay_minutes: self.delay_minutes, ..CiConfig::default() },
@@ -894,6 +999,14 @@ impl Setting {
                     ledger.pull_request_fingerprints.insert((repo(), PULL_REQUEST + number), fingerprint(number));
                 }
                 ledger.stalled_runs.push(stalled);
+            }
+            if let Some(review) = case.review {
+                let stored = review.of_issue(number, &issue.issue_id, issue.branch());
+                let thread = stored.question.as_ref().map(|question| question.thread.clone());
+                ledger.review_answers.extend(thread.zip(review.question.map(|(_, answer)| answer)));
+                ledger.claim_episodes.insert((repo(), issue.issue_id.clone()), review.claims);
+                ledger.change_reviews.push(stored);
+                terminals.extend(review.terminal(number));
             }
             if case.waiting == Waiting::Question {
                 ledger.open_requests.push(question(number));
@@ -1014,6 +1127,8 @@ impl Built {
                 }
                 LaunchIntent::Resume { stalled, .. } => (stalled.id, Action::GoOnAfterStall),
                 LaunchIntent::Replace(replacement) => (replacement.stalled.id, Action::GoOnAfterStall),
+                LaunchIntent::Review(launch) => (number(&launch.review.id.change.issue), Action::StartReviewer),
+                LaunchIntent::AfterReview { plan, .. } => (number(&plan.issue.issue_id), Action::TellReviewOutcome),
             }),
             Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
                 MessagePurpose::CiRepair { candidate, .. } => {
@@ -1023,6 +1138,9 @@ impl Built {
                 MessagePurpose::SpecReview(request) => Some((number(&request.issue_id), Action::AskReview)),
                 MessagePurpose::SpecDenied(denial) => Some((number(&denial.issue_id), Action::ReturnDenied)),
                 MessagePurpose::Comments { batch, .. } => Some((batch.comments[0].id, Action::AnswerComments)),
+                MessagePurpose::ReviewOutcome(outcome) => {
+                    Some((number(&outcome.review.id.change.issue), Action::TellReviewOutcome))
+                }
                 MessagePurpose::Nudge(_)
                 | MessagePurpose::StackSettled(_)
                 | MessagePurpose::BranchUpdated(_)
@@ -1065,6 +1183,8 @@ impl Built {
             | Effect::AskAboutStall { .. }
             | Effect::EndStall(_)
             | Effect::SendBackStalled { .. }
+            | Effect::AdvanceReview(_)
+            | Effect::CloseStrayReviewer { .. }
             | Effect::RecordUsageLimit(_) => None,
         }
     }
@@ -1251,6 +1371,34 @@ fn open_stall() -> impl Strategy<Value = OpenStall> {
         .prop_map(|(stage, follow_up)| OpenStall { stage, follow_up })
 }
 
+fn review() -> impl Strategy<Value = Review> {
+    let answer =
+        select(vec![ReviewAnswer::Unanswered, ReviewAnswer::GoOn, ReviewAnswer::Skip, ReviewAnswer::Withdrawn]);
+    (
+        select(vec![
+            ReviewState::Requested,
+            ReviewState::Running,
+            ReviewState::Reported,
+            ReviewState::Skipped,
+            ReviewState::Withdrawn,
+        ]),
+        proptest::option::of(status()),
+        select(vec!["antigravity", "claude"]),
+        0..3_u32,
+        proptest::option::of((select(ReviewCase::ALL.to_vec()), answer)),
+        1..3_u64,
+    )
+        .prop_map(|(state, reviewer, author, failed_starts, question, claims)| Review {
+            state,
+            // `ChangeReviewStore::restart_review` forgets the reviewer, so a requested review has none.
+            reviewer: reviewer.filter(|_| !matches!(state, ReviewState::Requested | ReviewState::Skipped)),
+            author,
+            failed_starts,
+            question,
+            claims,
+        })
+}
+
 fn start_choice() -> impl Strategy<Value = StartChoice> {
     let triage = select(vec![IssueTriageGate::Respected, IssueTriageGate::Skipped]);
     let slots = select(vec![SlotGate::Respected, SlotGate::Skipped]);
@@ -1303,12 +1451,15 @@ fn case() -> impl Strategy<Value = Case> {
             proptest::option::of(open_stall()),
             prop_oneof![Just(Chosen::NOTHING), chosen()],
             select(vec![Staged::Yes, Staged::No]),
+            proptest::option::of(review()),
         ),
     )
         .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, nested)| {
-            let (stall, chosen, staged) = nested;
+            let (stall, chosen, staged, review) = nested;
             // `Executor::issue_agent` and `Executor::open_repair_site` store the fingerprint before a launch.
-            let stored = if stall.is_some() { Stored::Fingerprint } else { stored };
+            let stored = if stall.is_some() || review.is_some() { Stored::Fingerprint } else { stored };
+            // `Assignment::authorize` takes a review request only from an implementing agent, which no spec waits for.
+            let spec = if review.is_some() { Spec::Absent } else { spec };
             // `repair_fingerprint` refuses a pull request from a fork, so no repair agent stalls on one.
             let from_fork = pull.is_some_and(|pull| pull.origin == PullRequestOrigin::Fork);
             let stall = stall.filter(|stall| stall.stage != AgentStage::Repair || !from_fork);
@@ -1327,6 +1478,7 @@ fn case() -> impl Strategy<Value = Case> {
                 stall,
                 chosen,
                 staged,
+                review,
             }
         })
 }
@@ -1346,7 +1498,11 @@ fn setting() -> impl Strategy<Value = Setting> {
         1..4_usize,
         1..4_usize,
         select(vec![0, 10]),
-        (select(vec![FilterQuery::Answered, FilterQuery::Failed]), select(vec![Memory::Free, Memory::AtLimit])),
+        (
+            select(vec![FilterQuery::Answered, FilterQuery::Failed]),
+            select(vec![Memory::Free, Memory::AtLimit]),
+            select(vec![ReviewStep::Off, ReviewStep::On]),
+        ),
         proptest::collection::vec(case(), 1..5),
     )
         .prop_map(
@@ -1361,7 +1517,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                 slots,
                 max_concurrent,
                 delay_minutes,
-                (filter_query, memory),
+                (filter_query, memory, adversarial_review),
                 cases,
             )| {
                 Setting {
@@ -1378,6 +1534,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                     delay_minutes,
                     filter_query,
                     memory,
+                    adversarial_review,
                     cases,
                 }
             },
@@ -1590,7 +1747,11 @@ proptest! {
         };
         for reconciler in DEFAULT_RECONCILERS.into_iter().filter(|reconciler| reconciler.name() != "stalled runs") {
             for intent in reconciler.reconcile(&view) {
-                let Effect::LaunchAgent(_) = &intent.effect else { continue };
+                let Effect::LaunchAgent(launch) = &intent.effect else { continue };
+                // A reviewer reads a copy of the change, and the agent that follows the stall still goes on with it.
+                if matches!(**launch, LaunchIntent::Review(_)) {
+                    continue;
+                }
                 let Some((number, _)) = built.action(&intent.effect) else { continue };
                 prop_assert!(!is_held(&fingerprint(number)), "{}: {intent:?}", reconciler.name());
             }
@@ -1734,6 +1895,7 @@ fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
         | MessagePurpose::SpecReview(_)
         | MessagePurpose::SpecDenied(_)
         | MessagePurpose::BoardMail(_)
+        | MessagePurpose::ReviewOutcome(_)
         | MessagePurpose::Continue(_) => false,
     };
     is_told.then(|| purpose.pull_request()).flatten()
@@ -1758,6 +1920,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
             LaunchIntent::Spec(_)
             | LaunchIntent::Implement(_)
             | LaunchIntent::HandOver { .. }
+            | LaunchIntent::Review(_)
+            | LaunchIntent::AfterReview { .. }
             | LaunchIntent::Respec { .. } => None,
         },
         Effect::MessageAgent { purpose, .. } => purpose.pull_request(),
@@ -1792,6 +1956,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::AskAboutStall { .. }
         | Effect::EndStall(_)
         | Effect::SendBackStalled { .. }
+        | Effect::AdvanceReview(_)
+        | Effect::CloseStrayReviewer { .. }
         | Effect::RecordUsageLimit(_) => None,
     }
 }
@@ -1875,6 +2041,11 @@ fn specced_beside_a_pull_request(spec: Spec) -> Setting {
     setting
 }
 
+/// Returns a world whose claimed issue #1 has `review` of its change, with a resting implementing agent.
+fn reviewed(review: Review) -> Setting {
+    one(Case { agent: Agent::Implement("idle"), review: Some(review), ..Case::default() })
+}
+
 #[test]
 fn every_action_the_property_judges_is_planned_in_some_world() {
     // Setup
@@ -1935,6 +2106,12 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
             one(Case { agent: Agent::Implement("idle"), waiting: Waiting::Comment, ..Case::default() }),
         ),
         (Action::AnswerComments, one(Case { waiting: Waiting::Comment, ..Case::default() })),
+        (Action::StartReviewer, reviewed(Review::REQUESTED)),
+        (Action::TellReviewOutcome, reviewed(Review { state: ReviewState::Reported, ..Review::REQUESTED })),
+        (
+            Action::TellReviewOutcome,
+            one(Case { review: Some(Review { state: ReviewState::Skipped, ..Review::REQUESTED }), ..Case::default() }),
+        ),
     ];
 
     for (expected, setting) in settings {

@@ -135,6 +135,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::worktree::WorktreeAction,
     },
+    /// Have a change reviewed by another agent before its pull request opens (request, submit, answer).
+    Review {
+        #[command(subcommand)]
+        action: commands::review::ReviewAction,
+    },
     /// Submit, review, or list design specifications.
     Spec {
         #[command(subcommand)]
@@ -211,6 +216,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
         Commands::Worktree { action } => commands::worktree::handle_worktree(&action),
+        Commands::Review { action } => commands::review::handle_review(action),
         Commands::Spec { action } => commands::spec::handle_spec(action),
         Commands::Triage { target } => commands::triage::handle_triage(target),
         Commands::Snag(args) => commands::snag::handle_snag(args),
@@ -258,6 +264,8 @@ mod tests {
             "egregore issue resolve 3 --file c.md",
             "egregore pr open o/r --title t --body-file b.md --head fix",
             "egregore snag --kind repair summary",
+            "egregore review submit 3 --file r.md",
+            "egregore review answer 3 --finding 1.1 --declined reason",
             "egregore spec submit 3 --blocked reason",
             "egregore spec review 3 --deny reason",
             "egregore divine approval --file a.rs new.rs reason",
@@ -321,6 +329,9 @@ mod tests {
             &["egregore", "status"],
             &["egregore", "graph", "--all", "--dir", "/tmp/graphs"],
             &["egregore", "spec", "show", "7"],
+            &["egregore", "review", "request", "7"],
+            &["egregore", "review", "submit", "7", "--no-findings"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2", "--acted-on"],
             &[
                 "egregore",
                 "issue",
@@ -374,6 +385,22 @@ mod tests {
         // Execute / Assert
         for args in cases {
             assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
+        }
+    }
+
+    #[test]
+    fn a_report_and_an_answer_each_take_exactly_one_outcome() {
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "review", "submit", "7"],
+            &["egregore", "review", "submit", "7", "--file", "r.md", "--no-findings"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2", "--acted-on", "--declined", "No."],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_err(), "parsed {args:?}");
         }
     }
 

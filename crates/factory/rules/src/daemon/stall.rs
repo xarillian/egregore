@@ -23,6 +23,7 @@ mod text;
 mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
+use egregore_contracts::is_blocked_status;
 pub(crate) use follow_up::{StallFollowUp, StalledWork, follow_up};
 pub(crate) use text::stall_question;
 pub use text::{earlier_agent_report, format_duration, pull_request_state, resume_message, send_back_comment, shorten};
@@ -119,6 +120,8 @@ pub enum Stall {
     DeniedSpec { episode: u64, revision: u32 },
     /// An implementing agent rests with no open pull request on its branch.
     NoPullRequest,
+    /// A reviewer rests with no report submitted for this review of the change.
+    NoReport { number: u32 },
     /// A CI repair agent rests while CI still fails on the head the daemon gave it.
     RedCi { pr_number: u64, head_sha: String },
     /// A working agent keeps one status message and foreground command, and its transcript gets no entry.
@@ -224,7 +227,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
 }
 
 fn judge(world: &WorldView<'_>, observation: &Observation, open_prs: &[OpenPullRequest]) -> Verdict {
-    if observation.waits_out_usage_limit() {
+    if observation.waits_out_usage_limit() || observation.is_reviewer_awaiting_person() {
         return Verdict::Waiting;
     }
     let working = is_busy_status(&observation.state);
@@ -252,7 +255,11 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             Some(Stall::NoSpec { episode: *episode })
         }
         (AgentStage::Implement, _) => {
-            observation.claimed_issue()?;
+            let issue = observation.claimed_issue()?;
+            if world.pending_review(&agent.repo, issue).is_some() {
+                // The agent ended its turn to wait for the reviewer, and hears from the daemon how the review ends.
+                return None;
+            }
             let branch = observation.branch.as_ref()?;
             branch.pull_request.is_none().then_some(Stall::NoPullRequest)
         }
@@ -264,6 +271,10 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             let handed_out = world.ci_repair_attempts(&agent.repo, pr.number, &pr.head_sha) >= 1;
             (handed_out && !failure.has_newer_run)
                 .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
+        }
+        (AgentStage::Review, _) => {
+            let review = world.review_in(&agent.terminal)?;
+            Some(Stall::NoReport { number: review.id.number })
         }
         (AgentStage::Repair, Work::Issue(_)) => None,
     }
@@ -299,7 +310,7 @@ impl LabelledAgent {
         let label = |key: &str| terminal.labels.get(key);
         let stage = AgentStage::from_label(label(STAGE_LABEL)?)?;
         let work = match stage {
-            AgentStage::Spec | AgentStage::Implement => Work::Issue(label(ISSUE_LABEL)?.clone()),
+            AgentStage::Spec | AgentStage::Implement | AgentStage::Review => Work::Issue(label(ISSUE_LABEL)?.clone()),
             AgentStage::Repair => Work::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
         };
         Some(Self {
@@ -371,6 +382,12 @@ impl Observation {
         self.usage_limit_resets_at.is_some_and(|at| at > self.observed_at)
     }
 
+    /// Returns whether the agent is a reviewer that only a person can help on, such as one whose harness asks whether to
+    /// trust the copy that it reads.
+    fn is_reviewer_awaiting_person(&self) -> bool {
+        self.agent.stage == AgentStage::Review && is_blocked_status(&self.state)
+    }
+
     /// Returns the agent's issue while the tracker shows it claimed.
     #[must_use]
     pub fn claimed_issue(&self) -> Option<&IssueId> {
@@ -392,6 +409,7 @@ impl Stall {
                 format!("no spec after denied revision {revision} in episode {episode}")
             }
             Self::NoPullRequest => "no pull request".to_owned(),
+            Self::NoReport { number } => format!("no report for review {number}"),
             Self::RedCi { head_sha, .. } => format!("red CI at {head_sha}"),
             Self::SameStatus => format!("same status since {}", observation.quiet_since),
         }

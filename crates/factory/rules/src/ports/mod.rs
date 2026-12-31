@@ -2,6 +2,7 @@
 
 mod archon;
 mod board;
+mod change_reviews;
 mod classifier;
 mod forge;
 mod ids;
@@ -16,12 +17,13 @@ mod work;
 
 pub use archon::*;
 pub use board::*;
+pub use change_reviews::*;
 pub use classifier::*;
 pub use egregore_config::stage::{AgentStage, FinishedIssues, Stage};
 pub use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 pub use egregore_contracts::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, AgentSession, Checkout, Cooldown, DaemonPollingState,
-    GuardedFiles, HarnessCommandBuilder, HarnessLauncher, HeldMessage, KeepAwake, LaunchOutcome, NamedTab,
+    GuardedFiles, HarnessCommandBuilder, HarnessLauncher, HeldMessage, KeepAwake, LaunchOutcome, LaunchRoom, NamedTab,
     NotResumedCause, PaneManager, PressureSpan, ScanFailure, SleepInhibitor, SpecReview, SpecRuling, SpecVerdict,
     StopProgress, StopRequest, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WorkRef,
     WorktreeManager,

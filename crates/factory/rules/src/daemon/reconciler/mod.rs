@@ -1,6 +1,7 @@
 //! Pure policy reconcilers transforming [`WorldView`] into idempotent [`Intent`] values.
 
 mod board_mail;
+mod change_reviews;
 mod ci_repair;
 mod claim_release;
 mod dispatch;
@@ -26,6 +27,8 @@ mod chosen_issue_tests;
 mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
+pub use change_reviews::ChangeReviews;
+pub(crate) use change_reviews::{OpenReviewStep, is_of_change, next_of_open};
 pub use ci_repair::{CiRepair, WaitingRepair, delayed_ci_failures, waiting_repairs};
 pub(crate) use ci_repair::{ci_repair, has_repair_cause, sent_back};
 pub use claim_release::ClaimRelease;
@@ -72,7 +75,7 @@ pub trait Reconciler {
 /// asked to stop come first, then verdict handover, then board mail, then stall nudges to resting agents, then the sessions
 /// and new agents that follow a stall, then agents
 /// with work on an open pull request (stacked pull request messages, branch-update notices, CI repair, conflict
-/// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to
+/// handover, comment handover), then the reviews of changes, which finish started work, then spec handovers, then new issues in queue order. Release and cleanup run first to
 /// free labels and slots, and the stall watch stops stalled agents as well as nudging resting ones. The merge queue's
 /// merges and branch updates, the review judgements, the mention notices, and the lint holds put on the board take no
 /// slot. Stalled runs come right after the stall watch, and before every reconciler that starts an agent, so that an ended
@@ -87,7 +90,7 @@ pub trait Reconciler {
 /// claims are apart from dispatch, so neither a claim the tracker refuses nor a launch that fails holds back the other.
 /// They come before issue return, so the ledger has the claim of an issue whose pull request then moves it on. Added
 /// issues are offered before the issue questions and issue triage, which read the stage of an issue.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 24] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 25] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &ResumeStopped,
@@ -106,6 +109,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 24] = [
     &LintHolds,
     &ConflictHandover,
     &CommentHandover,
+    &ChangeReviews,
     &SpecHandover,
     &StageGuard,
     &OfferAdded,

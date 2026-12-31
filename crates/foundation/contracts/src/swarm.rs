@@ -312,7 +312,9 @@ impl AgentCounts {
 
 /// Herdr's agent states in which the agent is mid-turn: `working`, or `blocked` on a permission, question, or sign-in
 /// prompt.
-const BUSY_STATES: [&str; 2] = ["working", "blocked"];
+const BUSY_STATES: [&str; 2] = ["working", BLOCKED];
+
+const BLOCKED: &str = "blocked";
 
 /// Herdr's agent states in which the agent rests, plus `""` for a terminal whose program never reported a state, such
 /// as a plain shell.
@@ -322,6 +324,12 @@ const RESTING_STATES: [&str; 4] = ["", "idle", "done", "error"];
 #[must_use]
 pub fn is_busy_status(state: &str) -> bool {
     BUSY_STATES.contains(&state)
+}
+
+/// Returns whether an agent in Herdr state `state` waits for a person, at a permission, question, or sign-in prompt.
+#[must_use]
+pub fn is_blocked_status(state: &str) -> bool {
+    state == BLOCKED
 }
 
 /// Returns whether `state` is one of the agent states Herdr documents (`hc schema`), or the empty state of a terminal
@@ -418,6 +426,9 @@ pub enum HookProfile {
     /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
     #[default]
     TaskBranch,
+    /// Hook set of a reviewer (`Start`, `Secrets`, `Filter`). It cannot write a file of the project and has no change to
+    /// verify, so it goes without `Guard` and `Stop`.
+    Reviewer,
     /// Hook set of an archon (`Start`, `Secrets`, `Filter`), without the guard and stop gates of a task branch. `Start`
     /// only reports the session, so that the daemon can resume one whose turns called no tool.
     Archon,
@@ -458,6 +469,16 @@ pub struct EnvironmentBundle {
     pub pi_excluded_tools: Vec<String>,
 }
 
+/// The sandbox that a launched agent works in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LaunchRoom {
+    /// The agent writes its worktree and reaches the forge.
+    #[default]
+    Servitor,
+    /// The agent reads a copy of a change, and has neither the worktree nor a credential for the forge.
+    Reviewer,
+}
+
 /// Parameters required to spawn an agent in a worktree.
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
@@ -476,11 +497,14 @@ pub struct AgentLaunchSpec {
     /// The directory through which the project's worktrees share compiled dependencies, or `None` when they share none.
     pub shared_target_dir: Option<PathBuf>,
     pub environment: EnvironmentBundle,
-    pub fingerprint: Fingerprint,
+    /// The fingerprint of the agent's work, or `None` for a reviewer, because a terminal with the fingerprint of a change
+    /// counts as its implementing agent.
+    pub fingerprint: Option<Fingerprint>,
     /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
     pub issue: Option<String>,
     /// The session that the agent continues, with `prompt` as the next message in it, or `None` for a new session.
     pub resume: Option<AgentSession>,
+    pub room: LaunchRoom,
 }
 
 impl AgentLaunchSpec {
@@ -488,7 +512,8 @@ impl AgentLaunchSpec {
     #[must_use]
     pub fn work_labels(&self) -> Vec<(String, String)> {
         let mut labels = self.work.labels.clone();
-        labels.push((FINGERPRINT_LABEL.to_owned(), self.fingerprint.to_string()));
+        labels
+            .extend(self.fingerprint.iter().map(|fingerprint| (FINGERPRINT_LABEL.to_owned(), fingerprint.to_string())));
         labels
     }
 }
@@ -776,6 +801,29 @@ pub trait WorktreeManager: Sync {
     /// Returns [`crate::error::Error::Git`] when `tip` cannot be fetched or compared, and
     /// [`crate::error::Error::Validation`] when a file cannot be written.
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
+
+    /// Checks `commit` of `repo_path` out into a repository of its own at `copy`, in place of what is there. Returns the
+    /// commit at which its history left `origin/<default_branch>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] when `repo_path` does not hold `commit` or the default branch, and
+    /// [`crate::error::Error::Io`] when `copy` cannot be written.
+    fn copy_commit(&self, repo_path: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String>;
+
+    /// Returns the folder that holds the copy of each commit under review.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Config`] when the machine has no state directory.
+    fn review_copies_dir(&self) -> Result<PathBuf>;
+
+    /// Removes the repository at `copy`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Io`] when it cannot be removed.
+    fn remove_copy(&self, copy: &Path) -> Result<()>;
 }
 
 /// What the sleep inhibitor keeps awake while coding agents work, set by `keep_awake` in the machine configuration.
@@ -993,7 +1041,7 @@ mod tests {
     use super::{
         AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState,
         HARNESS_LABEL, PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo,
-        advance_activity, archon_in, board_name, is_busy_status, is_known_status,
+        advance_activity, archon_in, board_name, is_blocked_status, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -1024,6 +1072,11 @@ mod tests {
             since: 500,
             pressure: vec![PressureSpan { from: 400, until: 500 }, PressureSpan { from: 490, until: 600 }],
         }
+    }
+
+    #[test]
+    fn only_an_agent_that_waits_for_a_person_is_blocked() {
+        assert_eq!(["blocked", "working", "idle", ""].map(is_blocked_status), [true, false, false, false]);
     }
 
     #[test]

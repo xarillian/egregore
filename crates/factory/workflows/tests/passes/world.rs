@@ -483,6 +483,9 @@ impl Tracker {
 
 impl IssueTracker for Tracker {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        if let Some(error) = &*lock(&self.lookup_down) {
+            return Err(Error::Tracker(error.clone()));
+        }
         let issues = lock(&self.issues);
         let issue = issues.iter().find(|issue| issue.issue_id == *id);
         let issue = issue.ok_or_else(|| Error::Tracker(format!("no issue {id}")))?;
@@ -1229,9 +1232,9 @@ impl HarnessLauncher for Herdr {
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
             (STAGE_LABEL, spec.work.kind.clone()),
-            (FINGERPRINT_LABEL, spec.fingerprint.to_string()),
         ];
-        let labels = labels.map(|(label, value)| (label.to_owned(), value)).into_iter();
+        let fingerprint = spec.fingerprint.as_ref().map(|fingerprint| (FINGERPRINT_LABEL, fingerprint.to_string()));
+        let labels = labels.into_iter().chain(fingerprint).map(|(label, value)| (label.to_owned(), value));
         let opened =
             self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
         Ok(match lock(&self.launch_refusal).clone() {
@@ -1361,6 +1364,17 @@ impl WorktreeManager for Worktrees {
     fn bring_guarded_files(&self, worktree: &Path, _: &str, tip: &str) -> Result<GuardedFiles> {
         lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));
         lock(&self.guarded).pop_front().unwrap_or_else(|| Ok(GuardedFiles::Brought(Vec::new())))
+    }
+    fn copy_commit(&self, _: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String> {
+        lock(&self.journal).push(format!("copy {commit} to {}", copy.display()));
+        Ok(format!("base-on-{default_branch}"))
+    }
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        Ok(PathBuf::from("/reviews"))
+    }
+    fn remove_copy(&self, copy: &Path) -> Result<()> {
+        lock(&self.journal).push(format!("remove {}", copy.display()));
+        Ok(())
     }
 }
 
@@ -1514,8 +1528,8 @@ impl SwarmRuntimeState for Runtime {
     fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
         unused()
     }
-    fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
-        Ok(lock(&self.cooling).clone())
+    fn cooldowns(&self, now: u64) -> Result<Vec<Cooldown>> {
+        Ok(lock(&self.cooling).iter().filter(|cooldown| cooldown.until > now).cloned().collect())
     }
     fn end_cooldowns(&self, _: &str, _: u64) -> Result<Vec<Cooldown>> {
         unused()

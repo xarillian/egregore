@@ -176,7 +176,7 @@ export interface PromptInfo {
   /** The file in egregore's repository. */
   source: string;
   /** Who reads it: the agents of one role or of several, sessions with a hook, or the decision model. */
-  reader: "implementation" | "spec" | "both" | "aeon" | "every" | "hook" | "judge" | "skill";
+  reader: "implementation" | "reviewer" | "spec" | "issue" | "aeon" | "every" | "hook" | "judge" | "skill";
   text: string;
   /** When it is sent, and what for. */
   about: string;
@@ -910,9 +910,9 @@ export interface MetricsTables {
     day: string;
     /** The name of the skill, such as "mending". */
     skill: string | null;
-    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
-     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
-     *  is unknown. A subagent counts for the agent that started it. */
+    /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
+     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
+     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -929,9 +929,9 @@ export interface MetricsTables {
     day: string;
     /** The harness's own name for the model. */
     model: string;
-    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
-     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
-     *  is unknown. A subagent counts for the agent that started it. */
+    /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
+     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
+     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -954,9 +954,9 @@ export interface MetricsTables {
   sessions: {
     /** The calendar day on which they started. */
     day: string;
-    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
-     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
-     *  is unknown. A subagent counts for the agent that started it. */
+    /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
+     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
+     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -973,9 +973,9 @@ export interface MetricsTables {
     day: string;
     /** The harness's own name for the tool, such as "Bash". */
     tool: string | null;
-    /** "spec", "implementation", "ci-repair", "conflict-repair", "comment-handover", "aeon", or "archon:<name>", else
-     *  "bespoke" for another session of egregore, "outside" for one that egregore did not start, and "other" when that
-     *  is unknown. A subagent counts for the agent that started it. */
+    /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
+     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
+     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -1078,7 +1078,7 @@ export interface MetricsTables {
     pull_request: string | null;
     /** The name of the project, such as "egregore". */
     project: string;
-    /** "spec", "implementation", or "repair". */
+    /** "spec", "implementation", "review", or "repair". */
     step: string | null;
     /** "claude", "antigravity", or "pi". */
     harness: string;

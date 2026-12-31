@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use egregore_contracts::{Cooldown, board_name};
+use egregore_factory_rules::adversarial_review::{ChangeReview, ReviewQuestion};
 use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
@@ -34,8 +35,8 @@ use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ChosenIssue, ChosenIssues, ClosedPullRequest, CodeForge,
     CommitStatus, ForgeComment, FoundIssues, HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr,
     OpenPullRequest, ProjectMirrorState, PullRequestAction, PullRequestBranchState, PullRequestChanges,
-    RecordedPullRequest, RepoId, ReviewVerdicts, ShownPullRequest, SpecOnBoard, StackedBase, Stage, StallAnswer,
-    StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    RecordedPullRequest, RepoId, ReviewAnswer, ReviewVerdicts, ShownPullRequest, SpecOnBoard, StackedBase, Stage,
+    StallAnswer, StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -609,6 +610,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         maintainer: config.tracker.effective_maintainer(&project.repo).to_owned(),
         spec_enabled: config.spec.enabled,
         spec_approval: config.spec.approval,
+        adversarial_review: config.adversarial_review.clone(),
         ci: config.ci,
         triage_on_fail: config.triage.on_fail,
         auto_merge: config.review.auto_merge,
@@ -948,6 +950,7 @@ fn load_ledger_snapshot(
     let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     let MentionLedger { mentions, notices } = MentionLedger::load(deps, snapshot)?;
     let stalled_runs = deps.check(None, "read open stalls", deps.ledger.open_stalls())?;
+    let change_reviews = load_change_reviews(deps, snapshot)?;
     Ok(LedgerSnapshot {
         issue_choices,
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
@@ -976,6 +979,8 @@ fn load_ledger_snapshot(
         pending_branch_updates: pull_requests.pending_branch_updates,
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
+        review_answers: load_review_answers(deps, &change_reviews)?,
+        change_reviews,
         stall_answers: load_stall_answers(deps, &stalled_runs)?,
         stalled_runs,
         nudges: load_nudges(deps, &snapshot.terminals)?,
@@ -998,6 +1003,26 @@ fn load_stall_answers(deps: &DaemonDeps<'_>, stalled_runs: &[StalledRun]) -> Res
     let asked = stalled_runs.iter().filter_map(|stalled| stalled.thread.as_ref());
     let answer =
         |thread: &String| Ok((thread.clone(), deps.check(None, "read stall answer", deps.board.stall_answer(thread))?));
+    asked.map(answer).collect()
+}
+
+/// Reads the unfinished reviews of each project in `snapshot`.
+fn load_change_reviews(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Vec<ChangeReview>> {
+    let mut reviews = Vec::new();
+    for ProjectWorld { repo, tracker, .. } in &snapshot.projects {
+        let unfinished = deps.ledger.unfinished_reviews(repo, *tracker);
+        reviews.extend(deps.check(Some(repo), "read change reviews", unfinished)?);
+    }
+    Ok(reviews)
+}
+
+/// Reads where the open question about each of `reviews` stands, by board thread.
+fn load_review_answers(deps: &DaemonDeps<'_>, reviews: &[ChangeReview]) -> Result<BTreeMap<String, ReviewAnswer>> {
+    let asked = reviews.iter().filter_map(|review| review.question.as_ref());
+    let answer = |question: &ReviewQuestion| {
+        let thread = &question.thread;
+        Ok((thread.clone(), deps.check(None, "read review answer", deps.board.review_answer(thread))?))
+    };
     asked.map(answer).collect()
 }
 

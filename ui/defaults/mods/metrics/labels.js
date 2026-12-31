@@ -3,7 +3,7 @@ const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", pi: "pi" 
 // The agents outside the factory. The sessions from before egregore told them apart are "other".
 const OUTSIDE = "Bespoke or non-egregore";
 const AGENTS = {
-  spec: "Spec", implementation: "Implementation", aeon: "Aeon", "ci-repair": "CI repair", "conflict-repair": "Conflict repair",
+  spec: "Spec", implementation: "Implementation", reviewer: "Adversarial review", aeon: "Aeon", "ci-repair": "CI repair", "conflict-repair": "Conflict repair",
   "comment-handover": "Comment handover", bespoke: OUTSIDE, outside: OUTSIDE, other: OUTSIDE,
 };
 const RESULTS = { ready: "Ready", not_ready: "Not ready", approved: "Approved", success: "Approved", denied: "Sent back", action_required: "Held" };

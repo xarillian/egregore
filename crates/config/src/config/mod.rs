@@ -1,7 +1,10 @@
 //! Project manifest (`.agents/egregore.toml`) configuration types and parsing.
 
+mod adversarial_review;
 mod defaults;
 mod parse;
+
+pub use adversarial_review::{AdversarialReviewConfig, Reviewer, ReviewerPair};
 
 pub use defaults::ManifestDefaults;
 pub(crate) use parse::{defaults_schema, manifest_schema};
@@ -701,6 +704,7 @@ pub struct ProjectConfig {
     pub tracker: TrackerConfig,
     pub classifier: ClassifierConfig,
     pub review: ReviewConfig,
+    pub adversarial_review: AdversarialReviewConfig,
     pub lint: LintConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,

@@ -13,6 +13,7 @@ mod tests;
 
 use std::path::Path;
 
+use crate::adversarial_review::ReviewId;
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
@@ -135,6 +136,17 @@ pub enum DaemonEvent<'a> {
     StallEnded {
         agent: &'a LabelledAgent,
         outcome: StallOutcome,
+    },
+    /// A review of a change moved on, such as `asked the operator`.
+    ReviewMoved {
+        id: &'a ReviewId,
+        event: &'a str,
+        why: String,
+    },
+    /// The implementing agent heard how a review of its change ended.
+    ReviewOutcomeMessaged {
+        id: &'a ReviewId,
+        terminal: &'a str,
     },
     /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
     AgentAskedToStop {

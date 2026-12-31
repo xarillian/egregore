@@ -110,6 +110,25 @@ dir = ".agents/specs"
 # table in the machine config, the operator approves every spec.
 approval = "aeon"
 
+[adversarial_review]
+# Optional. When true, another agent reviews each change before its pull request opens. The implementing agent decides
+# which findings it acts on.
+enabled = false
+# Optional. The most reviews of one change. The reviews end earlier when one finds nothing.
+reviews = 1
+# Optional. Instructions for the reviewer, in order. A list replaces the default, which is shown.
+steps = [
+  "Assume that the change is wrong, and try to prove it.",
+  "Look for bugs, acceptance criteria that it does not meet, missing tests, and security problems.",
+  "Report each problem with its file, its line, and an example that fails.",
+]
+# Optional. What by = "random" picks from, as "<harness>:<model>". "<harness>:" stands for the harness's default_model.
+random = ["claude:", "antigravity:"]
+# Optional. Who reviews the changes from each harness: a harness, or "random". The defaults are shown.
+claude = { by = "antigravity" } # model = "..." names the model that reviews
+antigravity = { by = "claude" }
+pi = { by = "claude" }
+
 [ci]
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
 repair_delay_minutes = 10
@@ -183,6 +202,20 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `adversarial_review` | table |  | The review of each change by another agent before its pull request opens. |
+| `adversarial_review.antigravity` | table |  | Who reviews the changes from Antigravity. |
+| `adversarial_review.antigravity.by` | string | `"claude"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `adversarial_review.antigravity.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `adversarial_review.claude` | table |  | Who reviews the changes from Claude Code. |
+| `adversarial_review.claude.by` | string | `"antigravity"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `adversarial_review.claude.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `adversarial_review.enabled` | boolean | `false` | Has another agent review each change before its pull request opens. The implementing agent decides which findings it acts on. |
+| `adversarial_review.pi` | table |  | Who reviews the changes from pi. |
+| `adversarial_review.pi.by` | string | `"claude"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `adversarial_review.pi.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `adversarial_review.random` | list of strings | `[]` | What `by = "random"` picks from for each review, each written `<harness>:<model>`. `<harness>:` stands for the harness's `default_model`. An empty list stands for the `default_model` of each harness with slots. |
+| `adversarial_review.reviews` | integer | `1` | The most reviews of one change, at least 1. The reviews end earlier when one finds nothing. |
+| `adversarial_review.steps` | list of strings | `["Assume that the change is wrong, and try to prove it.","Look for bugs, acceptance criteria that it does not meet, missing tests, and security problems.","Report each problem with its file, its line, and an example that fails."]` | Instructions for the reviewer, in order, whatever its harness. A list replaces the default. |
 | `agents` | table of tables |  | What each agent role receives on top of the baseline. Paths are relative to the repository root. |
 | `agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `agents.<name>.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |

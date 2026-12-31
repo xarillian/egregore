@@ -11,7 +11,7 @@ The operator can act on one issue without changing the [[Pickup filter]] or the 
 | Action | Taken while | Effect | Applies |
 |---|---|---|---|
 | Start | The issue is `queued` or outside the queue | The issue goes ahead of the others in the queue. An issue outside the queue joins it | When the undo time ends |
-| Pause | An agent works on the issue, or its spec waits for a verdict | Asks each working agent of the issue to stop after its step. While the daemon is paused or stopped, it looks every few seconds for an agent that missed the message, and otherwise at the end of each pass. No agent is launched or messaged for the issue. Its pull request can still merge | At once |
+| Pause | An agent works on the issue, or its spec waits for a verdict | Asks each working agent of the issue to stop after its step. While the daemon is paused or stopped, it looks every few seconds for an agent that missed the message, and otherwise at the end of each pass. No agent is launched or messaged for the issue, a reviewer included (see [[Adversarial review#Pause and stop]]). Its pull request can still merge | At once |
 | Resume | The issue is paused | Tells each agent that was asked to stop to continue | When the undo time ends |
 | Hold | The issue is at any step before `merged` | Its pull request does not merge and gets no branch update. It leaves the [[Merge queue]] without blocking those behind it | At once |
 | Release | The operator holds the issue | Takes the hold off | At once, but nothing merges before the undo time ends |

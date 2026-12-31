@@ -13,7 +13,9 @@ use crate::daemon::comment_handover::AgentMarker;
 use crate::daemon::effect::{EffectKey, EffectKind, issue_subject, pr_subject};
 use crate::daemon::implementing_agent::is_errored;
 use crate::daemon::work_state::{issue_of_agent, issue_of_pull_request};
-use crate::daemon::world::{MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of};
+use crate::daemon::world::{
+    MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of, is_reviewer,
+};
 use crate::ports::{AgentStage, ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
 
 /// The work a mention names in one project.
@@ -375,7 +377,8 @@ fn live_agent<'a>(world: &WorldView<'a>, work: &MentionedWork) -> Option<&'a Ter
     let agents: Vec<&TerminalInfo> = match work {
         MentionedWork::Issue(repo, issue) => {
             let does = |terminal: &&TerminalInfo| {
-                issue_of_agent(world, terminal).is_some_and(|(of, own)| of == *repo && own == *issue)
+                !is_reviewer(terminal)
+                    && issue_of_agent(world, terminal).is_some_and(|(of, own)| of == *repo && own == *issue)
             };
             world.active_terminals().filter(|terminal| !terminal.status_state.is_empty()).filter(does).collect()
         }
@@ -615,6 +618,21 @@ mod tests {
         ];
         assert_eq!(first, expected);
         assert_eq!(later, expected[1..]);
+    }
+
+    #[test]
+    fn a_mention_of_an_issue_never_goes_to_the_reviewer_of_its_change() {
+        // Setup
+        let mut reviewer = agent("acme/app", "#12");
+        reviewer.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Review.as_str().to_owned());
+        let mut snapshot = world(vec![reviewer]);
+        snapshot.projects[0].issues = Observed::Fresh(vec![listed("acme/app", IssueId::GitHub(12))]);
+
+        // Execute
+        let taken_by = resolved(&snapshot, &naming(&["issue-12"]), "issue-12");
+
+        // Assert
+        assert_eq!(taken_by, Some(("acme/app".to_owned(), "waits".to_owned())));
     }
 
     #[test]

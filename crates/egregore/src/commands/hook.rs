@@ -199,8 +199,8 @@ fn sessions_running(event: HookEvent) -> String {
 }
 
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
-const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, aeon, archon, on Claude Code only";
-const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, archon, on pi only";
+const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, reviewer, aeon, archon, on Claude Code only";
+const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, reviewer, aeon, archon, on pi only";
 
 /// Describes the session hooks that are no [`HookEvent`]: two that `oneironautics` answers, which the operator's harness
 /// config registers, two that Egregore's pi extensions handle themselves, and Claude Code's status line.
@@ -732,7 +732,7 @@ mod tests {
         assert!(guard.contains("  Roles:   spec, implementation\n"), "{guard}");
         assert!(guard.contains("  CI:      review triage must hold"), "{guard}");
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
-        assert!(secrets.contains("  Roles:   spec, implementation, aeon, archon\n"), "{secrets}");
+        assert!(secrets.contains("  Roles:   spec, implementation, reviewer, aeon, archon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
     }
 

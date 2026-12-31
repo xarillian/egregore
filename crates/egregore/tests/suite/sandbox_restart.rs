@@ -2,14 +2,14 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_factory_rules::secrets::Credential;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
-use egregore_swarm_runtime::sandbox::{AgentRoom, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{AgentRoom, Sandbox, SandboxHost, on_path};
 use egregore_swarm_runtime::secrets::broker::{self, Serving, Startup};
 use egregore_test_support::temp_socket_dir;
 
@@ -25,10 +25,6 @@ until_exists stopped; ask down
 until_exists restarted; ask after
 ls -R "$XDG_RUNTIME_DIR" > visible
 "#;
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
-}
 
 /// Serves `key` as the Linear credential at `socket`.
 fn serve_credential(socket: &Path, key: &'static str) -> io::Result<Serving> {

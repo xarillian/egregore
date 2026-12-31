@@ -154,7 +154,7 @@ A recorded tool failure, stale document, or workflow friction. See [[Self-repair
 
 ## Stage
 
-What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent terminals and Herdr]].
+What an agent does for an issue: `spec`, `implement`, `review`, or `repair`. See [[Agent terminals and Herdr]].
 
 ## Subsystem
 

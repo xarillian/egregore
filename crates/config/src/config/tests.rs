@@ -7,7 +7,8 @@ use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
     DEFAULT_SPEC_DIR, ForgeKind, IssueResult, LintFallback, LintResult, LintRun, LintThresholds, ManifestDefaults,
-    MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, Threshold, TrackerKind,
+    MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, Reviewer, SnagTarget, SpecApproval, SpecConfig, Threshold,
+    TrackerKind,
 };
 use crate::archon_files::{ArchonFiles, MachineText};
 use crate::error::Error;
@@ -984,4 +985,37 @@ fn the_shown_review_runs_follows_the_ci_file_of_the_forge_the_manifest_names() {
 
     // Assert
     assert_eq!(runs, ["ci", "daemon"]);
+}
+
+#[test]
+fn a_change_gets_no_review_by_another_agent_unless_the_manifest_turns_it_on() {
+    // Execute
+    let review = ProjectConfig::parse("").expect("defaults").adversarial_review;
+
+    // Assert
+    let reviewers = ["claude", "antigravity", "pi"].map(|author| match review.reviewer_of(author) {
+        Reviewer::Pair(pair) => (pair.harness, pair.model),
+        Reviewer::Random => ("random".to_owned(), None),
+    });
+    assert_eq!((review.enabled, review.reviews.get(), review.steps.len()), (false, 1, 3));
+    assert_eq!(reviewers, ["antigravity", "claude", "claude"].map(|harness| (harness.to_owned(), None)));
+}
+
+#[test]
+fn an_adversarial_review_setting_that_cannot_work_is_refused_by_its_key() {
+    for (setting, named) in [
+        ("reviews = 0", "adversarial_review.reviews must be a number from 1"),
+        ("reviews = -1", "not -1"),
+        ("random = [\"claude\"]", "\"claude\", which has no colon"),
+        ("random = [\"codex:gpt\"]", "not one of claude, antigravity, pi"),
+        ("claude = { by = \"random\", model = \"m\" }", "adversarial_review.claude.model is not allowed"),
+        ("pi = { by = \"codex\" }", "codex"),
+        ("pi = { model = \" \" }", "adversarial_review.pi.model must not be empty"),
+    ] {
+        // Execute
+        let refused = ProjectConfig::parse(&format!("[adversarial_review]\n{setting}\n")).expect_err(setting);
+
+        // Assert
+        assert!(refused.to_string().contains(named), "{refused}");
+    }
 }

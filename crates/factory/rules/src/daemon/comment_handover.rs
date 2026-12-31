@@ -597,6 +597,8 @@ mod tests {
             | Effect::NotifyReapprovalNeeded { .. }
             | Effect::RevertReadyStage { .. }
             | Effect::RecordUsageLimit(_)
+            | Effect::AdvanceReview(_)
+            | Effect::CloseStrayReviewer { .. }
             | Effect::HoldMessage(_)
             | Effect::AskAboutStall { .. }
             | Effect::EndStall(_)

@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::ManifestDefaults;
 use crate::archon_files::{ArchonFiles, MachineText};
-use crate::config::{ClassifierBackendKind, ProjectConfig};
+use crate::config::{ClassifierBackendKind, ProjectConfig, Reviewer, ReviewerPair};
 use crate::decision::{DecisionChoice, choose_decision_model};
 use crate::edit::Step;
 use crate::machine::DaemonConfig;
@@ -240,11 +240,79 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
     assert_eq!(chosen, [ClassifierBackendKind::None, ClassifierBackendKind::Jev]);
 }
 
+fn pair(harness: &str, model: Option<&str>) -> Reviewer {
+    Reviewer::Pair(ReviewerPair { harness: harness.to_owned(), model: model.map(str::to_owned) })
+}
+
+#[test]
+fn a_project_overrides_each_setting_of_the_machine() {
+    // Setup
+    let machine = r#"
+        [defaults.adversarial_review]
+        enabled = true
+        reviews = 3
+        steps = ["Look twice."]
+        random = ["claude:", "pi:qwen:30b"]
+        claude = { by = "pi", model = "qwen" }
+        antigravity.by = "random"
+    "#;
+    let manifest = r#"
+        [adversarial_review]
+        enabled = false
+        reviews = 2
+        steps = ["Look once."]
+        random = ["antigravity:gemini"]
+        claude.model = "llama"
+        antigravity.by = "claude"
+    "#;
+
+    // Execute
+    let [inherited, own] = ["", manifest].map(|manifest| layered(manifest, machine).adversarial_review);
+
+    // Assert
+    let random = |harness: &str, model: Option<&str>| ReviewerPair {
+        harness: harness.to_owned(),
+        model: model.map(str::to_owned),
+    };
+    assert_eq!(
+        (inherited.enabled, inherited.reviews.get(), &*inherited.steps),
+        (true, 3, &["Look twice.".to_owned()][..])
+    );
+    assert_eq!(inherited.random, [random("claude", None), random("pi", Some("qwen:30b"))]);
+    assert_eq!(
+        ["claude", "antigravity", "pi"].map(|author| inherited.reviewer_of(author)),
+        [pair("pi", Some("qwen")), Reviewer::Random, pair("claude", None)]
+    );
+    assert_eq!((own.enabled, own.reviews.get(), &*own.steps), (false, 2, &["Look once.".to_owned()][..]));
+    assert_eq!(own.random, [random("antigravity", Some("gemini"))]);
+    assert_eq!(
+        ["claude", "antigravity"].map(|author| own.reviewer_of(author)),
+        [pair("pi", Some("llama")), pair("claude", None)]
+    );
+}
+
+#[test]
+fn a_project_that_names_another_reviewer_does_not_inherit_its_model() {
+    // Setup
+    let machine = "[defaults.adversarial_review.claude]\nmodel = \"gemini\"\n";
+    let reviewer = |own: &str, machine: &str| {
+        layered(&format!("[adversarial_review.claude]\n{own}\n"), machine).adversarial_review.reviewer_of("claude")
+    };
+
+    // Execute
+    let [same, other, random] = ["antigravity", "pi", "random"].map(|by| reviewer(&format!("by = \"{by}\""), machine));
+    let own_model = reviewer("model = \"pro\"", "[defaults.adversarial_review.claude]\nby = \"random\"\n");
+
+    // Assert
+    assert_eq!([same, other, random], [pair("antigravity", Some("gemini")), pair("pi", None), Reviewer::Random]);
+    assert_eq!(own_model, pair("antigravity", Some("pro")), "random takes no model");
+}
+
 /// A dotted table, one of its keys, and values for the key.
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 26] = [
+const KEYS: [Key; 34] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -264,6 +332,14 @@ const KEYS: [Key; 26] = [
     ("review.passes", "claude", &["[]", "[\"/a\"]"]),
     ("review.passes", "antigravity", &["[]", "[\"A.\"]"]),
     ("review.passes", "pi", &["[]", "[\"A.\", \"B.\"]"]),
+    ("adversarial_review", "enabled", &["true", "false"]),
+    ("adversarial_review", "reviews", &["1", "3"]),
+    ("adversarial_review", "steps", &["[]", "[\"A.\"]"]),
+    ("adversarial_review", "random", &["[]", "[\"claude:\"]"]),
+    ("adversarial_review.claude", "by", &["claude", "antigravity", "pi", "random"]),
+    ("adversarial_review.claude", "model", &["m", "n"]),
+    ("adversarial_review.pi", "by", &["claude", "antigravity", "pi", "random"]),
+    ("adversarial_review.pi", "model", &["m", "n"]),
     ("lint", "fallback", &["local", "none"]),
     ("worktree", "shared_target_dir", &["false", "true"]),
     ("triage", "environment", &["Prod"]),

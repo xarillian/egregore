@@ -24,10 +24,10 @@ use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, AgentLimits, AgyHooks, AntigravityHooksFile, CheckStatus, DoctorFinding, LinearIdentityMode,
-    check_aeon_config, check_agent_identity, check_agent_limits, check_agy_hooks, check_antigravity_hooks_file,
-    check_app_permissions, check_archons, check_compose_networks, check_decision_models, check_git_version,
-    check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata, check_templates,
-    check_worktree_stacks, run_doctor,
+    check_adversarial_review, check_aeon_config, check_agent_identity, check_agent_limits, check_agy_hooks,
+    check_antigravity_hooks_file, check_app_permissions, check_archons, check_compose_networks, check_decision_models,
+    check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
+    check_templates, check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_adapters::loaded_hooks::{AntigravityHooks, HookListing};
@@ -117,6 +117,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     if let Some(cfg) = project_config.as_ref() {
         findings.extend(diagnose_templates(&args.repo_path, cfg));
     }
+    findings
+        .extend(project_config.as_ref().zip(machine_cfg).map(|(cfg, machine)| check_adversarial_review(cfg, machine)));
     if let Some(cfg) = project_config.as_ref() {
         let check =
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };

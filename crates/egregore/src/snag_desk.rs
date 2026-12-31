@@ -174,7 +174,10 @@ impl SnagDesks {
         let machine = self.machine.current();
         let project = match (&report.project, assignment) {
             (Some(name), _) => Some(SnagProject::named(machine.known_project(name)?)?),
-            (None, Some(Assignment { repo, worktree, .. })) => Some(SnagProject::launched(repo, &worktree)),
+            (None, Some(assignment)) => {
+                let checkout = assignment.project_checkout(&machine)?;
+                Some(SnagProject::launched(assignment.agent.repo.clone(), checkout))
+            }
             (None, None) => machine.project(&report.here).map(SnagProject::named).transpose()?,
         };
         let filing = match &project {

@@ -16,8 +16,8 @@ use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, AgentSession, BlockingRequest, BoardStore, Checkout,
     CommitMessage, Cooldown, GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion,
     KeepAwake, LaunchOutcome, Letter, LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion,
-    OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore,
-    StallAnswer, StallQuestion, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    OpenRequest, ProjectMirrorState, RepoId, ReviewAnswer, ReviewInquiry, SleepInhibitor, SpecOnBoard, SpecReview,
+    SpecRuling, SpecStore, StallAnswer, StallQuestion, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -175,6 +175,15 @@ impl WorktreeManager for NoopWorktrees {
     fn bring_guarded_files(&self, _: &Path, _: &str, _: &str) -> Result<GuardedFiles> {
         Ok(GuardedFiles::Brought(Vec::new()))
     }
+    fn copy_commit(&self, _: &Path, _: &str, _: &str, _: &Path) -> Result<String> {
+        Err(Error::Config("unused in test".to_owned()))
+    }
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        Err(Error::Config("unused in test".to_owned()))
+    }
+    fn remove_copy(&self, _: &Path) -> Result<()> {
+        Ok(())
+    }
     fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
         Ok(())
     }
@@ -331,6 +340,12 @@ impl BoardStore for TestSpecStore {
     }
     fn stall_answer(&self, _: &str) -> Result<StallAnswer> {
         Ok(StallAnswer::Unanswered)
+    }
+    fn ask_about_review(&self, _: &ReviewInquiry, _: u64) -> Result<String> {
+        Ok("thr-3".to_owned())
+    }
+    fn review_answer(&self, _: &str) -> Result<ReviewAnswer> {
+        Ok(ReviewAnswer::Unanswered)
     }
     fn withdraw_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())

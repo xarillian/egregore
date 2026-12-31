@@ -18,7 +18,7 @@ export function steps(key) {
 }
 
 // The tables of a manifest that `[defaults]` in the machine config also takes.
-export const DEFAULTED = new Set(["ci", "classifier", "forge", "graph", "lint", "review", "snags", "spec", "triage", "worktree"]);
+export const DEFAULTED = new Set(["adversarial_review", "ci", "classifier", "forge", "graph", "lint", "review", "snags", "spec", "triage", "worktree"]);
 
 const RULE_KEYS = { issues: "starts_on", review: "merges_on", lints: "merges_on" };
 export const RULE_FOLDERS = { issues: ".agents/classifiers/issues", review: ".agents/classifiers/review", lints: ".agents/lints" };

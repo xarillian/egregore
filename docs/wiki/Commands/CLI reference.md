@@ -18,6 +18,7 @@ tags: [egregore/commands]
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
 | `egregore pr open`, `egregore pr merge-default` | [[file and open]] |
 | `egregore spec submit`, `egregore spec review`, `egregore spec show`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Daemon interface]] |
+| `egregore review request`, `egregore review submit`, `egregore review answer` | [[review]], [[Adversarial review]] |
 | `egregore triage issue`, `egregore triage review`, `egregore triage lints` | [[triage issue]], [[triage review]], [[Decision-model lints]] |
 | `egregore snag` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |

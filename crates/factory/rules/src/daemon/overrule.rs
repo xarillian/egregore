@@ -2,9 +2,23 @@
 
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReplacedWork};
 use crate::daemon::operator_send_back::operator_sent_back;
+use crate::daemon::review_moves::{Hearing, ReviewStep};
 use crate::daemon::world::{LedgerSnapshot, WorldView};
 use crate::daemon::{CiRepairCandidate, RepairCause};
 use crate::ports::{ChosenIssues, IssueId, PullRequestChanges};
+
+/// Returns whether `step` waits until the operator resumes the issue. The end of a review that no agent waits for, and what
+/// follows a review that ended, do not.
+const fn waits_out_pause(step: &ReviewStep) -> bool {
+    match step {
+        ReviewStep::Ask(_)
+        | ReviewStep::WithdrawQuestion { .. }
+        | ReviewStep::KeepWaiting(_)
+        | ReviewStep::Restart
+        | ReviewStep::End { hearing: Hearing::Owed, .. } => true,
+        ReviewStep::End { hearing: Hearing::NotNeeded, .. } | ReviewStep::CloseReviewer | ReviewStep::Settle => false,
+    }
+}
 
 /// Returns whether what the operator chose by now forbids `intent`, which a reconciler planned from the choices in `world`.
 ///
@@ -43,6 +57,8 @@ pub fn is_overruled(
             LaunchIntent::ConflictRepair { conflict, .. } => conflict.issue.as_ref().is_some_and(is_paused),
             LaunchIntent::Comments { batch, .. } => now.is_paused_work(&batch.fingerprint),
             LaunchIntent::Resume { issue, .. } => issue.as_ref().is_some_and(is_paused),
+            LaunchIntent::Review(launch) => is_paused(&launch.review.id.change.issue),
+            LaunchIntent::AfterReview { plan, .. } => is_paused(&plan.issue.issue_id),
             LaunchIntent::Replace(replacement) => match &replacement.work {
                 ReplacedWork::Issue { plan, .. } => is_paused(&plan.issue.issue_id),
                 ReplacedWork::PullRequest { issue, .. } => issue.as_ref().is_some_and(is_paused),
@@ -56,6 +72,7 @@ pub fn is_overruled(
         Effect::AskAboutStall { stalled, .. } => {
             stalled.run.fingerprint.as_ref().is_some_and(|fingerprint| now.is_paused_work(fingerprint))
         }
+        Effect::AdvanceReview(moved) => waits_out_pause(&moved.step) && is_paused(&moved.review.id.change.issue),
         Effect::MailLetter { owned, .. } | Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
             world.open_pull_request(repo, *pr_number).is_some_and(|(project, pr)| now.is_held(project, pr))
@@ -82,6 +99,7 @@ pub fn is_overruled(
         | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)
         | Effect::EndStall(_)
+        | Effect::CloseStrayReviewer { .. }
         | Effect::SendBackStalled { .. }
         | Effect::RecordUsageLimit(_) => false,
     }

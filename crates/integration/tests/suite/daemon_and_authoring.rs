@@ -78,7 +78,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             base_branch: "main".into(),
         },
         &lints,
-        PullRequestMarks { fingerprint: Some(&fingerprint), archon: Some("herald") },
+        PullRequestMarks { fingerprint: Some(&fingerprint), archon: Some("herald"), ..PullRequestMarks::default() },
         &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("opens valid PR");
@@ -180,7 +180,7 @@ fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
             &config,
             &draft,
             &lints,
-            PullRequestMarks { fingerprint: Some(&fingerprint), archon: None },
+            PullRequestMarks { fingerprint: Some(&fingerprint), ..PullRequestMarks::default() },
             &shipped_body_rules(attribution),
         )
         .expect("opens")

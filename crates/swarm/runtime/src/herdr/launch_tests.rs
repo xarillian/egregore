@@ -10,7 +10,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, AgentSession, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _,
-    LaunchOutcome, NotResumedCause, RepoId, TabNaming, UsageLimit, WorkRef,
+    LaunchOutcome, LaunchRoom, NotResumedCause, RepoId, TabNaming, UsageLimit, WorkRef,
 };
 use egregore_test_support::write_executable;
 
@@ -97,9 +97,10 @@ fn launch_in(
         prompt: "go".to_owned(),
         shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle(),
-        fingerprint: Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?,
+        fingerprint: Some(Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?),
         issue: Some("#9".to_owned()),
         resume: None,
+        room: LaunchRoom::Servitor,
     };
     change(&mut spec);
     adapter.launch(&spec)
@@ -185,6 +186,26 @@ fn a_new_agent_that_does_not_start_is_reported_with_its_last_state_and_leaves_no
         assert!(reason.contains(expected), "{state}: {reason}");
         assert_eq!(closed, removed, "{state}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_reviewer_that_asks_a_person_a_question_has_started_and_keeps_its_terminal() -> Result<()> {
+    // Setup
+    let dir = launch_dir("reviewer-question");
+    let asking = r#"{"address":"t9","status":{"state":"blocked","msg":"trust this folder"}}"#;
+
+    // Execute
+    let outcome = launch_in(&dir, ":", asking, |spec| spec.room = LaunchRoom::Reviewer);
+
+    // Assert
+    let was_closed = dir.join("closed").exists();
+    std::fs::remove_dir_all(&dir)?;
+    assert!(
+        matches!(&outcome, Ok(LaunchOutcome::Launched { terminal_address, .. }) if terminal_address == "t9"),
+        "{outcome:?}"
+    );
+    assert!(!was_closed, "the operator answers in this terminal");
     Ok(())
 }
 

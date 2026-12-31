@@ -276,6 +276,16 @@ interface IssueDesk {
   resolveIssue @2 (repo :Text, issue :Text, comment :Text) -> (issue :Text);
   # Whether this servitor is asked to stop, so its stop hook lets its turn end with work unfinished.
   stopAsked @3 () -> (asked :Bool);
+  # Asks for a review of the change at the commit that the servitor's worktree is on. `told` is what the servitor does next,
+  # here and below.
+  requestReview @4 (repo :Text, issue :Text) -> (told :Text);
+  # Stores the report of a reviewer. Without `hasReport`, the reviewer found nothing.
+  submitReview @5 (repo :Text, issue :Text, hasReport :Bool, report :Text) -> (told :Text);
+  # Stores what the servitor decided about `finding`, such as `1.2`. With `hasReason`, it declined the finding.
+  answerFinding @6 (repo :Text, issue :Text, finding :Text, hasReason :Bool, reason :Text) -> (told :Text);
+  # What the reviews of the servitor's change still need before its pull request in `repo` can open, and the section that
+  # the pull request gets. Each is empty when there is nothing to say.
+  reviewState @7 (repo :Text) -> (missing :Text, section :Text);
 }
 
 enum LimitWindow {

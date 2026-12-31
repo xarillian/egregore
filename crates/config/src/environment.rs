@@ -90,7 +90,7 @@ pub fn baseline_skills(role: &Role) -> Vec<EmbeddedSkill> {
         .iter()
         .filter(|skill| match role {
             Role::Archon(_) => skill.name == "mending",
-            Role::Spec | Role::Implementation | Role::Aeon => skill.roles.contains(role),
+            Role::Spec | Role::Implementation | Role::Reviewer | Role::Aeon => skill.roles.contains(role),
         })
         .map(|skill| EmbeddedSkill { name: skill.name, files: skill.files })
         .collect()
@@ -161,13 +161,16 @@ impl AgentEnvironment {
     pub fn to_environment_bundle(&self) -> EnvironmentBundle {
         let scope_label = self.repo.as_ref().map_or_else(|| "no-project".to_owned(), RepoId::folder_name);
         let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
-            Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
+            Role::Spec | Role::Reviewer => {
+                (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()])
+            }
             Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),
         };
         let (subagent_access, include_code_intelligence) = match &self.role {
             Role::Spec | Role::Implementation => (SubagentAccess::Unavailable, true),
             Role::Aeon => (SubagentAccess::Herdr, false),
-            Role::Archon(_) => (SubagentAccess::Unavailable, false),
+            // A language server builds the project, and a reviewer does not build.
+            Role::Reviewer | Role::Archon(_) => (SubagentAccess::Unavailable, false),
         };
         EnvironmentBundle {
             scope_label,
@@ -273,15 +276,15 @@ mod tests {
 
     #[test]
     fn a_role_the_daemon_does_not_launch_is_refused() {
-        let machine_err = crate::machine::DaemonConfig::parse("[agents.reviewer]\nskills = []\n")
+        let machine_err = crate::machine::DaemonConfig::parse("[agents.critic]\nskills = []\n")
             .expect_err("undeclared persistent role in machine config")
             .to_string();
-        let manifest_err = crate::config::ProjectConfig::parse("[agents.reviewer]\nskills = []\n")
+        let manifest_err = crate::config::ProjectConfig::parse("[agents.critic]\nskills = []\n")
             .expect_err("persistent role in project manifest")
             .to_string();
 
-        assert!(machine_err.contains("reviewer"), "{machine_err}");
-        assert!(manifest_err.contains("reviewer"), "{manifest_err}");
+        assert!(machine_err.contains("critic"), "{machine_err}");
+        assert!(manifest_err.contains("critic"), "{manifest_err}");
     }
 
     #[test]

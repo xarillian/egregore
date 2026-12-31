@@ -713,7 +713,7 @@ mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::environment::AgentEnvironment;
     use egregore_factory_rules::ports::{
-        AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessCommandBuilder as _, IssueId, RepoId,
+        AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessCommandBuilder as _, IssueId, LaunchRoom, RepoId,
     };
     use egregore_harness_env::identity::AgentIdentityConfig;
     use egregore_test_support::write_executable;
@@ -765,9 +765,10 @@ mod tests {
             prompt: "go".to_owned(),
             shared_target_dir: None,
             environment: environment.clone(),
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: Some(Fingerprint::parse("tst-abc123").expect("fingerprint")),
             issue: None,
             resume: None,
+            room: LaunchRoom::Servitor,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -799,7 +800,7 @@ mod tests {
         use egregore_contracts::ContextLimit;
         use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
         use egregore_factory_rules::fingerprint::Fingerprint;
-        use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId};
+        use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId, LaunchRoom};
         use egregore_harness_env::identity::AgentIdentityConfig;
         use egregore_swarm_runtime::agent_limits::agent_limits_context;
         use egregore_swarm_runtime::agent_slice::Shares;
@@ -836,9 +837,10 @@ mod tests {
             shared_target_dir: None,
             environment: environment(role),
             context_limit: ContextLimit::Default,
-            fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
+            fingerprint: Some(Fingerprint::parse("servitor-abc123").expect("fingerprint")),
             issue: None,
             resume: None,
+            room: LaunchRoom::Servitor,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),

@@ -6,8 +6,11 @@ use egregore_contracts::DaemonPollingState;
 use egregore_divining_domain::RankWeights;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::adversarial_review::{AgentModel, ClaimedChange, ReviewId};
 use egregore_factory_rules::daemon::effect::{AppliedEffect, failed_judgement_key};
-use egregore_factory_rules::ports::{LedgerStore, RepoId, StateStore, StatusSource};
+use egregore_factory_rules::ports::{
+    ChangeReviewStore as _, CommittedChange, IssueId, LedgerStore, RepoId, ReviewRequest, StateStore, StatusSource,
+};
 use egregore_swarm_store::SwarmStore;
 use egregore_test_support::temp_socket_dir;
 use rusqlite::Connection;
@@ -113,7 +116,44 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 12), ("ledger", 12), ("swarm", 4)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 12), ("ledger", 13), ("swarm", 4)].map(|(k, v)| (k.to_owned(), v)))
     );
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_ledger_from_before_the_reviews_of_changes_keeps_its_rows_and_stores_reviews() {
+    // Setup
+    let dir = std::env::temp_dir().join(format!("egregore-upgrade-reviews-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&dir));
+    let path = dir.join("egregore.db");
+    drop(SqliteLedger::open(&path).expect("ledger"));
+    Connection::open(&path)
+        .and_then(|old| {
+            old.execute_batch(
+                "DROP TABLE review_findings; DROP TABLE change_reviews;
+                 DELETE FROM schema_migrations WHERE component = 'ledger' AND version > 12;
+                 INSERT INTO stop_requests (terminal, agent, asked_at) VALUES ('t1', 'sigil', 100);",
+            )
+        })
+        .expect("version 12");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let change = ClaimedChange { repo, issue: IssueId::GitHub(7), episode: 0 };
+    let request = ReviewRequest {
+        id: ReviewId { change: change.clone(), number: 1 },
+        change: CommittedChange {
+            branch: "egregore/issue-7".to_owned(),
+            commit: "abc123".to_owned(),
+            author: AgentModel { harness: "claude".to_owned(), model: None },
+        },
+    };
+
+    // Execute
+    let ledger = SqliteLedger::open(&path).expect("upgrade the ledger");
+    ledger.request_review(&request, 200).expect("request");
+
+    // Assert
+    assert_eq!(ledger.stop_requests().expect("stop requests").len(), 1);
+    assert_eq!(ledger.reviews_of(&change).expect("reviews").len(), 1);
     drop(std::fs::remove_dir_all(&dir));
 }

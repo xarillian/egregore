@@ -39,6 +39,8 @@ pub struct PullRequestMarks<'a> {
     pub fingerprint: Option<&'a Fingerprint>,
     /// The archon that opens the pull request, which a line of the body names.
     pub archon: Option<&'a str>,
+    /// The section on the reviews of the change, which follows the agent's own text.
+    pub adversarial_review: Option<&'a str>,
 }
 
 /// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass. The body
@@ -66,9 +68,13 @@ pub fn create_pr(
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,
     };
-    let named = match marks.archon {
-        Some(archon) => format!("{}\n\nOpened by the archon `{archon}`.\n", draft.body.trim_end()),
+    let reviewed = match marks.adversarial_review {
+        Some(section) => format!("{}\n\n{section}\n", draft.body.trim_end()),
         None => draft.body.clone(),
+    };
+    let named = match marks.archon {
+        Some(archon) => format!("{}\n\nOpened by the archon `{archon}`.\n", reviewed.trim_end()),
+        None => reviewed,
     };
     let marked = rules.attribution.mark_body(&named);
     let body = match marks.fingerprint {

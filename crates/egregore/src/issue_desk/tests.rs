@@ -11,9 +11,9 @@ use egregore_contracts::{
     HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivity, TerminalInfo, WORKTREE_LABEL,
 };
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::stall::Work;
+use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{ISSUE_LABEL, IssueId, RepoId};
+use egregore_factory_rules::ports::{AgentStage, ISSUE_LABEL, IssueId, RepoId};
 use egregore_test_support::temp_socket_dir;
 use tokio::task::LocalSet;
 
@@ -42,8 +42,13 @@ const SPEC_AGENT: [(&str, &str); 6] = [
 
 fn assigned(work: Work) -> Assignment {
     Assignment {
-        repo: RepoId::parse("acme/app").expect("repo"),
-        work,
+        agent: LabelledAgent {
+            terminal: "t-ldthmrgp".to_owned(),
+            repo: RepoId::parse("acme/app").expect("repo"),
+            harness: "claude".to_owned(),
+            stage: AgentStage::Spec,
+            work,
+        },
         worktree: PathBuf::from("/wt/issue-7"),
         model: Some("opus".to_owned()),
     }

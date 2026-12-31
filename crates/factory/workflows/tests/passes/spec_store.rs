@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, Mention,
-    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StallAnswer,
-    StallQuestion, StoredSpec,
+    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, ReviewAnswer, ReviewInquiry, SpecOnBoard, SpecReview,
+    SpecRuling, SpecStore, StallAnswer, StallQuestion, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -26,6 +26,8 @@ pub(crate) struct MemorySpecStore {
     issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
     /// Each question about a stalled agent's work, on the thread `thr-stall-<position>`, with what the operator answered.
     stall_questions: Mutex<Vec<(StallQuestion, StallAnswer)>>,
+    /// Each question about a review, on the thread `thr-review-<position>`, with what the operator answered.
+    pub(crate) review_questions: Mutex<Vec<(ReviewInquiry, ReviewAnswer)>>,
     /// Each spec put on the board, on a thread named by its spec id, with what its thread says last.
     spec_threads: Mutex<Vec<(SpecOnBoard, String)>>,
 }
@@ -66,6 +68,14 @@ impl MemorySpecStore {
     pub(crate) fn answer_stall_questions(&self, given: &StallAnswer) -> Result<()> {
         let mut questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
         questions.iter_mut().for_each(|(_, answer)| *answer = given.clone());
+        Ok(())
+    }
+
+    /// Answers every open question about a review.
+    pub(crate) fn answer_review_questions(&self, given: ReviewAnswer) -> Result<()> {
+        let mut questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = questions.iter_mut().filter(|(_, answer)| *answer == ReviewAnswer::Unanswered);
+        open.for_each(|(_, answer)| *answer = given);
         Ok(())
     }
 
@@ -144,7 +154,23 @@ impl BoardStore for MemorySpecStore {
         Ok(found.map_or(gone, |(_, (_, answer))| answer.clone()))
     }
 
+    fn ask_about_review(&self, inquiry: &ReviewInquiry, _: u64) -> Result<String> {
+        let mut questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        questions.push((inquiry.clone(), ReviewAnswer::Unanswered));
+        Ok(format!("thr-review-{}", questions.len()))
+    }
+
+    fn review_answer(&self, thread: &str) -> Result<ReviewAnswer> {
+        let questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let mut asked = questions.iter().zip(1..);
+        let found = asked.find(|(_, position)| format!("thr-review-{position}") == thread);
+        Ok(found.map_or(ReviewAnswer::Withdrawn, |((_, answer), _)| *answer))
+    }
+
     fn withdraw_question(&self, thread: &str, _: &str, _: u64) -> Result<()> {
+        if self.review_answer(thread)? == ReviewAnswer::Unanswered {
+            return self.answer_review_questions(ReviewAnswer::Withdrawn);
+        }
         if self.issue_answer(thread)? == IssueAnswer::Unanswered {
             self.answer_issue_question(thread, &IssueAnswer::Withdrawn)?;
         }

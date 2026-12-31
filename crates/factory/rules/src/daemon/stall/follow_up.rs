@@ -213,7 +213,9 @@ fn is_done(world: &WorldView<'_>, project: &ProjectWorld, stage: AgentStage, iss
         AgentStage::Spec => {
             world.awaiting_handover(&issue.repo, &issue.issue_id).is_some_and(|spec| spec.denied_ruling().is_none())
         }
-        AgentStage::Implement | AgentStage::Repair => merged_issues(world, project).contains(&issue.issue_id),
+        AgentStage::Implement | AgentStage::Review | AgentStage::Repair => {
+            merged_issues(world, project).contains(&issue.issue_id)
+        }
     }
 }
 

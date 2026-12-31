@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
+import { DEFAULT_JEV, HARNESSES, groups, harnessCells, missingReviewers, pageWarning, pages, pairName, reviewerCells, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
 import { KEYS } from "../defaults/mods/home/pickup.js";
@@ -117,20 +117,23 @@ test("each issue is counted at one step, by the first rule that matches", () => 
     issue("pull_request", [{ name: "held_by_review_triage", waits_on: "operator" }]), issue("pull_request", [{ name: "review_triage" }]),
     issue("pull_request", [{ name: "merge" }]), issue("pull_request", [{ name: "paused_by_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "ci" }]), issue("pull_request", [{ name: "of_a_later_egregore" }]),
     issue("spec", [{ name: "stalled_with_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "stalled_with_operator", waits_on: "operator" }]),
+    issue("implementation", [{ name: "reviewing_change", waits_on: "agent" }]), issue("implementation", [{ name: "review_with_operator", waits_on: "operator" }]), issue("implementation", [{ name: "reviewer_awaits_operator", waits_on: "operator" }]),
     issue("merged"), issue("queued", [], "acme/other"),
   ];
 
   expect(counts(work, APP)).toEqual({
-    queue: 1, backlog: 2, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 3, merged: 1,
+    queue: 1, backlog: 2, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, adversarial: 3, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 3, merged: 1,
   });
 });
 
 test("the steps that a setting turns off are off", () => {
   const off = (settings: object) => STEPS.filter(step => step.isOff(values(settings), APP)).map(step => step.id);
 
-  expect(off({})).toEqual(["spec", "specreview", "merge"]);
-  expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash") })).toEqual([]);
-  expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash"), "classifier.backend": file("none"), "ci.max_repair_attempts": file(0) })).toEqual(["issues", "conflict", "cirepair", "fix"]);
+  const on = { "spec.enabled": file(true), "adversarial_review.enabled": file(true), "review.auto_merge": file("squash") };
+
+  expect(off({})).toEqual(["spec", "specreview", "adversarial", "merge"]);
+  expect(off(on)).toEqual([]);
+  expect(off({ ...on, "classifier.backend": file("none"), "ci.max_repair_attempts": file(0) })).toEqual(["issues", "conflict", "cirepair", "fix"]);
 });
 
 test("the spec review names who approves a spec, and lists the aeon's prompt only when the aeon reviews it", () => {
@@ -481,10 +484,85 @@ test("the page offers the version of Jev that egregore uses without a setting", 
   expect(config.match(/DEFAULT_JEV_MODEL: &str = "(.+)"/)?.[1]).toBe(DEFAULT_JEV);
 });
 
+const ADVERSARIAL_ON = { "adversarial_review.enabled": file(true) };
+const slotsOn = (...harnesses: string[]) => Object.fromEntries(harnesses.map(harness => [`harnesses.${harness}.daytime_slots`, file(1)]));
+
+test("adversarial review has only its switch while it is off", () => {
+  for (const project of [null, APP]) {
+    expect(rowNames(project, "adversarial")).toEqual(["Adversarial review"]);
+  }
+  expect(rowNames(APP, "adversarial", ADVERSARIAL_ON).slice(0, 7)).toEqual(["Adversarial review", "Reviewed by", "Reviews per change", "Steps", "Skills", "Instruction files", "MCP servers"]);
+});
+
+test("every harness has another harness as its reviewer and one review for each change", async () => {
+  const { properties } = (await source("schemas/manifest.schema.json").json()).properties.adversarial_review;
+  const byDefault = (author: string) => reviewerCells(values(), APP, author)[0].def;
+
+  for (const [author] of HARNESSES) {
+    expect(byDefault(author)).not.toBe(author);
+    expect(byDefault(author)).toBe(properties[author].properties.by.default);
+  }
+  expect(pageRows(APP, "adversarial", ADVERSARIAL_ON).find(row => row.name === "Reviews per change")).toMatchObject({ def: properties.reviews.default, least: 1 });
+});
+
+test("the model menu offers the models of the reviewing harness", () => {
+  const model = (by: string) => reviewerCells(values({ "adversarial_review.claude.by": file(by) }, { "harnesses.pi.default_model": file("kimi") }), APP, "claude")[1];
+
+  expect(model("pi")).toMatchObject({ type: "model", from: "pi", falls: "kimi" });
+  expect(model("claude")).toMatchObject({ type: "model", from: "claude" });
+  expect(model("random").type).toBe("blank");
+});
+
+test("a project that names another reviewer does not show the model of global", () => {
+  const defaults = (by: string) => ({ "adversarial_review.claude.by": { value: by, source: "defaults" }, "adversarial_review.claude.model": { value: "flash", source: "defaults" } });
+  const v = values(defaults("antigravity"), { "defaults.adversarial_review.claude.by": file("antigravity"), "defaults.adversarial_review.claude.model": file("flash") });
+  const shown = () => {
+    const [, model] = reviewerCells(v, APP, "claude");
+    return model.as(v.read(APP, model.key));
+  };
+
+  expect(shown()).toBe("flash");
+  v.set(APP, ["adversarial_review", "claude", "by"], "pi");
+  expect(shown()).toBeNull();
+});
+
+test("a reviewer without slots is named until the harness reviews its own changes", () => {
+  const warnings = (manifest: object, ...harnesses: string[]) => missingReviewers(values(manifest, slotsOn(...harnesses)), APP);
+
+  expect(warnings({}, "claude")).toEqual(["Antigravity cannot review changes by Claude Code yet, because Antigravity has no slots. Set them in Global, under Harnesses."]);
+  expect(warnings({ "adversarial_review.claude.by": file("claude") }, "claude")).toEqual([]);
+  expect(warnings({}, "claude", "antigravity")).toEqual([]);
+});
+
+test("a harness that no implementing agent runs on needs no reviewer", () => {
+  const entry = (harness: string, slots: number) => ({ "role_slots[0].role": file("implementation"), "role_slots[0].harness": file(harness), "role_slots[0].nighttime_slots": file(slots) });
+  const v = (harness: string, slots: number) => values({}, { ...slotsOn("claude", "pi"), ...entry(harness, slots) });
+
+  expect(missingReviewers(v("pi", 1), APP)).toEqual([]);
+  expect(missingReviewers(v("claude", 1), APP)).toHaveLength(1);
+  expect(missingReviewers(v("claude", 0), APP)).toEqual([]);
+});
+
+test("random has no model and names each harness that it skips", () => {
+  const row = (pairs: string[]) => pageRows(APP, "adversarial", { ...ADVERSARIAL_ON, "adversarial_review.pi.by": file("random"), "adversarial_review.random": file(pairs) }, slotsOn("claude"))
+    .find(row => row.name === "Random picks from");
+
+  expect(row(["claude:", "pi:kimi/latest"]).warning).toBe("Random skips pi until you give it slots in Global, under Harnesses.");
+  expect(row(["claude:"]).warning).toBeNull();
+  expect(["claude:", "pi:moonshotai/kimi-latest"].map(pairName)).toEqual(["Claude Code, default model", "pi, kimi-latest"]);
+  expect(rowNames(APP, "adversarial", ADVERSARIAL_ON)).not.toContain("Random picks from");
+});
+
+test("a search finds the cells of the table of reviewers", () => {
+  const found = search(values(ADVERSARIAL_ON), APP, "changes by pi").rows.flatMap(([, rows]) => rows.map(row => row.name));
+
+  expect(found).toEqual(["Changes by pi, reviewed by", "Changes by pi, model"]);
+});
+
 // Configs that bring every conditional row onto a page.
 const VARIANTS = [
-  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true },
-  { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev" }, { "lint.backend": "local", "classifier.backend": "local" },
+  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true, "adversarial_review.enabled": true },
+  { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev", "adversarial_review.enabled": true, "adversarial_review.pi.by": "random" }, { "lint.backend": "local", "classifier.backend": "local" },
 ];
 const MACHINE = { identity: file("servitor"), "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
 
@@ -495,7 +573,8 @@ function drawn(project: string | null) {
     const slot = { index: 0, fields: { role: "spec", harness } };
     const rows = pages(project).flatMap(page => rowsOf(v, project, page, { harness }));
     const cells = project === null ? [...harnessCells(harness), ...slotCells(v, slot)] : [];
-    for (const row of [...rows, ...cells]) if (row.key.length && !["head", "named", "tabs"].includes(row.type)) keys.add(`${row.on === "computer" ? "computer" : ""}:${dotted(row.key)}`);
+    if (rows.some(row => row.type === "reviewers")) cells.push(...reviewerCells(v, project, harness));
+    for (const row of [...rows, ...cells]) if (row.key.length && !["head", "named", "tabs", "blank"].includes(row.type)) keys.add(`${row.on === "computer" ? "computer" : ""}:${dotted(row.key)}`);
   }
   // The Filter panel on Home draws the rows of `[pickup]`.
   if (project !== null) for (const key of KEYS) keys.add(`:pickup.${key}`);

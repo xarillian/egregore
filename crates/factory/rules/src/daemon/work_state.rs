@@ -18,11 +18,13 @@ mod tests;
 pub use blocking::blocking_requests;
 pub use choice::{PullRequestHead, UnchosenState};
 pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
+use egregore_contracts::is_blocked_status;
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::adversarial_review::{ChangeReview, ReviewState};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, branch_issue, sort_comments};
 use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
@@ -30,14 +32,14 @@ use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::operator_send_back::{operator_sent_back, triage_ruling};
 use crate::daemon::reconciler::{
-    DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
-    judgement_due, pickup_hold, review_hold, sent_back, unheard_verdict,
+    DenialRoute, OpenReviewStep, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint,
+    is_of_change, is_triage_due, judgement_due, next_of_open, pickup_hold, review_hold, sent_back, unheard_verdict,
 };
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HandOverState, Reach, Slots, reach};
 use crate::daemon::world::{
-    ISSUE_LABEL, LedgerSnapshot, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of,
+    ISSUE_LABEL, LedgerSnapshot, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of, is_reviewer,
 };
 use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
@@ -316,7 +318,8 @@ impl<'p, 'w> Pass<'p, 'w> {
             pull_request = Some(PullRequestHead { number: pr.number, sha: pr.head_sha.clone() });
             let is_sent_back = operator_sent_back(world, project, pr).is_some();
             let step = if is_sent_back { Step::Implementation } else { Step::PullRequest };
-            (step, self.pull_request_waits(issues, issue, pr))
+            let review = self.review_wait_beside_pull_request(project, issue);
+            (step, self.pull_request_waits(issues, issue, pr).into_iter().chain(review).collect())
         } else if !(claimed && owes_spec(world, repo, issue)) && self.is_merged(issues, issue) {
             (Step::Merged, Vec::new())
         } else if let Some(spec) = standing_spec(world, repo, issue) {
@@ -332,7 +335,8 @@ impl<'p, 'w> Pass<'p, 'w> {
         };
         // A merged issue has no conditions, whatever its agents asked.
         if step != Step::Merged {
-            let requests = issue_agents(world, repo, issue).filter_map(|agent| request_condition(world, agent));
+            let agents = issue_agents(world, repo, issue).chain(world.agents_on(repo, issue, AgentStage::Review));
+            let requests = agents.filter_map(|agent| request_condition(world, agent));
             waits.extend(requests.map(Wait::Now));
         }
         let resumed = self.resume_work.includes(repo, issue, issues.pull_requests.get(issue).copied());
@@ -351,7 +355,12 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
     fn agent_waits(&self, issues: &ProjectIssues<'_>, issue: &IssueId, working: Condition) -> Vec<Wait> {
         let world = self.world;
-        if let Some(wait) = self.issue_stall_wait(&issues.project.repo, issue) {
+        let stall = self.issue_stall_wait(&issues.project.repo, issue);
+        let waits: Vec<Wait> = self.open_review_wait(issues.project, issue).into_iter().chain(stall).collect();
+        if !waits.is_empty() {
+            return waits;
+        }
+        if let Some(wait) = self.review_outcome_wait(&issues.project.repo, issue, Some(&working)) {
             return vec![wait];
         }
         let agents = issue_agents(world, &issues.project.repo, issue);
@@ -373,6 +382,61 @@ impl<'p, 'w> Pass<'p, 'w> {
                 vec![if due { self.delivery_wait(agent, working) } else { Wait::Now(working) }]
             }
         }
+    }
+
+    /// Returns the wait for the review of a change that goes on while a pull request from another branch names its issue.
+    fn review_wait_beside_pull_request(&self, project: &ProjectWorld, issue: &IssueId) -> Option<Wait> {
+        let review = self.world.pending_review(&project.repo, issue)?;
+        let of_change = project.open_prs.as_ref()?.iter().any(|pr| is_of_change(pr, review));
+        if of_change {
+            return None;
+        }
+        self.open_review_wait(project, issue).or_else(|| self.review_outcome_wait(&project.repo, issue, None))
+    }
+
+    /// Returns the wait for the implementing agent to hear how the review of its change ended and go on with `working`.
+    /// `None` when it has heard, or still works.
+    fn review_outcome_wait(&self, repo: &RepoId, issue: &IssueId, working: Option<&Condition>) -> Option<Wait> {
+        let review = self.world.pending_review(repo, issue).filter(|review| !review.state.is_open())?;
+        let fingerprint = self.world.issue_fingerprint(repo, issue)?;
+        match self.slots.hand_over_state(self.world, repo, fingerprint, &review.branch) {
+            HandOverState::Underway => None,
+            HandOverState::Due => Some(Wait::Due(working.cloned())),
+            HandOverState::Held(hold) => Some(Wait::Now(hold)),
+        }
+    }
+
+    /// Returns the wait of a change for its open review.
+    fn open_review_wait(&self, project: &ProjectWorld, issue: &IssueId) -> Option<Wait> {
+        let world = self.world;
+        let review = world.pending_review(&project.repo, issue).filter(|review| review.state.is_open())?;
+        let reviewing = Condition::ReviewingChange;
+        if !world.was_review_advanced(review)
+            && let Some(next) = next_of_open(world, project, review)
+        {
+            return Some(match next {
+                OpenReviewStep::Move(_) => Wait::Due(Some(reviewing)),
+                OpenReviewStep::Start => Wait::unless_held(self.reviewer_hold(project, review), Some(reviewing)),
+            });
+        }
+        if let Some(thread) = world.review_thread(review) {
+            return Some(Wait::Now(Condition::ReviewWithOperator { thread: thread.to_owned() }));
+        }
+        if review.state == ReviewState::Requested && !world.was_review_advanced(review) {
+            return Some(Wait::Now(self.reviewer_hold(project, review).unwrap_or(reviewing)));
+        }
+        let reviewer = world.reviewer_of(review);
+        if let Some(blocked) = reviewer.filter(|reviewer| is_blocked_status(&reviewer.status_state)) {
+            let asked = blocked.activity.status_message.clone();
+            return Some(Wait::Now(Condition::ReviewerAwaitsOperator { terminal: blocked.address.clone(), asked }));
+        }
+        Some(self.work_wait(reviewer, reviewing))
+    }
+
+    /// Returns what keeps a reviewer from starting on `review`.
+    fn reviewer_hold(&self, project: &ProjectWorld, review: &ChangeReview) -> Option<Condition> {
+        let entry = self.world.chosen_reviewer(review)?;
+        self.slots.check_reviewer(self.world, &project.repo, &entry).err()
     }
 
     fn issue_stall_wait(&self, repo: &RepoId, issue: &IssueId) -> Option<Wait> {
@@ -686,14 +750,14 @@ fn ordered(conditions: Vec<Condition>) -> Vec<Condition> {
 }
 
 /// Returns the live agents working on `issue`: those carrying its fingerprint or that of a pull request which belongs to
-/// it, and those labelled with it.
+/// it, and those labelled with it. Leaves out a reviewer, which changes nothing.
 fn issue_agents<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> impl Iterator<Item = &'a TerminalInfo> {
     let carries = move |terminal: &TerminalInfo| {
         let carried = fingerprint_of(terminal).and_then(|carried| issue_of_fingerprint(world, repo, &carried));
         carried.as_ref() == Some(issue)
     };
     let labelled: BTreeSet<&str> = world.agents_labelled(repo, issue).map(|t| t.address.as_str()).collect();
-    world.active_terminals().filter(move |t| labelled.contains(t.address.as_str()) || carries(t))
+    world.active_terminals().filter(move |t| !is_reviewer(t) && (labelled.contains(t.address.as_str()) || carries(t)))
 }
 
 fn request_condition(world: &WorldView<'_>, agent: &TerminalInfo) -> Option<Condition> {

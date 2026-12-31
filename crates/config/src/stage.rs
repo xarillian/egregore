@@ -7,6 +7,8 @@ use crate::labels::EgregoreLabel;
 pub enum AgentStage {
     Spec,
     Implement,
+    /// Reviews a change of another agent before its pull request opens.
+    Review,
     Repair,
 }
 
@@ -17,6 +19,7 @@ impl AgentStage {
         match self {
             Self::Spec => "spec",
             Self::Implement => "implement",
+            Self::Review => "review",
             Self::Repair => "repair",
         }
     }
@@ -24,7 +27,7 @@ impl AgentStage {
     /// Returns the stage an `egregore.stage` label value names.
     #[must_use]
     pub fn from_label(value: &str) -> Option<Self> {
-        [Self::Spec, Self::Implement, Self::Repair].into_iter().find(|stage| stage.as_str() == value)
+        [Self::Spec, Self::Implement, Self::Review, Self::Repair].into_iter().find(|stage| stage.as_str() == value)
     }
 }
 

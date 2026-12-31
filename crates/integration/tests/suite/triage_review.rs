@@ -12,18 +12,22 @@ use egregore_factory_classify::jev::JevAdapter;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::adversarial_review::{
+    AgentModel, ChangeReview, ClaimedChange, FindingAnswer, FindingId, ReportedFinding, ReviewCase, ReviewId,
+    ReviewQuestion,
+};
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChosenIssues, ClassifierBackend,
-    ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction, IssueChange,
-    IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestAction, PullRequestChange,
+    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChangeReviewStore, ChosenIssues,
+    ClassifierBackend, ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction,
+    IssueChange, IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestAction, PullRequestChange,
     PullRequestChangeStore, PullRequestChanges, PullRequestObservation, PullRequestOrigin, RecordedPullRequest, RepoId,
-    Resolution, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput, SnagRecord, StackedBase, StallOutcome,
-    StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict,
-    TriageVerdictRecord, UndoTime, UsageLimitObservation, WaitObservation,
+    Resolution, ReviewRequest, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput, SnagRecord, StackedBase,
+    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo,
+    TriageVerdict, TriageVerdictRecord, UndoTime, UnreportedEnd, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1177,6 +1181,48 @@ impl IssueChoiceStore for VerdictLedger {
         Err(unused_ledger_method())
     }
     fn drop_choices_of_closed_issues(&self, _: &RepoId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+}
+
+impl ChangeReviewStore for VerdictLedger {
+    fn request_review(&self, _: &ReviewRequest, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn reviews_of(&self, _: &ClaimedChange) -> Result<Vec<ChangeReview>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn unfinished_reviews(&self, _: &RepoId, _: TrackerKind) -> Result<Vec<ChangeReview>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_reviewer_start(&self, _: &ReviewId, _: &AgentModel, _: &str, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_failed_reviewer_start(&self, _: &ReviewId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_report(&self, _: &ReviewId, _: &[ReportedFinding], _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn answer_finding(&self, _: &ClaimedChange, _: FindingId, _: &FindingAnswer) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_review_question(&self, _: &ReviewId, _: &ReviewQuestion) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn close_review_question(&self, _: &ReviewId, _: Option<ReviewCase>) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn restart_review(&self, _: &ReviewId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_review(&self, _: &ReviewId, _: UnreportedEnd, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_review_delivery(&self, _: &ReviewId, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_reviewer_closed(&self, _: &ReviewId, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

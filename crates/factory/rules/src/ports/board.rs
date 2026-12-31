@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::adversarial_review::{ReviewCase, ReviewId};
 use crate::error::Result;
 use crate::ports::{AgentWork, IssueId, RepoId};
 
@@ -173,6 +174,27 @@ pub enum StallAnswer {
     },
 }
 
+/// A review of a change that cannot go on, put to the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewInquiry {
+    pub id: ReviewId,
+    pub case: ReviewCase,
+    pub title: String,
+    /// What holds the review and what each answer does, as Markdown.
+    pub body: String,
+}
+
+/// Where the thread of a [`ReviewInquiry`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAnswer {
+    Unanswered,
+    /// The review goes on as [`ReviewCase::first_option`] says. Every answer of the operator but a skip counts as this one.
+    GoOn,
+    Skip,
+    /// The thread closed, or is gone, without an answer from the operator.
+    Withdrawn,
+}
+
 /// Spec on the board that the operator has not ruled on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecOnBoard {
@@ -290,6 +312,21 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when `thread` is no thread name.
     fn stall_answer(&self, thread: &str) -> Result<StallAnswer>;
+
+    /// Asks the operator on the repository's board how a review goes on, and returns the thread. An open thread that already
+    /// asks the same is returned instead of a second one.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when the repository gives no valid board name.
+    fn ask_about_review(&self, inquiry: &ReviewInquiry, at: u64) -> Result<String>;
+
+    /// Returns what the operator answered on the review question in `thread`.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn review_answer(&self, thread: &str) -> Result<ReviewAnswer>;
 
     /// Closes the question in `thread` with `why`, unless it already closed.
     ///

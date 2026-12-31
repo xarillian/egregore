@@ -18,7 +18,8 @@ use crate::share::{CpuShare, MemoryShare};
 /// file.
 const MAX_MACHINE_ARCHON_NAME: usize = 32;
 
-const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
+const RESERVED_ARCHON_NAMES: [&str; 8] =
+    ["spec", "implementation", "reviewer", "daemon", "operator", "swarm", "factory", "aeon"];
 
 /// Execution lifecycle for an archon (a long-lived persistent agent).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]

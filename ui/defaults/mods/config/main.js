@@ -7,12 +7,13 @@ import { keys_page } from "egregore-ui";
 import { icon, mark } from "./controls.js";
 import { Documents } from "./documents.js";
 import { Flow } from "./flow.js";
+import { gridCell } from "./grid.js";
 import { Harnesses } from "./harnesses.js";
 import { SettingsPage } from "./page.js";
 import { Rules } from "./rules.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
 import { Templates } from "./templates.js";
-import { RULE_FOLDERS, isDocument } from "./values.js";
+import { RULE_FOLDERS, isDocument, isUnder } from "./values.js";
 
 const NAV = 216;
 const HOME = { global: "agents", project: "project" };
@@ -88,6 +89,7 @@ export default class Config extends SettingsPage {
     if (rowsOf(v, place, page, ui).some(row => row.key.length > 0 && row.type !== "tabs" && v.isChanged(row.on === "computer" ? null : place, row.key))) return true;
     return v.changes().some(change => {
       if (page.id === "agents") return isAt(change, "role_slots") || isAt(change, "harnesses");
+      if (page.id === "adversarial") return isUnder(change, v.target(place, ["adversarial_review"]));
       if (page.id === "skills") return isAt(change, "agents") && ["skills", "exclude_skills"].includes(change.key[2]);
       if (page.id === "commands") return isAt(change, "agents") && change.key[2] === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
@@ -134,7 +136,7 @@ export default class Config extends SettingsPage {
   }
 
   foundSlot(row) {
-    return h_flex().w_full().max_w(860).items_center().gap(16).py(9).border_b_1().border_color(this.t.border).child(div().w(200).flex_none().child(row.name)).child(this.parts.harnesses.cell({ ...row, name: row.column }));
+    return h_flex().w_full().max_w(860).items_center().gap(16).py(9).border_b_1().border_color(this.t.border).child(div().w(200).flex_none().child(row.name)).child(gridCell(this, { ...row, name: row.column }));
   }
 
   page(page) {

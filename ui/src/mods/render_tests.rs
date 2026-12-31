@@ -1768,6 +1768,11 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
         ["agents", "flow", "spec", "lints", "daemon", "skills", "templates", "placeholders", "decision", "keys"]
             .into_iter()
             .map(|page| ("mods/config", json!({}), Some(format!("this.readPlaces(); this.go(null, {page:?});"))));
+    let adversarial = "this.readPlaces(); this.go('acme/app', 'adversarial');
+        this.v.set('acme/app', ['adversarial_review', 'enabled'], true);
+        this.v.set('acme/app', ['adversarial_review', 'pi', 'by'], 'random');
+        this.v.set('acme/app', ['adversarial_review', 'random'], ['claude:', 'pi:kimi/latest']);";
+    let adversarial = [("mods/config", json!({}), Some(adversarial.to_owned()))];
     let archons = [("aeon", "instructions"), ("aeon", "harness"), ("aeon", "triggers")]
         .into_iter()
         .chain(["instructions", "harness", "triggers", "limits", "access"].map(|part| ("docs", part)))
@@ -1777,7 +1782,7 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
             ("mods/archons", json!({}), Some(open))
         });
     for (entry, patch, setup) in
-        shown.chain(config).chain(archons).chain(sidebar).chain(paged).chain(sections).chain(pages)
+        shown.chain(config).chain(adversarial).chain(archons).chain(sidebar).chain(paged).chain(sections).chain(pages)
     {
         // Setup
         let mut p = props();

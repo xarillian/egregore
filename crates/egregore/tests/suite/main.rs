@@ -3,6 +3,7 @@
 mod aeon_cli;
 mod agent_issue_commands;
 mod agent_limits;
+mod agent_review_commands;
 mod agent_snags;
 mod agy_hooks;
 mod archon_files;
@@ -27,6 +28,7 @@ mod listings;
 mod model_attribution;
 mod processes;
 mod project_scope;
+mod reviewer_sandbox;
 mod run_once;
 mod sandbox_restart;
 mod secret_guard;

@@ -216,8 +216,8 @@ CREATE TABLE IF NOT EXISTS stop_requests (
 );
 ";
 
-/// State tables added in ledger schema v3, the step and usage limit tables added in v5, and the issues added in v8. Times are UTC text such as
-/// `2026-12-22T20:00:00Z`, so they sort and read as written.
+/// State tables added in ledger schema v3, the step and usage limit tables added in v5, the issues added in v8, and the
+/// reviews of changes added in v13. Times are UTC text such as `2026-12-22T20:00:00Z`, so they sort and read as written.
 const STATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -358,6 +358,47 @@ CREATE TABLE IF NOT EXISTS usage_limits (
     resets_at TEXT,
     UNIQUE (harness, resets_at)
 );
+
+CREATE TABLE IF NOT EXISTS change_reviews (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    author_harness TEXT NOT NULL,
+    author_model TEXT,
+    reviewer_harness TEXT,
+    reviewer_model TEXT,
+    terminal TEXT,
+    state TEXT NOT NULL,
+    failed_starts INTEGER NOT NULL DEFAULT 0,
+    question_thread TEXT,
+    question_case TEXT,
+    answered_case TEXT,
+    requested_at TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT,
+    delivered_at TEXT,
+    closed_at TEXT,
+    PRIMARY KEY (repo, issue, episode, number)
+);
+CREATE INDEX IF NOT EXISTS change_reviews_unfinished ON change_reviews (repo, issue, episode)
+    WHERE delivered_at IS NULL OR closed_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS review_findings (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    review INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    answer TEXT,
+    reason TEXT,
+    PRIMARY KEY (repo, issue, episode, review, number),
+    FOREIGN KEY (repo, issue, episode, review) REFERENCES change_reviews (repo, issue, episode, number)
+);
 ";
 
 /// Copies the runs of earlier releases, which never recorded how a run ended. Releases before v2 stored
@@ -424,7 +465,8 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
          VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
-                 ('ledger', 8, 0), ('ledger', 9, 0), ('ledger', 10, 0), ('ledger', 11, 0), ('ledger', 12, 0)",
+                 ('ledger', 8, 0), ('ledger', 9, 0), ('ledger', 10, 0), ('ledger', 11, 0), ('ledger', 12, 0),
+                 ('ledger', 13, 0)",
         [],
     )
     .db()?;

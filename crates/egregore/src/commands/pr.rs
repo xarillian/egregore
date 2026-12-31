@@ -9,13 +9,15 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
 use egregore_factory_workflows::authoring::{PullRequestMarks, create_pr};
+use egregore_factory_workflows::change_review::PullRequestReviews;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
+use crate::issue_desk::ask_reviews_for_pull_request;
 use crate::rpc::agent_socket;
 use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
 use crate::worktree_desk::ask_open_pull_requests;
@@ -114,6 +116,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     if let Some(archon) = &asked {
         archon.require_room()?;
     }
+    let reviews = ended_reviews(&args.repo, &config)?;
     let forge = build_forge(&repo_id, &config)?;
     let body = fs::read_to_string(&args.body_file)?;
     let base_branch = args.base.unwrap_or_else(|| config.default_branch.clone());
@@ -131,6 +134,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
         PullRequestMarks {
             fingerprint: fingerprint.as_ref(),
             archon: asked.as_ref().map(|asked| asked.archon.as_str()),
+            adversarial_review: reviews.as_deref(),
         },
         &rules,
     )?;
@@ -140,6 +144,28 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     }
     writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the section that a pull request in `repo` gets on the reviews of this agent's change. Outside an agent there are
+/// none.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] while the reviews are open or a finding has no answer, and [`Error::Config`] when the project
+/// has reviews and no daemon answers.
+fn ended_reviews(repo: &str, config: &ProjectConfig) -> Result<Option<String>> {
+    let Some(socket) = agent_socket() else { return Ok(None) };
+    match ask_reviews_for_pull_request(&socket, repo)? {
+        Some(PullRequestReviews::Open { missing }) => {
+            Err(Error::Validation(format!("the pull request cannot open yet: {missing}")))
+        }
+        Some(PullRequestReviews::Ended { section }) => Ok(section),
+        None if config.adversarial_review.enabled => Err(Error::Config(format!(
+            "no daemon at {} can say whether the reviews of this change have ended. Run the command again later",
+            socket.display()
+        ))),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

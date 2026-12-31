@@ -2030,6 +2030,44 @@ fn a_pull_request_that_waits_for_anything_but_an_approval_does_not_wait_for_the_
     }
 }
 
+/// Adds the reviewer of issue #5's change.
+fn with_reviewer(scene: Scene, status: &str) -> Scene {
+    let mut reviewer = agent("review", status);
+    reviewer.address = "t6".to_owned();
+    reviewer.name = Some("issue-5-review-1".to_owned());
+    reviewer.cwd = PathBuf::from("/state/egregore/reviews/1");
+    reviewer.labels.remove(FINGERPRINT_LABEL);
+    scene.terminal(reviewer)
+}
+
+#[test]
+fn an_open_question_of_a_reviewer_holds_the_issue_whose_change_it_reviews() {
+    // Setup
+    let mut scene =
+        with_reviewer(Scene::claimed().agent("implement", "idle"), "idle").ask(question(AnswerFrom::Operator));
+    scene.ledger.open_requests[0].agent = "issue-5-review-1".to_owned();
+
+    // Execute
+    let state = scene.state();
+
+    // Assert
+    assert!(state.conditions.iter().any(|condition| matches!(condition, Condition::Question { .. })), "{state:?}");
+}
+
+#[test]
+fn a_reviewer_is_not_taken_for_the_implementing_agent_of_its_issue() {
+    // Setup
+    let without = Scene::claimed();
+    let with = with_reviewer(Scene::claimed(), "working");
+
+    // Execute
+    let agents = [without, with]
+        .map(|scene| scene.view_at(NOW, |view| super::issue_agents(view, &repo(), &IssueId::GitHub(5)).count()));
+
+    // Assert
+    assert_eq!(agents, [0, 0]);
+}
+
 /// What the operator did to the head `sha-50` of pull request #50, applied at `applied_at` or still waiting.
 fn operator_change(action: PullRequestAction, applied_at: Option<u64>) -> PullRequestChange {
     PullRequestChange {

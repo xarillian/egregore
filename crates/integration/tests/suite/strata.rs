@@ -26,8 +26,8 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchOutcome, NamedTab, RepoId, TabNaming,
-    TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchOutcome, LaunchRoom, NamedTab, RepoId,
+    TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_factory_rules::strata::StrataModel;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
@@ -264,9 +264,10 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&egregore_factory_rules::environment::AgentsConfig::new())
             .to_environment_bundle(),
-        fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        fingerprint: Some(Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?),
         issue: None,
         resume: None,
+        room: LaunchRoom::Servitor,
     })
 }
 

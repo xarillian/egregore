@@ -33,6 +33,7 @@ const CONFIG_FILES: &[&str] = &[
     "controls.js",
     "drafting.js",
     "fields.js",
+    "grid.js",
     "library.js",
     "models.js",
     "page.js",
@@ -44,8 +45,17 @@ const CONFIG_FILES: &[&str] = &[
 ];
 
 /// The files that draft and save a change of a config file, for the Filter panel of Home.
-const DRAFT_FILES: &[&str] =
-    &["controls.js", "drafting.js", "fields.js", "library.js", "savebar.js", "settings.js", "shipped.js", "values.js"];
+const DRAFT_FILES: &[&str] = &[
+    "controls.js",
+    "drafting.js",
+    "fields.js",
+    "grid.js",
+    "library.js",
+    "savebar.js",
+    "settings.js",
+    "shipped.js",
+    "values.js",
+];
 
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();

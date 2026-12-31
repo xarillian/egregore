@@ -49,7 +49,7 @@ Queries wait for each other in a queue of their own, with a connection of their 
 
 - **Projects:** a project in the [[Machine config|machine config]] has the name of its repository, such as `egregore`. It keeps its `owner/repo` when two configured projects share the name, or when the name is `other`. A repository outside the config keeps its `owner/repo`. A session in the directory of no configured project is in `other`, and so is a snag that names no `owner/repo`. A change to the config can change a published name.
 - **Issues and pull requests:** each value includes its project, such as `egregore#528`, or `egregore/OPS-7` for a Linear issue. A session in `other` has no issue, because the log holds only the number.
-- **Agents:** `spec`, `implementation`, `ci-repair`, `conflict-repair`, `comment-handover`, `aeon`, and `archon:<name>`. Any other session is `bespoke` when egregore started it, `outside` when it did not, and `other` when that is unknown.
+- **Agents:** `spec`, `implementation`, `reviewer`, `ci-repair`, `conflict-repair`, `comment-handover`, `aeon`, and `archon:<name>`. Any other session is `bespoke` when egregore started it, `outside` when it did not, and `other` when that is unknown.
 - **Times:** each one is in the time zone of the daemon's machine. A duration across a clock change is an hour off.
 
 `:project` takes an `owner/repo` or a published name.

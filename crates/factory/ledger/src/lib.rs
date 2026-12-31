@@ -2,6 +2,7 @@
 
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
+mod change_reviews;
 mod daemon_state;
 mod issue_choices;
 mod metrics;
@@ -15,6 +16,8 @@ mod stalls;
 mod state;
 mod triage;
 
+#[cfg(test)]
+mod change_reviews_tests;
 #[cfg(test)]
 mod issue_choices_tests;
 #[cfg(test)]

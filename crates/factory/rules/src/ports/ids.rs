@@ -99,6 +99,15 @@ impl IssueId {
         }
     }
 
+    /// Returns the issue as the commands of egregore take it, without the `#` that a shell can read as a comment.
+    #[must_use]
+    pub fn command_arg(&self) -> String {
+        match self {
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => n.to_string(),
+            Self::Linear(ident) => ident.clone(),
+        }
+    }
+
     /// Returns a lowercase filesystem-safe slug for worktree directory naming.
     #[must_use]
     pub fn worktree_slug(&self) -> String {

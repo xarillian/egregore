@@ -26,6 +26,7 @@ const WAITING_FOR = { operator: "Waiting for you", aeon: "Waiting for the aeon" 
 const SHORT = {
   writing_spec: "Writing spec",
   spec_with_aeon: "In spec review",
+  reviewing_change: "In adversarial review",
   ci: "CI running",
   held_by_review_triage: "Held by review triage",
   held_by_lints: "Held by the lints",
@@ -38,7 +39,7 @@ const SHORT = {
   approving: "Approving",
   under_specified: "Under-specified",
 };
-const ASKING = ["question", "spec_with_operator", "start_with_operator", "stalled_with_operator"];
+const ASKING = ["question", "spec_with_operator", "start_with_operator", "stalled_with_operator", "review_with_operator"];
 
 export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 

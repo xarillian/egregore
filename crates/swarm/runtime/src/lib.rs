@@ -18,6 +18,7 @@ pub mod guarded_merge;
 pub mod herdr;
 mod logged_command;
 pub mod pi_catalog;
+mod review_copy;
 pub mod sandbox;
 pub mod secrets;
 pub mod shutdown;
@@ -52,6 +53,16 @@ pub fn dependency_graph_dir() -> Result<PathBuf> {
 /// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
 pub fn review_rules_dir() -> Result<PathBuf> {
     xdg_path("XDG_STATE_HOME", &[".local", "state"], "review-rules", "the default branch's review rules")
+}
+
+/// Returns the folder that holds the copy of each commit under review: `$XDG_STATE_HOME/egregore/reviews`, or
+/// `~/.local/state/egregore/reviews` when it is unset. The sandbox of a reviewer mounts only its own copy.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
+pub fn review_copies_dir() -> Result<PathBuf> {
+    xdg_path("XDG_STATE_HOME", &[".local", "state"], "reviews", "the copies that reviewers read")
 }
 
 /// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
