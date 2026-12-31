@@ -3,7 +3,8 @@
 //! and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
 //! `openArchonTerminal`, `messageArchon`, and `dismissMail`.
-//! `queryMetrics` reads too, but resolves once like an action, because no mod reads a query again and again.
+//! `queryMetrics`, `pickupChoices`, and `countPassingPickup` read too, but resolve once like an action, because no mod
+//! reads the same question again and again.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -49,13 +50,17 @@ pub(crate) enum Act {
     MessageArchon { name: String, text: String },
     DismissMail { name: String, item: String },
     QueryMetrics { sql: String, since: Option<String>, project: Option<String> },
+    PickupChoices { project: String },
+    CountPassingPickup { project: String, pickup: Value },
 }
 
 impl Act {
     /// Returns why `egregore-ui check` rejects the act.
     pub(crate) fn refused_in_check(&self) -> &'static str {
         match self {
-            Self::QueryMetrics { .. } => "A check reads nothing from the daemon.",
+            Self::QueryMetrics { .. } | Self::PickupChoices { .. } | Self::CountPassingPickup { .. } => {
+                "A check reads nothing from the daemon."
+            }
             _ => "A check changes nothing in the daemon or on the board.",
         }
     }

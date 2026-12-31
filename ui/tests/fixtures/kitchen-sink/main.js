@@ -139,7 +139,7 @@ import {
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
   setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
-  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics,
+  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, pickupChoices, countPassingPickup,
   configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
@@ -523,6 +523,8 @@ export default class KitchenSink extends View {
       await messageArchon("triage", "Look at #7");
       await dismissMail("triage", "item-1");
       await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
+      await pickupChoices("acme/app");
+      await countPassingPickup("acme/app", { labels: ["agent"] });
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

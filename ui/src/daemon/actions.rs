@@ -1,6 +1,6 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
-//! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, and
-//! metrics queries each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
+//! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal,
+//! metrics queries, and questions about a pickup filter each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
 use super::{
     Act, Failure,
     json::{
@@ -14,10 +14,10 @@ use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, MetricsQuery, NewEngagementEvent,
     ReactionKind, RemindWhen, Result, ThreadId, VerdictKind, WorkReactionKind, divining_capnp as dc,
-    factory_capnp as fc, rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_message_archon, rpc_open_terminal,
-    rpc_query_metrics, rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder,
-    rpc_remove_work_reaction, rpc_send_again, rpc_undo, rpc_undo_archon_change, rpc_undo_polling,
-    rpc_undo_work_reaction, rpc_wake_archon, swarm_capnp as sc,
+    factory_capnp as fc, rpc_change_polling, rpc_count_passing_pickup, rpc_dismiss_mail, rpc_hold, rpc_message_archon,
+    rpc_open_terminal, rpc_pickup_choices, rpc_query_metrics, rpc_react_to_work, rpc_record_engagement,
+    rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction, rpc_send_again, rpc_undo,
+    rpc_undo_archon_change, rpc_undo_polling, rpc_undo_work_reaction, rpc_wake_archon, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ pub(super) enum Action {
     Daemon(DaemonAction),
     OpenTerminal(String),
     Metrics(MetricsQuery),
+    Pickup(PickupQuestion),
 }
 
 pub(super) enum BoardAction {
@@ -63,6 +64,18 @@ pub(super) enum DaemonAction {
     MessageArchon(String, String),
     DismissMail(String, String),
     UndoArchonChange(u64),
+}
+
+/// What a mod asks the tracker of a project about its pickup filter.
+pub(super) enum PickupQuestion {
+    Choices {
+        project: String,
+    },
+    /// `pickup` is the filter's table as JSON.
+    CountPassing {
+        project: String,
+        pickup: String,
+    },
 }
 
 /// One entry of the `events` argument of the `recordEngagement` function.
@@ -140,6 +153,10 @@ impl TryFrom<Act> for Action {
             Act::MessageArchon { name, text } => Self::Daemon(DaemonAction::MessageArchon(name, text)),
             Act::DismissMail { name, item } => Self::Daemon(DaemonAction::DismissMail(name, item)),
             Act::QueryMetrics { sql, since, project } => Self::Metrics(MetricsQuery { sql, since, project }),
+            Act::PickupChoices { project } => Self::Pickup(PickupQuestion::Choices { project }),
+            Act::CountPassingPickup { project, pickup } => {
+                Self::Pickup(PickupQuestion::CountPassing { project, pickup: pickup.to_string() })
+            }
         })
     }
 }
@@ -286,6 +303,16 @@ pub(super) async fn open_terminal(client: &sc::swarm_service::Client, archon: &S
 /// Returns what `queryMetrics` resolves with.
 pub(super) async fn query_metrics(client: &fc::factory_service::Client, query: &MetricsQuery) -> Result<Value> {
     rpc_query_metrics(client, query).await.map(json::metrics_answer)
+}
+
+/// Returns what `pickupChoices` or `countPassingPickup` resolves with.
+pub(super) async fn ask_about_pickup(client: &fc::factory_service::Client, question: &PickupQuestion) -> Result<Value> {
+    match question {
+        PickupQuestion::Choices { project } => rpc_pickup_choices(client, project).await.map(json::pickup_choices),
+        PickupQuestion::CountPassing { project, pickup } => {
+            rpc_count_passing_pickup(client, project, pickup).await.map(Value::from)
+        }
+    }
 }
 
 fn with_id(id: u64) -> Value {

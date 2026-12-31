@@ -3,8 +3,8 @@
 use super::{
     Failure, Key, Update,
     actions::{
-        Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, open_terminal,
-        perform_actions, query_metrics,
+        Action, Answered, BoardAction, DaemonAction, PickupQuestion, Queued, ask_about_pickup, change_board,
+        change_daemon, open_terminal, perform_actions, query_metrics,
     },
     json,
 };
@@ -22,6 +22,7 @@ use egregore_client::{
 };
 use egregore_contracts::OPEN_TERMINAL_TIMEOUT;
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
+use egregore_contracts::pickup::PICKUP_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
 use serde_json::Value;
@@ -44,6 +45,7 @@ pub(super) struct Reader {
     daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
     terminal_opens: mpsc::UnboundedSender<Queued<String>>,
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
+    pickup_questions: mpsc::UnboundedSender<Queued<PickupQuestion>>,
 }
 
 impl Reader {
@@ -53,6 +55,7 @@ impl Reader {
             Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
             Action::OpenTerminal(archon) => self.terminal_opens.send((archon, answer)).is_ok(),
             Action::Metrics(query) => self.metrics_queries.send((query, answer)).is_ok(),
+            Action::Pickup(question) => self.pickup_questions.send((question, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
         if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
@@ -68,6 +71,8 @@ const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// The daemon stops a query at [`QUERY_TIME_LIMIT`] and says so, which the window has to wait for.
 const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
+/// The daemon gives up on a tracker at [`PICKUP_TIME_LIMIT`] and says so.
+const PICKUP_ANSWER_WITHIN: Duration = PICKUP_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
 /// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
 const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
@@ -80,6 +85,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (daemon_actions, for_daemon) = mpsc::unbounded_channel();
     let (terminal_opens, for_terminals) = mpsc::unbounded_channel();
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
+    let (pickup_questions, for_pickup) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
@@ -98,6 +104,8 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                 let metrics = Socket::answering_within("factory", METRICS_ANSWER_WITHIN);
                 // A query changes nothing that the window reads again.
                 let on_metrics_action = |_: &MetricsQuery| {};
+                let pickup = Socket::answering_within("factory", PICKUP_ANSWER_WITHIN);
+                let on_pickup_question = |_: &PickupQuestion| {};
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
@@ -106,11 +114,12 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, on_daemon_action) => {}
                     () = perform_actions(terminals, open_terminal, for_terminals, on_open_terminal) => {}
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
+                    () = perform_actions(pickup, ask_about_pickup, for_pickup, on_pickup_question) => {}
                 }
             });
         })
         .map_err(cannot)?;
-    Ok(Reader { wanted, board_actions, daemon_actions, terminal_opens, metrics_queries })
+    Ok(Reader { wanted, board_actions, daemon_actions, terminal_opens, metrics_queries, pickup_questions })
 }
 
 /// Reads the daemon's state and its archons, each while a mod wants to know. It reads again after [`READ_EVERY`], when an

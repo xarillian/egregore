@@ -2070,9 +2070,20 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         )
         .async_function(
             "queryMetrics",
-            daemon_action(machine, |a| {
+            daemon_action(machine.clone(), |a| {
                 let (since, project) = (text_option(a.get(1), "since")?, text_option(a.get(1), "project")?);
                 Ok(daemon::Act::QueryMetrics { sql: a.string(0)?.to_owned(), since, project })
+            }),
+        )
+        .async_function(
+            "pickupChoices",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::PickupChoices { project: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "countPassingPickup",
+            daemon_action(machine, |a| {
+                let pickup = a.get(1).map(from_host).unwrap_or(Value::Null);
+                Ok(daemon::Act::CountPassingPickup { project: a.string(0)?.to_owned(), pickup })
             }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
