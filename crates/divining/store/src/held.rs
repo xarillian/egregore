@@ -3,6 +3,7 @@
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{MessageId, Seq, ThreadId};
 use egregore_contracts::operator_name;
+use egregore_contracts::time::UndoTime;
 use egregore_divining_domain::{
     AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionKind,
     ReactionTarget, Reminder, VerdictKind,
@@ -15,13 +16,6 @@ use crate::reminders::{end_reminder, set_reminder};
 use crate::specs::{Revision, revise_attachment};
 use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
-
-/// When an undo time starts, in milliseconds since the epoch, and how long it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UndoPeriod {
-    pub now_ms: u64,
-    pub undo_ms: u64,
-}
 
 /// What a held action wrote to the board.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,39 +42,39 @@ pub enum Application {
 }
 
 impl DiviningStore {
-    /// Holds `action` for `period` and returns its id. A reply or an answer stays off the board until
+    /// Holds `action` for the time of `undo` and returns its id. A reply or an answer stays off the board until
     /// [`Self::apply_held`]. A reaction or a reminder is set at once, and [`Self::undo_held`] takes it back.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if the board would refuse `action` now or an answer to its attachment already
     /// waits, and [`Error::Database`] on SQLite failure.
-    pub fn hold(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+    pub fn hold(&self, action: &HeldAction, undo: UndoTime) -> Result<u64> {
         match action {
-            HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => self.hold_applied(action, period),
+            HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => self.hold_applied(action, undo),
             HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
-                self.hold_answer(action, period)
+                self.hold_answer(action, undo)
             }
         }
     }
 
-    fn hold_answer(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+    fn hold_answer(&self, action: &HeldAction, undo: UndoTime) -> Result<u64> {
         refuse_second_answer(&self.conn, action)?;
-        let thread_id = self.check_applies(action, period.now_ms)?;
+        let thread_id = self.check_applies(action, undo.from_ms)?;
         let row = NewRow { thread_id: &thread_id, action, state: HeldState::Waiting, reaction_id: None };
-        insert_row(&self.conn, &row, period)
+        insert_row(&self.conn, &row, undo)
     }
 
     /// Writes `action` to the board at once, and holds what undoes it.
-    fn hold_applied(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+    fn hold_applied(&self, action: &HeldAction, undo: UndoTime) -> Result<u64> {
         let tx = write_transaction(&self.conn)?;
         let thread_id = thread_of(&tx, action)?;
-        let reaction_id = match write_action(&tx, action, period.now_ms)? {
+        let reaction_id = match write_action(&tx, action, undo.from_ms)? {
             BoardWrite::Reaction(id) => Some(id),
             BoardWrite::Reminder | BoardWrite::Reply(..) | BoardWrite::Verdict(_) => None,
         };
         let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id };
-        let id = insert_row(&tx, &row, period)?;
+        let id = insert_row(&tx, &row, undo)?;
         tx.commit().db()?;
         Ok(id)
     }
@@ -113,7 +107,7 @@ impl DiviningStore {
         }
         // The operator read the thread when they answered it, so what came since stays unread. The board keeps its
         // times in seconds.
-        let answered_at = to_i64(held.undo_until_ms.saturating_sub(held.undo_ms) / 1000, "answered_at")?;
+        let answered_at = to_i64(UndoTime::ending_at(held.undo_until_ms, held.undo_ms).from_secs(), "answered_at")?;
         let write = || {
             keep_dismissed(&tx, &held.thread_id, now_ms)?;
             write_action(&tx, &held.action, now_ms)
@@ -167,18 +161,18 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Validation`] if `id` is not an answer that was not applied, if the board would refuse it now, or
     /// if another answer to its attachment waits, and [`Error::Database`] on SQLite failure.
-    pub fn send_again(&self, id: u64, period: UndoPeriod) -> Result<()> {
+    pub fn send_again(&self, id: u64, undo: UndoTime) -> Result<()> {
         let held = read_held(&self.conn, id)?.filter(|held| held.state == HeldState::NotApplied);
         let Some(held) = held else {
             return Err(Error::Validation("This can no longer be sent again.".to_owned()));
         };
         refuse_second_answer(&self.conn, &held.action)?;
-        self.check_applies(&held.action, period.now_ms)?;
+        self.check_applies(&held.action, undo.from_ms)?;
         self.conn
             .execute(
                 "UPDATE held_answers SET state = 'waiting', reason = '', undo_until_ms = ?2, undo_ms = ?3
                  WHERE id = ?1",
-                params![to_i64(id, "id")?, undo_until(period)?, to_i64(period.undo_ms, "undo_ms")?],
+                params![to_i64(id, "id")?, undo_until(undo)?, to_i64(undo.length_ms, "undo_ms")?],
             )
             .db()?;
         Ok(())
@@ -332,7 +326,7 @@ struct NewRow<'a> {
     reaction_id: Option<i64>,
 }
 
-fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result<u64> {
+fn insert_row(conn: &Connection, row: &NewRow<'_>, undo: UndoTime) -> Result<u64> {
     conn.execute(
         "INSERT INTO held_answers
          (thread_id, attachment_id, action_json, state, reaction_id, undo_until_ms, undo_ms)
@@ -343,16 +337,16 @@ fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result
             row.action.to_json()?,
             row.state.as_str(),
             row.reaction_id,
-            undo_until(period)?,
-            to_i64(period.undo_ms, "undo_ms")?,
+            undo_until(undo)?,
+            to_i64(undo.length_ms, "undo_ms")?,
         ],
     )
     .db()?;
     to_u64(conn.last_insert_rowid(), "held_answers.id")
 }
 
-pub(crate) fn undo_until(period: UndoPeriod) -> Result<i64> {
-    to_i64(period.now_ms.saturating_add(period.undo_ms), "undo_until_ms")
+pub(crate) fn undo_until(undo: UndoTime) -> Result<i64> {
+    to_i64(undo.until_ms(), "undo_until_ms")
 }
 
 fn delete_row(conn: &Connection, id: u64) -> Result<()> {
@@ -411,11 +405,11 @@ mod tests {
     use proptest::sample::Index;
     use rusqlite::Connection;
 
-    use super::{Application, UndoPeriod};
+    use super::{Application, UndoTime};
     use crate::DiviningStore;
     use crate::tests::{new_database, post_by, thread_opened};
 
-    const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000_000, undo_ms: 8_000 };
+    const PERIOD: UndoTime = UndoTime { from_ms: 10_000_000, length_ms: 8_000 };
 
     fn post(store: &DiviningStore, payload: AttachmentPayload) -> ThreadDetail {
         post_by(store, "servitor-1", vec![payload])
@@ -502,7 +496,7 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
         let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
-        let posted_at = PERIOD.now_ms / 1000 + 3;
+        let posted_at = PERIOD.from_ms / 1000 + 3;
         let meanwhile = NewReply {
             author_id: "servitor-1".to_owned(),
             author_role: AuthorRole::Servitor,
@@ -511,10 +505,10 @@ mod tests {
         store.add_reply(&meanwhile).expect("reply");
 
         // Execute
-        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+        store.apply_held(held, PERIOD.until_ms()).expect("apply");
 
         // Assert
-        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.now_ms / 1000)));
+        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.from_ms / 1000)));
     }
 
     #[test]
@@ -523,11 +517,11 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
         let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
-        let opened_at = PERIOD.now_ms / 1000 + 3;
+        let opened_at = PERIOD.from_ms / 1000 + 3;
         store.record_engagement(&[thread_opened(&thread, opened_at)]).expect("open");
 
         // Execute
-        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+        store.apply_held(held, PERIOD.until_ms()).expect("apply");
 
         // Assert
         assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&opened_at));
@@ -619,7 +613,7 @@ mod tests {
         let pin = HeldAction::Reaction { target: ReactionTarget::Thread(thread.clone()), reaction: ReactionKind::Pin };
         store.hold(&pin, PERIOD).expect("pin");
         let last = store.hold(&reply(&thread, "Last"), PERIOD).expect("hold");
-        let first = store.hold(&reply(&thread, "First"), UndoPeriod { undo_ms: 5_000, ..PERIOD }).expect("hold");
+        let first = store.hold(&reply(&thread, "First"), UndoTime { length_ms: 5_000, ..PERIOD }).expect("hold");
 
         // Execute
         let waiting = store.waiting_ids().expect("waiting");
@@ -661,7 +655,7 @@ mod tests {
         store.undo_held(undone).expect("undo");
         let after_undo = reactions();
         let kept = store.hold(&dismiss, PERIOD).expect("hold again");
-        store.apply_held(kept, PERIOD.now_ms).expect("end the undo time");
+        store.apply_held(kept, PERIOD.from_ms).expect("end the undo time");
         let late = store.undo_held(kept);
 
         // Assert
@@ -693,7 +687,7 @@ mod tests {
             (&other, ReactionKind::Pin),
         ] {
             let held = react(&store, on, kind);
-            store.apply_held(held, PERIOD.now_ms).expect("end the undo time");
+            store.apply_held(held, PERIOD.from_ms).expect("end the undo time");
         }
 
         // Execute
@@ -737,7 +731,7 @@ mod tests {
         react(&store, &thread, ReactionKind::Dismiss);
 
         // Execute
-        store.apply_held(first, PERIOD.now_ms + 60_000).expect("apply");
+        store.apply_held(first, PERIOD.from_ms + 60_000).expect("apply");
         let after_own_reply = stands();
         store
             .add_reply(&NewReply {
@@ -747,12 +741,12 @@ mod tests {
                 author_id: "servitor-1".to_owned(),
                 author_role: AuthorRole::Servitor,
                 body: "One more thing".to_owned(),
-                created_at: PERIOD.now_ms / 1000 + 90,
+                created_at: PERIOD.from_ms / 1000 + 90,
             })
             .expect("reply");
         let after_other_reply = stands();
         let second = store.hold(&reply, PERIOD).expect("hold");
-        store.apply_held(second, PERIOD.now_ms + 120_000).expect("apply");
+        store.apply_held(second, PERIOD.from_ms + 120_000).expect("apply");
 
         // Assert
         assert_eq!((after_own_reply, after_other_reply, stands()), (true, false, false));
@@ -789,7 +783,7 @@ mod tests {
         let left = store.mark_not_applied("The daemon stopped before it applied this.").expect("mark");
         let applied_while_marked = store.apply_held(id, 20_000_000).expect("apply");
         let marked = store.held_answers().expect("held");
-        store.send_again(id, UndoPeriod { now_ms: 30_000_000, undo_ms: 5_000 }).expect("send again");
+        store.send_again(id, UndoTime { from_ms: 30_000_000, length_ms: 5_000 }).expect("send again");
         let again = store.held_answers().expect("held");
         let applied = store.apply_held(id, 40_000_000).expect("apply");
 

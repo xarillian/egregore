@@ -518,12 +518,12 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::time::UndoTime;
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, HeldAction, NewAttachment, NewQuestion, NewReply, NewThread,
         NewVerdict, ParentKind, ParentRef, ReactionKind, ReactionTarget, RemindWhen, RequestedFile, ThreadDetail,
         ThreadFilter, ThreadId, ThreadStatus, Urgency, VerdictKind,
     };
-    use egregore_divining_store::UndoPeriod;
     use egregore_factory_rules::ports::{
         AgentWork, BlockingRequest, BoardStore as _, IssueAnswer, IssueId, IssueQuestion, LintHold, NewStoredSpec,
         OpenIssueQuestion, RepoId, SpecReview, SpecStore as _, StallAnswer, StallQuestion,
@@ -859,8 +859,8 @@ mod tests {
         let (spec, lints) = (titled("Spec for"), titled("Lints hold"));
         for thread in [&question, &files, &spec, &lints] {
             let action = HeldAction::Reminder { thread_id: thread.clone(), when: RemindWhen::WhenSomethingChanges };
-            let period = UndoPeriod { now_ms: 200_000, undo_ms: 1 };
-            specs.with_store(|store| store.hold(&action, period)).expect("remind");
+            let undo = UndoTime { from_ms: 200_000, length_ms: 1 };
+            specs.with_store(|store| store.hold(&action, undo)).expect("remind");
         }
         let requests = [
             (BlockingRequest::Question(asked.id), question),

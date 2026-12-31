@@ -165,6 +165,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use egregore_contracts::ids::{Cursor, ThreadId};
+    use egregore_contracts::time::UndoTime;
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, NewReply, NewSpec, NewVerdict,
         RankWeights, ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, ThreadFilter, VerdictKind,
@@ -173,11 +174,11 @@ mod tests {
     use proptest::prelude::*;
     use rusqlite::Connection;
 
+    use crate::DiviningStore;
     use crate::tests::{new_database, post_by, thread_opened};
-    use crate::{DiviningStore, UndoPeriod};
 
     const NOW: u64 = 10_000;
-    const PERIOD: UndoPeriod = UndoPeriod { now_ms: NOW * 1000, undo_ms: 8_000 };
+    const PERIOD: UndoTime = UndoTime { from_ms: NOW * 1000, length_ms: 8_000 };
     const HOUR: u64 = 3_600;
     const SERVITOR: &str = "servitor-1";
 
@@ -325,7 +326,7 @@ mod tests {
         let undoable = remind(&store, &removed, RemindWhen::InAnHour);
 
         // Execute
-        store.apply_held(applied, PERIOD.now_ms + PERIOD.undo_ms).expect("end the undo time");
+        store.apply_held(applied, PERIOD.until_ms()).expect("end the undo time");
         store.remove_reminder(&removed).expect("remove");
         store.remove_reminder(&removed).expect("remove what is not there");
 
@@ -348,7 +349,7 @@ mod tests {
         // Execute
         store.add_reply(&own).expect("own reply");
         let held = store.hold(&held_reply, PERIOD).expect("hold");
-        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+        store.apply_held(held, PERIOD.until_ms()).expect("apply");
         let after_own = reminder(&store, &thread, NOW);
         store.add_reply(&reply_by(SERVITOR, AuthorRole::Servitor, &thread)).expect("reply");
 
