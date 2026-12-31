@@ -1612,7 +1612,7 @@ functions that change the board or an archon write anything.
   text).
 - `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step`,
   the `conditions` it waits for, the `labels` of its tracker, and `unique_key`, which is false when a pull request can
-  have the same number), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  have the same number, and `actions`, the functions below that the daemon takes for it now), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
   questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
 - `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
@@ -1627,6 +1627,15 @@ functions that change the board or an archon write anything.
   `pinned` or `dismissed` it). It includes the dismissed ones, so leave them out of a list. `reactToWork(work, "pin" |
   "dismiss")` takes an item of it, and `removeWorkReaction(id, reaction)` takes a reaction off. `undo` holds the last
   reaction while `undo(undo.id)` can take it back.
+- `start(id, { skip })`, `pause(id)`, `resume(id)`, `hold(id)`, `release(id)`, `addToQueue(id)` and `removeFromQueue(id)`
+  change one issue as the operator, for real: an agent starts or is asked to stop. `id` is that of `work()`. A start and a
+  resume take effect when the undo time ends, and the others at once. Each resolves with the id that `undo(id)` takes, and
+  rejects as the board functions do. Draw a button for an action only while the issue's `actions` has it. `skip` lists
+  "triage", "slots", or both. A start that skips slots can go past the limit of a harness and use up its allowance.
+- `issueChanges()` (`changes`: each change of an issue that `undo` can take back, and those that the daemon did not apply
+  before it stopped, which `sendAgain(id)` sends). `issuesOutsideQueue(query)` resolves with the open issues that the queue
+  does not list, and `bringBackRemoved(project)` lets the filter decide again about those that the operator removed. The
+  shipped `add-issue` mod is the dialog that adds one, and `mod.open {"name": "add-issue"}` opens it.
 - All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
   the value is not current, else null). The daemon is asked for each only while a loaded copy reads
   it. Right after the daemon starts, `work()`, `workItem()`, and `workForOperator()` say in `error` that it has not read its projects yet,

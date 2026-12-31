@@ -2,11 +2,12 @@
 use egregore_client::{
     AgentCounts, AllowanceLimit, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonWake, Attachment,
     AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold, GraphNode,
-    GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, LinesChanged, MentionName, MergedPullRequest,
-    Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PollingUndo,
-    PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn,
-    WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo,
-    WorkSpec, WorkStepChange,
+    GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, IssueActionKind, IssueChangeState,
+    IssueOutsideQueue, LinesChanged, MentionName, MergedPullRequest, Message, MetricsAnswer, MetricsValue,
+    NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PollingUndo, PullRequestHold, RankedThread,
+    RecentIssueChange, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent,
+    WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo, WorkSpec,
+    WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -119,6 +120,69 @@ pub(super) fn work_reaction_id(id: u64) -> String {
 /// Returns the number in an id from [`work_reaction_id`], or `None` for any other id.
 pub(super) fn read_work_reaction_id(id: &str) -> Option<u64> {
     id.strip_prefix(WORK_REACTION)?.parse().ok()
+}
+
+const ISSUE_CHANGE: &str = "issue-";
+
+/// Returns the id by which mods undo the change `id` of an issue. No other change or held answer has it.
+pub(super) fn issue_change_id(id: u64) -> String {
+    format!("{ISSUE_CHANGE}{id}")
+}
+
+/// Returns the number in an id from [`issue_change_id`], or `None` for any other id.
+pub(super) fn read_issue_change_id(id: &str) -> Option<u64> {
+    id.strip_prefix(ISSUE_CHANGE)?.parse().ok()
+}
+
+/// Returns the changes in the daemon's order. `undo_until` is already in milliseconds.
+pub(super) fn issue_changes(changes: &[RecentIssueChange]) -> Value {
+    changes.iter().map(issue_change).collect()
+}
+
+fn issue_change(change: &RecentIssueChange) -> Value {
+    let state = match change.state {
+        IssueChangeState::Waiting => "waiting",
+        IssueChangeState::Applied => "applied",
+        IssueChangeState::NotApplied => "not_applied",
+    };
+    json!({
+        "id": issue_change_id(change.id),
+        "work": change.work,
+        "project": change.project,
+        "issue": change.issue,
+        "action": issue_function(change.action),
+        "state": state,
+        "undo_until": change.undo_until_ms,
+        "undo_ms": change.undo_ms,
+    })
+}
+
+/// Returns the function by which mods take the action.
+fn issue_function(action: IssueActionKind) -> &'static str {
+    match action {
+        IssueActionKind::Start => "start",
+        IssueActionKind::Pause => "pause",
+        IssueActionKind::Resume => "resume",
+        IssueActionKind::Hold => "hold",
+        IssueActionKind::Release => "release",
+        IssueActionKind::AddToQueue => "addToQueue",
+        IssueActionKind::RemoveFromQueue => "removeFromQueue",
+        IssueActionKind::BringBack => "bringBackRemoved",
+    }
+}
+
+/// Returns what `issuesOutsideQueue` resolves with.
+pub(super) fn issues_outside_queue(issues: &[IssueOutsideQueue]) -> Value {
+    let outside = |issue: &IssueOutsideQueue| {
+        json!({
+            "id": issue.id,
+            "project": issue.project,
+            "issue": issue.issue,
+            "title": issue.title,
+            "is_removed": issue.is_removed,
+        })
+    };
+    issues.iter().map(outside).collect()
 }
 
 fn polling(state: DaemonPollingState) -> Value {
@@ -278,6 +342,9 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
         "url": issue.url,
         "labels": issue.labels,
+        // Mods bring back the removed issues of a whole project, and not one of them.
+        "actions": issue.actions.iter().filter(|action| **action != IssueActionKind::BringBack)
+            .map(|action| issue_function(*action)).collect::<Value>(),
     })
 }
 
@@ -392,6 +459,7 @@ fn work_for_operator(work: &WorkForOperator) -> Value {
         "pinned": work.reactions.pinned,
         "dismissed": work.reactions.dismissal == Dismissal::Standing,
         "undo": work.reactions.undo.map(work_reaction_undo),
+        "issue": work.issue,
     })
 }
 
@@ -399,6 +467,7 @@ fn hold_name(hold: PullRequestHold) -> &'static str {
     match hold {
         PullRequestHold::ReviewTriage => "review_triage",
         PullRequestHold::AwaitsReapproval => "awaits_reapproval",
+        PullRequestHold::Operator => "operator",
     }
 }
 

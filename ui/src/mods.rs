@@ -1983,6 +1983,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
         .function("workForOperator", daemon_reader(reads.clone(), machine.clone(), daemon::Key::ForOperator))
+        .function("issueChanges", daemon_reader(reads.clone(), machine.clone(), daemon::Key::IssueChanges))
         .function("mentionNames", daemon_reader(reads.clone(), machine.clone(), daemon::Key::MentionNames))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
@@ -2067,6 +2068,47 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::DismissMail { name: a.string(0)?.to_owned(), item: a.string(1)?.to_owned() })
             }),
+        )
+        .async_function(
+            "start",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::StartIssue {
+                    id: a.string(0)?.to_owned(),
+                    options: a.get(1).map_or(Value::Null, from_host),
+                })
+            }),
+        )
+        .async_function(
+            "pause",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::PauseIssue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "resume",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::ResumeIssue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "hold",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::HoldIssue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "release",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::ReleaseIssue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "addToQueue",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::AddToQueue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "removeFromQueue",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::RemoveFromQueue { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "bringBackRemoved",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::BringBackRemoved { project: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "issuesOutsideQueue",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::IssuesOutsideQueue { query: a.string(0)?.to_owned() })),
         )
         .async_function(
             "queryMetrics",

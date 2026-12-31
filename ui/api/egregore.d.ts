@@ -456,7 +456,8 @@ export type BoardAnswer = { note?: string } & (
  *  undo time, `undo_secs` in the machine config, and resolves with its id in `waitingAnswers()`. It rejects with the
  *  reason when the daemon does not take it, such as when no daemon runs, in a space on another machine, or in
  *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`,
- *  `removeWorkReaction`, `undo`, `sendAgain`, and `recordEngagement` reject for the same reasons. */
+ *  `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, and the functions that change an issue reject for the
+ *  same reasons. */
 export function reply(thread: string, body: string, options?: { parent?: string }): Promise<{ id: string }>;
 
 /** Answers an attachment. The daemon holds the answer as it holds a reply, and takes no second one while it waits. */
@@ -484,11 +485,11 @@ export type EngagementKind =
  *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, dismissal, or reminder. */
 export function recordEngagement(events: { thread: string; kind: EngagementKind }[]): Promise<null>;
 
-/** Takes back a held answer or reaction, a reminder, a reaction to work, or a change of the daemon or an archon, or drops
- *  an answer that was not applied. */
+/** Takes back a held answer or reaction, a reminder, a reaction to work, or a change of the daemon, an archon, or an
+ *  issue, or drops an answer or a change that was not applied. */
 export function undo(id: string): Promise<null>;
 
-/** Holds an answer that was not applied for a new undo time. */
+/** Holds an answer, or a change of an issue, that was not applied for a new undo time. */
 export function sendAgain(id: string): Promise<{ id: string }>;
 
 /** A reply, answer, or reaction that the daemon holds. */
@@ -553,7 +554,13 @@ export interface WorkIssue {
   url: string | null;
   /** The issue's labels. Empty for an issue that its tracker no longer lists, and from a daemon older than the window. */
   labels: string[];
+  /** The functions that the daemon takes for the issue now. `start` is not among them while a start waits. Empty from a
+   *  daemon older than the window. */
+  actions: IssueAction[];
 }
+
+/** A function that changes one issue. */
+export type IssueAction = "start" | "pause" | "resume" | "hold" | "release" | "addToQueue" | "removeFromQueue";
 
 /** One issue with what is known about its work. */
 export interface WorkItem extends WorkIssue {
@@ -702,8 +709,8 @@ export interface WorkForOperator {
   /** Its web page. */
   url: string | null;
   /** Why a pull request is held, or null for an issue. `awaits_reapproval`: egregore updated it after the operator
-   *  approved it. */
-  hold: "review_triage" | "awaits_reapproval" | null;
+   *  approved it. `operator`: the operator held it with `hold`, and `release` lets it merge. */
+  hold: "review_triage" | "awaits_reapproval" | "operator" | null;
   /** What triage said about it. */
   reasons: string[];
   /** The lines a pull request adds and removes, or null when they are unknown. */
@@ -715,6 +722,9 @@ export interface WorkForOperator {
   /** The last reaction while `undo` can take it back. `undo_until` is in milliseconds since the epoch, and `undo_ms` is the
    *  full undo time. */
   undo: { id: string; action: "pin" | "dismiss"; undo_until: number; undo_ms: number } | null;
+  /** The issue that it is, or that the pull request closes, as `start` and `release` take it. null for a pull request
+   *  without an issue, and from a daemon older than the window. */
+  issue: string | null;
 }
 
 /** What waits for the operator in every project egregore polls and is no thread: held pull requests, then
@@ -733,6 +743,71 @@ export function removeWorkReaction(id: string, reaction: "pin" | "dismiss"): Pro
 /** One issue by its `id`. null until the daemon has answered, and for an id that `work` does not list. Mods re-render
  *  when it changes. */
 export function workItem(id: string): DaemonRead & { item: WorkItem | null };
+
+/** Starts an issue ahead of the others when the undo time ends, and adds it to the queue when it is not there. It waits
+ *  until issue triage passes the issue and a slot is free. `skip` takes away either wait: "triage" starts it at any stage,
+ *  and "slots" starts it, and later its implementation, past the limits of the harness, the role, and the project. Open
+ *  blockers, cooldowns, and the shared memory limit still hold it. While the daemon is paused, it waits for Play.
+ *
+ *  `id` is that of `work()` or `issuesOutsideQueue()`. This and each function below that changes an issue resolve with the
+ *  id that `undo` takes. */
+export function start(id: string, options?: { skip?: ("triage" | "slots")[] }): Promise<string>;
+
+/** Asks each agent of the issue to stop after its step, and starts no other until `resume`. Its pull request can still
+ *  merge. It applies at once. */
+export function pause(id: string): Promise<string>;
+
+/** Ends the pause of an issue when the undo time ends, and tells its agents to continue. */
+export function resume(id: string): Promise<string>;
+
+/** Keeps the pull request of an issue from merging, at once and at any step before it merges. */
+export function hold(id: string): Promise<string>;
+
+/** Takes the hold of `hold` off at once. The pull request does not merge before the undo time ends. */
+export function release(id: string): Promise<string>;
+
+/** Adds an open issue to the queue at once, whatever the filter of its project says. Nothing starts or triages it before
+ *  the undo time ends. The daemon asks the tracker first, and it rejects an issue that is closed or unknown there. */
+export function addToQueue(id: string): Promise<string>;
+
+/** Takes an issue out of the queue at once, whatever the filter says. It rejects an issue that egregore has started. */
+export function removeFromQueue(id: string): Promise<string>;
+
+/** Lets the filter of a project, by its owner/repo, decide again about each issue that the operator removed. It resolves
+ *  with one id for each. */
+export function bringBackRemoved(project: string): Promise<string[]>;
+
+/** The last change of an issue. */
+export interface IssueChange {
+  id: string;
+  /** What `workItem` takes. */
+  work: string;
+  /** The project's owner/repo. */
+  project: string;
+  /** Such as "#12". */
+  issue: string;
+  /** The function that made it. */
+  action: IssueAction | "bringBackRemoved";
+  /** `waiting`: a start or a resume that takes effect when the undo time ends. `applied`: it has taken effect, and `undo`
+   *  takes it back. `not_applied`: the daemon stopped before the undo time ended, and only `sendAgain` makes it take
+   *  effect. */
+  state: "waiting" | "applied" | "not_applied";
+  /** When the undo time ends, in milliseconds since the epoch. */
+  undo_until: number;
+  /** The full undo time, in milliseconds. */
+  undo_ms: number;
+}
+
+/** The changes of issues that `undo` can take back, and those not applied, oldest first. A later change of the same issue
+ *  takes the place of the one before it. Mods re-render when the list changes. */
+export function issueChanges(): DaemonRead & { changes: IssueChange[] };
+
+/** At most 40 open issues that the queue does not list, those the operator removed first. The key and the title of each
+ *  contain every word of `query`, whatever their case. They are as fresh as the last pass of the daemon. It reads once, so
+ *  call it from an event, and never on each render. */
+export function issuesOutsideQueue(query: string): Promise<
+  { id: string; project: string; issue: string; title: string; is_removed: boolean }[]
+>;
 
 /** The dependency graph of a project, by its owner/repo. null until the daemon has answered, for a project egregore
  *  does not poll, and while its tracker has not been read. Mods re-render when it changes. */

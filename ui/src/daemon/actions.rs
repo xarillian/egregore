@@ -1,23 +1,26 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
-//! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, and
-//! metrics queries each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
+//! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, metrics
+//! queries, changes of issues, and additions to the queue, which wait for the tracker, each have a queue and a socket of
+//! their own, so that Pause waits behind no slow one of the others.
 use super::{
     Act, Failure,
     json::{
-        self, archon_change_id, daemon_change_id, read_archon_change_id, read_daemon_change_id, read_work_reaction_id,
-        work_reaction_id,
+        self, archon_change_id, daemon_change_id, issue_change_id, read_archon_change_id, read_daemon_change_id,
+        read_issue_change_id, read_work_reaction_id, work_reaction_id,
     },
     reader::Socket,
 };
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, MetricsQuery, NewEngagementEvent,
-    ReactionKind, RemindWhen, Result, ThreadId, VerdictKind, WorkReactionKind, divining_capnp as dc,
-    factory_capnp as fc, rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_message_archon, rpc_open_terminal,
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, IssueActionKind, IssueTriageGate, MessageId,
+    MetricsQuery, NewEngagementEvent, ReactionKind, RemindWhen, Result, SlotGate, ThreadId, VerdictKind,
+    WorkReactionKind, divining_capnp as dc, factory_capnp as fc, rpc_bring_back_removed, rpc_change_issue,
+    rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_issues_outside_queue, rpc_message_archon, rpc_open_terminal,
     rpc_query_metrics, rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder,
-    rpc_remove_work_reaction, rpc_send_again, rpc_undo, rpc_undo_archon_change, rpc_undo_polling,
-    rpc_undo_work_reaction, rpc_wake_archon, swarm_capnp as sc,
+    rpc_remove_work_reaction, rpc_send_again, rpc_send_issue_change_again, rpc_start_issue, rpc_undo,
+    rpc_undo_archon_change, rpc_undo_issue_change, rpc_undo_polling, rpc_undo_work_reaction, rpc_wake_archon,
+    swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +32,31 @@ pub(super) enum Action {
     Daemon(DaemonAction),
     OpenTerminal(String),
     Metrics(MetricsQuery),
+    Issue(IssueRequest),
+}
+
+pub(super) enum IssueRequest {
+    Start(String, IssueTriageGate, SlotGate),
+    Change(String, IssueActionKind),
+    BringBackRemoved(String),
+    Undo(u64),
+    SendAgain(u64),
+    FindOutsideQueue(String),
+}
+
+/// The `options` argument of the `start` function.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StartOptions {
+    skip: Vec<Skipped>,
+}
+
+/// What a start does not wait for.
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Skipped {
+    Triage,
+    Slots,
 }
 
 pub(super) enum BoardAction {
@@ -129,17 +157,31 @@ impl TryFrom<Act> for Action {
                     Self::Daemon(DaemonAction::UndoArchonChange(change))
                 } else if let Some(reaction) = read_work_reaction_id(&id) {
                     Self::Board(BoardAction::UndoWorkReaction(reaction))
+                } else if let Some(change) = read_issue_change_id(&id) {
+                    Self::Issue(IssueRequest::Undo(change))
                 } else {
                     Self::Board(BoardAction::Undo(held_id(&id)?))
                 }
             }
-            Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
+            Act::SendAgain { id } => match read_issue_change_id(&id) {
+                Some(change) => Self::Issue(IssueRequest::SendAgain(change)),
+                None => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
+            },
             Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
             Act::WakeArchon { name } => Self::Daemon(DaemonAction::WakeArchon(name)),
             Act::OpenArchonTerminal { name } => Self::OpenTerminal(name),
             Act::MessageArchon { name, text } => Self::Daemon(DaemonAction::MessageArchon(name, text)),
             Act::DismissMail { name, item } => Self::Daemon(DaemonAction::DismissMail(name, item)),
             Act::QueryMetrics { sql, since, project } => Self::Metrics(MetricsQuery { sql, since, project }),
+            Act::StartIssue { id, options } => Self::Issue(start(id, options)?),
+            Act::PauseIssue { id } => Self::change(id, IssueActionKind::Pause),
+            Act::ResumeIssue { id } => Self::change(id, IssueActionKind::Resume),
+            Act::HoldIssue { id } => Self::change(id, IssueActionKind::Hold),
+            Act::ReleaseIssue { id } => Self::change(id, IssueActionKind::Release),
+            Act::AddToQueue { id } => Self::change(id, IssueActionKind::AddToQueue),
+            Act::RemoveFromQueue { id } => Self::change(id, IssueActionKind::RemoveFromQueue),
+            Act::BringBackRemoved { project } => Self::Issue(IssueRequest::BringBackRemoved(project)),
+            Act::IssuesOutsideQueue { query } => Self::Issue(IssueRequest::FindOutsideQueue(query)),
         })
     }
 }
@@ -148,6 +190,19 @@ impl Action {
     fn hold(action: HeldAction) -> Self {
         Self::Board(BoardAction::Hold(action))
     }
+
+    fn change(issue: String, action: IssueActionKind) -> Self {
+        Self::Issue(IssueRequest::Change(issue, action))
+    }
+}
+
+/// Returns the start of the issue `id`. `options` is null when the mod gave none.
+fn start(id: String, options: Value) -> std::result::Result<IssueRequest, String> {
+    let options: Option<StartOptions> = serde_json::from_value(options).map_err(|error| format!("options: {error}"))?;
+    let StartOptions { skip } = options.unwrap_or_default();
+    let triage = if skip.contains(&Skipped::Triage) { IssueTriageGate::Skipped } else { IssueTriageGate::Respected };
+    let slots = if skip.contains(&Skipped::Slots) { SlotGate::Skipped } else { SlotGate::Respected };
+    Ok(IssueRequest::Start(id, triage, slots))
 }
 
 fn daemon_state(state: &str) -> std::result::Result<DaemonPollingState, String> {
@@ -199,6 +254,13 @@ impl BoardAction {
     /// Returns whether the action changes the reactions that `workForOperator()` gives, which the factory serves.
     pub(super) fn reacts_to_work(&self) -> bool {
         matches!(self, Self::ReactToWork(..) | Self::UndoWorkReaction(_) | Self::RemoveWorkReaction(..))
+    }
+}
+
+impl IssueRequest {
+    /// Returns whether the daemon asks the tracker before it answers.
+    pub(super) fn asks_tracker(&self) -> bool {
+        matches!(self, Self::Change(_, IssueActionKind::AddToQueue))
     }
 }
 
@@ -286,6 +348,29 @@ pub(super) async fn open_terminal(client: &sc::swarm_service::Client, archon: &S
 /// Returns what `queryMetrics` resolves with.
 pub(super) async fn query_metrics(client: &fc::factory_service::Client, query: &MetricsQuery) -> Result<Value> {
     rpc_query_metrics(client, query).await.map(json::metrics_answer)
+}
+
+/// Returns what the action's function resolves with.
+pub(super) async fn change_issue(client: &fc::factory_service::Client, request: &IssueRequest) -> Result<Value> {
+    match request {
+        IssueRequest::Start(id, triage, slots) => {
+            rpc_start_issue(client, id, *triage, *slots).await.map(|change| json!(issue_change_id(change)))
+        }
+        IssueRequest::Change(id, action) => {
+            rpc_change_issue(client, id, *action).await.map(|change| json!(issue_change_id(change)))
+        }
+        IssueRequest::BringBackRemoved(project) => {
+            let changes = rpc_bring_back_removed(client, project).await?;
+            Ok(changes.into_iter().map(issue_change_id).collect())
+        }
+        IssueRequest::Undo(change) => rpc_undo_issue_change(client, *change).await.map(|()| Value::Null),
+        IssueRequest::SendAgain(change) => {
+            rpc_send_issue_change_again(client, *change).await.map(|()| json!({ "id": issue_change_id(*change) }))
+        }
+        IssueRequest::FindOutsideQueue(query) => {
+            rpc_issues_outside_queue(client, query).await.map(|issues| json::issues_outside_queue(&issues))
+        }
+    }
 }
 
 fn with_id(id: u64) -> Value {

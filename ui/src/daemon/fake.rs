@@ -33,6 +33,8 @@ use std::{
 };
 use tokio::{sync::oneshot, task::LocalSet};
 
+mod issues;
+
 #[derive(Clone)]
 pub(crate) struct FakeThread {
     pub(crate) id: String,
@@ -231,6 +233,7 @@ pub(crate) struct Answers {
     pub(crate) merged: Vec<MergedPullRequest>,
     /// What waits for the operator, or `None` while the factory has not read its projects.
     pub(crate) for_operator: Option<Vec<WorkForOperator>>,
+    pub(crate) issue_control: issues::FakeIssueControl,
     /// The address of the terminal that opens for each archon.
     pub(crate) terminals: HashMap<String, String>,
     /// The text of each spec by id. Any other spec reads `# Spec`.
@@ -240,7 +243,9 @@ pub(crate) struct Answers {
     /// `open_terminal triage`, `message_archon triage Hello`, `dismiss_mail triage item-1`, `undo_archon_change 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
     /// `item acme/app#4`, `graph acme/app`, `merged 14`, `for_operator`, `mention_names`, `react_to_work issue:acme/app#4 1 Pin`,
-    /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, or
+    /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, `start_issue acme/app#4 triage slots`,
+    /// `change_issue Pause acme/app#4`, `bring_back_removed acme/app`, `undo_issue_change 1`, `send_issue_change_again 1`,
+    /// `issue_changes`, `outside_queue the store`, or
     /// `metrics SELECT 1 since None project None`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
@@ -1120,6 +1125,15 @@ impl fc::factory_service::Server for Server {
         mut results: fc::factory_service::MetricsViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(self.client());
+        Ok(())
+    }
+
+    async fn issue_control(
+        self: Rc<Self>,
+        _params: fc::factory_service::IssueControlParams,
+        mut results: fc::factory_service::IssueControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.client());
         Ok(())
     }
 }

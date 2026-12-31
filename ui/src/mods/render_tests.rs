@@ -236,11 +236,14 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .get("archon_activity")
         .cloned()
         .unwrap_or_else(|| json!({ "running": true, "error": null, "archons": [], "changes": [] }));
+    let issue_changes =
+        json!({ "running": true, "error": null, "changes": values.get("issue_changes").unwrap_or(&json!([])) });
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
     let issue = json!({
         "id": "acme/app#7", "project": "acme/app", "issue": "#7", "unique_key": true, "title": "Load the manifest", "step": "queued",
         "conditions": [], "labels": [], "url": "https://github.com/acme/app/issues/7",
+        "actions": ["start", "hold", "removeFromQueue"],
     });
     HostModule::new("egregore")
         .function("inbox", move |_| Ok(to_host(&inbox)))
@@ -257,6 +260,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })
         .function("workForOperator", |_| Ok(to_host(&json!({ "running": true, "error": null, "work": [] }))))
+        .function("issueChanges", move |_| Ok(to_host(&issue_changes)))
         .function("mentionNames", |_| Ok(to_host(&json!({ "running": true, "error": null, "names": [] }))))
         .function("setPageCount", |_| Ok(HostValue::Null))
         .function("setFloatClearance", |_| Ok(HostValue::Null))
@@ -301,6 +305,17 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("reactToWork", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeWorkReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("start", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("pause", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("resume", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("hold", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("release", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("addToQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeFromQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("issuesOutsideQueue", |_| {
+            let found = json!([{ "id": "acme/app#9", "project": "acme/app", "issue": "#9", "title": "Drop the cache", "is_removed": false }]);
+            Ok(std::future::ready(Ok(to_host(&found))))
+        })
         .async_function("queryMetrics", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -312,6 +327,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     values.remove("daemon");
     values.remove("inbox_threads");
     values.remove("archon_activity");
+    values.remove("issue_changes");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -1456,6 +1472,40 @@ fn the_undo_bar_names_each_change_of_an_archon_by_its_short_name(cx: &mut TestAp
     // Assert
     for label in ["Waking triage", "Sending to docs", "Dismissed a message"] {
         assert!(tree.contains(&format!("text {label:?}")), "{label}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_change_of_an_issue(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let actions = ["start", "pause", "resume", "hold", "release", "addToQueue", "removeFromQueue", "bringBackRemoved"];
+    let change = |(id, action): (usize, &str), state: &str| {
+        json!({ "id": format!("issue-{id}"), "work": "acme/app#7", "project": "acme/app", "issue": "#7", "action": action,
+            "state": state, "undo_until": 0, "undo_ms": 8000 })
+    };
+    let mut changes: Vec<_> = actions.into_iter().enumerate().map(|named| change(named, "applied")).collect();
+    changes.push(change((8, "start"), "not_applied"));
+    let mut values = fixture(false, props(), updates());
+    values.insert("issue_changes".into(), json!(changes));
+
+    // Execute
+    let tree = describe_with_values(cx, &staged, "mods/undo", values, None).unwrap();
+
+    // Assert
+    for label in [
+        "Starting #7",
+        "Paused #7",
+        "Resuming #7",
+        "Holding #7 for review",
+        "Hold removed from #7",
+        "Added #7",
+        "Removed #7",
+        "Brought back #7",
+        "Not applied. Starting #7",
+    ] {
+        assert!(tree.contains(&format!("text {label:?}")), "no {label}: {tree}");
     }
 }
 
