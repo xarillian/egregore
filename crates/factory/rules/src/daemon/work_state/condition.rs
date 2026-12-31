@@ -164,6 +164,23 @@ pub enum Condition {
     },
     /// Work is due that nothing else holds, and the daemon is not polling.
     PollingPaused,
+    /// The operator started the issue. The start waits out its undo time until `until` (Unix epoch seconds), or it is due.
+    Starting {
+        until: Option<u64>,
+    },
+    /// The operator started the issue, and the daemon is not polling.
+    StartsOnPlay,
+    /// The operator added the issue to the queue, and can undo that until `until` (Unix epoch seconds).
+    JustAdded {
+        until: u64,
+    },
+    /// The operator paused the issue, so no agent works on it.
+    PausedByOperator,
+    /// The operator keeps the pull request from merging, or released it and can undo that until `until` (Unix epoch
+    /// seconds).
+    HeldByOperator {
+        until: Option<u64>,
+    },
 }
 
 /// Returns who handles an agent that stopped or went missing: the aeon while one is live, else the operator.
@@ -242,7 +259,10 @@ impl Condition {
             | Self::CiInconclusive { .. }
             | Self::StalledWithOperator { .. }
             | Self::LeftToOperator { .. }
-            | Self::PollingPaused => WaitsOn::Operator,
+            | Self::PollingPaused
+            | Self::StartsOnPlay
+            | Self::PausedByOperator
+            | Self::HeldByOperator { until: None } => WaitsOn::Operator,
             Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
             Self::WritingSpec
             | Self::Implementing
@@ -263,7 +283,10 @@ impl Condition {
             | Self::Merge
             | Self::FilterUnread
             | Self::StackedOn { .. }
-            | Self::AgentWithoutSlot { .. } => WaitsOn::Egregore,
+            | Self::AgentWithoutSlot { .. }
+            | Self::Starting { .. }
+            | Self::JustAdded { .. }
+            | Self::HeldByOperator { until: Some(_) } => WaitsOn::Egregore,
         }
     }
 
@@ -275,6 +298,8 @@ impl Condition {
     pub fn until(&self) -> Option<u64> {
         match self {
             Self::CiRepairDelay { starts_at } => Some(*starts_at),
+            Self::JustAdded { until } => Some(*until),
+            Self::Starting { until } | Self::HeldByOperator { until } => *until,
             Self::NoFreeSlot { skipped, .. } => {
                 let ends: Option<Vec<u64>> = skipped.iter().map(|entry| entry.reason.until()).collect();
                 ends?.into_iter().min()
@@ -321,7 +346,9 @@ impl Condition {
             | Self::StackedOn { .. }
             | Self::StalledWithOperator { .. }
             | Self::LeftToOperator { .. }
-            | Self::PollingPaused => None,
+            | Self::PollingPaused
+            | Self::StartsOnPlay
+            | Self::PausedByOperator => None,
         }
     }
 
@@ -374,13 +401,19 @@ impl Condition {
             Self::StalledWithOperator { .. } => "stalled_with_operator",
             Self::LeftToOperator { .. } => "left_to_operator",
             Self::PollingPaused => "polling_paused",
+            Self::Starting { .. } => "starting",
+            Self::StartsOnPlay => "starts_on_play",
+            Self::JustAdded { .. } => "just_added",
+            Self::PausedByOperator => "paused_by_operator",
+            Self::HeldByOperator { .. } => "held_by_operator",
         }
     }
 
     /// Returns whether the `waits` table keeps a row for the condition.
     ///
     /// The `runs` table already says what agents do, `pull_requests` holds CI and review triage, which every change
-    /// passes through, and a message that waits for a slot has a row of its own. Only reads of a daemon that is not
+    /// passes through, and a message that waits for a slot has a row of its own. Starts and additions are over within a pass
+    /// or two of their undo time. Only reads of a daemon that is not
     /// polling see [`Condition::PollingPaused`], and they write no rows.
     #[must_use]
     pub fn is_recorded(&self) -> bool {
@@ -390,7 +423,10 @@ impl Condition {
             | Self::Lints
             | Self::Merge
             | Self::AgentWithoutSlot { .. }
-            | Self::PollingPaused => false,
+            | Self::PollingPaused
+            | Self::Starting { .. }
+            | Self::StartsOnPlay
+            | Self::JustAdded { .. } => false,
             Self::StartWithOperator { .. }
             | Self::SpecWithOperator
             | Self::Question { .. }
@@ -429,7 +465,9 @@ impl Condition {
             | Self::ResolvingConflict
             | Self::StackedOn { .. }
             | Self::StalledWithOperator { .. }
-            | Self::LeftToOperator { .. } => self.waits_on() != WaitsOn::Agent,
+            | Self::LeftToOperator { .. }
+            | Self::PausedByOperator
+            | Self::HeldByOperator { .. } => self.waits_on() != WaitsOn::Agent,
         }
     }
 }
@@ -507,6 +545,14 @@ impl fmt::Display for Condition {
             }
             Self::PollingPaused => {
                 f.write_str("the daemon is not polling, and egregore acts on it once the operator resumes")
+            }
+            Self::Starting { .. } => f.write_str("the operator started it, and egregore starts it next"),
+            Self::StartsOnPlay => f.write_str("the operator started it, and it starts on Play"),
+            Self::JustAdded { .. } => f.write_str("the operator added it to the queue"),
+            Self::PausedByOperator => f.write_str("the operator paused it"),
+            Self::HeldByOperator { until: None } => f.write_str("the operator holds its pull request for review"),
+            Self::HeldByOperator { until: Some(_) } => {
+                f.write_str("the operator released its pull request, and it merges once the undo time ends")
             }
         }
     }

@@ -31,10 +31,11 @@ use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
-    HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RecordedPullRequest, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer,
-    StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ChosenIssue, ChosenIssues, ClosedPullRequest, CodeForge,
+    CommitStatus, ForgeComment, FoundIssues, HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RecordedPullRequest, RepoId, ReviewVerdicts,
+    SpecOnBoard, StackedBase, Stage, StallAnswer, StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict,
+    TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -131,7 +132,8 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.mirrors.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
-    let recorded = load_records(projects, deps, resources, &previous)?;
+    let issue_choices = deps.check(None, "read issue choices", deps.ledger.chosen_issues())?;
+    let recorded = load_records(projects, deps, resources, (&previous, &issue_choices))?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -170,7 +172,7 @@ pub fn observe_world(
 
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
-    let mut ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
+    let mut ledger = load_ledger_snapshot(&snapshot, deps, issue_choices, now_epoch_secs)?;
     let overlay = PassOverlay::default();
     // Read before the mentions are addressed, since the answer decides which project's agent hears one.
     if resources.includes(Resource::MentionedIssues) {
@@ -278,16 +280,22 @@ type ReadAfterLedger<T> = fn(
     &mut Vec<(&'static str, Error)>,
 ) -> Observed<T>;
 
-/// Reads which issues of the open pull requests that need a repair pass the project's `[pickup]`. The fingerprints in
+/// Reads which issues of the open pull requests that need a repair pass the project's `[pickup]`. One that the operator
+/// added passes. The fingerprints in
 /// the ledger spare a pull request the check.
 fn read_pickup_issues(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
     world: &ProjectWorld,
-    _records: &LedgerRecords,
+    records: &LedgerRecords,
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<BTreeSet<IssueId>> {
-    let passing = project.tracker.issues_passing_pickup(&issues_to_check(view, world));
+    let is_in_queue = |issue: &IssueId| records.chosen.get(issue).is_some_and(ChosenIssue::is_in_queue);
+    let (added, filtered) = issues_to_check(view, world).into_iter().partition(is_in_queue);
+    let passing = project.tracker.issues_passing_pickup(&filtered).map(|mut passing: BTreeSet<IssueId>| {
+        passing.extend::<BTreeSet<IssueId>>(added);
+        passing
+    });
     record_slice("check issues against pickup", passing, errors)
 }
 
@@ -395,6 +403,7 @@ struct LedgerRecords {
     archon_worktrees: Vec<ArchonWorktree>,
     /// The pull requests an earlier daemon recorded as open. Empty once this daemon has a cursor for closed ones.
     recorded_open_prs: Vec<RecordedPullRequest>,
+    chosen: BTreeMap<IssueId, ChosenIssue>,
 }
 
 /// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not
@@ -403,7 +412,7 @@ fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
-    previous: &BTreeMap<RepoId, ProjectMirrorState>,
+    (previous, issue_choices): (&BTreeMap<RepoId, ProjectMirrorState>, &ChosenIssues),
 ) -> Result<Vec<LedgerRecords>> {
     let owned = if resources.includes(Resource::Worktrees) {
         deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?
@@ -415,6 +424,8 @@ fn load_records(
         let repo = &project.repo;
         let archon_worktrees = owned.iter().filter(|owned| owned.repo == *repo).cloned().collect();
         let mut records = LedgerRecords { archon_worktrees, ..LedgerRecords::default() };
+        let of_project = issue_choices.iter().filter(|((owner, _), _)| owner == repo);
+        records.chosen = of_project.map(|((_, issue), chosen)| (issue.clone(), chosen.clone())).collect();
         if resources.includes(Resource::StackedPrs) {
             let bases = deps.ledger.stacked_bases(repo);
             records.stacked_bases = deps.check(Some(repo), "read stacked pull requests", bases)?;
@@ -498,7 +509,12 @@ fn read_project(
         read_slice(resources, Resource::BranchCi, "read default branch CI", &mut errors, || {
             project.forge.default_branch_failure(&project.config.default_branch)
         });
-    let issues = read_slice(resources, Resource::OpenIssues, "list open issues", &mut errors, || read_issues(project));
+    let mut unstaged = BTreeSet::new();
+    let issues = read_slice(resources, Resource::OpenIssues, "list open issues", &mut errors, || {
+        let found = read_issues(project, &records.chosen)?;
+        unstaged = found.unstaged;
+        Ok(found.issues)
+    });
     let closed_issues = read_slice(resources, Resource::ClosedIssues, "list closed issues", &mut errors, || {
         project.tracker.list_closed_unreleased_issues()
     });
@@ -564,6 +580,7 @@ fn read_project(
         world: ProjectWorld {
             default_branch_failure,
             issues,
+            unstaged,
             closed_issues,
             open_prs,
             closed_prs,
@@ -601,6 +618,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         tracker: config.tracker.kind,
         default_branch_failure: Observed::Skipped,
         issues: Observed::Skipped,
+        unstaged: BTreeSet::new(),
         pickup_issues: Observed::Skipped,
         closed_issues: Observed::Skipped,
         open_prs: Observed::Skipped,
@@ -809,13 +827,22 @@ fn record_failure<T>(call: &'static str, err: Error, errors: &mut Vec<(&'static 
     Observed::Failed(SourceFailure { call, message })
 }
 
-fn read_issues(project: &ProjectHandle<'_>) -> Result<Vec<QueuedIssue>> {
+/// Reads the issues that `[pickup]` matches and those that the operator added or started, without the ones that they
+/// removed. A removed issue stays while it is claimed, since an agent works on it.
+fn read_issues(project: &ProjectHandle<'_>, chosen: &BTreeMap<IssueId, ChosenIssue>) -> Result<FoundIssues> {
     let mut issues = project.tracker.list_open_issues()?;
+    let listed: BTreeSet<&IssueId> = issues.iter().map(|issue| &issue.issue_id).collect();
+    let added = chosen.iter().filter(|(issue, chosen)| chosen.is_in_queue() && !listed.contains(issue));
+    let missing: BTreeSet<IssueId> = added.map(|(issue, _)| issue.clone()).collect();
+    let found = if missing.is_empty() { FoundIssues::default() } else { project.tracker.find_issues(&missing)? };
+    issues.extend(found.issues);
+    let is_left_out = |issue: &QueuedIssue| chosen.get(&issue.issue_id).is_some_and(ChosenIssue::is_left_out);
+    issues.retain(|issue| issue.stage.is_claimed() || !is_left_out(issue));
     // Trackers such as Linear serve multiple repositories per team, so bind each listed issue to this project.
     for issue in &mut issues {
         issue.repo = project.repo.clone();
     }
-    Ok(issues)
+    Ok(FoundIssues { issues, unstaged: found.unstaged })
 }
 
 fn read_worktrees(
@@ -909,6 +936,7 @@ impl CooldownEnds {
 fn load_ledger_snapshot(
     snapshot: &WorldSnapshot,
     deps: &DaemonDeps<'_>,
+    issue_choices: ChosenIssues,
     now_epoch_secs: u64,
 ) -> Result<LedgerSnapshot> {
     let pull_requests = PullRequestLedger::load(deps, snapshot)?;
@@ -918,6 +946,7 @@ fn load_ledger_snapshot(
     let MentionLedger { mentions, notices } = MentionLedger::load(deps, snapshot)?;
     let stalled_runs = deps.check(None, "read open stalls", deps.ledger.open_stalls())?;
     Ok(LedgerSnapshot {
+        issue_choices,
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
         stop_requests: load_stop_requests(deps, &snapshot.terminals)?,
         letters: load_letters(deps, &snapshot.terminals)?,
@@ -1579,7 +1608,9 @@ mod tests {
             let state = ProjectMirrorState { closed_prs_cursor, ..ProjectMirrorState::default() };
             let previous = BTreeMap::from([(repo.clone(), state)]);
             let projects = std::slice::from_ref(&project);
-            let records = load_records(projects, &fakes.deps(), ResourceSet::DAEMON_PASS, &previous).expect("records");
+            let records =
+                load_records(projects, &fakes.deps(), ResourceSet::DAEMON_PASS, (&previous, &ChosenIssues::new()))
+                    .expect("records");
             records.iter().flat_map(|records| &records.recorded_open_prs).map(|pr| pr.number).collect::<Vec<_>>()
         };
 

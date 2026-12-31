@@ -1,6 +1,7 @@
 //! The state of each issue as `WorkViewer` on `factory.sock` serves it, shared by the daemon, the client, and the
 //! window. Every time is in Unix epoch seconds.
 
+use crate::issue_control::IssueActionKind;
 use std::fmt;
 
 use crate::spec_review::SpecRuling;
@@ -119,6 +120,8 @@ pub struct WorkIssue {
     pub url: Option<String>,
     /// Empty for an issue that its tracker no longer lists. A daemon from before this field sends none.
     pub labels: Vec<String>,
+    /// What the operator can do to the issue now. A daemon from before this field sends none.
+    pub actions: Vec<IssueActionKind>,
 }
 
 /// The open pull request of an issue.
@@ -224,6 +227,8 @@ pub enum PullRequestHold {
     ReviewTriage,
     /// Egregore updated the branch after the operator approved it.
     AwaitsReapproval,
+    /// The operator holds it for their own review, and it would merge otherwise.
+    Operator,
 }
 
 /// How many lines a pull request adds and removes.
@@ -262,6 +267,8 @@ pub struct WorkForOperator {
     /// Changes when the item is news again: the head commit of a pull request, or the time of the verdict on an issue.
     pub revision: String,
     pub reactions: WorkReactions,
+    /// What `IssueControl` takes for the issue, or for the issue of the pull request.
+    pub issue: Option<String>,
 }
 
 /// How the operator reacts to an item of [`WorkForOperator`].

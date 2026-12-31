@@ -58,6 +58,8 @@ pub enum EffectKind {
     MentionNotice,
     Merge,
     Nudge,
+    /// The daemon moved an issue that the operator added or started to the triage stage.
+    OfferIssue,
     /// A red default branch paused dispatch.
     Pause,
     /// The daemon told the maintainer that a branch update needs a fresh approval.
@@ -511,6 +513,10 @@ pub enum Effect {
         labels: Vec<String>,
     },
     MoveIssueStage(StageMove),
+    /// Moves an issue that the operator added or started to the triage stage.
+    OfferIssue {
+        issue_id: IssueId,
+    },
     /// Runs issue triage on an offered issue the daemon would launch now.
     TriageIssue {
         issue_id: IssueId,
@@ -760,6 +766,15 @@ impl Intent {
     pub fn claim_issue(repo: RepoId, issue_id: IssueId, episode: u64) -> Self {
         let key = episode_key(EffectKind::Claim, &repo, &issue_id, episode);
         Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
+    }
+
+    /// Constructs the intent moving `issue_id` to the triage stage, once for each time that the operator adds or starts it.
+    /// `added_at` is in Unix epoch seconds.
+    #[must_use]
+    pub fn offer_issue(repo: RepoId, issue_id: IssueId, added_at: u64) -> Self {
+        let subject = issue_subject(&repo, &issue_id);
+        let key = EffectKey { kind: EffectKind::OfferIssue, subject, event: format!("added at {added_at}") };
+        Self { repo, key: Some(key), effect: Effect::OfferIssue { issue_id } }
     }
 
     /// Constructs an unkeyed intent recording that `pr_number` is stacked on `base_ref`.

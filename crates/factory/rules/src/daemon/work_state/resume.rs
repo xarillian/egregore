@@ -42,7 +42,7 @@ impl ResumeWork {
     fn add(&mut self, world: &WorldView<'_>, intent: Intent) {
         let repo = intent.repo;
         match intent.effect {
-            Effect::RevertReadyStage { issue_id, .. } => {
+            Effect::RevertReadyStage { issue_id, .. } | Effect::OfferIssue { issue_id } => {
                 self.issues.insert((repo, issue_id));
             }
             // A move to review changes a label and no step.

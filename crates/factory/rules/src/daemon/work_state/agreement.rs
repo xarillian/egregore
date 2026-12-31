@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use egregore_contracts::is_busy_status;
+use egregore_contracts::issue_control::{IssueChangeState, IssueTriageGate, SlotGate};
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -12,6 +13,7 @@ use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project, queued_issue};
 use crate::daemon::world::{
@@ -24,10 +26,11 @@ use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout,
-    CiFailure, CommentKind, CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi, IssueId,
-    Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId,
-    RequestKind, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallRecord, StalledRun,
-    StopRequest, TerminalActivity, TerminalInfo,
+    ChosenIssue, CiFailure, CommentKind, CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi,
+    IssueAction, IssueChange, IssueChoice, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
+    PullRequestBranchState, PullRequestOrigin, QueueChoice, RepoId, RequestKind, RunWork, SessionStall, SpecReview,
+    SpecRuling, SpecVerdict, StallAnswer, StallRecord, StalledRun, StartChoice, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 use crate::triage::review_rules::is_sent_back;
 
@@ -68,10 +71,13 @@ impl Action {
     fn is_allowed_by(self, state: &WorkState) -> bool {
         let holds = |condition: &Condition| state.conditions.contains(condition);
         // An open question or file request shows beside whatever else the issue waits for, and holds no launch.
-        let mut held = state
-            .conditions
-            .iter()
-            .filter(|condition| !matches!(condition, Condition::Question { .. } | Condition::FileRequest { .. }));
+        // A start shows until its claim, and holds nothing.
+        let mut held = state.conditions.iter().filter(|condition| {
+            !matches!(
+                condition,
+                Condition::Question { .. } | Condition::FileRequest { .. } | Condition::Starting { .. }
+            )
+        });
         match self {
             Self::Claim => state.step == Step::Queued && held.next().is_none(),
             Self::HandOver => match state.step {
@@ -97,7 +103,10 @@ impl Action {
             },
             Self::AskReview => {
                 matches!(state.step, Step::SpecReview | Step::PullRequest)
-                    && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
+                    && (holds(&Condition::SpecWithAeon)
+                        || holds(&Condition::SpecWithOperator)
+                        // The agent that a pause keeps from its next turn hides who rules on its spec.
+                        || holds(&Condition::PausedByOperator))
             }
             Self::PutLintHoldOnBoard => {
                 state.step == Step::PullRequest
@@ -404,6 +413,66 @@ impl OpenStall {
     }
 }
 
+/// The change of an issue whose undo time still runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenChange {
+    None,
+    JustAdded,
+    Releasing,
+    Starting(StartChoice),
+}
+
+/// What the operator chose about an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Chosen {
+    choice: IssueChoice,
+    change: OpenChange,
+}
+
+impl Chosen {
+    const NOTHING: Self = Self {
+        choice: IssueChoice {
+            queue: None,
+            paused_at: None,
+            held_at: None,
+            start: None,
+            handover_slots: SlotGate::Respected,
+        },
+        change: OpenChange::None,
+    };
+
+    fn of(self, issue: &IssueId) -> ChosenIssue {
+        let (action, state) = match self.change {
+            OpenChange::None => return ChosenIssue { choice: self.choice, change: None },
+            OpenChange::JustAdded => (IssueAction::AddToQueue, IssueChangeState::Applied),
+            OpenChange::Releasing => (IssueAction::Release, IssueChangeState::Applied),
+            OpenChange::Starting(start) => (IssueAction::Start(start), IssueChangeState::Waiting),
+        };
+        let change = IssueChange {
+            id: 1,
+            repo: repo(),
+            issue: issue.clone(),
+            action,
+            before: IssueChoice::default(),
+            undo_until_ms: (NOW + 5) * 1_000,
+            undo_ms: 10_000,
+            state,
+        };
+        ChosenIssue { choice: self.choice, change: Some(change) }
+    }
+
+    fn keeps_from_merging(self) -> bool {
+        self.choice.held_at.is_some() || self.change == OpenChange::Releasing
+    }
+}
+
+/// Whether the tracker has an added issue at a stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Staged {
+    Yes,
+    No,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     stage: Stage,
@@ -418,6 +487,8 @@ struct Case {
     pickup: Pickup,
     start: Start,
     stall: Option<OpenStall>,
+    chosen: Chosen,
+    staged: Staged,
 }
 
 /// Whether issue triage asked the operator to say if the issue starts, and has no answer.
@@ -442,6 +513,8 @@ impl Default for Case {
             pickup: Pickup::Passes,
             start: Start::Settled,
             stall: None,
+            chosen: Chosen::NOTHING,
+            staged: Staged::Yes,
         }
     }
 }
@@ -524,6 +597,11 @@ fn worktree_path(number: u64) -> PathBuf {
 }
 
 impl Case {
+    /// Returns whether the pass lists the issue. `read_issues` leaves out an unclaimed one that the operator removed.
+    fn is_listed(&self) -> bool {
+        self.stage.is_claimed() || !self.chosen.of(&IssueId::GitHub(1)).is_left_out()
+    }
+
     /// Returns whether the issue is claimed and has a spec that no implementing agent has taken over.
     fn has_submitted_spec(&self) -> bool {
         self.stage.is_claimed() && !matches!(self.spec, Spec::Absent | Spec::Unwritten)
@@ -698,11 +776,19 @@ impl Setting {
         let mut reports = BTreeMap::new();
         let mut failing_since = BTreeMap::new();
         let mut passing = BTreeSet::new();
+        let mut unstaged = BTreeSet::new();
         let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
         for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
             let key = (repo(), id.clone());
             if case.pickup == Pickup::Passes {
                 passing.insert(id.clone());
+            }
+            if case.chosen != Chosen::NOTHING {
+                ledger.issue_choices.insert(key.clone(), case.chosen.of(&id));
+            }
+            // `FoundIssues` reads an issue at no stage as one at the triage stage.
+            if case.staged == Staged::No && case.stage == Stage::Triage && case.chosen.choice.is_added() {
+                unstaged.insert(id.clone());
             }
             let issue = case.queued(id, number);
             let pull = case.pull;
@@ -763,13 +849,16 @@ impl Setting {
                 }
                 terminals.push(terminal);
             }
-            issues.push(issue);
+            if case.is_listed() {
+                issues.push(issue);
+            }
         }
         if self.aeon == Aeon::Live {
             terminals.push(aeon_terminal());
         }
         let project = ProjectWorld {
             issues: Observed::Fresh(issues),
+            unstaged,
             pickup_issues: match self.filter_query {
                 FilterQuery::Answered => Observed::Fresh(passing),
                 FilterQuery::Failed => Observed::Failed(SourceFailure { call: "pickup", message: String::new() }),
@@ -896,6 +985,7 @@ impl Built {
             | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
+            | Effect::OfferIssue { .. }
             | Effect::RecordPause { .. }
             | Effect::PostMentionNotice(_)
             | Effect::MailLetter { .. }
@@ -911,6 +1001,15 @@ impl Built {
             | Effect::SendBackStalled { .. }
             | Effect::RecordUsageLimit(_) => None,
         }
+    }
+
+    /// Returns the number of the issue whose agent `effect` starts or messages.
+    fn issue_with_new_agent_work(&self, effect: &Effect) -> Option<u64> {
+        if let Effect::MessageAgent { terminal, .. } = effect {
+            // The aeon's terminal has no number, since it works on no issue.
+            return terminal.strip_prefix('t')?.parse().ok();
+        }
+        matches!(effect, Effect::LaunchAgent(_)).then(|| self.action(effect)).flatten().map(|(number, _)| number)
     }
 
     fn is_superseded(&self, pr_number: u64) -> bool {
@@ -945,10 +1044,20 @@ impl Built {
             .reconcile(&view)
             .iter()
             .filter_map(|intent| self.action(&intent.effect))
-            .map(|(number, action)| {
+            .filter_map(|(number, action)| {
                 let id = &self.numbers[usize::try_from(number - 1).expect("index")].1;
-                let state = state_of(&view, &repo(), id).expect("an issue with an action has a state");
-                Planned { number, action, state }
+                let state = state_of(&view, &repo(), id);
+                // An agent can outlast the listing of an issue that the operator removed, as it does that of a closed one.
+                let is_removed = view.chosen(&repo(), id).is_some_and(ChosenIssue::is_left_out);
+                assert!(state.is_some() || is_removed, "#{number} has {action:?} planned and no state");
+                let mut state = state?;
+                let skips_slots =
+                    view.chosen(&repo(), id).is_some_and(|chosen| chosen.choice.handover_slots == SlotGate::Skipped);
+                if action == Action::HandOver && skips_slots {
+                    // A repair or an answer on the pull request beside the spec still waits for a slot.
+                    state.conditions.retain(|condition| !matches!(condition, Condition::NoFreeSlot { .. }));
+                }
+                Some(Planned { number, action, state })
             })
             .collect()
     }
@@ -967,7 +1076,11 @@ impl Planned {
     /// daemon is paused or stopped. Putting a lint hold on the board only tells the operator of it, so the issue
     /// waits for no resume.
     fn agrees(&self) -> bool {
-        let waits_for_resume = |polling| self.state.conditions_while(polling).contains(&Condition::PollingPaused);
+        // What a resume does for a paused issue shows as the pause.
+        let says_so = |condition: &Condition| {
+            matches!(condition, Condition::PollingPaused | Condition::StartsOnPlay | Condition::PausedByOperator)
+        };
+        let waits_for_resume = |polling| self.state.conditions_while(polling).iter().any(says_so);
         let only_tells = self.action == Action::PutLintHoldOnBoard;
         self.action.is_allowed_by(&self.state)
             && (only_tells
@@ -1060,6 +1173,39 @@ fn open_stall() -> impl Strategy<Value = OpenStall> {
         .prop_map(|(stage, follow_up)| OpenStall { stage, follow_up })
 }
 
+fn start_choice() -> impl Strategy<Value = StartChoice> {
+    let triage = select(vec![IssueTriageGate::Respected, IssueTriageGate::Skipped]);
+    let slots = select(vec![SlotGate::Respected, SlotGate::Skipped]);
+    (triage, slots).prop_map(|(triage, slots)| StartChoice { triage, slots, at: 100 })
+}
+
+fn chosen() -> impl Strategy<Value = Chosen> {
+    let queue = select(vec![
+        None,
+        Some(QueueChoice::Added { at: 100 }),
+        Some(QueueChoice::Taken),
+        Some(QueueChoice::Removed { at: 100 }),
+    ]);
+    let change = prop_oneof![
+        Just(OpenChange::None),
+        Just(OpenChange::JustAdded),
+        Just(OpenChange::Releasing),
+        start_choice().prop_map(OpenChange::Starting),
+    ];
+    (
+        queue,
+        select(vec![None, Some(100)]),
+        select(vec![None, Some(100)]),
+        proptest::option::of(start_choice()),
+        select(vec![SlotGate::Respected, SlotGate::Skipped]),
+        change,
+    )
+        .prop_map(|(queue, paused_at, held_at, start, handover_slots, change)| Chosen {
+            choice: IssueChoice { queue, paused_at, held_at, start, handover_slots },
+            change,
+        })
+}
+
 fn case() -> impl Strategy<Value = Case> {
     let agent = prop_oneof![Just(Agent::Absent), status().prop_map(Agent::Spec), status().prop_map(Agent::Implement)];
     (
@@ -1074,15 +1220,36 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Stop::NotAsked, Stop::Asked]),
         select(vec![Pickup::Passes, Pickup::Fails]),
         select(vec![Start::Settled, Start::Asked]),
-        proptest::option::of(open_stall()),
+        // Nest these, because a strategy takes at most twelve elements.
+        (
+            proptest::option::of(open_stall()),
+            prop_oneof![Just(Chosen::NOTHING), chosen()],
+            select(vec![Staged::Yes, Staged::No]),
+        ),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, stall)| {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, nested)| {
+            let (stall, chosen, staged) = nested;
             // `Executor::issue_agent` and `Executor::open_repair_site` store the fingerprint before a launch.
             let stored = if stall.is_some() { Stored::Fingerprint } else { stored };
             // `repair_fingerprint` refuses a pull request from a fork, so no repair agent stalls on one.
             let from_fork = pull.is_some_and(|pull| pull.origin == PullRequestOrigin::Fork);
             let stall = stall.filter(|stall| stall.stage != AgentStage::Repair || !from_fork);
-            Case { stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, stall }
+            Case {
+                stage,
+                marker,
+                spec,
+                agent,
+                worktree,
+                stored,
+                waiting,
+                pull,
+                stop,
+                pickup,
+                start,
+                stall,
+                chosen,
+                staged,
+            }
         })
 }
 
@@ -1219,6 +1386,50 @@ proptest! {
     }
 
     #[test]
+    fn no_reconciler_starts_or_messages_an_agent_of_an_issue_that_the_operator_paused(setting in setting()) {
+        let built = setting.build();
+        let (diff, mut overlay) = (WorldDiff::default(), PassOverlay::default());
+        for (_, id) in &built.numbers {
+            overlay.pass_triage(&repo(), id);
+        }
+        let view = built.view(&diff, &overlay);
+        for reconciler in DEFAULT_RECONCILERS {
+            for intent in reconciler.reconcile(&view) {
+                let Some(number) = built.issue_with_new_agent_work(&intent.effect) else { continue };
+                let case = &setting.cases[usize::try_from(number - 1).expect("index")];
+                prop_assert!(
+                    case.chosen.choice.paused_at.is_none(),
+                    "{} acts on #{number}: {:?}",
+                    reconciler.name(),
+                    intent.effect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pull_request_that_the_operator_holds_is_as_good_as_unfinished_to_the_merge_queue(setting in setting()) {
+        let unfinished = |case: &Case| {
+            let held = case.chosen.keeps_from_merging();
+            Case { pull: case.pull.map(|pull| if held { Pull { ci: Ci::Unfinished, ..pull } } else { pull }), ..*case }
+        };
+        let without_held = Setting { cases: setting.cases.iter().map(unfinished).collect(), ..setting.clone() };
+        let merges = |setting: &Setting| {
+            let built = setting.build();
+            let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+            let mut intents = MergeQueue.reconcile(&built.view(&diff, &overlay));
+            intents.retain(|intent| {
+                matches!(
+                    intent.effect,
+                    Effect::MergePullRequest { .. } | Effect::UpdatePullRequestBranch { .. }
+                )
+            });
+            intents
+        };
+        prop_assert_eq!(merges(&setting), merges(&without_held));
+    }
+
+    #[test]
     fn standing_by_adds_only_the_wait_for_a_resume(
         setting in setting(),
         standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
@@ -1227,7 +1438,8 @@ proptest! {
             let Some(state) = state else { continue };
             let polling = state.conditions_while(DaemonPollingState::Polling);
             for condition in state.conditions_while(standby) {
-                let kept = *condition == Condition::PollingPaused || polling.contains(condition);
+                let kept = matches!(condition, Condition::PollingPaused | Condition::StartsOnPlay)
+                    || polling.contains(condition);
                 prop_assert!(kept, "#{number}: {condition:?} only while {standby:?}, beside {polling:?}");
             }
         }
@@ -1431,6 +1643,7 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::ClaimIssue { .. }
         | Effect::RemoveIssueLabels { .. }
         | Effect::MoveIssueStage(_)
+        | Effect::OfferIssue { .. }
         | Effect::TriageIssue { .. }
         | Effect::RecheckIssueQuestion { .. }
         | Effect::WithdrawIssueQuestion { .. }

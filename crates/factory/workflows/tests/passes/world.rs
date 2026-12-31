@@ -427,6 +427,11 @@ impl Tracker {
         *lock(&self.lookups)
     }
 
+    /// Leaves open issue `number` at no stage, and out of every listing until something moves it to one.
+    pub(crate) fn unstage(&self, number: u64) {
+        lock(&self.unstaged).insert(IssueId::GitLab(number));
+    }
+
     /// Leaves open issue `number` out of every listing.
     pub(crate) fn unlist(&self, number: u64) {
         *lock(&self.unlisted) = Some(IssueId::GitLab(number));

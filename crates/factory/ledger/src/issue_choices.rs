@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
 
+use egregore_contracts::issue_control::IssueActionKind;
 use egregore_contracts::too_late_to_undo;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
@@ -121,11 +122,19 @@ impl IssueChoiceStore for SqliteLedger {
 
     fn take_start(&self, repo: &RepoId, issue: &IssueId) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
+        let mut change = change_of(&tx, repo, issue)?;
+        // The claim does what a start still waits to do.
+        let waits = |change: &IssueChange| {
+            change.state == IssueChangeState::Waiting && change.action.kind() == IssueActionKind::Start
+        };
+        if change.as_ref().is_some_and(waits) {
+            change = change.map(|start| apply(&tx, start)).transpose()?;
+        }
         if let Some(choice) = stored_choice(&tx, repo, issue)? {
             write_choice(&tx, repo, issue, &choice.claimed())?;
         }
         // An undo must not bring the start back.
-        if let Some(change) = change_of(&tx, repo, issue)? {
+        if let Some(change) = change {
             let before = to_json(&change.before.claimed())?;
             tx.execute("UPDATE issue_changes SET before_json = ?2 WHERE id = ?1", params![to_sql(change.id), before])
                 .db()?;
@@ -177,11 +186,13 @@ fn record_change(
         ],
     )
     .db()?;
+    // Read the ID before the choice is written, which inserts a row too.
+    let id = from_sql(tx.last_insert_rowid())?;
     if !action.waits() {
         write_choice(tx, repo, issue, &before.after(action, undo.from_secs()))?;
     }
     Ok(IssueChange {
-        id: from_sql(tx.last_insert_rowid())?,
+        id,
         repo: repo.clone(),
         issue: issue.clone(),
         action,

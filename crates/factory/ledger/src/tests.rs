@@ -700,6 +700,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::MentionNotice, "mention-notice"),
         (EffectKind::Merge, "merge"),
         (EffectKind::Nudge, "nudge"),
+        (EffectKind::OfferIssue, "offer-issue"),
         (EffectKind::Pause, "pause"),
         (EffectKind::ReapprovalNotice, "reapproval-notice"),
         (EffectKind::Release, "release"),

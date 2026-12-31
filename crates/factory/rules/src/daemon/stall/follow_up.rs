@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use crate::daemon::QueuedIssue;
 use crate::daemon::comment_handover::sort_comments;
 use crate::daemon::implementing_agent::innermost_checkout;
-use crate::daemon::reconciler::pickup_hold;
+use crate::daemon::reconciler::unchosen_pickup_hold;
 use crate::daemon::repair_fingerprint::can_carry;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::merged_issues;
@@ -127,7 +127,9 @@ fn after_send_back<'a>(
     }
     let is_sent_back = |issue: &IssueId| stalled.run.work == RunWork::Issue(issue.to_string());
     let mut issues = project.issues.as_ref()?.iter();
-    let is_ready = issues.any(|issue| is_sent_back(&issue.issue_id) && pickup_hold(world, project, issue).is_none());
+    // A start takes no issue with an open pull request, so what the operator chose makes this one no readier.
+    let is_ready =
+        issues.any(|issue| is_sent_back(&issue.issue_id) && unchosen_pickup_hold(world, project, issue).is_none());
     Some(if is_ready { StallFollowUp::End } else { StallFollowUp::WaitForOperator })
 }
 

@@ -5,13 +5,14 @@ use std::path::PathBuf;
 
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{Effect, Intent};
+use egregore_factory_rules::daemon::overrule::is_overruled;
 use egregore_factory_rules::daemon::reconciler::Reconciler;
-use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
+use egregore_factory_rules::daemon::world::{PassOverlay, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{LintHold, RepoId};
 
-use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
+use super::{DaemonDeps, Failure, ObservedPass, Outcome, PassSummary, ProjectHandle, attempt};
 
 mod forge_effects;
 mod launch;
@@ -24,6 +25,7 @@ pub(super) struct Executor<'p> {
     pub(super) config: &'p DaemonConfig,
     pub(super) projects: &'p [ProjectHandle<'p>],
     pub(super) deps: &'p DaemonDeps<'p>,
+    pub(super) observed: &'p ObservedPass,
     pub(super) now_epoch_secs: u64,
 }
 
@@ -48,6 +50,8 @@ enum Applied {
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
     Deferred,
+    /// The operator chose otherwise about the issue since the pass read it.
+    Overruled,
     /// The daemon was paused or stopped while the effect ran, so its result was dropped before anything was written.
     Paused,
 }
@@ -59,9 +63,6 @@ impl Executor<'_> {
     pub(super) fn run(
         &self,
         reconcilers: &[&dyn Reconciler],
-        snapshot: &WorldSnapshot,
-        diff: &WorldDiff,
-        ledger: &LedgerSnapshot,
         mut overlay: PassOverlay,
         summary: &mut PassSummary,
     ) -> Result<(PassOverlay, BTreeSet<RepoId>)> {
@@ -72,16 +73,8 @@ impl Executor<'_> {
             loop {
                 // A long pass can reach the limit after its mirrors were read.
                 overlay.hold_at_memory_limit(self.deps.runtime_state.memory_limit_since()?);
-                let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
-                let intents = reconciler.reconcile(&view);
-                match self.apply_reconciler(
-                    reconciler.name(),
-                    &intents,
-                    snapshot,
-                    &mut overlay,
-                    &mut skipped_scopes,
-                    summary,
-                )? {
+                let intents = reconciler.reconcile(&self.view(&overlay));
+                match self.apply_reconciler(reconciler.name(), &intents, &mut overlay, &mut skipped_scopes, summary)? {
                     Round::Settled => break,
                     Round::Replan if replans_left == 0 => break,
                     Round::Replan => replans_left -= 1,
@@ -100,7 +93,6 @@ impl Executor<'_> {
         &self,
         reconciler: &'static str,
         intents: &[Intent],
-        snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
         skipped_scopes: &mut BTreeSet<Scope>,
         summary: &mut PassSummary,
@@ -119,12 +111,14 @@ impl Executor<'_> {
                 // Drop the round's remaining intents, since some follow from this one. A later pass plans them again.
                 return Ok(Round::Settled);
             }
-            match self.apply_intent(intent, snapshot, overlay, summary) {
+            match self.apply_intent(intent, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
                 // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
                 // slots of issues that already passed.
                 Ok(Applied::LeftQueue) => return Ok(Round::SlotFreed),
                 Ok(Applied::Paused) => return Ok(Round::Paused),
+                // The claim of an issue follows from its launch. A later pass plans the rest again.
+                Ok(Applied::Overruled) => return Ok(Round::Settled),
                 Ok(Applied::Done | Applied::Duplicate | Applied::Deferred) => {}
                 Err(failure) => {
                     self.skip(reconciler, &scope.1, &failure)?;
@@ -133,6 +127,11 @@ impl Executor<'_> {
             }
         }
         Ok(Round::Settled)
+    }
+
+    fn view<'v>(&'v self, overlay: &'v PassOverlay) -> WorldView<'v> {
+        let ObservedPass { snapshot, diff, ledger, .. } = self.observed;
+        WorldView { config: self.config, snapshot, diff, ledger, overlay }
     }
 
     /// Returns whether the maintainer has paused or stopped the daemon since the pass began.
@@ -154,18 +153,17 @@ impl Executor<'_> {
         self.deps.log.record(&DaemonEvent::ReconcilerSkipped { reconciler, repo: Some(repo), call, error })
     }
 
-    fn apply_intent(
-        &self,
-        intent: &Intent,
-        snapshot: &WorldSnapshot,
-        overlay: &mut PassOverlay,
-        summary: &mut PassSummary,
-    ) -> Outcome<Applied> {
+    fn apply_intent(&self, intent: &Intent, overlay: &mut PassOverlay, summary: &mut PassSummary) -> Outcome<Applied> {
         if let Some(key) = &intent.key
             && attempt("read applied effects", self.deps.ledger.is_effect_applied(key))?
         {
             return Ok(Applied::Duplicate);
         }
+        let chosen_now = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
+        if is_overruled(&self.view(overlay), &chosen_now, intent) {
+            return Ok(Applied::Overruled);
+        }
+        let snapshot = &self.observed.snapshot;
         let applied = match &intent.effect {
             Effect::RemoveWorktree { worktree, reason, terminals } => {
                 self.remove_worktree(&intent.repo, worktree, *reason, terminals, overlay, summary)?
@@ -203,6 +201,7 @@ impl Executor<'_> {
                 self.send_back_stalled(stalled, issue_id, note, snapshot, overlay)?
             }
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
+            Effect::OfferIssue { issue_id } => self.offer_issue(&intent.repo, issue_id)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::RecheckIssueQuestion { issue_id, thread } => {
                 self.recheck_issue_question(&intent.repo, issue_id, thread, overlay)?

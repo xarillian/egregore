@@ -139,6 +139,9 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
+    if conflict.issue.as_ref().is_some_and(|issue| world.is_paused(&conflict.repo, issue)) {
+        return None;
+    }
     let fingerprint = conflict.fingerprint.as_fingerprint();
     let reached = slots.hand_over(world, &conflict.repo, fingerprint, &conflict.head_ref, MissingCheckout::Opens)?;
     Some(match reached {

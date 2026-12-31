@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use egregore_contracts::issue_control::SlotGate;
+
 use crate::daemon::comment_handover::{BranchWork, CommentSignature};
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::failure_streak::repair_starts_at;
@@ -29,7 +31,13 @@ impl Reconciler for CiRepair {
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let busy = world.busy_branches();
-        let due = |project| due_repairs(world, project, &busy).into_iter().map(move |candidate| (project, candidate));
+        let is_paused = |candidate: &CiRepairCandidate| {
+            candidate.issue.as_ref().is_some_and(|issue| world.is_paused(&candidate.repo, issue))
+        };
+        let due = |project| {
+            let due = due_repairs(world, project, &busy).into_iter().filter(|candidate| !is_paused(candidate));
+            due.map(move |candidate| (project, candidate))
+        };
         let repairs: Vec<(&ProjectWorld, CiRepairCandidate)> = world.snapshot.projects.iter().flat_map(due).collect();
         let mut ready_messages = Vec::new();
         let mut mail = Vec::new();
@@ -74,7 +82,7 @@ impl Reconciler for CiRepair {
             let fingerprint = candidate.fingerprint.as_fingerprint();
             let planned =
                 world.launch_checkout(&candidate.repo, fingerprint, &candidate.head_ref).and_then(|checkout| {
-                    let entry = slots.take(world, Role::Implementation, &candidate.repo)?;
+                    let entry = slots.take(world, &Role::Implementation, &candidate.repo, SlotGate::Respected)?;
                     Ok((checkout.map(|c| c.path.clone()), entry))
                 });
             if let Ok((checkout, entry)) = planned {

@@ -45,6 +45,22 @@ fn action() -> impl Strategy<Value = IssueAction> {
     ])
 }
 
+#[test]
+fn the_id_of_a_change_undoes_that_change_when_other_issues_have_choices() {
+    // Setup
+    let ledger = ledger();
+    ledger.change_issue(&repo(), &IssueId::GitHub(8), SKIP_SLOTS, NOW).expect("start another issue");
+    ledger.change_issue(&repo(), &IssueId::GitHub(9), IssueAction::Hold, NOW).expect("hold another issue");
+
+    // Execute
+    let id = change(&ledger, IssueAction::Hold);
+    let undone = ledger.undo_issue_change(id, NOW.from_ms).expect("undo");
+
+    // Assert
+    assert_eq!((undone.issue, undone.action), (issue(), IssueAction::Hold));
+    assert_eq!(choice(&ledger, &issue()), IssueChoice::default());
+}
+
 proptest! {
     #[test]
     fn undoing_a_change_restores_the_choice_that_the_earlier_changes_left(
@@ -136,6 +152,22 @@ fn a_claim_takes_the_start_for_good_and_leaves_its_slot_gate_for_the_hand_over()
     assert_eq!((claimed.start, claimed.handover_slots), (None, SlotGate::Skipped));
     let undone = choice(&ledger, &issue());
     assert_eq!((undone.start, undone.held_at, undone.handover_slots), (None, None, SlotGate::Skipped));
+}
+
+#[test]
+fn a_claim_takes_a_start_whose_undo_time_still_runs_so_it_starts_nothing_later() {
+    // Setup
+    let ledger = ledger();
+    let start = change(&ledger, SKIP_SLOTS);
+
+    // Execute
+    ledger.take_start(&repo(), &issue()).expect("claim");
+    let settled = ledger.settle_issue_change(start).expect("settle");
+
+    // Assert
+    let claimed = choice(&ledger, &issue());
+    assert_eq!((settled, claimed.start, claimed.handover_slots), (None, None, SlotGate::Skipped));
+    assert!(ledger.undo_issue_change(start, NOW.from_ms).is_err());
 }
 
 #[test]

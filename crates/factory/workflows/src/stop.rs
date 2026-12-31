@@ -1,13 +1,17 @@
-//! Asks working agents to finish their step and end their turn, and tells one of them to continue.
+//! Asks working agents to finish their step and end their turn, and tells them to continue: all of them, those of one
+//! issue, or one.
 
 use std::collections::BTreeSet;
 
+use egregore_contracts::work::WorkAgent;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
-use egregore_factory_rules::daemon::stall::LabelledAgent;
+use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon::world::is_busy_status;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher, LedgerStore, StopRequest, TerminalInfo};
+use egregore_factory_rules::ports::{
+    DaemonPollingState, HarnessLauncher, IssueId, LedgerStore, RepoId, StopRequest, TerminalInfo,
+};
 
 /// Asks each working agent that the daemon launched to stop, once, and only while polling is stopped. It skips an agent
 /// that already has a stop request, open or resumed. A resting agent has no step to finish, and the aeon is not a
@@ -43,21 +47,120 @@ pub fn ask_agents_to_stop(
         if ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
             return Ok(());
         }
-        // Record first, so a crash before the send cannot leave an agent that stopped and that Play never continues.
-        ledger.record_stop_request(&StopRequest::of(terminal, now_epoch_secs))?;
-        match launcher.send(&terminal.address, STOP_REQUEST_MESSAGE) {
-            Ok(()) => {
-                log.record(&DaemonEvent::AgentAskedToStop { agent: &agent })?;
-                // An undo that landed since the check above may have told the asked agents to continue already.
-                if ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
-                    return tell_to_continue(launcher, ledger, &log, &agent);
-                }
-            }
-            Err(error) => {
-                ledger.clear_stop_request(&terminal.address)?;
-                let call = "ask agent to stop";
-                log.record(&DaemonEvent::CallFailed { repo: Some(&agent.repo), call, error: &error })?;
-            }
+        // An undo that landed since the check above may have told the asked agents to continue already.
+        if ask_to_stop(launcher, ledger, &log, (terminal, &agent), now_epoch_secs)? == Asked::Taken
+            && ledger.daemon_polling_state()? != DaemonPollingState::Stopped
+        {
+            return tell_to_continue(launcher, ledger, &log, &agent);
+        }
+    }
+    Ok(())
+}
+
+/// Whether an agent took the message that asks it to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Taken,
+    Refused,
+}
+
+/// Asks the agent in `terminal` to stop. One that does not take the message keeps no request, and its failure is logged.
+fn ask_to_stop(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    (terminal, agent): (&TerminalInfo, &LabelledAgent),
+    now_epoch_secs: u64,
+) -> Result<Asked> {
+    // Record first, so a crash before the send cannot leave an agent that stopped and that Play never continues.
+    ledger.record_stop_request(&StopRequest::of(terminal, now_epoch_secs))?;
+    match launcher.send(&terminal.address, STOP_REQUEST_MESSAGE) {
+        Ok(()) => log.record(&DaemonEvent::AgentAskedToStop { agent }).map(|()| Asked::Taken),
+        Err(error) => {
+            ledger.clear_stop_request(&terminal.address)?;
+            let call = "ask agent to stop";
+            log.record(&DaemonEvent::CallFailed { repo: Some(&agent.repo), call, error: &error })?;
+            Ok(Asked::Refused)
+        }
+    }
+}
+
+/// One issue, with the agents that the daemon last saw on it. An agent on the pull request of an issue carries a label
+/// that names only the pull request, so its own label is not enough.
+#[derive(Debug, Clone)]
+pub struct IssueAgents {
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub seen: Vec<WorkAgent>,
+}
+
+impl IssueAgents {
+    /// Returns whether the agent in `terminal` works on the issue.
+    #[must_use]
+    pub fn work_in(&self, terminal: &TerminalInfo) -> bool {
+        LabelledAgent::read(terminal).is_some_and(|agent| self.include(terminal, &agent))
+    }
+
+    fn include(&self, terminal: &TerminalInfo, agent: &LabelledAgent) -> bool {
+        let is_seen = |seen: &WorkAgent| seen.terminal == terminal.address && seen.name == terminal.name_or_address();
+        agent.repo == self.repo && (agent.work == Work::Issue(self.issue.to_string()) || self.seen.iter().any(is_seen))
+    }
+}
+
+/// Asks each working agent of an issue to stop, whatever the polling state, unless it has an open stop request.
+///
+/// An agent that does not take the message keeps no request, and its failure is logged.
+///
+/// # Errors
+///
+/// Returns an error if the terminals cannot be listed, or the ledger or the log cannot be written.
+pub fn pause_issue(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    agents: &IssueAgents,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let log = LedgerLog::new(ledger, log, now_epoch_secs);
+    let terminals = launcher.list_terminals()?;
+    ledger.drop_closed_stop_requests(&terminals)?;
+    let requests = ledger.stop_requests()?;
+    let asked = |terminal: &TerminalInfo| requests.iter().any(|request| request.is_open() && request.is_for(terminal));
+    for terminal in terminals.iter().filter(|terminal| is_busy_status(&terminal.status_state) && !asked(terminal)) {
+        let Some(agent) = LabelledAgent::read(terminal).filter(|agent| agents.include(terminal, agent)) else {
+            continue;
+        };
+        // A request that the operator resumed would keep the new one out.
+        ledger.clear_stop_request(&terminal.address)?;
+        ask_to_stop(launcher, ledger, &log, (terminal, &agent), now_epoch_secs)?;
+    }
+    Ok(())
+}
+
+/// Tells each agent of an issue that was asked to stop at or after `asked_since` (Unix epoch seconds) to continue, as
+/// [`resume_agent`] does. A failure of one agent is logged and does not keep the others from continuing.
+///
+/// # Errors
+///
+/// Returns an error if the terminals cannot be listed, or the ledger or the log cannot be read or written.
+pub fn resume_issue(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    agents: &IssueAgents,
+    asked_since: u64,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let terminals = launcher.list_terminals()?;
+    let requests = ledger.stop_requests()?;
+    let asked = requests.iter().filter(|request| request.is_open() && request.asked_at >= asked_since);
+    for request in asked {
+        let is_on_issue = |terminal: &TerminalInfo| request.is_for(terminal) && agents.work_in(terminal);
+        if terminals.iter().any(is_on_issue)
+            && let Err(error) = resume_agent(launcher, ledger, log, &request.terminal, now_epoch_secs)
+        {
+            let failed = DaemonEvent::CallFailed { repo: Some(&agents.repo), call: "resume agent", error: &error };
+            LedgerLog::new(ledger, log, now_epoch_secs).record(&failed)?;
         }
     }
     Ok(())

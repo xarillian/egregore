@@ -850,6 +850,9 @@ pub trait Controller {
     /// stopped it asks working agents to stop. It changes nothing else outside egregore's own records. The loop calls
     /// it at each standby step while polling is paused or stopped.
     fn stand_by(&mut self);
+
+    /// Makes the next [`Controller::stand_by`] read what the work sees, whenever that would be due.
+    fn observe_next(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).

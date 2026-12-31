@@ -214,7 +214,8 @@ fn observed_agent(
     })
 }
 
-/// Records the issues that each project's tracker updated since the last read. A tracker that cannot be read is logged
+/// Records the issues that each project's tracker updated since the last read, and drops what the operator chose about
+/// those that closed. A tracker that cannot be read is logged
 /// and read again in the next pass, since only the published tables hold these issues.
 pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>]) -> Result<()> {
     for ProjectHandle { repo, tracker, config, .. } in projects {
@@ -224,6 +225,8 @@ pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>
         let updated = tracker.list_issues_updated_since(read_until);
         if let Some(issues) = deps.tolerate(Some(repo), "list updated issues", updated)? {
             deps.check(Some(repo), "record issues", deps.ledger.observe_issues(repo, &source, &issues))?;
+            let dropped = deps.ledger.drop_choices_of_closed_issues(repo);
+            deps.check(Some(repo), "drop choices about closed issues", dropped)?;
         }
     }
     Ok(())

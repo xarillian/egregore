@@ -1084,7 +1084,8 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     factory.pass_with(1_060, &published.context())?;
 
     // Assert
-    let find = |id| published.work.find(id, DaemonPollingState::Polling).flatten().ok_or("not published");
+    let find =
+        |id| published.work.find(id, &Published::reading(DaemonPollingState::Polling)).flatten().ok_or("not published");
     let (reviewed, implemented) = (find("acme/app#41")?, find("acme/app#42")?);
     assert_eq!(reviewed.issue.step, Step::PullRequest);
     assert_eq!(reviewed.issue.url.as_deref(), Some("https://tracker.example/acme/app/#41"));
@@ -1104,7 +1105,8 @@ fn a_published_issue_has_a_unique_key_only_where_one_system_numbers_issues_and_p
     let mut factory = Factory::new("", "")?;
     factory.app.file(41, "Name the store");
     let published = Published::new("work-unique-keys");
-    let unique = || published.work.issues(DaemonPollingState::Polling).map(|issues| issues[0].unique_key);
+    let unique =
+        || published.work.issues(&Published::reading(DaemonPollingState::Polling)).map(|issues| issues[0].unique_key);
 
     // Execute
     factory.pass_with(1_000, &published.context())?;
@@ -1130,7 +1132,8 @@ fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
     factory.pass_with(1_000, &published.context())?;
 
     // Assert
-    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let issues =
+        published.work.issues(&Published::reading(DaemonPollingState::Polling)).ok_or("nothing was published")?;
     let priorities: Vec<_> = issues.into_iter().map(|issue| (issue.id, issue.priority)).collect();
     assert_eq!(priorities, [("acme/app#41".to_owned(), Some("soon".to_owned())), ("acme/app#42".to_owned(), None)]);
     Ok(())
@@ -1148,7 +1151,11 @@ fn a_published_issue_has_the_labels_of_its_tracker() -> TestResult {
     factory.pass_with(1_000, &published.context())?;
 
     // Assert
-    let item = published.work.find("acme/app#42", DaemonPollingState::Polling).flatten().ok_or("not published")?;
+    let item = published
+        .work
+        .find("acme/app#42", &Published::reading(DaemonPollingState::Polling))
+        .flatten()
+        .ok_or("not published")?;
     assert_eq!(item.issue.labels, ["bug", "ui"]);
     Ok(())
 }
@@ -1279,7 +1286,8 @@ fn an_issue_the_tracker_stops_listing_keeps_the_title_and_link_it_last_published
     factory.pass_with(1_060, &published.context())?;
 
     // Assert
-    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let issues =
+        published.work.issues(&Published::reading(DaemonPollingState::Polling)).ok_or("nothing was published")?;
     let kept: Vec<_> = issues.iter().map(|issue| (issue.title.as_deref(), issue.url.as_deref())).collect();
     assert_eq!(kept, [(Some("Name the store"), Some("https://tracker.example/acme/app/#41"))]);
     Ok(())

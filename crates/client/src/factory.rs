@@ -1,11 +1,15 @@
 //! The calls a client makes on `factory.sock`, through [`fc::factory_service::Client`].
 
-use egregore_contracts::error::Result;
+use egregore_contracts::error::{Error, Result};
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::issue_control::{
+    IssueActionKind, IssueOutsideQueue, IssueTriageGate, RecentIssueChange, SlotGate,
+};
 use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery};
 use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
+use egregore_contracts::wire::issue_control::{read_issue_change, read_issue_outside_queue};
 use egregore_contracts::wire::metrics::{read_answer, write_query};
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
@@ -151,3 +155,119 @@ pub async fn rpc_query_metrics(service: &fc::factory_service::Client, query: &Me
 
 #[cfg(test)]
 mod tests;
+
+async fn issue_control(service: &fc::factory_service::Client) -> Result<fc::issue_control::Client> {
+    Ok(service.issue_control_request().send().promise.await?.get()?.get_control()?)
+}
+
+/// Starts the issue with `id` once the undo time ends, through `IssueControl`. Returns the change, which
+/// [`rpc_undo_issue_change`] takes.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and when the daemon does not start the issue.
+pub async fn rpc_start_issue(
+    service: &fc::factory_service::Client,
+    id: &str,
+    triage: IssueTriageGate,
+    slots: SlotGate,
+) -> Result<u64> {
+    let mut req = issue_control(service).await?.start_request();
+    req.get().set_id(id);
+    req.get().set_skip_triage(triage == IssueTriageGate::Skipped);
+    req.get().set_skip_slots(slots == SlotGate::Skipped);
+    Ok(req.send().promise.await?.get()?.get_change())
+}
+
+/// Takes `action` on the issue with `id`, through `IssueControl`. Returns the change, which [`rpc_undo_issue_change`]
+/// takes. [`IssueActionKind::Start`] respects issue triage and slots.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`](egregore_contracts::Error::Validation) for [`IssueActionKind::BringBack`], which
+/// [`rpc_bring_back_removed`] does for a whole project, and [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure
+/// and when the daemon does not take the action.
+pub async fn rpc_change_issue(service: &fc::factory_service::Client, id: &str, action: IssueActionKind) -> Result<u64> {
+    macro_rules! ask {
+        ($request:ident) => {{
+            let mut req = issue_control(service).await?.$request();
+            req.get().set_id(id);
+            Ok(req.send().promise.await?.get()?.get_change())
+        }};
+    }
+    match action {
+        IssueActionKind::Start => rpc_start_issue(service, id, IssueTriageGate::Respected, SlotGate::Respected).await,
+        IssueActionKind::Pause => ask!(pause_request),
+        IssueActionKind::Resume => ask!(resume_request),
+        IssueActionKind::Hold => ask!(hold_request),
+        IssueActionKind::Release => ask!(release_request),
+        IssueActionKind::AddToQueue => ask!(add_to_queue_request),
+        IssueActionKind::RemoveFromQueue => ask!(remove_from_queue_request),
+        IssueActionKind::BringBack => {
+            Err(Error::Validation("Removed issues come back for a whole project at once.".to_owned()))
+        }
+    }
+}
+
+/// Takes back the removal of every issue of `project`, through `IssueControl`, and returns the changes.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure.
+pub async fn rpc_bring_back_removed(service: &fc::factory_service::Client, project: &str) -> Result<Vec<u64>> {
+    let mut req = issue_control(service).await?.bring_back_removed_request();
+    req.get().set_project(project);
+    let resp = req.send().promise.await?;
+    Ok(resp.get()?.get_changes()?.iter().collect())
+}
+
+/// Undoes `change` of an issue, through `IssueControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and once the undo time ended.
+pub async fn rpc_undo_issue_change(service: &fc::factory_service::Client, change: u64) -> Result<()> {
+    let mut req = issue_control(service).await?.undo_request();
+    req.get().set_change(change);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Makes a `change` of an issue that the daemon did not apply wait for a new undo time, through `IssueControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and when there is no such change.
+pub async fn rpc_send_issue_change_again(service: &fc::factory_service::Client, change: u64) -> Result<()> {
+    let mut req = issue_control(service).await?.send_again_request();
+    req.get().set_change(change);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Returns the changes of issues that can still be undone, and those not applied, from `IssueControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_issue_changes(service: &fc::factory_service::Client) -> Result<Vec<RecentIssueChange>> {
+    let resp = issue_control(service).await?.changes_request().send().promise.await?;
+    resp.get()?.get_changes()?.iter().map(read_issue_change).collect()
+}
+
+/// Returns at most 40 open issues outside the queue whose key and title contain every word of `query`, those that the
+/// operator removed first, from `IssueControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_issues_outside_queue(
+    service: &fc::factory_service::Client,
+    query: &str,
+) -> Result<Vec<IssueOutsideQueue>> {
+    let mut req = issue_control(service).await?.outside_queue_request();
+    req.get().set_query(query);
+    let resp = req.send().promise.await?;
+    resp.get()?.get_issues()?.iter().map(read_issue_outside_queue).collect()
+}

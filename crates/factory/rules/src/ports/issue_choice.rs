@@ -14,8 +14,14 @@ use super::{IssueId, RepoId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueChoice {
-    Added { at: u64 },
-    Removed { at: u64 },
+    Added {
+        at: u64,
+    },
+    /// The operator added it, and a claim took it since. The queue goes on listing it.
+    Taken,
+    Removed {
+        at: u64,
+    },
 }
 
 /// The operator's order to start an issue.
@@ -25,6 +31,18 @@ pub struct StartChoice {
     pub slots: SlotGate,
     /// When the operator asked (Unix epoch seconds).
     pub at: u64,
+}
+
+impl StartChoice {
+    #[must_use]
+    pub fn skips_triage(self) -> bool {
+        self.triage == IssueTriageGate::Skipped
+    }
+
+    #[must_use]
+    pub fn skips_slots(self) -> bool {
+        self.slots == SlotGate::Skipped
+    }
 }
 
 /// What the operator chose about one issue.
@@ -107,6 +125,10 @@ impl IssueChoice {
     #[must_use]
     pub fn claimed(mut self) -> Self {
         self.handover_slots = self.start.take().map_or(SlotGate::Respected, |start| start.slots);
+        self.queue = self.queue.map(|queue| match queue {
+            QueueChoice::Added { .. } | QueueChoice::Taken => QueueChoice::Taken,
+            QueueChoice::Removed { .. } => queue,
+        });
         self
     }
 
@@ -115,12 +137,18 @@ impl IssueChoice {
         matches!(self.queue, Some(QueueChoice::Removed { .. }))
     }
 
-    /// Returns when the operator added the issue to the queue, or `None` when they did not.
+    /// Returns whether the queue lists the issue whatever `[pickup]` matches.
+    #[must_use]
+    pub const fn is_added(&self) -> bool {
+        matches!(self.queue, Some(QueueChoice::Added { .. } | QueueChoice::Taken))
+    }
+
+    /// Returns when the operator added the issue to the queue, or `None` when they did not or a claim took it since.
     #[must_use]
     pub const fn added_at(&self) -> Option<u64> {
         match self.queue {
             Some(QueueChoice::Added { at }) => Some(at),
-            Some(QueueChoice::Removed { .. }) | None => None,
+            Some(QueueChoice::Taken | QueueChoice::Removed { .. }) | None => None,
         }
     }
 }
@@ -198,6 +226,31 @@ impl ChosenIssue {
     #[must_use]
     pub fn is_held(&self, now: u64) -> bool {
         self.choice.held_at.is_some() || self.just_released(now).is_some()
+    }
+
+    /// Returns whether the queue lists the issue whatever `[pickup]` matches: the operator added it, or started it.
+    #[must_use]
+    pub fn is_in_queue(&self) -> bool {
+        self.choice.is_added() || self.has_start()
+    }
+
+    /// Returns whether the queue leaves the issue out until something claims it: the operator removed it, and has not
+    /// started it since.
+    #[must_use]
+    pub fn is_left_out(&self) -> bool {
+        self.choice.is_removed() && !self.has_start()
+    }
+
+    /// Returns whether the operator started the issue, and no claim took the start.
+    #[must_use]
+    pub fn has_start(&self) -> bool {
+        self.has_start_that(|_| true)
+    }
+
+    /// Returns whether a start of the issue `skips` something, whether it is due or waits for its undo time.
+    #[must_use]
+    pub fn has_start_that(&self, skips: fn(StartChoice) -> bool) -> bool {
+        self.choice.start.is_some_and(skips) || self.waiting_start().is_some_and(|(start, _)| skips(start))
     }
 
     /// Returns the start that waits for its undo time, with when that ends (Unix epoch seconds, rounded up).

@@ -222,6 +222,7 @@ impl Executor<'_> {
         let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
         self.log(&DaemonEvent::IssueClaimed { repo, issue_id, transition: &transition })?;
         overlay.claim_issue(repo, issue_id);
+        attempt("record claim", self.deps.ledger.take_start(repo, issue_id))?;
         Ok(Applied::Done)
     }
 
@@ -236,6 +237,14 @@ impl Executor<'_> {
         attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
         self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
         summary.released_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Moves an issue that the operator added or started to the triage stage, where issue triage judges it.
+    pub(super) fn offer_issue(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let transition = attempt("move issue stage", project.tracker.set_stage(issue_id, Stage::Triage))?;
+        self.log(&DaemonEvent::IssueOffered { repo, issue_id, transition: &transition })?;
         Ok(Applied::Done)
     }
 

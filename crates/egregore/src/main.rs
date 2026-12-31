@@ -22,10 +22,13 @@ mod credentials;
 mod divining_adapter;
 #[cfg(test)]
 mod fake_terminals;
+#[cfg(test)]
+mod fake_work;
 mod github_token;
 mod held_secrets;
 mod interface;
 mod issue_command;
+mod issue_control;
 mod issue_desk;
 mod key_desk;
 mod live_machine;

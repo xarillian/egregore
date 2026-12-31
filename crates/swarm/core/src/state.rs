@@ -1,6 +1,7 @@
 //! Pure-RAM runtime state for `swarm` (zero SQLite tables).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -72,6 +73,14 @@ impl ArchonAct {
     }
 }
 
+/// Whether something asked for an observation that has not started yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Observation {
+    #[default]
+    WhenDue,
+    Requested,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     polling: PollingMark,
@@ -83,6 +92,7 @@ struct Inner {
     last_archon_change_id: u64,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
+    observation: Observation,
     activity: Vec<ActivityMark>,
     /// The sessions of each agent, by board name, with the one reported last at the back.
     sessions: BTreeMap<String, VecDeque<ReportedSession>>,
@@ -515,14 +525,37 @@ impl InMemorySwarmState {
         Ok(self.lock()?.pass_requested)
     }
 
-    /// Marks the requested pass, if any, as started.
+    /// Marks the requested pass and the requested observation, if any, as started, since a pass observes too.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn start_requested_pass(&self) -> Result<()> {
-        self.lock()?.pass_requested = false;
+        let mut inner = self.lock()?;
+        inner.pass_requested = false;
+        inner.observation = Observation::WhenDue;
+        drop(inner);
         Ok(())
+    }
+
+    /// Asks for an observation as soon as the loop can start one, for a change that a paused daemon has to read. A pass
+    /// request waits until the daemon polls again, and asks a paused one for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn request_observation(&self) -> Result<()> {
+        self.lock()?.observation = Observation::Requested;
+        Ok(())
+    }
+
+    /// Marks the requested observation, if any, as started, and returns whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn start_requested_observation(&self) -> Result<bool> {
+        Ok(mem::take(&mut self.lock()?.observation) == Observation::Requested)
     }
 }
 

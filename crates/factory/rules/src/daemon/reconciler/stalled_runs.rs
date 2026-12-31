@@ -1,5 +1,7 @@
 //! Follows up each stall that the stall watch ended in a stop.
 
+use egregore_contracts::issue_control::SlotGate;
+
 use crate::daemon::DispatchPlan;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, ReplacedWork, Replacement, SpecDenial};
@@ -32,7 +34,10 @@ impl Reconciler for StalledRuns {
 
 /// Returns what moves `stalled` on in this pass, or `None` while it waits. `Slots::follow_up_hold` reports what holds it.
 fn advance<'a>(world: &WorldView<'a>, slots: &mut Slots, stalled: &'a StalledRun) -> Option<Intent> {
+    let paused = stalled.run.fingerprint.as_ref().is_some_and(|fingerprint| world.is_paused_work(fingerprint));
     let effect = match follow_up(world, stalled)? {
+        // Ask nothing either, since the work waits for the operator already.
+        StallFollowUp::Ask(_) | StallFollowUp::Resume(..) | StallFollowUp::Replace(..) if paused => return None,
         StallFollowUp::WaitForOperator => return None,
         StallFollowUp::End => Effect::EndStall(Box::new(stalled.clone())),
         StallFollowUp::Ask(work) => Effect::AskAboutStall {
@@ -81,7 +86,7 @@ fn replaced_work(
 ) -> Option<ReplacedWork> {
     let run = &stalled.run;
     let checkout = replacement_checkout(world, stalled, work).ok()?;
-    let entry = slots.take(world, Role::of_stage(run.stage), &run.repo).ok()?;
+    let entry = slots.take(world, &Role::of_stage(run.stage), &run.repo, SlotGate::Respected).ok()?;
     Some(match work {
         StalledWork::Issue(issue) => ReplacedWork::Issue {
             plan: Box::new(DispatchPlan { issue: issue.clone(), entry, fingerprint: run.fingerprint.clone()? }),

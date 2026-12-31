@@ -1,4 +1,6 @@
 use crate::config::SpecApproval;
+use egregore_contracts::issue_control::SlotGate;
+
 use crate::daemon::effect::{
     Effect, Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest, WithdrawalCause, spec_review_request_key,
 };
@@ -33,7 +35,13 @@ impl Reconciler for SpecHandover {
             };
             let spec_agents: Vec<&TerminalInfo> =
                 world.agents_on(&issue.repo, &issue.issue_id, AgentStage::Spec).collect();
-            if spec_agents.iter().any(|t| world.is_terminal_busy(t)) {
+            let paused = world.is_paused(&issue.repo, &issue.issue_id);
+            // A pause keeps agents off the issue, and its spec still goes to whoever rules on it.
+            let is_ruled = matches!(spec.review, SpecReview::Ruled(_));
+            let is_taken = |t: &&TerminalInfo| {
+                if paused { world.is_terminal_mid_turn(t) } else { world.is_terminal_busy(t) }
+            };
+            if (paused && is_ruled) || spec_agents.iter().any(is_taken) {
                 continue;
             }
             // A held spec plans nothing. `state_of` reports what holds it.
@@ -96,10 +104,15 @@ impl Submission<'_> {
         &self,
         world: &WorldView<'_>,
         slots: &mut Slots,
-        role: Role,
+        role: &Role,
         fingerprint: &Fingerprint,
     ) -> Option<DispatchPlan> {
-        let entry = slots.take(world, role, &self.issue.repo).ok()?;
+        let QueuedIssue { repo, issue_id, .. } = self.issue;
+        let gate = match role {
+            Role::Implementation => world.handover_slots(repo, issue_id),
+            Role::Spec | Role::Aeon | Role::Archon(_) => SlotGate::Respected,
+        };
+        let entry = slots.take(world, role, repo, gate).ok()?;
         Some(DispatchPlan { issue: self.issue.clone(), entry, fingerprint: fingerprint.clone() })
     }
 
@@ -119,7 +132,7 @@ impl Submission<'_> {
     }
 
     fn hand_over(&self, world: &WorldView<'_>, slots: &mut Slots, fingerprint: &Fingerprint) -> Option<Vec<Intent>> {
-        let plan = self.plan(world, slots, Role::Implementation, fingerprint)?;
+        let plan = self.plan(world, slots, &Role::Implementation, fingerprint)?;
         let addresses = self.spec_agents.iter().map(|t| t.address.clone()).collect();
         Some(vec![Intent::hand_over_spec(plan, addresses, self.spec.episode)])
     }
@@ -139,7 +152,7 @@ impl Submission<'_> {
                 Some(vec![slots.deliver(world, agent, MessagePurpose::SpecDenied(Box::new(denial)))])
             }
             DenialRoute::Launch => {
-                Some(vec![Intent::respec(self.plan(world, slots, Role::Spec, fingerprint)?, denial)])
+                Some(vec![Intent::respec(self.plan(world, slots, &Role::Spec, fingerprint)?, denial)])
             }
             DenialRoute::Told(_) | DenialRoute::Gone | DenialRoute::Busy | DenialRoute::Errored(_) => None,
         }

@@ -292,11 +292,14 @@ mod rpc_tests {
 
     impl fc::metrics_viewer::Server for NoViewer {}
 
+    impl fc::issue_control::Server for NoViewer {}
+
     fn no_viewers() -> CallerViewers {
         CallerViewers {
             work: capnp_rpc::new_client(NoViewer),
             usage: capnp_rpc::new_client(NoViewer),
             metrics: capnp_rpc::new_client(NoViewer),
+            issues: capnp_rpc::new_client(NoViewer),
         }
     }
 

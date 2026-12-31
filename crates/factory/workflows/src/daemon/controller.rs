@@ -349,6 +349,10 @@ where
         }
     }
 
+    fn observe_next(&mut self) {
+        self.next_observation_at = 0;
+    }
+
     fn stand_by(&mut self) {
         self.ask_to_stop_when_due();
         self.observe_when_due();

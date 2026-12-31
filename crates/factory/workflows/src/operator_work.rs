@@ -5,7 +5,9 @@ use std::fmt;
 
 use egregore_contracts::graph::{GraphNode, GraphProgress, NodeMembership};
 use egregore_contracts::work::{LinesChanged, OperatorAsk, Step, WorkAgent, WorkForOperator, WorkReactions};
-use egregore_factory_rules::daemon::work_state::{HeldPullRequest, WorkState, pull_requests_held_for_operator};
+use egregore_factory_rules::daemon::work_state::{
+    HeldPullRequest, WorkState, issue_of_pull_request, pull_requests_held_for_operator,
+};
 use egregore_factory_rules::daemon::world::{ProjectWorld, WorldView};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::Result;
@@ -119,6 +121,7 @@ impl OperatorWorkSource<'_> {
             reasons: hold_reasons(pr, stored),
             revision: pr.head_sha.clone(),
             reactions: WorkReactions::default(),
+            issue: issue_of_pull_request(self.view, self.project, pr).map(|issue| work_id(&self.handle.repo, &issue)),
         })
     }
 
@@ -173,6 +176,7 @@ impl OperatorWorkSource<'_> {
                 reasons,
                 revision: at.to_string(),
                 reactions: WorkReactions::default(),
+                issue: Some(work_id(&self.handle.repo, &issue)),
             });
         }
         Ok(issues)

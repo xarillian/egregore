@@ -11,10 +11,10 @@ use crate::daemon::work_state::{Condition, KeptUntil};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
-    Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview,
-    SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, ChosenIssues,
+    IssueId, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard,
+    SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -130,6 +130,8 @@ pub struct LedgerSnapshot {
     pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
     /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
     pub reapproval_heads: BTreeSet<(RepoId, u64, String)>,
+    /// What the operator chose about single issues, with the last change of each.
+    pub issue_choices: ChosenIssues,
 }
 
 impl LedgerSnapshot {
@@ -434,12 +436,12 @@ impl<'a> WorldView<'a> {
         self.overlay.launched_agents.iter().any(|agent| agent.address == address)
     }
 
-    /// Returns whether `terminal` is taken: its agent is mid-turn, was messaged earlier in this pass, or was asked to
-    /// stop and has not been told to continue. No reconciler messages or closes a busy agent for new work, or launches
+    /// Returns whether `terminal` is taken: its agent is mid-turn, was messaged earlier in this pass, was asked to
+    /// stop and has not been told to continue, or works on an issue that the operator paused. No reconciler messages or closes a busy agent for new work, or launches
     /// another on its branch.
     #[must_use]
     pub fn is_terminal_busy(&self, terminal: &TerminalInfo) -> bool {
-        self.is_terminal_mid_turn(terminal) || self.has_stop_request(terminal)
+        self.is_terminal_mid_turn(terminal) || self.has_stop_request(terminal) || self.is_paused_agent(terminal)
     }
 
     /// Returns whether the agent in `terminal` is working or was messaged earlier in this pass.
@@ -634,9 +636,13 @@ impl<'a> WorldView<'a> {
     }
 
     /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy. A branch that an
-    /// archon owns never has another agent. An open stall holds the work while no agent but the stalled one carries it.
+    /// archon owns never has another agent. An open stall holds the work while no agent but the stalled one carries it. The
+    /// work of an issue that the operator paused reads as busy, whoever carries it.
     #[must_use]
     pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
+        if self.is_paused_work(fingerprint) {
+            return ImplementingAgent::Busy;
+        }
         if let Some(owned) = self.ledger.archon_worktrees.iter().find(|owned| owned.fingerprint == *fingerprint) {
             return self.owning_archon(owned);
         }
@@ -953,7 +959,7 @@ impl<'a> WorldView<'a> {
     /// hear one in, or to be told to continue.
     #[must_use]
     pub fn is_waiting(&self, terminal: &TerminalInfo) -> bool {
-        self.awaits_answer(terminal) || self.has_stop_request(terminal)
+        self.awaits_answer(terminal) || self.has_stop_request(terminal) || self.is_paused_agent(terminal)
     }
 
     /// Returns the live aeon terminal, if one is running.

@@ -24,6 +24,8 @@ pub type KillHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 pub type LaunchStopHook = Arc<dyn Fn(u64) -> Result<Option<u64>> + Send + Sync>;
 /// Callback listing the stop requests, which `SwarmObserver::snapshot` counts. The factory records them.
 pub type StopRequestLister = Arc<dyn Fn() -> Result<Vec<StopRequest>> + Send + Sync>;
+/// Callback returning whether the operator paused the issue of the agent that a stop request is for.
+pub type PausedAgentCheck = Arc<dyn Fn(&StopRequest) -> Result<bool> + Send + Sync>;
 /// Optional callback telling one agent, named by terminal address or name, to continue after a stop request.
 pub type ResumeHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 /// Optional callback ending the cooldowns of a harness and its models. It returns whether any was running.
@@ -48,6 +50,7 @@ pub struct SwarmHandle {
     pub launch_stop: LaunchStopHook,
     pub stop_requests: StopRequestLister,
     pub resume_agent: Option<ResumeHook>,
+    pub is_paused_agent: PausedAgentCheck,
     pub end_cooldown: Option<EndCooldownHook>,
     pub undo_time: UndoTime,
     pub log_failure: FailureLog,
@@ -71,6 +74,7 @@ impl SwarmHandle {
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            is_paused_agent: Arc::new(|_| Ok(false)),
             end_cooldown: None,
             undo_time: Arc::new(|| Duration::from_secs(8)),
             log_failure: Arc::new(|_, _| {}),
@@ -86,6 +90,21 @@ impl SwarmHandle {
     /// Returns [`egregore_contracts::Error::Ipc`] if the swarm state cannot be written.
     pub fn request_pass(&self) -> egregore_contracts::Result<()> {
         self.state.request_pass()?;
+        self.shutdown.wake();
+        Ok(())
+    }
+
+    /// Asks a daemon that polls for a pass, and one that stands by for an observation. Either starts now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Ipc`] if the swarm state cannot be read or written.
+    pub fn request_look(&self) -> egregore_contracts::Result<()> {
+        if self.state.polling_state()?.stands_by() {
+            self.state.request_observation()?;
+        } else {
+            self.state.request_pass()?;
+        }
         self.shutdown.wake();
         Ok(())
     }

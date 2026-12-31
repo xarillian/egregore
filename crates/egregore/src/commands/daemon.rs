@@ -67,10 +67,11 @@ use crate::credentials::{LocalCredentials, hold_secrets, secret, serve_credentia
 use crate::divining_adapter::DiviningSpecStore;
 use crate::github_token::{TokenSource, github_token_source};
 use crate::interface::{
-    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, Paths, Steps, Unlocker,
-    feed, subscribe_logs,
+    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, IssueReach, LoopErrors, Paths, Steps,
+    Unlocker, feed, subscribe_logs,
 };
 use crate::issue_command::command_log;
+use crate::issue_control::{FindIssues, PausedAgents};
 use crate::key_desk::{KeyDesk, KeyDeskHost};
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
 use crate::local_models::LocalModels;
@@ -86,8 +87,8 @@ use crate::transcript_watcher::TranscriptWatcher;
 use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    build_local_git, connect_polled, daemon_config_path, load_daemon_config_with_projects, load_runnable_projects,
-    now_epoch_secs, open_ledger, resolve_ledger_path,
+    build_local_git, build_tracker_with_machine, connect_polled, daemon_config_path, load_daemon_config_with_projects,
+    load_runnable_projects, now_epoch_secs, open_ledger, resolve_ledger_path,
 };
 
 /// How long a project's `review_rules_cmd` may hold up a pass.
@@ -224,6 +225,18 @@ fn handle_resume(agent: &str, ledger_path: Option<&Path>) -> Result<ExitCode> {
 fn resume_in_terminal(ledger_path: Option<&Path>, log: &dyn DaemonLog, agent: &str) -> Result<()> {
     let ledger = open_ledger(ledger_path)?;
     resume_agent(&HerdrAdapter::default(), &ledger, log, agent, now_epoch_secs())
+}
+
+/// Returns what reads issues from the tracker of each project in `machine`, with the ledger at `ledger_path`.
+fn find_issues_in(machine: Live<DaemonConfig>, ledger_path: PathBuf) -> FindIssues {
+    Arc::new(move |repo, issues| {
+        let machine = machine.current();
+        let name = repo.to_string();
+        let entry = machine.projects.iter().find(|project| project.repo == name);
+        let entry = entry.ok_or_else(|| Error::Config(format!("the machine config has no project {repo}")))?;
+        let config = ProjectConfig::load_layered(&entry.path, &machine.defaults)?;
+        build_tracker_with_machine(repo, &config, Some(&machine), Some(&ledger_path))?.find_issues(issues)
+    })
 }
 
 /// Sets the ledger a daemon starts in standby from to Paused, unless it is Stopped, which outlasts a restart.
@@ -458,6 +471,14 @@ fn run_foreground(
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
     let (db_for_cooldowns, cooldown_log, cooling) = (db_path.clone(), Arc::clone(&shared_log), runtime_state.clone());
     let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
+    let agents = PausedAgents {
+        registry: work_registry.clone(),
+        db_path: db_path.clone(),
+        launcher: Arc::new(HerdrAdapter::default()),
+        log: Arc::<FaceLog>::clone(&shared_log),
+        messaging: Arc::default(),
+    };
+    let paused_agents = agents.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -483,6 +504,7 @@ fn run_foreground(
             let ledger = shown_requests.lock().map_err(|err| Error::Ipc(format!("ledger lock poisoned: {err}")))?;
             ledger.stop_requests()
         }),
+        is_paused_agent: Arc::new(move |request| paused_agents.include(request)),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
         end_cooldown: Some(Arc::new(move |harness| {
             end_cooldown(&cooling, &open_ledger(Some(&db_for_cooldowns))?, &*cooldown_log, harness, now_epoch_secs())
@@ -502,6 +524,7 @@ fn run_foreground(
         bridge.clone(),
         swarm_handle,
         FactoryReadings { graphs: graph_registry.clone(), work: work_registry.clone(), output: recent_output.clone() },
+        IssueReach { find_issues: find_issues_in(issue_config.clone(), db_path.clone()), agents },
         &shared_log,
     )?;
     startup.finish("ledger", &db_path.display().to_string())?;
@@ -819,6 +842,10 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
 
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
         self.factory.polling_changed(state, inhibitor);
+    }
+
+    fn observe_next(&mut self) {
+        self.factory.observe_next();
     }
 
     fn stand_by(&mut self) {

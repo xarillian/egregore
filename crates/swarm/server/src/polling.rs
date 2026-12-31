@@ -42,7 +42,8 @@ fn pending(handle: &SwarmHandle, id: u64) -> Result<Option<PollingUndo>> {
     Ok(undo.filter(|undo| undo.id == id))
 }
 
-/// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool. It logs
+/// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool, unless the
+/// operator paused its issue. It logs
 /// each failure, since the undo is done and its caller does not wait for the messages.
 pub(crate) fn start_resuming(handle: SwarmHandle, asked_since: u64) {
     drop(tokio::task::spawn_blocking(move || {
@@ -63,6 +64,7 @@ fn resume_agents_asked_since(handle: &SwarmHandle, asked_since: u64) -> Result<(
         }
         if request.is_open()
             && request.asked_at >= asked_since
+            && !(handle.is_paused_agent)(&request)?
             && let Err(error) = resume(&request.terminal)
         {
             (handle.log_failure)("resume agent", &error);

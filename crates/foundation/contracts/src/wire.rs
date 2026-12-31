@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 
 pub mod graph;
+pub mod issue_control;
 pub mod keys;
 pub mod metrics;
 pub mod usage;

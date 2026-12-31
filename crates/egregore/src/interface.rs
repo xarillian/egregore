@@ -61,6 +61,7 @@ use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets
 use crate::approvals::ApprovalWriter;
 use crate::credentials::unlock_question;
 use crate::held_secrets::HeldSecrets;
+use crate::issue_control::{FindIssues, IssueControl, IssueControlSources, PausedAgents};
 use crate::issue_desk::IssueDesks;
 use crate::key_desk::KeyDesk;
 use crate::live_machine::Live;
@@ -127,6 +128,12 @@ pub(crate) struct FactoryReadings {
     pub(crate) output: Live<Vec<RoleOutput>>,
 }
 
+/// What `IssueControl` reaches outside the daemon: the trackers of the projects, and the agents of paused issues.
+pub(crate) struct IssueReach {
+    pub(crate) find_issues: FindIssues,
+    pub(crate) agents: PausedAgents,
+}
+
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
 /// plus the board's timed work.
 pub(crate) struct DaemonRpcHost {
@@ -149,6 +156,7 @@ impl DaemonRpcHost {
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         readings: FactoryReadings,
+        IssueReach { find_issues, agents }: IssueReach,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -169,6 +177,13 @@ impl DaemonRpcHost {
             Arc::<FaceLog>::clone(log),
         ));
         let FactoryReadings { graphs, work, output } = readings;
+        let issues = IssueControlSources {
+            registry: work.clone(),
+            swarm: swarm.clone(),
+            db_path: db_path.to_path_buf(),
+            find_issues,
+            agents,
+        };
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let home = SandboxHost::for_machine()?.home;
         let work = WorkSources {
@@ -199,6 +214,7 @@ impl DaemonRpcHost {
             work,
             usage,
             metrics,
+            issues,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -251,6 +267,7 @@ struct RpcThread {
     work: WorkSources,
     usage: UsageSources,
     metrics: MetricsSources,
+    issues: IssueControlSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -268,6 +285,7 @@ impl RpcThread {
         };
         LocalSet::new().block_on(&rt, async move {
             let held = held_answers(self.divining.clone(), self.config.clone(), Arc::clone(&self.log));
+            let issues = IssueControl::new(self.issues);
             let services = AgentServices {
                 store: self.divining.clone(),
                 desks: self.desks,
@@ -282,16 +300,19 @@ impl RpcThread {
                 work: work_viewer_client(self.work),
                 usage: usage_viewer_client(self.usage),
                 metrics: metrics_viewer_client(self.metrics),
+                issues: issues.client(),
             };
             let factory = (self.graphs, viewers);
             let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);
             if bound.is_ok() {
                 // The bound `divining.sock` shows that no other daemon runs, so what waits is left by one that is gone.
                 held.open().await;
+                issues.open().await;
                 drop(ready.send(Ok(())));
                 drop(stop.await);
                 // Apply the answers before the workers stop, so that a slow one does not delay them.
                 held.finish().await;
+                issues.finish().await;
             }
             workers.stop().await;
             servers.shutdown().await;

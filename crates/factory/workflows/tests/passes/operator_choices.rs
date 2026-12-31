@@ -1,0 +1,316 @@
+//! What the operator chose about single issues, through whole passes.
+
+use egregore_contracts::DaemonPollingState;
+use egregore_factory_rules::daemon::world::is_busy_status;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::{
+    HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
+    SlotGate, Stage, StartChoice, StopRequest, UndoTime,
+};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
+use egregore_factory_workflows::work_registry::Reading;
+
+use crate::daemon_loop::driven_with;
+use crate::published::Published;
+use crate::world::{Factory, Inhibitor, TestResult};
+
+const MERGES: &str = "[review]\nauto_merge = \"squash\"\n";
+const START: IssueAction = start(IssueTriageGate::Respected, SlotGate::Respected);
+
+const fn start(triage: IssueTriageGate, slots: SlotGate) -> IssueAction {
+    IssueAction::Start(StartChoice { triage, slots, at: 900 })
+}
+
+/// Returns a factory whose only harness runs two agents at once.
+fn with_two_slots_and_two_ready_issues() -> TestResult<Factory> {
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.file(43, "Draw the graph");
+    Ok(factory)
+}
+
+/// Records `action` on issue `number` at second 900, with an undo time that ends at second `until`, and applies a start or
+/// a resume as the end of that time does.
+fn choose(factory: &Factory, number: u64, action: IssueAction, until: u64) -> TestResult<IssueChange> {
+    let undo = UndoTime { from_ms: 900_000, length_ms: (until - 900) * 1_000 };
+    let change = factory.ledger.change_issue(&factory.app.repo, &IssueId::GitLab(number), action, undo)?;
+    factory.ledger.settle_issue_change(change.id)?;
+    Ok(change)
+}
+
+fn launched(factory: &Factory) -> Vec<String> {
+    factory.herdr.launched_issues().into_iter().flatten().collect()
+}
+
+fn merges(factory: &Factory) -> usize {
+    factory.writes().iter().filter(|call| *call == "merge_pull_request").count()
+}
+
+#[test]
+fn a_started_issue_goes_before_an_older_one_and_starts_only_once() -> TestResult {
+    // Setup
+    let factory = with_two_slots_and_two_ready_issues()?;
+    factory.app.file(44, "Store the tags");
+    choose(&factory, 44, START, 900)?;
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    assert_eq!(launched(&factory), ["#44", "#42"]);
+    let chosen = factory.ledger.chosen_issues()?;
+    let chosen = &chosen[&(factory.app.repo.clone(), IssueId::GitLab(44))];
+    assert!(!chosen.has_start() && chosen.is_in_queue(), "{chosen:?}");
+    Ok(())
+}
+
+#[test]
+fn a_start_that_skips_slots_launches_beside_a_full_pool_and_a_plain_one_waits() -> TestResult {
+    for (action, expected) in
+        [(START, vec!["#42", "#43"]), (start(IssueTriageGate::Respected, SlotGate::Skipped), vec!["#42", "#43", "#44"])]
+    {
+        // Setup
+        let factory = with_two_slots_and_two_ready_issues()?;
+        factory.pass(1_000)?;
+        factory.app.file(44, "Store the tags");
+        choose(&factory, 44, action, 900)?;
+
+        // Execute
+        factory.pass(1_100)?;
+
+        // Assert
+        assert_eq!(launched(&factory), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_start_that_skips_triage_launches_an_issue_at_any_stage_and_a_plain_one_waits_for_the_ready_stage() -> TestResult {
+    for (triage, expected) in [(IssueTriageGate::Respected, vec![]), (IssueTriageGate::Skipped, vec!["#42"])] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+        choose(&factory, 42, start(triage, SlotGate::Respected), 900)?;
+
+        // Execute
+        factory.pass(1_000)?;
+
+        // Assert
+        assert_eq!(launched(&factory), expected, "{triage:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_added_issue_goes_to_triage_once_and_only_after_its_undo_time() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.offer(42, "Load the manifest");
+    factory.app.tracker.unstage(42);
+    choose(&factory, 42, IssueAction::AddToQueue, 1_050)?;
+    let moves = |factory: &Factory| factory.writes().iter().filter(|call| *call == "set_stage").count();
+
+    // Execute
+    factory.pass(1_000)?;
+    let while_undoable = moves(&factory);
+    factory.pass(1_100)?;
+    let after = moves(&factory);
+    factory.pass(1_200)?;
+
+    // Assert
+    assert_eq!((while_undoable, after, moves(&factory)), (0, 1, 1));
+    assert_eq!(launched(&factory), Vec::<String>::new(), "issue triage has not passed it");
+    Ok(())
+}
+
+#[test]
+fn an_added_issue_stays_in_the_queue_after_a_restart_and_a_removed_one_stays_out_until_it_is_brought_back() -> TestResult
+{
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.offer(42, "Load the manifest");
+    factory.app.tracker.unstage(42);
+    factory.app.file(43, "Draw the graph");
+    choose(&factory, 42, IssueAction::AddToQueue, 900)?;
+    choose(&factory, 43, IssueAction::RemoveFromQueue, 900)?;
+    factory.app.tracker.refuse_moves(Some("the tracker is down"));
+    let published = Published::new("choices");
+    let listed = |factory: &Factory| -> TestResult<Vec<String>> {
+        let chosen = factory.ledger.chosen_issues()?;
+        let reading = Reading { polling: DaemonPollingState::Polling, chosen: &chosen, now_epoch_secs: 1_200 };
+        let issues = published.work.issues(&reading).ok_or("nothing was published")?;
+        Ok(issues.into_iter().map(|issue| issue.issue).collect())
+    };
+
+    // Execute
+    factory.restart();
+    factory.pass_with(1_000, &published.context())?;
+    let after_restart = (listed(&factory)?, launched(&factory));
+    let undo = UndoTime { from_ms: 900_000, length_ms: 0 };
+    factory.ledger.bring_back_removed(&factory.app.repo, undo)?;
+    factory.pass(1_100)?;
+
+    // Assert
+    assert_eq!(after_restart, (vec!["#42".to_owned()], Vec::new()));
+    assert_eq!(launched(&factory), ["#43"]);
+    Ok(())
+}
+
+#[test]
+fn a_paused_issue_gets_no_message_and_no_agent_until_a_resume() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    factory.herdr.turn(&agent, "done");
+    let terminals = factory.herdr.list_terminals()?;
+    let stopped = terminals.iter().find(|terminal| !is_busy_status(&terminal.status_state)).ok_or("no agent rests")?;
+    factory.ledger.record_stop_request(&StopRequest::of(stopped, 950))?;
+    choose(&factory, 42, IssueAction::Pause, 900)?;
+
+    // Execute
+    factory.pass(1_100)?;
+    let while_paused = factory.herdr.take_sent(&agent).len();
+    choose(&factory, 42, IssueAction::Resume, 900)?;
+    factory.pass(1_200)?;
+
+    // Assert
+    assert_eq!((while_paused, factory.herdr.take_sent(&agent).len()), (0, 1));
+    assert_eq!(launched(&factory), ["#42"]);
+    Ok(())
+}
+
+#[test]
+fn a_held_pull_request_merges_only_after_the_undo_time_of_its_release() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MERGES)?;
+    factory.app.open_pull_request(8, 40);
+    factory.app.forge.approve(8);
+    choose(&factory, 40, IssueAction::Hold, 900)?;
+
+    // Execute
+    factory.pass(1_000)?;
+    let while_held = merges(&factory);
+    choose(&factory, 40, IssueAction::Release, 1_150)?;
+    factory.pass(1_100)?;
+    let while_undoable = merges(&factory);
+    factory.pass(1_200)?;
+
+    // Assert
+    assert_eq!((while_held, while_undoable, merges(&factory)), (0, 0, 1));
+    Ok(())
+}
+
+#[test]
+fn a_start_waits_while_the_daemon_is_paused_and_says_so_until_play() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 900)?;
+    choose(&factory, 42, START, 900)?;
+    let published = Published::new("paused-start");
+    let mut on_standby = None;
+    let mut failed = None;
+
+    // Execute
+    driven_with(&factory, &published.context(), |controller| {
+        controller.polling_changed(DaemonPollingState::Paused, &mut Inhibitor::default());
+        controller.stand_by();
+        on_standby = Some((factory.writes(), launched(&factory)));
+        failed = factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_100).err();
+        controller.polling_changed(DaemonPollingState::Polling, &mut Inhibitor::default());
+        let chosen = factory.ledger.chosen_issues().expect("choices");
+        let paused = Reading { polling: DaemonPollingState::Paused, chosen: &chosen, now_epoch_secs: 1_100 };
+        let issues = published.work.issues(&paused).expect("an observation publishes");
+        let names: Vec<_> = issues.iter().flat_map(|issue| &issue.conditions).map(|held| held.name.clone()).collect();
+        assert_eq!(names, ["starts_on_play"]);
+        controller.tick(&mut Inhibitor::default());
+    })?;
+
+    // Assert
+    assert!(failed.is_none(), "{failed:?}");
+    assert_eq!(on_standby, Some((Vec::new(), Vec::new())));
+    assert_eq!(launched(&factory), ["#42"]);
+    Ok(())
+}
+
+/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
+struct ChoosesOnceDue<'a> {
+    is_due: &'a dyn Fn() -> bool,
+    act: &'a dyn Fn(),
+}
+
+impl DaemonLog for ChoosesOnceDue<'_> {
+    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
+        if (self.is_due)() {
+            (self.act)();
+        }
+        Ok(())
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+}
+
+#[test]
+fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it() -> TestResult {
+    for action in [IssueAction::RemoveFromQueue, IssueAction::Pause] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.file(43, "Draw the graph");
+        let act = || drop(choose(&factory, 43, action, 900).expect("choose"));
+        let log = ChoosesOnceDue { is_due: &|| !launched(&factory).is_empty(), act: &act };
+        let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+        // Execute
+        run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+        // Assert
+        assert_eq!(launched(&factory), ["#42"], "{action:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hold_made_during_a_pass_stops_the_merge_that_the_pass_planned_before_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MERGES)?;
+    factory.app.open_pull_request(8, 40);
+    factory.app.forge.approve(8);
+    factory.app.file(42, "Load the manifest");
+    let act = || drop(choose(&factory, 40, IssueAction::Hold, 900).expect("hold"));
+    let log = ChoosesOnceDue { is_due: &|| true, act: &act };
+    let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+    // Execute
+    run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(factory.ledger.chosen_issues()?.len(), 1, "the operator held it");
+    assert_eq!(merges(&factory), 0);
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_its_agent_sent_back_after_a_start_does_not_start_again() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    choose(&factory, 42, start(IssueTriageGate::Skipped, SlotGate::Respected), 900)?;
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+
+    // Execute
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+    factory.herdr.close(&agent);
+    factory.pass(1_100)?;
+
+    // Assert
+    assert_eq!(launched(&factory), ["#42"]);
+    Ok(())
+}
