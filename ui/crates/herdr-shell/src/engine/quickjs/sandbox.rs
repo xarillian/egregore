@@ -68,7 +68,7 @@ use crate::{
     scope::{self, ScopePhase},
 };
 
-use super::{host, scheduler};
+use super::{cpu_time::thread_cpu_time, host, scheduler};
 
 /// Installs the sandbox policy into one context.
 ///
@@ -399,7 +399,10 @@ pub fn max_stack_size_bytes() -> usize {
     1024 * 1024
 }
 
-/// How long one host call may keep the interpreter before it is cut off.
+/// How much CPU time one host call may use before it is cut off.
+///
+/// Time on the clock would also count the time in which a busy machine runs
+/// other programs, and would cut off a script that is not slow.
 ///
 /// Kept private: the numbers are policy, not API, and tests need a version with
 /// a millisecond deadline so they finish quickly.
@@ -420,7 +423,7 @@ impl Default for Budgets {
     }
 }
 
-/// A deadline-based interrupt handler for `Runtime::set_interrupt_handler`.
+/// An interrupt handler for `Runtime::set_interrupt_handler`.
 ///
 /// QuickJS calls this periodically while interpreting; returning `true` unwinds
 /// the current execution. The budget is per host call rather than global:
@@ -464,7 +467,7 @@ enum ExecutionWindow {
 
 fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
     let mut window = None;
-    let mut started = Instant::now();
+    let mut started = Duration::ZERO;
 
     move || {
         if scope::current_application_generation()
@@ -477,9 +480,13 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
             Some(generation) => ExecutionWindow::Scoped(generation),
             None => DETACHED_EXECUTION.with(|epoch| ExecutionWindow::Detached(epoch.get())),
         };
+        // Stop the script if its time cannot be read, because nothing else ends an infinite loop.
+        let Ok(now) = thread_cpu_time() else {
+            return true;
+        };
         if window != Some(current) {
             window = Some(current);
-            started = Instant::now();
+            started = now;
         }
 
         let budget = match scope::current_phase() {
@@ -488,7 +495,7 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
             None => budgets.detached,
         };
 
-        started.elapsed() > budget
+        now.saturating_sub(started) > budget
     }
 }
 
@@ -738,6 +745,17 @@ mod tests {
 
         assert!(interrupted, "a bare infinite loop must be cut off");
         assert!(started.elapsed() < Duration::from_secs(5), "and it must be cut off promptly");
+    }
+
+    #[test]
+    fn time_in_which_the_thread_does_not_run_is_not_counted() {
+        let budget = Duration::from_millis(20);
+        let mut is_over_budget = deadline(Budgets { render: budget, event: budget, detached: budget });
+        assert!(!is_over_budget());
+
+        std::thread::sleep(budget * 5);
+
+        assert!(!is_over_budget(), "the script did not run while its thread slept");
     }
 
     #[test]
