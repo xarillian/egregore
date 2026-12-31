@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use egregore_contracts::error::{Error, Result};
+
 pub mod antigravity;
 pub mod environment;
 pub mod launch;
@@ -34,6 +36,15 @@ impl HarnessKind {
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|harness| harness.as_str() == name)
+    }
+
+    /// Returns the harness named `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when no supported harness has that name.
+    pub fn require_named(name: &str) -> Result<Self> {
+        Self::named(name).ok_or_else(|| Error::Validation(format!("`{name}` is no harness that Egregore knows")))
     }
 
     /// Returns the canonical identifier string for this harness.
