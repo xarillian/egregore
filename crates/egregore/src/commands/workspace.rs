@@ -247,7 +247,7 @@ pub(crate) fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<
     };
     let repo = RepoId::parse(&entry.repo)?;
     let agents = ProjectConfig::load_or_default(&root)?.agents;
-    Ok(AgentEnvironment::for_project(Role::Aeon, &repo, &root, &daemon_cfg.agents, &agents))
+    Ok(AgentEnvironment::for_project(Role::Aeon, &repo, &root, &daemon_cfg.agents_in(&repo), &agents))
 }
 
 #[cfg(test)]

@@ -1261,8 +1261,19 @@ fn note_body(req: &RecordedRequest) -> Option<String> {
 }
 
 #[test]
-fn a_gitlab_claim_is_dropped_by_removing_the_in_progress_label_and_adding_a_note() {
+fn a_gitlab_claim_is_dropped_by_moving_the_issue_to_the_not_ready_label_with_a_note() {
     let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/issues/21") => (
+            200,
+            serde_json::json!({
+                "iid": 21,
+                "title": "Add a flag",
+                "description": null,
+                "labels": ["egregore:in-progress", "p1"],
+                "created_at": "2026-12-02T00:00:00Z"
+            })
+            .to_string(),
+        ),
         ("PUT", "/projects/acme%2Fapp/issues/21") => (200, "{}".to_owned()),
         ("POST", "/projects/acme%2Fapp/issues/21/notes") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -1273,8 +1284,12 @@ fn a_gitlab_claim_is_dropped_by_removing_the_in_progress_label_and_adding_a_note
     tracker.drop_claim(&IssueId::GitLab(21), "Egregore stopped the agent.").expect("drop claim");
 
     let requests = gitlab.requests();
-    let relabel: serde_json::Value = serde_json::from_str(&requests[0].body).expect("label update");
-    assert_eq!(relabel, serde_json::json!({ "remove_labels": "egregore:in-progress" }));
+    let relabel = requests.iter().find(|request| request.method == "PUT").expect("label update");
+    let relabel: serde_json::Value = serde_json::from_str(&relabel.body).expect("JSON");
+    assert_eq!(
+        relabel,
+        serde_json::json!({ "add_labels": "egregore:under-specified", "remove_labels": "egregore:in-progress" })
+    );
     assert_eq!(requests.iter().filter_map(note_body).collect::<Vec<_>>(), ["Egregore stopped the agent."]);
 }
 

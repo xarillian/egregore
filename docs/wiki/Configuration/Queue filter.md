@@ -1,13 +1,13 @@
 ---
-summary: The [pickup] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
+summary: The [queue] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
 tags: [egregore/configuration]
 ---
-# Pickup filter
+# Queue filter
 
-The `[pickup]` section of `.agents/egregore.toml` says which unclaimed issues the daemon may list. The operator can [[Issue control|add or remove a single issue]] in spite of it. The daemon acts only on listed issues: the stage guard, issue triage, claims and dispatch never see an issue the filter leaves out, so the filter is the one place to narrow what the daemon takes as a rule.
+The `[queue]` section of `.agents/egregore.toml` says which unclaimed issues the daemon may list. The operator can [[Issue control|add or remove a single issue]] in spite of it. The daemon acts only on listed issues: the stage guard, issue triage, claims and dispatch never see an issue the filter leaves out, so the filter is the one place to narrow what the daemon takes as a rule.
 
 ```toml
-[pickup]
+[queue]
 assignee = ["@daemon", "@maintainer", "@none"] # any of these; the default
 labels = ["agent"]                         # every one of these
 exclude_labels = ["blocked"]               # none of these
@@ -25,7 +25,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 
 - `assignee` lists who may hold the issue. `"@daemon"` is the account the daemon logs in to the tracker as, `"@maintainer"` is the maintainer (`[tracker] maintainer`, or the repository owner), and `"@none"` is nobody. Any other entry names a user: a login on GitHub and GitLab, or an email, name or display name on Linear. Without the key the daemon takes issues assigned to `@daemon`, `@maintainer` or nobody, so it never picks up an issue someone else holds unless `assignee` names them.
 - `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
-- `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
+- `status` narrows queue within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
 - `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore issue creates, such as snags with `target = "tracker"`, join the same project.
 - `priority` takes names from the project's [[Labels#Priorities|list of priorities]], which is `p0` to `p3` by default. On Linear, it takes `Urgent`, `High`, `Medium`, and `Low`.
 - `creator` names the user who opened the issue.
@@ -38,7 +38,7 @@ The manifest refuses `status` and `project` on GitLab and Forgejo: their REST is
 
 The **Filter** button on the [[Desktop window#Home page|Home page]] opens a panel that edits every key of the section, one project at a time. The panel reads and writes the manifest itself, so it works without a daemon. That matters because the daemon does not start while a project has no filter. When the last key goes, the panel removes the section, since an empty one is refused.
 
-With a daemon, the panel shows how many open issues match the filter, before it is saved too. It differs from the counts of [[status]]:
+With a daemon, the panel shows how many open issues match the filter. It differs from the counts of [[status]]:
 
 - It counts open issues at every stage, those that an agent works on included. `egregore status` counts the issues that the daemon lists.
 - `status` in the filter counts. The check for a [[#Pull requests that need a repair|repair]] leaves it out.
@@ -48,7 +48,7 @@ The total beside it is every open issue of the project, whatever the filter says
 
 ## A project without the section
 
-`egregore daemon run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the aeon or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees. A running daemon reads `[pickup]` again before each pass, and it keeps the last valid filter while the manifest is invalid. See [[run#Manifest changes]].
+`egregore daemon run` refuses to start while any project it would poll has no `[queue]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the aeon or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `queue` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees. A running daemon reads `[queue]` again before each pass, and it keeps the last valid filter while the manifest is invalid. See [[run#Manifest changes]].
 
 ## Claimed issues stay listed
 

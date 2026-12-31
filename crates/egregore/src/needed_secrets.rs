@@ -157,7 +157,7 @@ impl<'p> ProjectNeeds<'p> {
 }
 
 fn triages_in_daemon(project: &LoadedProject) -> bool {
-    project.config.tracker.kind.triages_at_pickup() || project.config.review.runs == ReviewRuns::Daemon
+    project.config.tracker.kind.triages_queued_issues() || project.config.review.runs == ReviewRuns::Daemon
 }
 
 fn decides_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
@@ -206,7 +206,7 @@ mod tests {
     use crate::wiring::LoadedProject;
 
     const SERVITOR: &str = "identity = \"servitor\"\n";
-    const LINEAR_SNAGS: &str = "[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n";
+    const LINEAR_SNAGS: &str = "[snags]\nfile_issues = true\ntarget = \"linear\"\nteam_key = \"OPS\"\n";
     const NO_JEV: &str = "\n[classifier]\nbackend = \"harness\"\n";
 
     fn machine(toml: &str) -> DaemonConfig {
@@ -317,7 +317,8 @@ mod tests {
     #[test]
     fn snags_on_github_need_the_operators_token_and_none_as_the_servitor() {
         // Setup
-        let manifest = "[forge]\nkind = \"gitlab\"\n[tracker]\nkind = \"gitlab\"\n[snags]\ntarget = \"github\"\n\
+        let manifest = "[forge]\nkind = \"gitlab\"\n[tracker]\nkind = \"gitlab\"\n[snags]\nfile_issues = true\n\
+                        target = \"github\"\n\
                         repo = \"acme/snags\"\n";
 
         // Execute
@@ -382,12 +383,12 @@ mod tests {
         let review_in_ci = [asks_for_the_key("gitlab", gitlab, "ci"), asks_for_the_key("github", linear, "ci")];
         let review_in_daemon =
             [asks_for_the_key("gitlab", gitlab, "daemon"), asks_for_the_key("github", linear, "daemon")];
-        let issues_at_pickup = asks_for_the_key("github", "", "ci");
+        let issues_in_the_queue = asks_for_the_key("github", "", "ci");
 
         // Assert
         assert_eq!(review_in_ci, [false, false]);
         assert_eq!(review_in_daemon, [true, true]);
-        assert!(issues_at_pickup, "the daemon triages the issues of a GitHub tracker");
+        assert!(issues_in_the_queue, "the daemon triages the issues of a GitHub tracker");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use super::*;
 use crate::http::encode_path_segment;
 use crate::offered_issue::{choices, issue_count};
 use crate::updated_issue::{UpdatedIssue, issue_state};
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitLabAdapter {
@@ -84,7 +84,7 @@ impl IssueTracker for GitLabAdapter {
                 if !seen.insert(issue.iid) {
                     continue;
                 }
-                let Some(parsed_stage) = Stage::from_labels(issue.labels.iter().map(String::as_str)) else {
+                let Some(parsed_stage) = self.stage_in(&issue.labels) else {
                     continue;
                 };
                 out.push(self.queued_issue(issue, parsed_stage)?);
@@ -100,13 +100,13 @@ impl IssueTracker for GitLabAdapter {
         }
         let open: Vec<GitLabIssue> = self.issues_matching("opened", &iids_query(issues)?)?;
         for issue in open {
-            let stage = Stage::from_labels(issue.labels.iter().map(String::as_str));
+            let stage = self.stage_in(&issue.labels);
             found.push(stage, self.queued_issue(issue, stage.unwrap_or(Stage::Triage))?);
         }
         Ok(found)
     }
 
-    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let iids = iids_query(issues)?;
         let mut passing = BTreeSet::new();
         if iids.is_empty() {
@@ -119,7 +119,7 @@ impl IssueTracker for GitLabAdapter {
         Ok(passing)
     }
 
-    fn count_passing_pickup(&self) -> Result<u32> {
+    fn count_passing_filter(&self) -> Result<u32> {
         let mut passing = BTreeSet::new();
         for query in self.passing_queries(None) {
             let found: Vec<GitLabIssueIid> = self.rest_pages(&self.open_issues_path(Some(&query)))?;
@@ -128,7 +128,7 @@ impl IssueTracker for GitLabAdapter {
         issue_count(passing.len())
     }
 
-    fn pickup_choices(&self) -> Result<PickupChoices> {
+    fn queue_choices(&self) -> Result<QueueChoices> {
         let issues: Vec<GitLabOfferedIssue> = self.rest_pages(&self.open_issues_path(None))?;
         choices(issues.into_iter().map(GitLabOfferedIssue::offered), Vec::new())
     }
@@ -145,16 +145,10 @@ impl IssueTracker for GitLabAdapter {
         let iid = Self::require_gitlab_iid(id)?;
         // The operator can start an issue at any stage.
         let removed = [EgregoreLabel::Triage, EgregoreLabel::UnderSpecified, EgregoreLabel::Implementation]
-            .map(EgregoreLabel::name);
+            .map(|label| self.label_name(label));
         let added = EgregoreLabel::InProgress.name();
         self.update_issue_labels(iid, &[added], &removed)?;
         Ok(IssueTransition::Labels { removed: removed.map(str::to_owned).to_vec(), added: vec![added.to_owned()] })
-    }
-
-    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
-        let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[], &[EgregoreLabel::InProgress.name()])?;
-        self.post_note(iid, note)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -185,7 +179,7 @@ impl IssueTracker for GitLabAdapter {
         self.update_issue_labels(
             iid,
             &[EgregoreLabel::Implementation.name()],
-            &[EgregoreLabel::Triage.name(), EgregoreLabel::UnderSpecified.name()],
+            &[EgregoreLabel::Triage.name(), &self.backlog],
         )?;
         match note {
             Some(note) => self.upsert_feedback_note(iid, &crate::feedback::ready(note)),
@@ -198,7 +192,7 @@ impl IssueTracker for GitLabAdapter {
         if on_fail.moves() {
             self.update_issue_labels(
                 iid,
-                &[EgregoreLabel::UnderSpecified.name()],
+                &[&self.backlog],
                 &[EgregoreLabel::Triage.name(), EgregoreLabel::InProgress.name()],
             )?;
         }
@@ -215,7 +209,7 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn under_specified_status(&self) -> &str {
-        EgregoreLabel::UnderSpecified.name()
+        &self.backlog
     }
 
     fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
@@ -252,14 +246,15 @@ impl IssueTracker for GitLabAdapter {
         let target_label = stage.label();
         let removed: Vec<&str> = EgregoreLabel::STAGE_LABELS
             .into_iter()
-            .filter(|&label| Some(label) != target_label && raw.labels.iter().any(|l| l == label.name()))
-            .map(EgregoreLabel::name)
+            .filter(|&label| Some(label) != target_label && raw.labels.iter().any(|l| l == self.label_name(label)))
+            .map(|label| self.label_name(label))
             .collect();
         let removed_owned: Vec<String> = removed.iter().map(|&name| name.to_owned()).collect();
         match target_label {
             Some(label) => {
-                self.update_issue_labels(iid, &[label.name()], &removed)?;
-                Ok(IssueTransition::Labels { removed: removed_owned, added: vec![label.name().to_owned()] })
+                let added = self.label_name(label);
+                self.update_issue_labels(iid, &[added], &removed)?;
+                Ok(IssueTransition::Labels { removed: removed_owned, added: vec![added.to_owned()] })
             }
             None => {
                 let mut payload = serde_json::Map::new();

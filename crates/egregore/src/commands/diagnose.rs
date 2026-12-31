@@ -47,6 +47,7 @@ use super::hook::checks_ci_must_repeat;
 use super::scratch::Scratch;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
+use crate::projects::machine_agents_at;
 use crate::wiring::{
     build_forge_with_machine, daemon_config_path, github_adapter, load_optional_daemon_config, manifest_defaults,
     template_scope,
@@ -83,7 +84,10 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         Err(reason) => Err(reason.as_str()),
     };
     let no_agents = AgentsConfig::new();
-    let machine_agents = machine_cfg.map_or(&no_agents, |cfg| &cfg.agents);
+    let machine_agents = match machine_cfg {
+        Some(cfg) => &machine_agents_at(cfg, &args.repo_path)?,
+        None => &no_agents,
+    };
     let mut findings =
         run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults, StatusPoster::of_machine(machine_cfg));
     findings.extend(unread_defaults);
@@ -126,9 +130,9 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     }
     findings.extend(diagnose_archons(args.config.as_deref())?);
     findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
-    if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
+    if let Some(cfg) = project_config.as_ref().filter(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
         let statuses = diagnose_issue_statuses(args.repo.as_deref(), machine_cfg);
-        findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
+        findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str), cfg.tracker.backlog()));
     }
     let guard_cmd = project_config.as_ref().and_then(|cfg| cfg.guard_cmd.as_deref());
     findings.extend(check_ci_parity(&args.repo_path, &checks_ci_must_repeat(), guard_cmd));
@@ -377,7 +381,7 @@ mod tests {
     use super::diagnose_passes;
 
     fn finding(status: CheckStatus) -> DoctorFinding {
-        DoctorFinding { check: "pickup".to_owned(), status, detail: String::new() }
+        DoctorFinding { check: "queue".to_owned(), status, detail: String::new() }
     }
 
     #[test]

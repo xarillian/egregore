@@ -14,9 +14,9 @@ use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, FailedJudgement, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState,
-    Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec,
-    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, FailedJudgement, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MentionedIssue,
+    MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest,
+    SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::world::{HeadReview, HoldRelease};
 use crate::daemon::{DaemonConfig, DispatchRules, FailedLints, QueuedIssue, Stage};
@@ -33,7 +33,8 @@ use crate::ports::{
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueQuestions, IssueReturn, LintHolds,
     MissingClaims, Reconciler, ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard,
-    TriageDispatch, WaitingRepair, WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
+    TriageDispatch, WaitingRepair, WorktreeCleanup, delayed_ci_failures, forecast_dispatch, returned_issues_to_look_up,
+    waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
@@ -205,15 +206,18 @@ impl ReturnWorld {
     }
 
     fn reconcile(&self) -> Vec<Intent> {
+        self.view(|view| IssueReturn.reconcile(view))
+    }
+
+    fn view<T>(&self, read: impl FnOnce(&WorldView<'_>) -> T) -> T {
         let (cfg, diff) = (base_config(), WorldDiff::default());
-        let view = WorldView {
+        read(&WorldView {
             config: &cfg,
             snapshot: &self.snapshot,
             diff: &diff,
             ledger: &self.ledger,
             overlay: &self.overlay,
-        };
-        IssueReturn.reconcile(&view)
+        })
     }
 }
 
@@ -330,7 +334,7 @@ fn a_spec_stays_on_the_board_while_its_issue_keeps_its_claim_or_the_pass_did_not
 }
 
 #[test]
-fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_closes_unmerged() {
+fn issue_return_moves_an_in_progress_issue_to_the_backlog_when_its_pull_request_closes_unmerged() {
     let world = ReturnWorld::new(
         vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
         vec![unmerged_close(74, "Closes #53", "feature")],
@@ -351,7 +355,7 @@ fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_c
             issue_id: IssueId::GitLab(53),
             pr_number: 74,
             cause: PullRequestEvent::ClosedUnmerged,
-            to: Stage::Ready,
+            to: Stage::UnderSpecified,
         })
     );
 }
@@ -372,7 +376,7 @@ fn issue_return_moves_a_forgejo_issue_when_its_pull_request_closes_unmerged() {
 }
 
 #[test]
-fn a_github_issue_in_progress_or_in_review_goes_back_to_todo_when_its_pull_request_closes_unmerged() {
+fn a_github_issue_in_progress_or_in_review_goes_to_the_backlog_when_its_pull_request_closes_unmerged() {
     for stage in [Stage::InProgress, Stage::InReview] {
         let world = ReturnWorld::new(
             vec![github_issue(53, stage)],
@@ -385,27 +389,43 @@ fn a_github_issue_in_progress_or_in_review_goes_back_to_todo_when_its_pull_reque
 
         let moves = stage_moves(&intents);
         assert_eq!(moves.len(), 1, "{stage:?}");
-        assert_eq!(moves[0].to, Stage::Triage, "{stage:?}");
+        assert_eq!(moves[0].to, Stage::UnderSpecified, "{stage:?}");
     }
 }
 
 #[test]
-fn issue_return_keeps_a_human_stage_label_that_holds_the_issue() {
-    for (held, stage) in
-        [(EgregoreLabel::Triage, Stage::Triage), (EgregoreLabel::UnderSpecified, Stage::UnderSpecified)]
-    {
-        let world = ReturnWorld::new(
-            vec![labelled_issue(IssueId::GitLab(53), &[held, EgregoreLabel::InProgress])],
-            vec![unmerged_close(74, "Closes #53", "feature")],
-            Vec::new(),
-        );
+fn issue_return_leaves_an_issue_alone_while_another_open_pull_request_closes_it() {
+    // Setup
+    let world = ReturnWorld::new(
+        vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
+        vec![unmerged_close(74, "Closes #53", "feature")],
+        vec![reopened(75, "Closes #53")],
+    );
 
-        let intents = world.reconcile();
+    // Execute
+    let intents = world.reconcile();
 
-        let moves = stage_moves(&intents);
-        assert_eq!(moves.len(), 1, "{held:?}");
-        assert_eq!(moves[0].to, stage, "{held:?}");
-    }
+    // Assert
+    assert_eq!(intents, Vec::new());
+}
+
+#[test]
+fn issue_return_moves_a_linear_issue_to_the_backlog_when_the_pull_request_on_its_branch_closes_unmerged() {
+    // Setup
+    let issue = QueuedIssue {
+        branch_hint: Some("sam/ops-53-add-the-flag".to_owned()),
+        ..labelled_issue(IssueId::Linear("OPS-53".to_owned()), &[EgregoreLabel::InProgress])
+    };
+    let mut world = ReturnWorld::new(vec![issue], vec![unmerged_close(74, "", "sam/ops-53-add-the-flag")], Vec::new());
+    world.snapshot.projects[0].tracker = TrackerKind::Linear;
+
+    // Execute
+    let intents = world.reconcile();
+
+    // Assert
+    let moves = stage_moves(&intents);
+    assert_eq!(moves.len(), 1, "{intents:?}");
+    assert_eq!((&moves[0].issue_id, moves[0].to), (&IssueId::Linear("OPS-53".to_owned()), Stage::UnderSpecified));
 }
 
 #[test]
@@ -424,7 +444,7 @@ fn issue_return_links_a_closed_pull_request_through_its_branch_name() {
 }
 
 #[test]
-fn issue_return_leaves_merged_unclaimed_and_linear_issues_alone() {
+fn issue_return_leaves_merged_and_unclaimed_issues_alone() {
     let merged = ReturnWorld::new(
         vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
         vec![ClosedPullRequest { merged: true, ..unmerged_close(74, "Closes #53", "feature") }],
@@ -435,15 +455,9 @@ fn issue_return_leaves_merged_unclaimed_and_linear_issues_alone() {
         vec![unmerged_close(74, "Closes #53", "feature")],
         Vec::new(),
     );
-    let linear = ReturnWorld::new(
-        vec![labelled_issue(IssueId::Linear("OPS-53".to_owned()), &[EgregoreLabel::InProgress])],
-        vec![unmerged_close(74, "Closes #53", "egregore/issue-53")],
-        Vec::new(),
-    );
 
     assert_eq!(merged.reconcile(), Vec::new());
     assert_eq!(unclaimed.reconcile(), Vec::new());
-    assert_eq!(linear.reconcile(), Vec::new());
 }
 
 #[test]
@@ -498,16 +512,45 @@ fn issue_return_reclaims_a_ready_issue_when_its_returned_pull_request_reopens() 
 }
 
 #[test]
-fn a_reopened_pull_request_reclaims_its_returned_github_issue_from_todo() {
-    let world = ReturnWorld::new(vec![github_issue(53, Stage::Triage)], Vec::new(), vec![reopened(74, "Closes #53")])
+fn a_reopened_pull_request_reclaims_its_issue_from_todo_and_from_the_backlog_the_listing_leaves_out() {
+    // Setup
+    let pr = || vec![reopened(74, "Closes #53")];
+    let in_todo = ReturnWorld::new(vec![github_issue(53, Stage::Triage)], Vec::new(), pr());
+    let in_backlog = |state| {
+        let mut world = ReturnWorld::new(Vec::new(), Vec::new(), pr());
+        world.snapshot.projects[0].mentioned_issues = Observed::Fresh(BTreeMap::from([(IssueId::GitHub(53), state)]));
+        world.on_github().returned_before(74, 1)
+    };
+
+    // Execute
+    let reclaimed =
+        [in_todo.on_github().returned_before(74, 1), in_backlog(MentionedIssue::Open)].map(|world| world.reconcile());
+    let closed = in_backlog(MentionedIssue::Closed).reconcile();
+
+    // Assert
+    for intents in &reclaimed {
+        let moves = stage_moves(intents);
+        assert_eq!(moves.len(), 1, "{intents:?}");
+        assert_eq!((moves[0].cause, moves[0].to), (PullRequestEvent::Reopened, Stage::InProgress));
+    }
+    assert_eq!(closed, Vec::new());
+}
+
+#[test]
+fn the_tracker_is_asked_only_about_unlisted_issues_of_returned_pull_requests() {
+    // Setup
+    let prs = || vec![reopened(74, "Closes #53"), reopened(75, "Closes #54")];
+    let unlisted = ReturnWorld::new(Vec::new(), Vec::new(), prs()).on_github().returned_before(74, 1);
+    let listed = ReturnWorld::new(vec![github_issue(53, Stage::InProgress)], Vec::new(), prs())
         .on_github()
         .returned_before(74, 1);
 
-    let intents = world.reconcile();
+    // Execute
+    let asked = [&unlisted, &listed]
+        .map(|world| world.view(|view| returned_issues_to_look_up(view, &world.snapshot.projects[0])));
 
-    let moves = stage_moves(&intents);
-    assert_eq!(moves.len(), 1, "{intents:?}");
-    assert_eq!((moves[0].cause, moves[0].to), (PullRequestEvent::Reopened, Stage::InProgress));
+    // Assert
+    assert_eq!(asked, [BTreeSet::from([IssueId::GitHub(53)]), BTreeSet::new()]);
 }
 
 #[test]
@@ -540,13 +583,10 @@ fn an_open_pull_request_moves_its_in_progress_github_issue_to_review_once() {
 }
 
 #[test]
-fn issue_return_reclaims_nothing_without_an_earlier_return_or_a_ready_unclaimed_issue() {
+fn issue_return_reclaims_nothing_without_an_earlier_return_or_an_unclaimed_issue() {
     let pr = || vec![reopened(74, "Closes #53")];
     let ready = || vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])];
     let never_returned = ReturnWorld::new(ready(), Vec::new(), pr());
-    let triaged =
-        ReturnWorld::new(vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Triage])], Vec::new(), pr())
-            .returned_before(74, 1);
     let in_progress =
         ReturnWorld::new(vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])], Vec::new(), pr())
             .returned_before(74, 1);
@@ -554,7 +594,6 @@ fn issue_return_reclaims_nothing_without_an_earlier_return_or_a_ready_unclaimed_
     claimed.overlay.claim_issue(&repo("acme/app"), &IssueId::GitHub(53));
 
     assert_eq!(never_returned.reconcile(), Vec::new());
-    assert_eq!(triaged.reconcile(), Vec::new());
     assert_eq!(in_progress.reconcile(), Vec::new());
     assert_eq!(claimed.reconcile(), Vec::new());
 }
@@ -730,7 +769,7 @@ fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_the_issue_is_in
     let in_progress = intents(Stage::InProgress, launched(), agent());
     let in_review = intents(Stage::InReview, launched(), agent());
     let claimed_before = intents(Stage::Ready, BTreeSet::new(), agent());
-    let held_from_pickup = intents(Stage::UnderSpecified, launched(), agent());
+    let held_from_queue = intents(Stage::UnderSpecified, launched(), agent());
     let agent_gone = intents(Stage::Ready, launched(), Vec::new());
 
     // Assert
@@ -739,7 +778,7 @@ fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_the_issue_is_in
     assert_eq!(in_progress, claim);
     assert_eq!(in_review, [], "a claim would move the issue back");
     assert_eq!(claimed_before, []);
-    assert_eq!(held_from_pickup, []);
+    assert_eq!(held_from_queue, []);
     assert_eq!(agent_gone, []);
 }
 

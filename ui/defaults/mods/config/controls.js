@@ -4,7 +4,7 @@ import { h_flex, v_flex, Input, Popup, Textarea, TextView } from "gpui-base";
 import { settings } from "herdr";
 import { commandText, dotted, isUnder, listed, moved, same, tomlText, withEntry, withLevel, withoutEntry, words } from "./values.js";
 import { grid } from "./grid.js";
-import { baselineSkills, baseName, fullPath } from "./library.js";
+import { baselineSkills, baseName, fullPath, onlyIn } from "./library.js";
 import { HARNESSES, missingReviewers, pairName, reviewerCells } from "./settings.js";
 
 export const icon = (name, size = 18) => svg(`mods/config/${name}.svg`).size(size).flex_none();
@@ -247,19 +247,28 @@ export class Controls {
   skills(id, row, list, set, held) {
     const { v, place, parts } = this.page;
     const kind = row.kind ?? "skills";
-    held = held.filter(path => parts.library.gets(null, row.role, kind, fullPath(path)));
+    held = held.filter(path => parts.library.gets([{ place: null, under: [] }], row.role, kind, fullPath(path)));
+    // A person's own entries for this project alone stay on this computer.
+    const mineKey = place === null || row.archon ? null : [...onlyIn(place).under, "agents", row.role, kind];
+    const mine = mineKey ? v.value(null, mineKey) ?? [] : [];
+    const setMine = items => v.set(null, mineKey, items.length ? items : null);
     const own = kind === "skills" ? baselineSkills(row.role).map(skill => skill.name) : [];
-    const got = new Set([...own, ...held.map(baseName), ...list.map(baseName)]);
+    const got = new Set([...own, ...held.map(baseName), ...mine.map(baseName), ...list.map(baseName)]);
     const offer = (head, entries) => {
       const left = entries.filter(entry => !got.has(entry.name));
       return left.length ? [{ head }, ...left.map(entry => [entry.path, entry.name])] : [];
     };
-    const options = [...(place === null ? [] : offer("From this project", v.place(place)?.[kind] ?? [])), ...(place === null ? offer("Yours", v.place(null)?.[kind] ?? []) : [])];
+    const options = [...(place === null ? [] : offer("From this project", v.place(place)?.[kind] ?? [])), ...(place === null || mineKey ? offer("Yours", v.place(null)?.[kind] ?? []) : [])];
     const label = `Add a ${kind.slice(0, -1)}`;
     return h_flex().flex_wrap().gap(6).items_center()
       .children(own.map(name => this.chip(`${id}-own-${name}`, name, { held: true, title: "From egregore" })))
       .children(held.map(path => this.chip(`${id}-held-${path}`, baseName(path), { held: true, title: "From Global" })))
-      .children(this.picked(id, list, set, { nameOf: baseName, options, label }));
+      .children(mine.map(path => this.chip(`${id}-mine-${path}`, baseName(path), { title: `${path}\nFor this project, on this computer only`, remove: () => setMine(mine.filter(item => item !== path)) })))
+      .children(this.picked(id, list, items => {
+        const added = items.find(item => !list.includes(item));
+        const isMine = mineKey && added && (v.place(null)?.[kind] ?? []).some(entry => entry.path === added);
+        if (isMine) setMine([...mine, added]); else set(items);
+      }, { nameOf: baseName, options, label }));
   }
 
   // A chip for each entry of `list`, and a menu that adds one of `options`.

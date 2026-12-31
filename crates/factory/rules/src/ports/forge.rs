@@ -835,6 +835,14 @@ pub trait CodeForge: Sync {
     /// no commit SHA.
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
 
+    /// Returns the name of the repository's default branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, or for a repository without
+    /// a branch.
+    fn default_branch(&self) -> Result<String>;
+
     /// Returns the SHA of the commit at the tip of `branch`.
     ///
     /// # Errors

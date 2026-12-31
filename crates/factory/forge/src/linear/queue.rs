@@ -1,14 +1,14 @@
-//! Builds the Linear `IssueFilter` that lists a team under a `[pickup]` filter.
+//! Builds the Linear `IssueFilter` that lists a team under a `[queue]` filter.
 
 use serde_json::{Value, json};
 
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter, linear_raw_filter};
+use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter, linear_raw_filter};
 
 use super::relations::{CLOSED_TYPES, FINISHED_TYPES};
 
-/// Workflow state names the listing reads: the unclaimed states the pickup filter narrows, and the claimed state it
+/// Workflow state names the listing reads: the unclaimed states the queue filter narrows, and the claimed state it
 /// leaves alone.
 pub(super) struct ListedStates<'a> {
     pub(super) unclaimed: [&'a str; 3],
@@ -18,7 +18,7 @@ pub(super) struct ListedStates<'a> {
 /// Returns the filter for `team_key`'s staged issues: every claimed issue, and each unclaimed one that passes
 /// `filter`. `project_id` is the ID of the filter's project, which Linear matches by ID.
 pub(super) fn open_issues_filter(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     team_key: &str,
     states: &ListedStates<'_>,
     maintainer: Option<&str>,
@@ -38,7 +38,7 @@ pub(super) fn open_issues_filter(
 /// Returns the filter for the issues of `team_key` with one of `numbers` that are open and pass `filter`, at any stage.
 /// `None` when the filter names no assignee, so that no issue passes.
 pub(super) fn passing_issues_filter(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     team_key: &str,
     numbers: &[u64],
     maintainer: Option<&str>,
@@ -58,7 +58,7 @@ pub(super) fn passing_issues_filter(
 /// Returns the filter for every open issue of `team_key` that passes `filter`, its statuses included. `None` when the
 /// filter names no assignee, so that no issue passes.
 pub(super) fn counted_issues_filter(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     team_key: &str,
     maintainer: Option<&str>,
     project_id: Option<&str>,
@@ -99,7 +99,7 @@ pub(super) fn open_numbered_issues_filter(team_key: &str, numbers: &[u64]) -> Va
 /// Returns what every issue passing `filter` matches, apart from its state, with the raw filter last. `None` when the
 /// filter names no assignee.
 fn passing_parts(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     maintainer: Option<&str>,
     project_id: Option<&str>,
 ) -> Result<Option<Vec<Value>>> {
@@ -115,11 +115,11 @@ fn passing_parts(
     Ok(Some(parts))
 }
 
-fn status_part(filter: &PickupFilter) -> Option<Value> {
+fn status_part(filter: &QueueFilter) -> Option<Value> {
     (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }))
 }
 
-fn narrowing_parts(filter: &PickupFilter, project_id: Option<&str>) -> Vec<Value> {
+fn narrowing_parts(filter: &QueueFilter, project_id: Option<&str>) -> Vec<Value> {
     let labels = filter.labels().iter().map(|label| json!({ "labels": { "some": { "name": { "eq": label } } } }));
     let excluded = (!filter.excluded_labels().is_empty())
         .then(|| json!({ "labels": { "every": { "name": { "nin": filter.excluded_labels() } } } }));
@@ -172,7 +172,7 @@ pub(super) fn priority_from_linear(number: u8) -> Priority {
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::labels::Priority;
-    use egregore_factory_rules::pickup::PickupFilter;
+    use egregore_factory_rules::queue::QueueFilter;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -192,10 +192,10 @@ mod tests {
     #[test]
     fn the_default_lists_claimed_issues_and_unclaimed_ones_held_by_the_viewer_the_maintainer_or_nobody() {
         // Setup
-        let pickup = PickupFilter::default();
+        let queue = QueueFilter::default();
 
         // Execute
-        let filter = open_issues_filter(&pickup, "OPS", &STATES, Some("austin@example.com"), None).expect("filter");
+        let filter = open_issues_filter(&queue, "OPS", &STATES, Some("austin@example.com"), None).expect("filter");
 
         // Assert
         assert_eq!(
@@ -217,14 +217,14 @@ mod tests {
     #[test]
     fn every_setting_joins_the_unclaimed_branch_with_the_raw_filter_last() {
         // Setup
-        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[queue]\nassignee = [\"alice\"]\n\
                         labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
                         project = \"Factory\"\npriority = [\"Urgent\", \"Low\"]\ncreator = \"bob\"\n\
                         raw = '{\"estimate\": {\"eq\": 3}}'";
-        let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
+        let queue = ProjectConfig::parse(manifest).expect("manifest").queue_filter();
 
         // Execute
-        let filter = open_issues_filter(&pickup, "OPS", &STATES, None, Some("proj-factory")).expect("filter");
+        let filter = open_issues_filter(&queue, "OPS", &STATES, None, Some("proj-factory")).expect("filter");
 
         // Assert
         assert_eq!(
@@ -246,11 +246,11 @@ mod tests {
     #[test]
     fn a_maintainer_only_filter_without_a_maintainer_lists_only_claimed_issues() {
         // Setup
-        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"@maintainer\"]";
-        let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[queue]\nassignee = [\"@maintainer\"]";
+        let queue = ProjectConfig::parse(manifest).expect("manifest").queue_filter();
 
         // Execute
-        let filter = open_issues_filter(&pickup, "OPS", &STATES, None, None).expect("filter");
+        let filter = open_issues_filter(&queue, "OPS", &STATES, None, None).expect("filter");
 
         // Assert
         assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));

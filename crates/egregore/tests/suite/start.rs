@@ -413,11 +413,11 @@ fn starting_again_refuses_naming_the_running_daemon_and_starts_nothing() -> io::
 }
 
 #[test]
-fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pickup() -> io::Result<()> {
+fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_queue() -> io::Result<()> {
     // Setup
     let setup = Setup::new()?;
     let mut projects = String::from(CLAUDE_AEON);
-    for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[pickup]\nunfiltered = true\n")] {
+    for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[queue]\nunfiltered = true\n")] {
         let path = setup.0.join(name);
         fs::create_dir_all(path.join(".agents"))?;
         fs::write(path.join(".agents/egregore.toml"), format!("default_branch = \"main\"\n\n{manifest}"))?;

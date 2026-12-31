@@ -1,26 +1,26 @@
-//! Reads the choices of a pickup filter from a tracker's open issues.
+//! Reads the choices of a queue filter from a tracker's open issues.
 
 use std::collections::BTreeSet;
 
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 use egregore_factory_rules::error::{Error, Result};
 
-/// What one open issue offers a pickup filter.
+/// What one open issue offers a queue filter.
 pub(crate) struct OfferedIssue {
     pub(crate) labels: Vec<String>,
-    /// Who opened the issue, as `[pickup] creator` names them. `None` for an account that is gone.
+    /// Who opened the issue, as `[queue] creator` names them. `None` for an account that is gone.
     pub(crate) creator: Option<String>,
 }
 
 /// Returns the choices that `issues`, all the open ones, and `statuses` give.
-pub(crate) fn choices(issues: impl IntoIterator<Item = OfferedIssue>, statuses: Vec<String>) -> Result<PickupChoices> {
+pub(crate) fn choices(issues: impl IntoIterator<Item = OfferedIssue>, statuses: Vec<String>) -> Result<QueueChoices> {
     let (mut open, mut labels, mut creators) = (0, BTreeSet::new(), BTreeSet::new());
     for issue in issues {
         open += 1;
         labels.extend(issue.labels);
         creators.extend(issue.creator);
     }
-    Ok(PickupChoices {
+    Ok(QueueChoices {
         open: issue_count(open)?,
         labels: labels.into_iter().collect(),
         creators: creators.into_iter().collect(),

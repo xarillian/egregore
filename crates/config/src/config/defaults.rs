@@ -11,7 +11,7 @@ use super::ProjectConfig;
 use super::adversarial_review::{self, default_by};
 
 /// Manifest tables whose values name one project's own issues and labels.
-const PROJECT_TABLES: [&str; 3] = ["pickup", "tracker", "labels"];
+const PROJECT_TABLES: [&str; 3] = ["queue", "tracker", "labels"];
 
 /// Manifest keys outside every table. Each names the project's own branch, commands, or rules.
 const PROJECT_KEYS: [&str; 4] = ["default_branch", "verify_cmd", "guard_cmd", "review_rules_cmd"];

@@ -19,7 +19,7 @@ The daemon refuses a press, and says why, in these cases:
 
 - The pull request no longer waits, or it has another head than the one that the window showed.
 - **Approve:** egregore has no login of the operator, or not the right one. See [[#The operator's login]].
-- **Send back:** no agent can take the pull request, such as one from a fork, one that does not pass the [[Pickup filter]], one whose agent stopped on an error, or one that the operator keeps after its agent stalled.
+- **Send back:** no agent can take the pull request, such as one from a fork, one that does not pass the [[Queue filter]], one whose agent stopped on an error, or one that the operator keeps after its agent stalled.
 
 A pull request without an issue can be approved. It can be sent back only when an agent can take it by the rules in [[CI repair#Which pull requests are repaired]].
 

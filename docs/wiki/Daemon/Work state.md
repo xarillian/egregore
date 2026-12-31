@@ -49,7 +49,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it. While CI repeats on that head, `ci` shows beside it |
 | `repair_attempts_used_up` | Operator | Its head is red, failed a lint, conflicts, or was sent back by review triage, and no attempts are left |
 | `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it, or its pull request's marker is refused |
-| `outside_filter` | Operator | Its pull request needs a repair, and the issue does not pass the [[Pickup filter]] |
+| `outside_filter` | Operator | Its pull request needs a repair, and the issue does not pass the [[Queue filter]] |
 | `from_fork` | Operator | Its pull request needs a repair and comes from a fork |
 | `checked_out_elsewhere` | Operator | Its branch is checked out in a directory without its fingerprint |
 | `worktree_carries_other` | Operator | Its worktree carries the fingerprint of other work |
@@ -80,7 +80,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `open_blockers` | egregore | It has an open blocker |
 | `starting` | egregore | The operator started it, and the undo time runs or the next pass starts it |
 | `just_added` | egregore | The operator added it to the queue, and can still undo that |
-| `filter_unread` | egregore | Its pull request needs a repair, and the tracker did not say whether the issue passes the [[Pickup filter]] |
+| `filter_unread` | egregore | Its pull request needs a repair, and the tracker did not say whether the issue passes the [[Queue filter]] |
 | `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
 | `project_full` | egregore | The project runs its `max_concurrent` |
 | `no_free_slot` | egregore | No entry in the role's pool has a free slot |

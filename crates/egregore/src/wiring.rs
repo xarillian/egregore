@@ -21,8 +21,8 @@ use egregore_factory_forge::linear::LinearAdapter;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
-    TrackerConfig, TrackerKind,
+    BranchSource, ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults,
+    ProjectConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
@@ -45,7 +45,7 @@ use egregore_harness_env::identity::{
     egregore_credential_helper,
 };
 use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
-use egregore_swarm_runtime::git::{LocalGit, checkout_root, main_checkout_root};
+use egregore_swarm_runtime::git::{LocalGit, checkout_root, main_checkout_root, record_default_branch};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
@@ -253,12 +253,22 @@ fn connect_or_wait(
     ledger_path: Option<&Path>,
 ) -> Result<PolledProject> {
     let Some(reason) = reason else {
-        return connect_project(project, github, daemon_cfg, ledger_path).map(PolledProject::Connected);
+        return connect_project(project, github, daemon_cfg, ledger_path).map(on_branch_of_forge);
     };
     let LoadedProject { repo, path, config } = project;
     Ok(PolledProject::Waiting(WaitingProject { repo, path, config, reason }))
 }
 
+/// Returns the default branch that `forge` names, and records it in the checkout at `path` for the commands that agents
+/// run there. The daemon does not trust the recorded one, because an agent can change it.
+fn branch_of_forge(forge: &dyn CodeForge, path: &Path) -> Result<String> {
+    let branch = forge.default_branch()?;
+    record_default_branch(path, &branch)?;
+    Ok(branch)
+}
+
+/// Connects a project whose keys are all there to its forge and tracker, on the default branch that its manifest names or
+/// its checkout recorded.
 fn connect_project(
     LoadedProject { repo, path, config }: LoadedProject,
     github: Option<&GitHubAuth>,
@@ -268,6 +278,22 @@ fn connect_project(
     let forge = build_forge_with_auth(&repo, &config, github, Some(daemon_cfg))?;
     let tracker = build_tracker_with_auth(&repo, &config, github, Some(daemon_cfg), ledger_path)?;
     Ok(OwnedProject { repo, path, config, tracker, forge })
+}
+
+/// Puts `project` on the default branch that its forge names now, unless its manifest names one. It waits while the forge
+/// does not answer.
+fn on_branch_of_forge(mut project: OwnedProject) -> PolledProject {
+    if project.config.branch_source == BranchSource::Forge {
+        match branch_of_forge(project.forge.as_ref(), &project.path) {
+            Ok(branch) => project.config.default_branch = branch,
+            Err(err) => {
+                let OwnedProject { repo, path, config, .. } = project;
+                let reason = format!("its default branch cannot be read: {err}");
+                return PolledProject::Waiting(WaitingProject { repo, path, config, reason });
+            }
+        }
+    }
+    PolledProject::Connected(project)
 }
 
 /// Rebuilds `project` from a manifest that changed while the daemon runs, refusing one it cannot run. A project whose key
@@ -310,21 +336,21 @@ pub(crate) fn reload_projects(
 }
 
 fn require_runnable(loaded: &[LoadedProject]) -> Result<()> {
-    require_pickup_sections(loaded)?;
+    require_queue_sections(loaded)?;
     require_linear_maintainers(loaded)
 }
 
-fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
+fn require_queue_sections(loaded: &[LoadedProject]) -> Result<()> {
     let missing: Vec<String> = loaded
         .iter()
-        .filter(|project| project.config.pickup.is_none())
+        .filter(|project| project.config.queue.is_none())
         .map(|project| format!("\n  {}: {}", project.repo, ProjectConfig::manifest_path(&project.path).display()))
         .collect();
     if missing.is_empty() {
         return Ok(());
     }
     Err(Error::Config(format!(
-        "egregore daemon run starts no project while any manifest lacks [pickup]. Missing from:{}\nAdd [pickup] to \
+        "egregore daemon run starts no project while any manifest lacks [queue]. Missing from:{}\nAdd [queue] to \
          each with the filters it should pick up by, or unfiltered = true to take every issue the tracker lists.",
         missing.concat()
     )))
@@ -555,14 +581,15 @@ fn build_tracker_with_auth(
         }
         TrackerKind::GitLab => {
             let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
-                .with_labels(config.labels.clone());
-            Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
+                .with_labels(config.labels.clone())
+                .with_backlog(config.tracker.backlog());
+            Ok(Box::new(gitlab.with_queue(config.queue_filter(), config.tracker.effective_maintainer(repo_id))))
         }
         TrackerKind::Linear => Ok(Box::new(linear_tracker(config, machine)?)),
         TrackerKind::Forgejo => {
             let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
                 .with_labels(config.labels.clone())
-                .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
+                .with_queue(config.queue_filter(), config.tracker.effective_maintainer(repo_id));
             Ok(Box::new(StagedForgejoTracker::new(adapter, stage_store(ledger_path)?)))
         }
     }
@@ -571,7 +598,8 @@ fn build_tracker_with_auth(
 fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfig) -> GitHubAdapter {
     github
         .with_labels(config.labels.clone())
-        .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
+        .with_backlog(config.tracker.backlog())
+        .with_queue(config.queue_filter(), config.tracker.effective_maintainer(repo_id))
 }
 
 /// Returns the GitHub auth the caller already resolved, or else resolves `machine`'s.
@@ -588,7 +616,7 @@ pub(crate) fn build_linear_tracker(
 }
 
 fn linear_tracker(config: &ProjectConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {
-    Ok(linear_adapter(&config.tracker, machine)?.with_labels(config.labels.clone()).with_pickup(config.pickup_filter()))
+    Ok(linear_adapter(&config.tracker, machine)?.with_labels(config.labels.clone()).with_queue(config.queue_filter()))
 }
 
 /// Builds the Linear adapter for `tracker`, acting as `machine`'s identity.
@@ -875,19 +903,19 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_that_drops_pickup_while_the_daemon_runs_is_refused() {
+    fn a_manifest_that_drops_queue_while_the_daemon_runs_is_refused() {
         // Setup
         let machine = DaemonConfig::parse("").expect("machine config");
         let repo = RepoId::parse("acme/widgets").expect("repo");
-        let without_pickup = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
+        let without_queue = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
 
         // Execute
-        let project = LoadedProject { repo, path: PathBuf::from("/src/widgets"), config: without_pickup };
+        let project = LoadedProject { repo, path: PathBuf::from("/src/widgets"), config: without_queue };
         let refused = reconnect_project(&machine, project, None);
 
         // Assert
-        let message = refused.expect_err("no [pickup]").to_string();
-        assert!(message.contains("lacks [pickup]"), "{message}");
+        let message = refused.expect_err("no [queue]").to_string();
+        assert!(message.contains("lacks [queue]"), "{message}");
         assert!(message.contains("acme/widgets: /src/widgets/.agents/egregore.toml"), "{message}");
     }
 }

@@ -33,8 +33,13 @@ export const drafting = Base => class extends Base {
   // Runs after each draw, because a draw may start no task itself.
   finishDraw(cx) {
     this.fields.finish(cx);
-    if (this.isStale) this.savebar.preview(cx);
+    if (this.isStale) this.recheck(cx);
     this.isStale = false;
+  }
+
+  // Asks again what the draft does, because the files under it changed.
+  recheck(cx) {
+    this.savebar.preview(cx);
   }
 
   shortName(project) {

@@ -4,7 +4,7 @@
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
 //! `openArchonTerminal`, `messageArchon`, `dismissMail`, `start`, `pause`, `resume`, `hold`, `release`, `addToQueue`,
 //! `removeFromQueue`, `bringBackRemoved`, `approvePullRequest`, and `sendBackPullRequest`.
-//! `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `issuesOutsideQueue` read too, but resolve once like an
+//! `queryMetrics`, `queueChoices`, `countPassingFilter`, and `issuesOutsideQueue` read too, but resolve once like an
 //! action, because no mod reads the same question again and again.
 use crate::mods::to_host;
 use egregore_contracts::{issue_control::IssueActionKind, pull_request_control::PullRequestAction};
@@ -57,8 +57,8 @@ pub(crate) enum Act {
     BringBackRemoved { project: String },
     ChangePullRequest { work: Value, action: PullRequestAction },
     IssuesOutsideQueue { query: String },
-    PickupChoices { project: String },
-    CountPassingPickup { project: String, pickup: Value },
+    QueueChoices { project: String },
+    CountPassingFilter { project: String, queue: Value },
 }
 
 impl Act {
@@ -66,8 +66,8 @@ impl Act {
     pub(crate) fn refused_in_check(&self) -> &'static str {
         match self {
             Self::QueryMetrics { .. }
-            | Self::PickupChoices { .. }
-            | Self::CountPassingPickup { .. }
+            | Self::QueueChoices { .. }
+            | Self::CountPassingFilter { .. }
             | Self::IssuesOutsideQueue { .. } => "A check reads nothing from the daemon.",
             _ => "A check changes nothing in the daemon or on the board.",
         }

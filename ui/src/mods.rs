@@ -2124,14 +2124,14 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             }),
         )
         .async_function(
-            "pickupChoices",
-            daemon_action(machine.clone(), |a| Ok(daemon::Act::PickupChoices { project: a.string(0)?.to_owned() })),
+            "queueChoices",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::QueueChoices { project: a.string(0)?.to_owned() })),
         )
         .async_function(
-            "countPassingPickup",
+            "countPassingFilter",
             daemon_action(machine, |a| {
-                let pickup = a.get(1).map(from_host).unwrap_or(Value::Null);
-                Ok(daemon::Act::CountPassingPickup { project: a.string(0)?.to_owned(), pickup })
+                let queue = a.get(1).map(from_host).unwrap_or(Value::Null);
+                Ok(daemon::Act::CountPassingFilter { project: a.string(0)?.to_owned(), queue })
             }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))

@@ -561,7 +561,7 @@ fn a_missing_claim_is_recorded_before_the_same_pass_returns_the_issue() -> TestR
 
     // Assert
     let stages: Vec<Stage> = factory.app.tracker.list_open_issues()?.iter().map(|issue| issue.stage).collect();
-    assert_eq!(stages, [Stage::Ready]);
+    assert_eq!(stages, [Stage::UnderSpecified]);
     assert!(factory.ledger.is_effect_applied(&claim)?);
     Ok(())
 }

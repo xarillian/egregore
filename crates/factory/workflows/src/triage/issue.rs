@@ -193,7 +193,7 @@ fn ask_classifiers(
 /// Writes nothing about an issue outside the triage stage.
 ///
 /// An issue is sent back instead of asked about where nothing would act on an answer: without `stores`, as in CI, and
-/// on a tracker whose issues the daemon does not triage at pickup.
+/// on a tracker whose issues the daemon does not triage in the queue.
 ///
 /// # Errors
 ///
@@ -219,7 +219,7 @@ pub(crate) fn publish_judgement(
         stores.withdraw_questions_about(repo, &issue.id)?;
     }
     if result == IssueResult::Ask {
-        if let Some(stores) = stores.filter(|_| config.tracker.kind.triages_at_pickup()) {
+        if let Some(stores) = stores.filter(|_| config.tracker.kind.triages_queued_issues()) {
             let thread = stores.ask_about(repo, issue, &reasons)?;
             return Ok(IssueTriageOutcome::Asked { thread, reasons });
         }

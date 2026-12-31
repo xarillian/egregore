@@ -279,8 +279,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("needsKey", |_| Ok(HostValue::Bool(true)))
         .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))
         .async_function("projectAt", |_| Ok(std::future::ready(Ok(HostValue::Null))))
-        .async_function("pickupChoices", |_| Ok(std::future::ready(Ok(HostValue::Null))))
-        .async_function("countPassingPickup", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("queueChoices", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("countPassingFilter", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("previewConfig", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("saveConfig", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("usage", |_| {

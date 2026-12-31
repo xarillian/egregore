@@ -182,7 +182,7 @@ pub(crate) fn ci_repair(
 /// Returns whether `pr`'s head has failed lints, failed CI, or a sent-back change that a repair takes, now or once a
 /// newer run ends.
 pub(crate) fn has_repair_cause(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    // Count a send-back that no agent may take yet, since the tracker is asked about `[pickup]` only for a cause.
+    // Count a send-back that no agent may take yet, since the tracker is asked about `[queue]` only for a cause.
     send_back_of(world, project, pr).is_some() || repair_cause(world, project, pr).is_some()
 }
 

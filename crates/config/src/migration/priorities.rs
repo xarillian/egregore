@@ -15,8 +15,8 @@ const OLD_KEYS: [&str; 4] = ["priority_0", "priority_1", "priority_2", "priority
 /// The names of the four priorities before a project could rename them.
 const CANONICAL: [&str; 4] = ["p0", "p1", "p2", "p3"];
 
-/// `[pickup] priority`, which always held the project's own names.
-const PICKUP: (&str, &str) = ("pickup", "priority");
+/// `[queue] priority`, which always held the project's own names.
+const QUEUE: (&str, &str) = ("queue", "priority");
 
 /// `[review] thorough_priorities`, which matched [`CANONICAL`] in any case, whatever the project's own names were.
 const THOROUGH: (&str, &str) = ("review", "thorough_priorities");
@@ -36,7 +36,7 @@ fn first_old_name(table: &toml::Table) -> Option<String> {
     if table.get("tracker")?.get("kind")?.as_str() != Some("linear") {
         return None;
     }
-    [PICKUP, THOROUGH].into_iter().find_map(|(holder, key)| {
+    [QUEUE, THOROUGH].into_iter().find_map(|(holder, key)| {
         let entries = table.get(holder)?.get(key)?.as_array()?;
         let old = entries.iter().filter_map(toml::Value::as_str).find(|entry| canonical_position(entry).is_some())?;
         Some(format!("\"{old}\" in {holder}.{key} on Linear"))
@@ -107,7 +107,7 @@ fn use_linear_priorities(document: &mut DocumentMut, set: &[&str], old: &[String
         }
         changes.push(format!("Deleted {}, because a project on Linear uses Linear's own priorities.", dotted(set)));
     }
-    changes.extend(rename_entries(document, PICKUP, |entry| {
+    changes.extend(rename_entries(document, QUEUE, |entry| {
         let position = old.iter().position(|name| name == entry.trim())?;
         LINEAR_PRIORITIES.get(position).map(|name| (*name).to_owned())
     }));

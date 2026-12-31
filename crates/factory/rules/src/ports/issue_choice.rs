@@ -12,7 +12,7 @@ use crate::error::Result;
 
 use super::{IssueId, RepoId};
 
-/// The operator's word on whether the queue lists an issue, whatever `[pickup]` matches. Times are Unix epoch seconds.
+/// The operator's word on whether the queue lists an issue, whatever `[queue]` matches. Times are Unix epoch seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueChoice {
@@ -139,7 +139,7 @@ impl IssueChoice {
         matches!(self.queue, Some(QueueChoice::Removed { .. }))
     }
 
-    /// Returns whether the queue lists the issue whatever `[pickup]` matches.
+    /// Returns whether the queue lists the issue whatever `[queue]` matches.
     #[must_use]
     pub const fn is_added(&self) -> bool {
         matches!(self.queue, Some(QueueChoice::Added { .. } | QueueChoice::Taken))
@@ -219,7 +219,7 @@ impl ChosenIssue {
         self.choice.held_at.is_some() || self.just_released(now).is_some()
     }
 
-    /// Returns whether the queue lists the issue whatever `[pickup]` matches: the operator added it, or started it.
+    /// Returns whether the queue lists the issue whatever `[queue]` matches: the operator added it, or started it.
     #[must_use]
     pub fn is_in_queue(&self) -> bool {
         self.choice.is_added() || self.has_start()

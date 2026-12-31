@@ -171,7 +171,7 @@ fn report_from_a_ledger_project_files_nothing() {
 
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
-    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
+    assert!(stdout.contains("files no snags as issues"), "{stdout}");
     assert!(!stdout.contains(" and filed "), "{stdout}");
 }
 
@@ -179,8 +179,10 @@ fn report_from_a_ledger_project_files_nothing() {
 fn report_files_on_the_projects_own_gitlab_tracker() {
     // Setup
     let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
-    let manifest =
-        format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
+    let manifest = format!(
+        "[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n\n[snags]\nfile_issues = true\n",
+        gitlab.base_url
+    );
     let project = ScratchProject::new("snag-gitlab", Some(&manifest)).expect("project");
     project.git(&["remote", "set-url", "origin", "git@gitlab.example.com:platform/billing.git"]).expect("origin");
 
@@ -208,8 +210,10 @@ fn report_files_on_the_projects_own_gitlab_tracker() {
 fn report_files_the_projects_snag_template_and_warns_about_the_placeholder_it_leaves() {
     // Setup
     let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
-    let manifest =
-        format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
+    let manifest = format!(
+        "[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n\n[snags]\nfile_issues = true\n",
+        gitlab.base_url
+    );
     let project = ScratchProject::new("snag-template", Some(&manifest)).expect("project");
     let template = project.path.join(".agents/templates/snag.md");
     fs::create_dir_all(template.parent().expect("parent")).expect("templates");
@@ -234,7 +238,9 @@ fn report_files_the_projects_snag_template_and_warns_about_the_placeholder_it_le
 #[test]
 fn a_snag_template_that_cannot_be_read_keeps_the_snag_in_the_ledger_and_names_the_file() {
     // Setup
-    let project = ScratchProject::new("snag-dangling", Some("[tracker]\nkind = \"github\"\n")).expect("project");
+    let project =
+        ScratchProject::new("snag-dangling", Some("[tracker]\nkind = \"github\"\n[snags]\nfile_issues = true\n"))
+            .expect("project");
     let template = project.path.join(".agents/templates/snag.md");
     fs::create_dir_all(template.parent().expect("parent")).expect("templates");
     std::os::unix::fs::symlink("/nonexistent/snag.md", &template).expect("link");
@@ -256,8 +262,10 @@ fn report_on_a_forgejo_project_keeps_the_issues_stage_in_the_named_ledger() {
     let forgejo =
         ScriptedServer::start(&[r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#, r#"{"number":8}"#])
             .expect("forgejo");
-    let manifest =
-        format!("[forge]\nkind = \"forgejo\"\nhost = \"{}\"\n\n[tracker]\nkind = \"forgejo\"\n", forgejo.base_url);
+    let manifest = format!(
+        "[forge]\nkind = \"forgejo\"\nhost = \"{}\"\n\n[tracker]\nkind = \"forgejo\"\n\n[snags]\nfile_issues = true\n",
+        forgejo.base_url
+    );
     let project = ScratchProject::new("snag-forgejo", Some(&manifest)).expect("project");
 
     // Execute
@@ -273,7 +281,7 @@ fn report_on_a_forgejo_project_keeps_the_issues_stage_in_the_named_ledger() {
 
 #[test]
 fn report_from_a_checkout_without_an_origin_names_the_project_by_its_directory() {
-    let project = ScratchProject::new("snag-no-origin", Some("default_branch = \"main\"\n")).expect("project");
+    let project = ScratchProject::new("snag-no-origin", Some("[snags]\nfile_issues = true\n")).expect("project");
     project.git(&["remote", "remove", "origin"]).expect("remove origin");
 
     let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
@@ -288,7 +296,8 @@ fn report_from_a_checkout_without_an_origin_names_the_project_by_its_directory()
 
 #[test]
 fn report_on_a_linear_project_without_credentials_names_the_team() {
-    let manifest = "[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+    let manifest =
+        "[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[snags]\nfile_issues = true\n";
     let project = ScratchProject::new("snag-linear", Some(manifest)).expect("project");
 
     let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
@@ -301,7 +310,7 @@ fn report_on_a_linear_project_without_credentials_names_the_team() {
 
 #[test]
 fn report_to_a_linear_project_without_credentials_names_the_project() {
-    let manifest = "[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"\n";
+    let manifest = "[snags]\nfile_issues = true\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"\n";
     let project = ScratchProject::new("snag-linear-project", Some(manifest)).expect("project");
 
     let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
@@ -313,7 +322,7 @@ fn report_to_a_linear_project_without_credentials_names_the_project() {
 
 #[test]
 fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
-    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let manifest = "[snags]\nfile_issues = true\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
     let project = ScratchProject::new("snag-no-token", Some(manifest)).expect("project");
 
     let output = project.report(&project.path, &[], &[]).expect("run egregore");
@@ -327,7 +336,7 @@ fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
 
 #[test]
 fn report_with_no_issue_flag_stays_quiet_about_the_target() {
-    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let manifest = "[snags]\nfile_issues = true\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
     let project = ScratchProject::new("snag-no-issue", Some(manifest)).expect("project");
 
     let output = project.report(&project.path, &["--no-issue"], &[]).expect("run egregore");
@@ -340,7 +349,7 @@ fn report_with_no_issue_flag_stays_quiet_about_the_target() {
 
 #[test]
 fn report_of_an_already_filed_snag_stays_quiet_about_the_target() {
-    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let manifest = "[snags]\nfile_issues = true\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
     let project = ScratchProject::new("snag-already-filed", Some(manifest)).expect("project");
     let ledger = SqliteLedger::open(&project.ledger()).expect("ledger");
     let fingerprint = snag_fingerprint(SnagKind::Repair, SOURCE_REPO, SUMMARY);
@@ -366,7 +375,7 @@ fn report_of_an_already_filed_snag_stays_quiet_about_the_target() {
 
 #[test]
 fn report_with_an_invalid_snags_repo_fails_before_recording() {
-    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"not-a-repo\"\n";
+    let manifest = "[snags]\nfile_issues = true\ntarget = \"github\"\nrepo = \"not-a-repo\"\n";
     let project = ScratchProject::new("snag-bad-target", Some(manifest)).expect("project");
 
     let output = project.report(&project.path, &[], &[]).expect("run egregore");
@@ -396,7 +405,8 @@ fn report_follows_the_machine_configs_default_snag_target() {
     let project = ScratchProject::new("snag-default", Some("")).expect("project");
     let machine = project.path.join(".config/egregore");
     fs::create_dir_all(&machine).expect("config directory");
-    fs::write(machine.join("config.toml"), "[defaults.snags]\ntarget = \"ledger\"\n").expect("machine config");
+    fs::write(machine.join("config.toml"), "[defaults.snags]\nfile_issues = true\ntarget = \"ledger\"\n")
+        .expect("machine config");
 
     // Execute
     let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
@@ -404,7 +414,7 @@ fn report_follows_the_machine_configs_default_snag_target() {
     // Assert
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
-    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
+    assert!(stdout.contains("files no snags as issues"), "{stdout}");
 }
 
 #[test]
@@ -412,7 +422,8 @@ fn report_in_a_sandbox_follows_the_defaults_the_daemon_handed_over() {
     // Setup
     let project = ScratchProject::new("snag-handed-over", Some("")).expect("project");
     let handed_over = project.path.join("manifest_defaults.toml");
-    fs::write(&handed_over, "[defaults.snags]\ntarget = \"ledger\"\n").expect("handed-over defaults");
+    fs::write(&handed_over, "[defaults.snags]\nfile_issues = true\ntarget = \"ledger\"\n")
+        .expect("handed-over defaults");
     let handed_over = handed_over.display().to_string();
 
     // Execute
@@ -423,7 +434,7 @@ fn report_in_a_sandbox_follows_the_defaults_the_daemon_handed_over() {
     // Assert
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
-    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
+    assert!(stdout.contains("files no snags as issues"), "{stdout}");
 }
 
 /// Two projects that one machine config lists. Snags are reported from `current` and are about `named`.
@@ -451,7 +462,9 @@ impl TwoProjects {
 }
 
 fn gitlab_manifest(host: &str) -> String {
-    format!("[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n\n[tracker]\nkind = \"gitlab\"\n")
+    format!(
+        "[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n\n[tracker]\nkind = \"gitlab\"\n\n[snags]\nfile_issues = true\n"
+    )
 }
 
 const TO_THE_LEDGER: &str = "[snags]\ntarget = \"ledger\"\n";
@@ -496,7 +509,7 @@ fn a_snag_about_a_named_project_that_keeps_its_snags_is_not_filed_on_the_current
     // Assert
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
-    assert!(stdout.contains("snags.target = \"ledger\" for the checkout of acme/tool"), "{stdout}");
+    assert!(stdout.contains("no snags as issues for the checkout of acme/tool"), "{stdout}");
     assert_eq!(gitlab.requests(), [], "nothing was filed");
 }
 
@@ -521,7 +534,7 @@ fn a_named_projects_manifest_decides_even_in_a_hook_of_another_repository() {
 
     // Assert
     assert!(output.status.success(), "{output:?}");
-    assert!(stdout(&output).contains("snags.target = \"ledger\" for the checkout of acme/tool"), "{output:?}");
+    assert!(stdout(&output).contains("no snags as issues for the checkout of acme/tool"), "{output:?}");
     assert_eq!(gitlab.requests(), [], "nothing was filed");
 }
 

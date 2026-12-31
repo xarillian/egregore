@@ -414,8 +414,7 @@
       ]
     },
     "default_branch": {
-      "default": "main",
-      "description": "Branch that pull requests target and agents branch from.",
+      "description": "Branch that pull requests target and agents branch from. Defaults to the default branch that the repository has on its forge.",
       "type": [
         "string",
         "null"
@@ -693,7 +692,7 @@
         "null"
       ]
     },
-    "pickup": {
+    "queue": {
       "additionalProperties": false,
       "description": "Which issues the daemon may pick up. `egregore daemon run` refuses a project without it.",
       "properties": {
@@ -999,6 +998,14 @@
       "additionalProperties": false,
       "description": "Where `egregore snag` files snags about this project, and at which priorities.",
       "properties": {
+        "file_issues": {
+          "default": false,
+          "description": "Files each snag that an agent reports as an issue. While it is off, egregore records snags on this computer only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "improvement_priority": {
           "description": "Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list.",
           "type": [
@@ -1029,7 +1036,7 @@
         },
         "target": {
           "default": "tracker",
-          "description": "Where snags go.",
+          "description": "Where snags go while `file_issues` is on.",
           "enum": [
             "tracker",
             "ledger",
@@ -1158,7 +1165,7 @@
           ]
         },
         "not_ready_state": {
-          "description": "Linear state of an issue that failed triage. For Linear, defaults to `Todo`.",
+          "description": "Where an issue that is not ready for an agent waits: a GitHub status, a GitLab label, or a Linear state. Defaults to `Backlog` on GitHub, `egregore:under-specified` on GitLab, and `Todo` on Linear. Forgejo does not read it.",
           "type": [
             "string",
             "null"

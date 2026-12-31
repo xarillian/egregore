@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use egregore_contracts::FORGE_REQUEST_TIMEOUT;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
+use egregore_factory_rules::ports::RepoId;
 
 /// A forge's answer to one request.
 pub type Response = ureq::http::Response<ureq::Body>;
@@ -264,6 +265,22 @@ pub(crate) fn cached<K: Ord + Clone, V: Copy>(
     let resolved = resolve(key)?;
     cache.insert(key.clone(), resolved);
     Ok(resolved)
+}
+
+/// A repository, as every forge describes one.
+#[derive(serde::Deserialize)]
+pub(crate) struct Repository {
+    /// Absent, null, or empty while the repository has no branch.
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+impl Repository {
+    pub(crate) fn into_default_branch(self, repo: &RepoId) -> Result<String> {
+        self.default_branch
+            .filter(|branch| !branch.is_empty())
+            .ok_or_else(|| Error::Forge(format!("{repo} has no default branch")))
+    }
 }
 
 #[cfg(test)]

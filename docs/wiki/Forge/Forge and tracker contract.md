@@ -90,7 +90,7 @@ On GitHub, the stage is the issue's native status, the field GitHub shows on the
 
 | GitHub status | Stage the adapter reads | Written for stage |
 |---|---|---|
-| Backlog | None. The daemon never lists the issue | `UnderSpecified`, together with the `egregore:under-specified` label |
+| Backlog, or the one that `[tracker] not_ready_state` names | None. The daemon never lists the issue | `UnderSpecified`, together with the `egregore:under-specified` label |
 | Todo | `Triage` | `Triage` |
 | In progress | `InProgress` | `InProgress` |
 | In review | `InReview` | `InReview` |
@@ -102,11 +102,11 @@ GitLab stores the stage as one of the mutually exclusive labels `egregore:triage
 
 On GitLab and Linear, a move to `Ready` stands only when the maintainer made it. The maintainer is `[tracker] maintainer`, which Linear requires, or the repository owner on GitLab when it is unset. When anyone else, the agent identity included, moves an issue to `Ready`, the daemon's stage guard moves the issue back to its previous stage on its next pass, or to `Triage` when the previous stage was not `UnderSpecified`, and comments with the actor's name and the reason. The guard skips an issue whose history names no actor for the move. The guard acts only on issues the tracker lists, so on Linear it reverts and comments on only issues that pass the `[tracker]` `project` and `assignee` filters. The maintainer skips issue triage on those trackers by moving the issue to `Ready`: applying `egregore:implementation` on GitLab, or moving the issue to the ready state on Linear.
 
-`list_open_issues` lists every claimed issue, and only the unclaimed issues that pass the project's [[Pickup filter]]. Each adapter sends the filter to the tracker rather than filtering locally.
+`list_open_issues` lists every claimed issue, and only the unclaimed issues that pass the project's [[Queue filter]]. Each adapter sends the filter to the tracker rather than filtering locally.
 
-`issues_passing_pickup` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
+`issues_passing_filter` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
 
-`count_passing_pickup` returns how many open issues pass the filter, whatever their stage. Here the filter's `status` counts. `pickup_choices` returns what the open issues offer a filter: how many there are, their labels, who opened them, and the statuses of the tracker, which are empty on GitLab and Forgejo. Both read every page, and both leave out the same closed issues, Linear's duplicates included. The Filter panel of the [[Desktop window#Home page|window]] asks for both, and no pass of the daemon does.
+`count_passing_filter` returns how many open issues pass the filter, whatever their stage. Here the filter's `status` counts. `queue_choices` returns what the open issues offer a filter: how many there are, their labels, who opened them, and the statuses of the tracker, which are empty on GitLab and Forgejo. Both read every page, and both leave out the same closed issues, Linear's duplicates included. The Filter panel of the [[Desktop window#Home page|window]] asks for both, and no pass of the daemon does.
 
 `list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
 

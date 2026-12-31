@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::support::TestResult;
-use crate::support::pickup_fakes::{self, FakeIssue};
+use crate::support::queue_fakes::{self, FakeIssue};
 use crate::support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_reply,
     write_standard_classifiers,
@@ -32,12 +32,12 @@ struct Factory {
 
 impl Factory {
     fn new(prefix: &str) -> TestResult<Self> {
-        let server = pickup_fakes::github_serving(vec![FakeIssue::passing(ISSUE)], rest_of_github)?;
+        let server = queue_fakes::github_serving(vec![FakeIssue::passing(ISSUE)], rest_of_github)?;
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let work = TempRepo::new(prefix)?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         work.init_git_with_base("main")?;
         work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -73,7 +73,7 @@ esac
         let manifest = ProjectConfig::load_from_repo(&self.work.path)?;
         let base = &self.server.base_url;
         let github = GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok")
-            .with_pickup(manifest.pickup_filter(), manifest.tracker.effective_maintainer(&repo));
+            .with_queue(manifest.queue_filter(), manifest.tracker.effective_maintainer(&repo));
         let projects =
             [ProjectHandle { repo, path: self.work.path.clone(), config: manifest, tracker: &github, forge: &github }];
         let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));

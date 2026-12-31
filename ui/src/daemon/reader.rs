@@ -3,8 +3,8 @@
 use super::{
     Failure, Key, Update,
     actions::{
-        Action, Answered, BoardAction, DaemonAction, PickupQuestion, Queued, WorkRequest, ask_about_pickup,
-        change_board, change_daemon, change_work, open_terminal, perform_actions, query_metrics,
+        Action, Answered, BoardAction, DaemonAction, QueueQuestion, Queued, WorkRequest, ask_about_queue, change_board,
+        change_daemon, change_work, open_terminal, perform_actions, query_metrics,
     },
     json,
 };
@@ -22,7 +22,7 @@ use egregore_client::{
     rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_for_operator, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
-use egregore_contracts::pickup::PICKUP_TIME_LIMIT;
+use egregore_contracts::queue::QUEUE_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{FORGE_REQUEST_TIMEOUT, OPEN_TERMINAL_TIMEOUT};
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -48,7 +48,7 @@ pub(super) struct Reader {
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
     work_requests: mpsc::UnboundedSender<Queued<WorkRequest>>,
     tracker_requests: mpsc::UnboundedSender<Queued<WorkRequest>>,
-    pickup_questions: mpsc::UnboundedSender<Queued<PickupQuestion>>,
+    queue_questions: mpsc::UnboundedSender<Queued<QueueQuestion>>,
 }
 
 impl Reader {
@@ -62,7 +62,7 @@ impl Reader {
                 let queue = if request.may_ask_tracker() { &self.tracker_requests } else { &self.work_requests };
                 queue.send((request, answer)).is_ok()
             }
-            Action::Pickup(question) => self.pickup_questions.send((question, answer)).is_ok(),
+            Action::Queue(question) => self.queue_questions.send((question, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
         if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
@@ -80,8 +80,8 @@ const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// The daemon stops a query at [`QUERY_TIME_LIMIT`] and says so, which the window has to wait for.
 const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
-/// The daemon gives up on a tracker at [`PICKUP_TIME_LIMIT`] and says so.
-const PICKUP_ANSWER_WITHIN: Duration = PICKUP_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
+/// The daemon gives up on a tracker at [`QUEUE_TIME_LIMIT`] and says so.
+const QUEUE_ANSWER_WITHIN: Duration = QUEUE_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
 /// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
 const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
@@ -99,7 +99,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
     let (work_requests, for_work) = mpsc::unbounded_channel();
     let (tracker_requests, for_tracker) = mpsc::unbounded_channel();
-    let (pickup_questions, for_pickup) = mpsc::unbounded_channel();
+    let (queue_questions, for_queue) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
@@ -124,8 +124,8 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                         factory_changed.notify_one();
                     }
                 };
-                let pickup = Socket::answering_within("factory", PICKUP_ANSWER_WITHIN);
-                let on_pickup_question = |_: &PickupQuestion| {};
+                let queue = Socket::answering_within("factory", QUEUE_ANSWER_WITHIN);
+                let on_queue_question = |_: &QueueQuestion| {};
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
@@ -136,7 +136,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
                     () = perform_actions(Socket::new("factory"), change_work, for_work, on_work_request) => {}
                     () = perform_actions(tracker, change_work, for_tracker, on_work_request) => {}
-                    () = perform_actions(pickup, ask_about_pickup, for_pickup, on_pickup_question) => {}
+                    () = perform_actions(queue, ask_about_queue, for_queue, on_queue_question) => {}
                 }
             });
         })
@@ -147,7 +147,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
         daemon_actions,
         terminal_opens,
         metrics_queries,
-        pickup_questions,
+        queue_questions,
         work_requests,
         tracker_requests,
     })

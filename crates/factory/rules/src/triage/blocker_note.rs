@@ -5,7 +5,7 @@ pub const PASSED: &str = "Issue triage passed this issue.";
 
 /// Returns the triage feedback for a passing issue with `open_blockers`, or `None` when nothing blocks it.
 ///
-/// Triage passes an issue on its text alone, so the note is the only place a passing issue says why pickup waits.
+/// Triage passes an issue on its text alone, so the note is the only place a passing issue says why queue waits.
 #[must_use]
 pub fn blocker_note(open_blockers: &[String]) -> Option<String> {
     let (waits_on, once) = match open_blockers {

@@ -58,7 +58,7 @@ For the operator's GitHub token, `gh auth token` comes last.
 | A project that tracks issues in Linear | The identity's Linear secrets | The project waits |
 | `[snags]` that names a GitHub repository, when agents act as the operator | `GH_TOKEN` | The project's snags are not filed unless `gh` is logged in |
 | `[snags]` that names a Linear team | The identity's Linear secrets | The project's snags are not filed |
-| A project that triages with Jev in the daemon, which is so when the daemon triages its issues at pickup or [[triage review#Where it runs\|judges its pull requests]] | `TYPESAFE_API_KEY` | The project's triage fails |
+| A project that triages with Jev in the daemon, which is so when the daemon triages its issues in the queue or [[triage review#Where it runs\|judges its pull requests]] | `TYPESAFE_API_KEY` | The project's triage fails |
 
 A project that waits is left out of every pass, and the daemon runs for the others. This also holds with `--once`. The daemon warns `Agents cannot work on <repo>: <reason>`, and connects the project when the key arrives.
 

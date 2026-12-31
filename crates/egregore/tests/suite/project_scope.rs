@@ -14,8 +14,8 @@ use egregore_test_support::write_executable;
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// Points the forge and tracker at a closed local port so no pass reaches a real network.
-const GITLAB_MANIFEST: &str = "[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\n\
-                               [pickup]\nunfiltered = true\n";
+const GITLAB_MANIFEST: &str = "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\n\
+                               [queue]\nunfiltered = true\n";
 
 /// Holds a scratch directory unique to one test, with a failing `hc` on `PATH`, and removes it on drop.
 struct Scratch(PathBuf);
@@ -101,6 +101,24 @@ fn run_inside_an_unlisted_project_polls_only_that_project() {
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("[widgets]"), "{log}");
     assert!(!log.contains("[listed]"), "{log}");
+}
+
+#[test]
+fn a_project_whose_forge_does_not_name_its_default_branch_waits() {
+    // Setup
+    let scratch = Scratch::new().and_then(Scratch::with_no_terminals).expect("scratch");
+    let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
+    let unnamed = GITLAB_MANIFEST.replace("default_branch = \"main\"\n", "");
+    fs::write(widgets.join(".agents/egregore.toml"), unnamed).expect("manifest");
+    let config = scratch.machine_config(&[("acme/widgets", &widgets)]).expect("config");
+
+    // Execute
+    let output = scratch.egregore(&widgets, &["daemon", "run", "--once"], &config).expect("run egregore");
+
+    // Assert
+    let stderr = stderr(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr.contains("Agents cannot work on acme/widgets: its default branch cannot be read"), "{stderr}");
 }
 
 #[test]

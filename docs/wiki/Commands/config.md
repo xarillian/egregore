@@ -39,10 +39,11 @@ The command applies these rewrites:
 | Machine config | `[aeon] show = "demiurge"` or `[demiurge] show = "demiurge"` | Changed to `show = "aeon"`. |
 | Machine config | `[[role_slots]]` with `role = "demiurge"` | Changed to `role = "aeon"` (table and inline array forms). |
 | Either file | `[agents.demiurge]` | Renamed to `[agents.aeon]` in place, keeping nested subtables and comments. Refused if `[agents.aeon]` already exists. |
-| Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
-| Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
-| Manifest | `[labels] priority_0` to `priority_3` | One list, `[labels] priority`, in the place of the first old key, with the comments of all four above it. A key that was missing gives its old default, `p0` to `p3`. In `[review] thorough_priorities`, `p0` to `p3` become the names at those positions. When `[labels] priority` is already set, the command only deletes the old keys. On Linear, it deletes them, and `[pickup] priority` and `[review] thorough_priorities` get Linear's names. See [[Labels#Priorities]]. |
-| Manifest | On Linear, `p0` to `p3` in `[pickup] priority` or `[review] thorough_priorities` | `Urgent`, `High`, `Medium`, and `Low`, by position |
+| Manifest | `[pickup]` | Renamed to `[queue]` with its keys and comments. The command refuses a manifest that has both. |
+| Manifest | `[tracker] project` | Moved to `[queue] project`. On GitLab, `[queue]` has no project filter, so the command refuses the file and you set `[queue] labels` or `raw` yourself. |
+| Manifest | `[tracker] assignee` | Moved to `[queue] assignee` as a one-item list |
+| Manifest | `[labels] priority_0` to `priority_3` | One list, `[labels] priority`, in the place of the first old key, with the comments of all four above it. A key that was missing gives its old default, `p0` to `p3`. In `[review] thorough_priorities`, `p0` to `p3` become the names at those positions. When `[labels] priority` is already set, the command only deletes the old keys. On Linear, it deletes them, and `[queue] priority` and `[review] thorough_priorities` get Linear's names. See [[Labels#Priorities]]. |
+| Manifest | On Linear, `p0` to `p3` in `[queue] priority` or `[review] thorough_priorities` | `Urgent`, `High`, `Medium`, and `Low`, by position |
 | Manifest | `[spec] destination` | Deleted. Specs live in `egregore.db` (`specs` table) owned by `divining`. |
 | Either file | No `#:schema` first line | A first line `#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/<file>.schema.json`, where `<file>` is `machine` or `manifest`. Taplo and Tombi read the line and validate the file against the schema. |
 | Machine config | `[archons.<name>]` `memory_max`, `cpu_quota`, and `tasks_max` | Deleted. A share is a part of one machine, so the command converts no value. It prints each old value and names `memory_share` for `memory_max` and `cpu_share` for `cpu_quota`. Until you set one, only the shared limit applies to the archon. `tasks_max` has no replacement. See [[Usage optimization#CPU and memory limits]]. |
@@ -107,5 +108,5 @@ A key that no file sets and that has no default, or a file that does not load, g
 
 - [[Aeon configuration]]
 - [[Usage optimization]]
-- [[Pickup filter]]
+- [[Queue filter]]
 - [[sync, diagnose, tally]]

@@ -52,7 +52,7 @@ pub struct ProjectStatus {
     pub failed_runs: Vec<FailedTriageRun>,
     pub unjudged: Vec<UnjudgedPullRequest>,
     /// `None` when the issues could not be read, so nothing can be counted.
-    pub pickup: Option<PickupLine>,
+    pub queue: Option<QueueLine>,
     pub outlook: ProjectOutlook,
 }
 
@@ -74,9 +74,9 @@ pub struct IssueWait {
     pub ends_in_secs: Option<u64>,
 }
 
-/// How many open issues pass a project's `[pickup]` filter, or that the project has no such section.
+/// How many open issues pass a project's `[queue]` filter, or that the project has no such section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickupLine {
+pub enum QueueLine {
     Passing(usize),
     Missing,
 }
@@ -211,7 +211,7 @@ fn project_status(
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         unjudged: unjudged(project, view),
-        pickup: config.and_then(|config| pickup_line(project, config)),
+        queue: config.and_then(|config| queue_line(project, config)),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states, polling)),
     })
 }
@@ -246,13 +246,13 @@ fn unjudged(project: &ProjectWorld, view: &WorldView<'_>) -> Vec<UnjudgedPullReq
 
 /// Counts the listed issues that are not claimed: the tracker lists those only because they passed the filter, while it
 /// lists claimed issues whatever the filter says.
-fn pickup_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<PickupLine> {
-    if config.pickup.is_none() {
-        return Some(PickupLine::Missing);
+fn queue_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<QueueLine> {
+    if config.queue.is_none() {
+        return Some(QueueLine::Missing);
     }
     let issues = project.issues.as_ref()?;
     let filtered = |stage: Stage| Stage::OPEN.contains(&stage) && !stage.is_claimed();
-    Some(PickupLine::Passing(issues.iter().filter(|issue| filtered(issue.stage)).count()))
+    Some(QueueLine::Passing(issues.iter().filter(|issue| filtered(issue.stage)).count()))
 }
 
 fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
@@ -319,12 +319,12 @@ impl ProjectOutlook {
             .queue
             .dispatched
             .iter()
-            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.label())));
+            .map(|plan| issue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.label())));
         let waiting = self.queue.waiting.iter().map(|waiting| {
             let waits = waiting.conditions.iter();
             let waits: Vec<String> =
                 waits.map(|condition| IssueWait::new(condition, self.now_epoch_secs).to_string()).collect();
-            queue_line(&waiting.issue, &waits.join("; "))
+            issue_line(&waiting.issue, &waits.join("; "))
         });
         dispatched.chain(waiting).collect()
     }
@@ -493,7 +493,7 @@ impl ProjectStatus {
         let ProjectOutlook { repo, agents, pull_requests, .. } = &self.outlook;
         let branch = if self.default_branch_green { "green" } else { "red" };
         let mut lines = vec![format!("{repo} (default branch {branch})")];
-        lines.extend(self.pickup.map(|pickup| format!("  {}", pickup.line(repo))));
+        lines.extend(self.queue.map(|queue| format!("  {}", queue.line(repo))));
         let unjudged = self.unjudged.iter();
         lines.extend(unjudged.map(|pr| format!("  Review triage failed on #{}: {}", pr.number, pr.reason)));
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
@@ -522,7 +522,7 @@ fn section(lines: &mut Vec<String>, heading: &str, entries: impl Iterator<Item =
     }
 }
 
-fn queue_line(issue: &QueuedIssue, outlook: &str) -> String {
+fn issue_line(issue: &QueuedIssue, outlook: &str) -> String {
     format!("{} {}: {outlook}", issue.issue_id, issue.title)
 }
 
@@ -599,12 +599,12 @@ fn waits_phrase(waits: &[IssueWait]) -> String {
     phrases.join("; ")
 }
 
-impl PickupLine {
+impl QueueLine {
     fn line(self, repo: &RepoId) -> String {
         match self {
-            Self::Passing(1) => format!("Pickup for {repo}: 1 open issue passes the filter."),
-            Self::Passing(count) => format!("Pickup for {repo}: {count} open issues pass the filter."),
-            Self::Missing => format!("Pickup for {repo}: no [pickup] section, so egregore run will not start."),
+            Self::Passing(1) => format!("Queue for {repo}: 1 open issue passes the filter."),
+            Self::Passing(count) => format!("Queue for {repo}: {count} open issues pass the filter."),
+            Self::Missing => format!("Queue for {repo}: no [queue] section, so egregore run will not start."),
         }
     }
 }

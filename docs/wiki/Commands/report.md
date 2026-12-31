@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 Usage: `egregore snag --kind repair|improvement [--project <owner/repo> | --repo-path <path>] [--repo <owner/repo>] [--model <id>] [--hypothesis "<cause>"] [--no-issue] [--ledger <path>] "<summary>"`
 
-Records tool failures, stale documentation, host quirks, and workflow friction in SQLite. See [[Self-repair loops]]. `snag` files a new snag where the `[snags]` table of the project that it is about points. A project without `.agents/egregore.toml` keeps its snags in the local ledger, so a private repository's friction never reaches a public tracker by default. A filed snag issue waits unqueued until someone writes its acceptance criteria and queues it for triage, as [[Self-repair loops]] describes.
+Records tool failures, stale documentation, host quirks, and workflow friction in SQLite. See [[Self-repair loops]]. Snags stay in the local ledger by default. In a project that sets `[snags] file_issues = true`, `snag` also files each new one as an issue, where its `[snags]` table points. A filed snag issue waits unqueued until someone writes its acceptance criteria and queues it for triage, as [[Self-repair loops]] describes.
 
 ## The project of a snag
 

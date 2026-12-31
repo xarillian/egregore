@@ -425,20 +425,20 @@ fn linear_reply(request: &RecordedRequest) -> (u16, String) {
     (200, json!({ "data": data }).to_string())
 }
 
-/// Builds the adapter the way the CLI does, from the `[tracker]` and `[pickup]` tables of `manifest`.
+/// Builds the adapter the way the CLI does, from the `[tracker]` and `[queue]` tables of `manifest`.
 fn linear(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
     let config = ProjectConfig::parse(manifest)?;
     let auth = LinearAuth::ApiKey("lin_key".to_owned());
     Ok(LinearAdapter::with_graphql_url(auth, &server.base_url, config.tracker.states.clone())
         .with_tracker(&config.tracker)
-        .with_pickup(config.pickup_filter()))
+        .with_queue(config.queue_filter()))
 }
 
 #[test]
 fn linear_lists_an_issue_with_its_blockers_in_the_project_and_beyond_it() {
     // Setup
     let server = MockServer::start(linear_reply).expect("linear mock");
-    let tracker = linear(&format!("{ENG_TEAM}[pickup]\nproject = \"Graph\"\n"), &server).expect("adapter");
+    let tracker = linear(&format!("{ENG_TEAM}[queue]\nproject = \"Graph\"\n"), &server).expect("adapter");
 
     // Execute
     let related = tracker.list_blocking_relations(FinishedIssues::Blocking).expect("relations");

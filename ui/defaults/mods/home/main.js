@@ -147,8 +147,6 @@ class HomePage extends AnsweringPage {
   togglePanel(panel, cx) {
     this.handle.focus();
     this.filter.press(() => {
-      // The bar of a finished save goes with the panel. One with a draft stays.
-      if (this.panel === "filter") this.filter.savebar.dismiss();
       this.panel = this.panel === panel ? null : panel;
     }, cx);
   }

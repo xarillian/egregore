@@ -95,8 +95,8 @@ impl SnagProject {
         let config = ProjectConfig::load_layered(root, defaults)?;
         Ok(match &config.snags.target {
             SnagTarget::Ledger => SnagFiling::LedgerOnly(format!(
-                "snags.target = \"ledger\" for {}, set in its .agents/egregore.toml or in the machine config's \
-                 [defaults.snags]",
+                "egregore files no snags as issues for {}. To file them, set file_issues = true and a target other than \
+                 \"ledger\" under [snags] in its .agents/egregore.toml, or under [defaults.snags] in the machine config",
                 self.checkout
             )),
             SnagTarget::GitHub(repo) => {
@@ -138,7 +138,7 @@ impl SnagProject {
                 |team| {
                     linear_destination(
                         team,
-                        config.pickup.as_ref().and_then(egregore_factory_rules::pickup::PickupFilter::project),
+                        config.queue.as_ref().and_then(egregore_factory_rules::queue::QueueFilter::project),
                     )
                 },
             );
@@ -309,6 +309,7 @@ mod tests {
             path: PathBuf::from("/none"),
             max_concurrent: None,
             archons: Vec::new(),
+            agents: egregore_config::environment::AgentsConfig::new(),
         };
         let project = SnagProject::named(&entry).expect("project");
         let config = |labels: &str| {

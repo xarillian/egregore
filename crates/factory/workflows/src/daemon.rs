@@ -97,7 +97,7 @@ pub struct DaemonDeps<'a> {
     /// What agents and the operator say to each other.
     pub board: &'a dyn BoardStore,
     pub log: &'a dyn DaemonLog,
-    /// Judges the issues the daemon triages at pickup, and the pull requests it reviews.
+    /// Judges the issues the daemon triages in the queue, and the pull requests it reviews.
     pub decision_model: DecisionModel<'a>,
     /// `None` for a caller that applies no effects, such as `egregore status`.
     pub review: Option<ReviewTools<'a>>,

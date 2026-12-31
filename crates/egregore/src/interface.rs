@@ -69,8 +69,8 @@ use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::operator_login::OperatorLogins;
-use crate::pickup_viewer::{PickupSources, pickup_viewer_client};
 use crate::pull_request_control::{PullRequestControl, PullRequestControlSources};
+use crate::queue_viewer::{QueueSources, queue_viewer_client};
 use crate::rpc::{call, call_if_live};
 use crate::snag_desk::SnagDesks;
 use crate::usage_viewer::{UsageSources, usage_viewer_client};
@@ -213,7 +213,7 @@ impl DaemonRpcHost {
             home,
             zone: TimeZone::system(),
         };
-        let pickup = PickupSources::new(issue_config.clone(), db_path.to_path_buf());
+        let queue = QueueSources::new(issue_config.clone(), db_path.to_path_buf());
         let host = RpcThread {
             sockets: sockets.clone(),
             divining,
@@ -228,7 +228,7 @@ impl DaemonRpcHost {
             metrics,
             issues,
             pull_requests,
-            pickup,
+            queue,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -283,7 +283,7 @@ struct RpcThread {
     metrics: MetricsSources,
     issues: IssueControlSources,
     pull_requests: PullRequestControlSources,
-    pickup: PickupSources,
+    queue: QueueSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -319,7 +319,7 @@ impl RpcThread {
                 metrics: metrics_viewer_client(self.metrics),
                 issues: issues.client(),
                 pull_requests: pull_requests.client(),
-                pickup: pickup_viewer_client(self.pickup),
+                queue: queue_viewer_client(self.queue),
             };
             let factory = (self.graphs, viewers);
             let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);

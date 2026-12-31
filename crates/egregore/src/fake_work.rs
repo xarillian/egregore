@@ -98,7 +98,7 @@ pub(crate) fn listing(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         default_branch_failure: Observed::Fresh(None),
         issues: Observed::Fresh(issues),
         unstaged: BTreeSet::new(),
-        pickup_issues: Observed::Skipped,
+        queue_issues: Observed::Skipped,
         closed_issues: Observed::Fresh(Vec::new()),
         open_prs: Observed::Fresh(Vec::new()),
         closed_prs: Observed::Fresh(Vec::new()),

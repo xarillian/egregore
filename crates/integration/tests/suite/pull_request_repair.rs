@@ -1,4 +1,4 @@
-//! The daemon repairs the failed CI and the conflicts of every pull request whose issue passes `[pickup]`, whether a
+//! The daemon repairs the failed CI and the conflicts of every pull request whose issue passes `[queue]`, whether a
 //! person or an agent opened it, and starts no agent on any other (#747).
 
 use egregore_contracts::ISSUE_ENV;
@@ -7,7 +7,7 @@ use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{IssueId, LedgerStore, PullRequestOrigin, RepoId, WorktreeManager};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::support::pickup_fakes::FakeIssue;
+use crate::support::queue_fakes::FakeIssue;
 use crate::support::repair_factory::{Factory, Fault, FilterQuery, Forge, ServedPullRequest, minted};
 use crate::support::{TestResult, git_in};
 
@@ -182,7 +182,7 @@ fn a_failed_filter_query_logs_a_fault_and_the_next_good_pass_launches() -> TestR
     // Assert
     assert_eq!((while_down, once_up), (Vec::new(), vec![50]));
     let messages = factory.log_messages()?;
-    assert!(messages.iter().any(|m| m.starts_with("check issues against pickup fault:")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.starts_with("check issues against queue fault:")), "{messages:?}");
     Ok(())
 }
 

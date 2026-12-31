@@ -260,7 +260,11 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let StageMove { issue_id, pr_number, cause, to } = moved;
         let project = self.project(repo)?;
-        let transition = attempt("move issue stage", project.tracker.set_stage(issue_id, *to))?;
+        let applied = match cause {
+            PullRequestEvent::ClosedUnmerged => project.tracker.return_to_backlog(issue_id),
+            PullRequestEvent::Reopened | PullRequestEvent::AwaitsReview => project.tracker.set_stage(issue_id, *to),
+        };
+        let transition = attempt("move issue stage", applied)?;
         let event =
             DaemonEvent::IssueMoved { repo, issue_id, pr_number: *pr_number, cause: *cause, transition: &transition };
         self.log(&event)?;

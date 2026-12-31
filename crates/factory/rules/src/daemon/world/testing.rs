@@ -34,7 +34,7 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         default_branch_failure: Observed::Fresh(None),
         issues: Observed::Fresh(Vec::new()),
         unstaged: BTreeSet::new(),
-        pickup_issues: Observed::Fresh(BTreeSet::new()),
+        queue_issues: Observed::Fresh(BTreeSet::new()),
         closed_issues: Observed::Fresh(Vec::new()),
         open_prs: Observed::Fresh(Vec::new()),
         closed_prs: Observed::Fresh(Vec::new()),

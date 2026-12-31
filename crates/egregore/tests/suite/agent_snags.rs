@@ -2,7 +2,6 @@
 //! database and files it for the project that the snag is about.
 
 use std::fs;
-use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Output;
@@ -224,8 +223,8 @@ fn an_archons_snag_from_an_unlisted_project_that_files_none_reaches_the_daemons_
     let factory = start("snag-unlisted")?;
     let site = factory.root.join("site");
     add_checkout(&site, "site", "http://127.0.0.1:9")?;
-    let mut manifest = fs::OpenOptions::new().append(true).open(site.join(".agents/egregore.toml"))?;
-    manifest.write_all(b"[snags]\ntarget = \"ledger\"\n")?;
+    let manifest = site.join(".agents/egregore.toml");
+    fs::write(&manifest, fs::read_to_string(&manifest)?.replace("file_issues = true", "file_issues = false"))?;
 
     // Execute
     let unfiled = text(&report_as_herald(&factory, "site")?);
@@ -235,7 +234,7 @@ fn an_archons_snag_from_an_unlisted_project_that_files_none_reaches_the_daemons_
 
     // Assert
     assert_eq!(first, [by("acme/site", "herald", None)]);
-    assert!(unfiled.contains("snags.target = \"ledger\""), "{unfiled}");
+    assert!(unfiled.contains("files no snags as issues"), "{unfiled}");
     assert!(already_filed.contains("occurrences: 2") && !already_filed.contains("No issue"), "{already_filed}");
     Ok(())
 }

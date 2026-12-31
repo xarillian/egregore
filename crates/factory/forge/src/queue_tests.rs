@@ -1,11 +1,11 @@
-//! How each tracker adapter asks which issues pass `[pickup]`, and what it takes from the answer.
+//! How each tracker adapter asks which issues pass `[queue]`, and what it takes from the answer.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, StageStore};
+use egregore_factory_rules::queue::QueueFilter;
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use serde_json::{Value, json};
@@ -20,9 +20,9 @@ fn repo() -> RepoId {
     RepoId::parse("acme/app").expect("repo")
 }
 
-fn filter(tracker: &str, pickup: &str) -> PickupFilter {
-    let manifest = format!("[tracker]\nkind = \"{tracker}\"\nteam_key = \"OPS\"\n[pickup]\n{pickup}\n");
-    ProjectConfig::parse(&manifest).expect("manifest").pickup_filter()
+fn filter(tracker: &str, queue: &str) -> QueueFilter {
+    let manifest = format!("[tracker]\nkind = \"{tracker}\"\nteam_key = \"OPS\"\n[queue]\n{queue}\n");
+    ProjectConfig::parse(&manifest).expect("manifest").queue_filter()
 }
 
 fn serving(answer: impl Fn(&RecordedRequest) -> Value + Send + Sync + 'static) -> MockHttpServer {
@@ -35,7 +35,7 @@ fn variables(request: &RecordedRequest) -> Value {
 }
 
 fn asked(tracker: &dyn IssueTracker, issues: impl IntoIterator<Item = IssueId>) -> Vec<IssueId> {
-    let passing = tracker.issues_passing_pickup(&issues.into_iter().collect()).expect("issues that pass the filter");
+    let passing = tracker.issues_passing_filter(&issues.into_iter().collect()).expect("issues that pass the filter");
     passing.into_iter().collect()
 }
 
@@ -62,7 +62,7 @@ fn github_reads_the_pages_of_each_assignees_search_until_it_has_found_every_issu
         let server = serving(github_pages);
         let base = server.base_url();
         let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
-            .with_pickup(filter("github", "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\"]"), "austin");
+            .with_queue(filter("github", "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\"]"), "austin");
         let passing = asked(&github, numbers.iter().copied().map(IssueId::GitHub));
         let pages = server.requests().into_iter().map(|request| variables(&request)).map(|page| {
             let search = page["search"].as_str().unwrap_or_default().to_owned();
@@ -100,7 +100,7 @@ fn github_lists_the_open_issues_on_every_page_of_a_search() {
     });
     let base = server.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
-        .with_pickup(filter("github", "assignee = [\"@none\"]"), "austin");
+        .with_queue(filter("github", "assignee = [\"@none\"]"), "austin");
 
     // Execute
     let listed = github.list_open_issues().expect("open issues");
@@ -117,7 +117,7 @@ fn gitlab_asks_for_the_named_issues_at_any_stage_once_for_each_assignee() {
         if request.path.contains("assignee_username=alice") { json!([{ "iid": 7 }]) } else { json!([{ "iid": 9 }]) }
     });
     let gitlab = GitLabAdapter::with_api_base(repo(), server.base_url(), "tok")
-        .with_pickup(filter("gitlab", "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\"]"), "austin");
+        .with_queue(filter("gitlab", "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\"]"), "austin");
 
     // Execute
     let passing = asked(&gitlab, [7, 8, 9].map(IssueId::GitLab));
@@ -138,7 +138,7 @@ fn gitlab_lists_claimed_issues_without_the_filter_and_the_unclaimed_stages_with_
     // Setup
     let server = serving(|_| json!([]));
     let gitlab = GitLabAdapter::with_api_base(repo(), server.base_url(), "tok")
-        .with_pickup(filter("gitlab", "assignee = [\"alice\"]\nlabels = [\"agent\"]"), "austin");
+        .with_queue(filter("gitlab", "assignee = [\"alice\"]\nlabels = [\"agent\"]"), "austin");
 
     // Execute
     gitlab.list_open_issues().expect("open issues");
@@ -174,7 +174,7 @@ fn linear(server: &MockHttpServer) -> LinearAdapter {
     let config = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n").expect("manifest");
     let auth = LinearAuth::ApiKey("lin_key".to_owned());
     LinearAdapter::with_graphql_url(auth, server.base_url(), config.tracker.states.clone())
-        .with_pickup(filter("linear", "assignee = [\"@none\"]\nproject = \"Factory\""))
+        .with_queue(filter("linear", "assignee = [\"@none\"]\nproject = \"Factory\""))
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn linear_refuses_an_identifier_without_a_number() {
     let server = serving(linear_team);
     let issue = BTreeSet::from([IssueId::Linear("OPS".to_owned())]);
 
-    let refused = linear(&server).with_team_key(Some("OPS".to_owned())).issues_passing_pickup(&issue);
+    let refused = linear(&server).with_team_key(Some("OPS".to_owned())).issues_passing_filter(&issue);
 
     assert!(refused.expect_err("no number").to_string().contains("ends in no issue number"));
 }
@@ -240,7 +240,7 @@ fn forgejo_keeps_the_issues_asked_about_that_the_filter_admits_whether_or_not_th
         json!([issue(7, "agent"), issue(8, "other"), issue(9, "agent"), issue(10, "agent")])
     });
     let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok")
-        .with_pickup(filter("github", "labels = [\"agent\"]"), "austin");
+        .with_queue(filter("github", "labels = [\"agent\"]"), "austin");
 
     let stages = Stages::default();
     stages.set_stage(&repo(), &IssueId::Forgejo(7), Stage::InProgress).expect("stage");
@@ -261,12 +261,12 @@ fn an_issue_that_two_listed_assignees_hold_counts_once() {
     let on_gitlab = serving(|_| json!([{ "iid": 7 }]));
     let base = on_github.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
-        .with_pickup(filter("github", both), "austin");
+        .with_queue(filter("github", both), "austin");
     let gitlab =
-        GitLabAdapter::with_api_base(repo(), on_gitlab.base_url(), "tok").with_pickup(filter("gitlab", both), "austin");
+        GitLabAdapter::with_api_base(repo(), on_gitlab.base_url(), "tok").with_queue(filter("gitlab", both), "austin");
 
     // Execute
-    let counts = (github.count_passing_pickup().expect("count"), gitlab.count_passing_pickup().expect("count"));
+    let counts = (github.count_passing_filter().expect("count"), gitlab.count_passing_filter().expect("count"));
 
     // Assert
     assert_eq!(counts, (1, 1));
@@ -288,8 +288,8 @@ fn the_choices_come_from_open_issues_alone_and_name_a_github_app_as_a_search_doe
     let gitlab = GitLabAdapter::with_api_base(repo(), on_gitlab.base_url(), "tok");
 
     // Execute
-    let choices = github.pickup_choices().expect("choices");
-    let none = gitlab.pickup_choices().expect("choices");
+    let choices = github.queue_choices().expect("choices");
+    let none = gitlab.queue_choices().expect("choices");
 
     // Assert
     assert_eq!((choices.open, choices.creators), (3, vec!["app/servitor".to_owned(), "bob".to_owned()]));
@@ -327,15 +327,15 @@ fn forgejo_issues(request: &RecordedRequest) -> Value {
 fn forgejo_counts_the_open_issues_that_the_filter_admits_at_any_stage_and_offers_them_all() {
     // Setup
     let server = serving(forgejo_issues);
-    let pickup = filter("github", "labels = [\"agent\"]\ncreator = \"bob\"");
-    let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok").with_pickup(pickup, "austin");
+    let queue = filter("github", "labels = [\"agent\"]\ncreator = \"bob\"");
+    let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok").with_queue(queue, "austin");
     let stages = Stages::default();
     stages.set_stage(&repo(), &IssueId::Forgejo(7), Stage::InProgress).expect("stage");
     let tracker = StagedForgejoTracker::new(forgejo, Arc::new(stages));
 
     // Execute
-    let passing = tracker.count_passing_pickup().expect("count");
-    let choices = tracker.pickup_choices().expect("choices");
+    let passing = tracker.count_passing_filter().expect("count");
+    let choices = tracker.queue_choices().expect("choices");
 
     // Assert
     assert_eq!(passing, 2);
@@ -350,11 +350,11 @@ fn linear_counts_nothing_without_an_assignee_and_asks_for_no_issue() {
     let config = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n").expect("manifest");
     let auth = LinearAuth::ApiKey("lin_key".to_owned());
     let linear = LinearAdapter::with_graphql_url(auth, server.base_url(), config.tracker.states)
-        .with_pickup(filter("linear", "assignee = [\"@maintainer\"]"))
+        .with_queue(filter("linear", "assignee = [\"@maintainer\"]"))
         .with_team_key(Some("OPS".to_owned()));
 
     // Execute
-    let passing = linear.count_passing_pickup().expect("count");
+    let passing = linear.count_passing_filter().expect("count");
 
     // Assert
     assert_eq!(passing, 0);

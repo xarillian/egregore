@@ -583,7 +583,7 @@ default_effort = "high"
             "#11/lgbp-2 implement: working (antigravity gemini-4-neon high) [green]",
             "#11 stage: In progress [green]",
             "#10 wait: blocked by #99 [green]",
-            "#12 wait: it is not ready for pickup at stage under-specified [green]",
+            "#12 wait: it is not ready for the queue at stage under-specified [green]",
         ]
     );
 
@@ -799,7 +799,7 @@ fn linear_pass(
         LinearStates::default(),
     )
     .with_tracker(&config.tracker)
-    .with_pickup(config.pickup_filter());
+    .with_queue(config.queue_filter());
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
     let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
@@ -876,7 +876,7 @@ fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_noth
 }
 
 fn viewer_only() -> String {
-    format!("{LINEAR_MAINTAINER}\n[pickup]\nassignee = [\"@daemon\"]\n")
+    format!("{LINEAR_MAINTAINER}\n[queue]\nassignee = [\"@daemon\"]\n")
 }
 
 fn colleague() -> serde_json::Value {

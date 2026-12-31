@@ -489,7 +489,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         Resource::FailedRuns,
         Resource::TriageStatuses,
         Resource::LintReports,
-        Resource::PickupIssues,
+        Resource::QueueIssues,
         Resource::FailingSince,
         Resource::MentionedIssues,
     ];
@@ -507,7 +507,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
             Resource::OpenPrs,
             Resource::Worktrees,
             Resource::FailedRuns,
-            Resource::PickupIssues,
+            Resource::QueueIssues,
             Resource::FailingSince,
             Resource::MentionedIssues,
         ]

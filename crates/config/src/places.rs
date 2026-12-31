@@ -20,8 +20,8 @@ use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
 use crate::migration::ConfigFile;
-use crate::pickup::MISSING_PICKUP;
 use crate::project_archons::PROJECT_ARCHONS_DIR;
+use crate::queue::MISSING_QUEUE;
 use crate::roles::Role;
 use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
 use crate::schema::{Field, Source, checkout_fields, fields, layered_fields, leaves};
@@ -340,7 +340,7 @@ fn project_place(
     let layer = beside.filter(|_| config.is_some());
     let defaults = config.map(|config| config.defaults).unwrap_or_default();
     let loaded = ProjectConfig::layered(&text, &defaults);
-    let warning = loaded.as_ref().is_ok_and(|config| config.pickup.is_none()).then(|| MISSING_PICKUP.to_owned());
+    let warning = loaded.as_ref().is_ok_and(|config| config.queue.is_none()).then(|| MISSING_QUEUE.to_owned());
     let settings = manifest_settings(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()));
     let runs_in_ci = settings.get("review.runs").is_some_and(|runs| runs.value == "ci");
     let ci = runs_in_ci.then(|| checkout_fields(&path, &text, None)).transpose().unwrap_or(None);

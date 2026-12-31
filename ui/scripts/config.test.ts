@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, missingReviewers, pageWarning, pages, pairName, reviewerCells, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
-import { KEYS } from "../defaults/mods/home/pickup.js";
+import { KEYS } from "../defaults/mods/home/conditions.js";
 import { named, schema, source } from "./test-support";
 
 const APP = "acme/app";
@@ -198,47 +198,47 @@ test("removing a table drops the changes in it, and leaves a change only for a t
   expect(v.changes()).toEqual([{ path: CONFIG, key: ["strata", "old"], value: null }, { path: MANIFEST, key: ["agents", "spec", "mcp_servers", "docs"], value: null }]);
 });
 
-const PICKUP = ["pickup"];
-const inPickup = (v: Values) => v.changes().map(({ key, value }) => [dotted(key), value]);
+const QUEUE = ["queue"];
+const inQueue = (v: Values) => v.changes().map(({ key, value }) => [dotted(key), value]);
 
 test("a table is changed key by key, and only where it differs from the file", () => {
-  const v = values({ "pickup.labels": file(["agent"]), "pickup.raw": file("sort:x"), "pickup.priority": fallback(null) });
+  const v = values({ "queue.labels": file(["agent"]), "queue.raw": file("sort:x"), "queue.priority": fallback(null) });
 
-  v.setTable(APP, PICKUP, { labels: ["agent"], priority: ["p1"] });
+  v.setTable(APP, QUEUE, { labels: ["agent"], priority: ["p1"] });
 
-  expect(inPickup(v)).toEqual([["pickup.priority", ["p1"]], ["pickup.raw", null]]);
-  expect(v.table(APP, PICKUP)).toEqual({ labels: ["agent"], priority: ["p1"] });
+  expect(inQueue(v)).toEqual([["queue.priority", ["p1"]], ["queue.raw", null]]);
+  expect(v.table(APP, QUEUE)).toEqual({ labels: ["agent"], priority: ["p1"] });
 });
 
 test("a table put back to what the file says leaves no change", () => {
-  const v = values({ "pickup.labels": file(["agent"]) });
-  v.setTable(APP, PICKUP, { labels: ["later"], creator: "bob" });
+  const v = values({ "queue.labels": file(["agent"]) });
+  v.setTable(APP, QUEUE, { labels: ["later"], creator: "bob" });
 
-  v.setTable(APP, PICKUP, { labels: ["agent"] });
+  v.setTable(APP, QUEUE, { labels: ["agent"] });
 
   expect(v.count()).toBe(0);
 });
 
 test("an empty table is removed whole, and a table that the file does not have leaves no change", () => {
-  const [written, absent] = [values({ "pickup.labels": file(["agent"]), "pickup.raw": file("x") }), values()];
+  const [written, absent] = [values({ "queue.labels": file(["agent"]), "queue.raw": file("x") }), values()];
   for (const v of [written, absent]) {
-    v.setTable(APP, PICKUP, { creator: "bob" });
-    v.setTable(APP, PICKUP, {});
+    v.setTable(APP, QUEUE, { creator: "bob" });
+    v.setTable(APP, QUEUE, {});
   }
 
-  expect(inPickup(written)).toEqual([["pickup", null]]);
-  expect(written.table(APP, PICKUP)).toEqual({});
+  expect(inQueue(written)).toEqual([["queue", null]]);
+  expect(written.table(APP, QUEUE)).toEqual({});
   expect(absent.count()).toBe(0);
 });
 
 test("a key set after the table was cleared does not bring the other keys back", () => {
-  const v = values({ "pickup.labels": file(["agent"]), "pickup.raw": file("x") });
-  v.setTable(APP, PICKUP, {});
+  const v = values({ "queue.labels": file(["agent"]), "queue.raw": file("x") });
+  v.setTable(APP, QUEUE, {});
 
-  v.setTable(APP, PICKUP, { labels: ["agent"] });
+  v.setTable(APP, QUEUE, { labels: ["agent"] });
 
-  expect(v.table(APP, PICKUP)).toEqual({ labels: ["agent"] });
-  expect(inPickup(v)).toEqual([["pickup.raw", null]]);
+  expect(v.table(APP, QUEUE)).toEqual({ labels: ["agent"] });
+  expect(inQueue(v)).toEqual([["queue.raw", null]]);
 });
 
 test("the lints page warns of a local judge only where CI would ask it, as the project's own file says", () => {
@@ -299,32 +299,32 @@ test("a drafted text is refused once someone else changes its file", () => {
 
 test("a drafted value is refused once someone else changes it, and not when they change another one", () => {
   const read = (settings: object) => ({ places: values(settings).live, error: null });
-  const v = values({ "pickup.labels": file(["agent"]), "pickup.creator": file("bob") });
-  v.setTable(APP, PICKUP, { labels: ["agent", "later"], creator: "bob" });
+  const v = values({ "queue.labels": file(["agent"]), "queue.creator": file("bob") });
+  v.setTable(APP, QUEUE, { labels: ["agent", "later"], creator: "bob" });
 
-  v.load(read({ "pickup.labels": file(["agent"]), "pickup.creator": file("carol") }));
+  v.load(read({ "queue.labels": file(["agent"]), "queue.creator": file("carol") }));
   const afterOther = v.refusals();
-  v.load(read({ "pickup.labels": file(["agent", "urgent"]), "pickup.creator": file("carol") }));
+  v.load(read({ "queue.labels": file(["agent", "urgent"]), "queue.creator": file("carol") }));
   // A further change of the same list still replaces the old one.
-  v.setTable(APP, PICKUP, { labels: ["agent", "later", "soon"], creator: "carol" });
+  v.setTable(APP, QUEUE, { labels: ["agent", "later", "soon"], creator: "carol" });
 
   expect(afterOther).toEqual([]);
-  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("pickup.labels in");
+  expect(v.refusal(MANIFEST, ["queue", "labels"])).toContain("queue.labels in");
   expect(v.refusals()).toHaveLength(1);
 });
 
 test("a draft that the undo of a save brings back can be saved again", () => {
-  const before = { "pickup.labels": file(["agent"]) };
+  const before = { "queue.labels": file(["agent"]) };
   const v = values(before);
-  v.setTable(APP, PICKUP, { labels: ["later"] });
+  v.setTable(APP, QUEUE, { labels: ["later"] });
   const sent = new Map(v.draft);
-  v.load({ places: values({ "pickup.labels": file(["later"]) }).live, error: null });
+  v.load({ places: values({ "queue.labels": file(["later"]) }).live, error: null });
   v.settle(sent);
 
   v.load({ places: values(before).live, error: null });
   v.restore(sent);
 
-  expect(v.table(APP, PICKUP)).toEqual({ labels: ["later"] });
+  expect(v.table(APP, QUEUE)).toEqual({ labels: ["later"] });
   expect(v.refusals()).toEqual([]);
 });
 
@@ -343,16 +343,16 @@ test("what a person changes while a save runs stays in the draft", () => {
 });
 
 test("a filter that someone else changed stays refused after its last condition goes, and after a new one", () => {
-  const v = values({ "pickup.labels": file(["agent"]) });
-  v.setTable(APP, PICKUP, { labels: ["agent", "later"] });
-  v.load({ places: values({ "pickup.labels": file(["agent", "urgent"]) }).live, error: null });
+  const v = values({ "queue.labels": file(["agent"]) });
+  v.setTable(APP, QUEUE, { labels: ["agent", "later"] });
+  v.load({ places: values({ "queue.labels": file(["agent", "urgent"]) }).live, error: null });
 
-  v.setTable(APP, PICKUP, {});
-  const afterLast = v.refusal(MANIFEST, PICKUP);
-  v.setTable(APP, PICKUP, { creator: "bob" });
+  v.setTable(APP, QUEUE, {});
+  const afterLast = v.refusal(MANIFEST, QUEUE);
+  v.setTable(APP, QUEUE, { creator: "bob" });
 
   expect(afterLast).toContain("changed since you began to edit it");
-  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("changed since you began to edit it");
+  expect(v.refusal(MANIFEST, ["queue", "labels"])).toContain("changed since you began to edit it");
 });
 
 test("clearing the TOML of a setting after typing in it can be saved", () => {
@@ -367,15 +367,15 @@ test("clearing the TOML of a setting after typing in it can be saved", () => {
 });
 
 test("a value drafted during a save is refused once someone else changes it in a file that the save did not write", () => {
-  const v = values({ "pickup.labels": file(["agent"]) });
+  const v = values({ "queue.labels": file(["agent"]) });
   v.set(null, ["undo_secs"], 9);
   const sent = new Map(v.draft);
-  v.setTable(APP, PICKUP, { labels: ["later"] });
+  v.setTable(APP, QUEUE, { labels: ["later"] });
 
-  v.load({ places: values({ "pickup.labels": file(["urgent"]) }).live, error: null });
+  v.load({ places: values({ "queue.labels": file(["urgent"]) }).live, error: null });
   v.settle(sent);
 
-  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("changed since you began to edit it");
+  expect(v.refusal(MANIFEST, ["queue", "labels"])).toContain("changed since you began to edit it");
 });
 
 test("a file belongs to the nearest project", () => {
@@ -401,14 +401,28 @@ const rowNames = (...args: Parameters<typeof pageRows>) => pageRows(...args).map
 
 test("snags offer the priorities of the place that they go to, and none when they stay here", () => {
   const priority = (manifest: object) => {
-    const row = pageRows(APP, "snags", manifest).find(row => row.name === "Priority of an improvement");
+    const row = pageRows(APP, "snags", { "snags.file_issues": file(true), ...manifest }).find(row => row.name === "Priority of an improvement");
     return row && [row.of.map(([name]) => name), row.def];
   };
 
   expect(priority({ "labels.priority": file(["now", "soon", "later"]) })).toEqual([["now", "soon", "later"], "later"]);
   expect(priority({ "snags.target": file("linear") })).toEqual([["Urgent", "High", "Medium", "Low"], "Medium"]);
   expect(priority({ "snags.target": file("ledger") })).toBeUndefined();
-  expect(pageRows(APP, "snags", { "snags.target": file("linear") }).every(row => row.help)).toBe(true);
+  expect(pageRows(APP, "snags", { "snags.file_issues": file(true), "snags.target": file("linear") }).every(row => row.help)).toBe(true);
+});
+
+test("snags ask where they go only once egregore files them as issues", () => {
+  const off = rowNames(APP, "snags", { "snags.target": file("linear") });
+  const on = rowNames(APP, "snags", { "snags.file_issues": file(true), "snags.target": file("linear") });
+
+  expect(off).toEqual(["Post snags as issues"]);
+  expect(on).toContain("Linear team");
+});
+
+test("every tracker that marks issues that are not ready lets the project name the mark", () => {
+  const backlog = (kind: string) => pageRows(APP, "project", { "tracker.kind": file(kind) }).find(row => row.name === "Backlog")?.def;
+
+  expect(["github", "gitlab", "linear", "forgejo"].map(backlog)).toEqual(["Backlog", "egregore:under-specified", "Todo", undefined]);
 });
 
 test("each judge brings its own settings, and lints without one have none", () => {
@@ -576,8 +590,8 @@ function drawn(project: string | null) {
     if (rows.some(row => row.type === "reviewers")) cells.push(...reviewerCells(v, project, harness));
     for (const row of [...rows, ...cells]) if (row.key.length && !["head", "named", "tabs", "blank"].includes(row.type)) keys.add(`${row.on === "computer" ? "computer" : ""}:${dotted(row.key)}`);
   }
-  // The Filter panel on Home draws the rows of `[pickup]`.
-  if (project !== null) for (const key of KEYS) keys.add(`:pickup.${key}`);
+  // The Filter panel on Home draws the rows of `[queue]`.
+  if (project !== null) for (const key of KEYS) keys.add(`:queue.${key}`);
   return [...keys].map(key => key.split(/:(.*)/s).slice(0, 2));
 }
 

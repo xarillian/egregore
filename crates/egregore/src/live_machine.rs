@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_project_whose_manifest_lacks_pickup_refuses_the_config() {
+    fn a_new_project_whose_manifest_lacks_queue_refuses_the_config() {
         // Setup
         let fixture = Fixture::started_on("");
         fs::create_dir_all(fixture.dir.join(".agents")).expect("project");
@@ -568,8 +568,8 @@ mod tests {
         let refused = fixture.live.apply(&listed, &[]);
 
         // Assert
-        let message = refused.expect_err("no [pickup]").to_string();
-        assert!(message.contains("lacks [pickup]"), "{message}");
+        let message = refused.expect_err("no [queue]").to_string();
+        assert!(message.contains("lacks [queue]"), "{message}");
         assert!(fixture.live.strata.machine.current().config.projects.is_empty());
     }
 

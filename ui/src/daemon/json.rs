@@ -4,10 +4,10 @@ use egregore_client::{
     AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold, GraphNode,
     GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, IssueActionKind, IssueChangeState,
     IssueOutsideQueue, LinesChanged, MentionName, MergedPullRequest, Message, MetricsAnswer, MetricsValue,
-    NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PickupChoices, PollingUndo, PullRequestAction,
-    PullRequestChangeState, PullRequestHold, RankedThread, RecentIssueChange, RecentPullRequestChange, RequestedFile,
-    Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition,
-    WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo, WorkSpec, WorkStepChange,
+    NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PollingUndo, PullRequestAction,
+    PullRequestChangeState, PullRequestHold, QueueChoices, RankedThread, RecentIssueChange, RecentPullRequestChange,
+    RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange,
+    WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -600,9 +600,9 @@ pub(super) fn metrics_answer(answer: MetricsAnswer) -> Value {
     })
 }
 
-/// Returns what `pickupChoices` resolves with.
-pub(super) fn pickup_choices(choices: PickupChoices) -> Value {
-    let PickupChoices { open, labels, creators, statuses } = choices;
+/// Returns what `queueChoices` resolves with.
+pub(super) fn queue_choices(choices: QueueChoices) -> Value {
+    let QueueChoices { open, labels, creators, statuses } = choices;
     json!({ "open": open, "labels": labels, "creators": creators, "statuses": statuses })
 }
 

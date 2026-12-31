@@ -37,7 +37,7 @@ const OUTSIDE: &str = "acme/app#6";
 const AGENT: &str = "address of issue-5";
 
 /// A daemon that read the queued issue `#4` and the issue `#5` that an agent implements. The tracker also has `#6`, which
-/// the pickup filter leaves out, and `#8`, for which it answers only after [`UNDO_TIME`].
+/// the queue filter leaves out, and `#8`, for which it answers only after [`UNDO_TIME`].
 struct Daemon {
     control: IssueControl,
     state: InMemorySwarmState,

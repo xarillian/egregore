@@ -1,4 +1,4 @@
-//! Triages the offered issues the daemon would launch now, on trackers where it triages at pickup.
+//! Triages the offered issues the daemon would launch now, on trackers where it triages in the queue.
 
 use crate::daemon::Stage;
 use crate::daemon::effect::Intent;

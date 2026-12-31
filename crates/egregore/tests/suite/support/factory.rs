@@ -137,7 +137,7 @@ pub(crate) fn add_checkout(path: &Path, name: &str, host: &str) -> TestResult {
         path.join(".agents/egregore.toml"),
         format!(
             "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n[tracker]\nkind = \
-             \"gitlab\"\n[pickup]\nunfiltered = true\n[spec]\nenabled = true\n"
+             \"gitlab\"\n[queue]\nunfiltered = true\n[spec]\nenabled = true\n[snags]\nfile_issues = true\n"
         ),
     )?;
     git(path, &["init", "--quiet", "-b", "main"])?;

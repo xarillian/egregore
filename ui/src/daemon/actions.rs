@@ -1,6 +1,6 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
 //! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, metrics
-//! queries, questions about a pickup filter, changes of issues, and the requests that can wait for a tracker or a forge
+//! queries, questions about a queue filter, changes of issues, and the requests that can wait for a tracker or a forge
 //! each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
 use super::{
     Act, Failure,
@@ -17,8 +17,8 @@ use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, IssueActionKind, IssueTriageGate, MessageId,
     MetricsQuery, NewEngagementEvent, PullRequestAction, ReactionKind, RemindWhen, Result, SlotGate, ThreadId,
     VerdictKind, WorkReactionKind, divining_capnp as dc, factory_capnp as fc, rpc_bring_back_removed, rpc_change_issue,
-    rpc_change_polling, rpc_change_pull_request, rpc_count_passing_pickup, rpc_dismiss_mail, rpc_hold,
-    rpc_issues_outside_queue, rpc_message_archon, rpc_open_terminal, rpc_pickup_choices, rpc_query_metrics,
+    rpc_change_polling, rpc_change_pull_request, rpc_count_passing_filter, rpc_dismiss_mail, rpc_hold,
+    rpc_issues_outside_queue, rpc_message_archon, rpc_open_terminal, rpc_query_metrics, rpc_queue_choices,
     rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction,
     rpc_send_again, rpc_send_issue_change_again, rpc_send_pull_request_change_again, rpc_start_issue, rpc_undo,
     rpc_undo_archon_change, rpc_undo_issue_change, rpc_undo_polling, rpc_undo_pull_request_change,
@@ -35,7 +35,7 @@ pub(super) enum Action {
     OpenTerminal(String),
     Metrics(MetricsQuery),
     Work(WorkRequest),
-    Pickup(PickupQuestion),
+    Queue(QueueQuestion),
 }
 
 /// What a mod asks of the factory about an issue or a held pull request.
@@ -101,15 +101,15 @@ pub(super) enum DaemonAction {
     UndoArchonChange(u64),
 }
 
-/// What a mod asks the tracker of a project about its pickup filter.
-pub(super) enum PickupQuestion {
+/// What a mod asks the tracker of a project about its queue filter.
+pub(super) enum QueueQuestion {
     Choices {
         project: String,
     },
-    /// `pickup` is the filter's table as JSON.
+    /// `queue` is the filter's table as JSON.
     CountPassing {
         project: String,
-        pickup: String,
+        queue: String,
     },
 }
 
@@ -206,9 +206,9 @@ impl TryFrom<Act> for Action {
             }
             Act::BringBackRemoved { project } => Self::Work(WorkRequest::BringBackRemoved(project)),
             Act::IssuesOutsideQueue { query } => Self::Work(WorkRequest::FindOutsideQueue(query)),
-            Act::PickupChoices { project } => Self::Pickup(PickupQuestion::Choices { project }),
-            Act::CountPassingPickup { project, pickup } => {
-                Self::Pickup(PickupQuestion::CountPassing { project, pickup: pickup.to_string() })
+            Act::QueueChoices { project } => Self::Queue(QueueQuestion::Choices { project }),
+            Act::CountPassingFilter { project, queue } => {
+                Self::Queue(QueueQuestion::CountPassing { project, queue: queue.to_string() })
             }
         })
     }
@@ -424,12 +424,12 @@ pub(super) async fn change_work(client: &fc::factory_service::Client, request: &
     }
 }
 
-/// Returns what `pickupChoices` or `countPassingPickup` resolves with.
-pub(super) async fn ask_about_pickup(client: &fc::factory_service::Client, question: &PickupQuestion) -> Result<Value> {
+/// Returns what `queueChoices` or `countPassingFilter` resolves with.
+pub(super) async fn ask_about_queue(client: &fc::factory_service::Client, question: &QueueQuestion) -> Result<Value> {
     match question {
-        PickupQuestion::Choices { project } => rpc_pickup_choices(client, project).await.map(json::pickup_choices),
-        PickupQuestion::CountPassing { project, pickup } => {
-            rpc_count_passing_pickup(client, project, pickup).await.map(Value::from)
+        QueueQuestion::Choices { project } => rpc_queue_choices(client, project).await.map(json::queue_choices),
+        QueueQuestion::CountPassing { project, queue } => {
+            rpc_count_passing_filter(client, project, queue).await.map(Value::from)
         }
     }
 }

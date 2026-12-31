@@ -251,6 +251,10 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
+    fn default_branch(&self) -> Result<String> {
+        self.rest_get::<crate::http::Repository>(&self.repo_path())?.into_default_branch(&self.repo)
+    }
+
     fn branch_head_sha(&self, branch: &str) -> Result<String> {
         let path = format!("{}/branches/{}", self.repo_path(), crate::http::encode_path_segment(branch));
         let branch: RestBranchHead = self.rest_get(&path)?;

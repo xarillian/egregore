@@ -171,21 +171,21 @@ fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>
         .find(|f| f.check == check)
 }
 
-fn pickup_finding(manifest: &'static str) -> Option<DoctorFinding> {
-    doctor_finding("pickup", |repo| repo.write(".agents/egregore.toml", manifest))
+fn queue_finding(manifest: &'static str) -> Option<DoctorFinding> {
+    doctor_finding("queue", |repo| repo.write(".agents/egregore.toml", manifest))
 }
 
 #[test]
-fn doctor_fails_the_pickup_check_naming_the_section_a_manifest_lacks() {
-    let finding = pickup_finding("default_branch = \"main\"\n").expect("pickup finding");
+fn doctor_fails_the_queue_check_naming_the_section_a_manifest_lacks() {
+    let finding = queue_finding("default_branch = \"main\"\n").expect("queue finding");
 
     assert_eq!(finding.status, CheckStatus::Fail);
-    assert!(finding.detail.contains("no [pickup] section"), "{}", finding.detail);
+    assert!(finding.detail.contains("no [queue] section"), "{}", finding.detail);
 }
 
 #[test]
-fn doctor_prints_the_pickup_filter_in_force() {
-    let finding = pickup_finding("[pickup]\nlabels = [\"agent\"]\n").expect("pickup finding");
+fn doctor_prints_the_queue_filter_in_force() {
+    let finding = queue_finding("[queue]\nlabels = [\"agent\"]\n").expect("queue finding");
 
     assert_eq!(
         (finding.status, finding.detail.as_str()),
@@ -241,7 +241,7 @@ fn doctor_fails_the_manifest_check_for_removed_spec_destination_or_blank_dir() {
 
 #[test]
 fn doctor_passes_an_unfiltered_project_and_says_so() {
-    let finding = pickup_finding("[pickup]\nunfiltered = true\n").expect("pickup finding");
+    let finding = queue_finding("[queue]\nunfiltered = true\n").expect("queue finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
     assert!(finding.detail.starts_with("unfiltered: every issue the tracker lists"), "{}", finding.detail);

@@ -8,7 +8,7 @@ use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{OpenPullRequest, PullRequestChange, StalledRun, StatusVerdict};
 
 /// Returns why no agent can take `pr` from the operator, or `None` when one can, or when the tracker did not say whether
-/// its issue passes `[pickup]`.
+/// its issue passes `[queue]`.
 #[must_use]
 pub fn send_back_refusal(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Condition> {
     let blocked = match world.pr_agent(&project.repo, pr) {

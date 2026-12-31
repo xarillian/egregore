@@ -19,7 +19,7 @@ mod find_issue_tests;
 #[cfg(test)]
 mod issue_state_tests;
 #[cfg(test)]
-mod pickup_tests;
+mod queue_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]

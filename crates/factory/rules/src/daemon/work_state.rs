@@ -33,7 +33,7 @@ use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::operator_send_back::{operator_sent_back, triage_ruling};
 use crate::daemon::reconciler::{
     DenialRoute, OpenReviewStep, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint,
-    is_of_change, is_triage_due, judgement_due, next_of_open, pickup_hold, review_hold, sent_back, unheard_verdict,
+    is_of_change, is_triage_due, judgement_due, launch_hold, next_of_open, review_hold, sent_back, unheard_verdict,
 };
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
@@ -44,8 +44,8 @@ use crate::daemon::world::{
 use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    AgentStage, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, TerminalInfo, newer_change,
+    AgentStage, ClosedPullRequest, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, TerminalInfo, newer_change,
 };
 use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
@@ -349,7 +349,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         if let Some(waiting) = self.forecast.waiting.iter().find(|waiting| same(&waiting.issue)) {
             return waiting.conditions.iter().cloned().map(Wait::Now).collect();
         }
-        vec![pickup_hold(self.world, project, issue).map_or(Wait::Launch, Wait::Now)]
+        vec![launch_hold(self.world, project, issue).map_or(Wait::Launch, Wait::Now)]
     }
 
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
@@ -790,6 +790,15 @@ pub fn issue_of_pull_request(world: &WorldView<'_>, project: &ProjectWorld, pr: 
     owner(world, project, world.pr_fingerprint(&project.repo, pr), &pr.body, &pr.head_ref)
 }
 
+/// Returns the issue the closed pull request `pr` in `project` belongs to.
+pub(crate) fn issue_of_closed_pull_request(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &ClosedPullRequest,
+) -> Option<IssueId> {
+    owner(world, project, Fingerprint::in_body(&pr.body).as_ref(), &pr.body, &pr.head_ref)
+}
+
 /// Returns the issue the pull request with this `body` and `head_ref` belongs to: the one `fingerprint` is stored for,
 /// else the one its branch or description names.
 fn owner(
@@ -810,10 +819,7 @@ fn owner(
 /// Returns the issues whose pull request merged, as the closed pull requests and the worktrees show.
 pub(crate) fn merged_issues(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
     let closed = project.closed_prs.as_ref().into_iter().flatten().filter(|pr| pr.merged);
-    let closed = closed.filter_map(|pr| {
-        let fingerprint = Fingerprint::in_body(&pr.body);
-        owner(world, project, fingerprint.as_ref(), &pr.body, &pr.head_ref)
-    });
+    let closed = closed.filter_map(|pr| issue_of_closed_pull_request(world, project, pr));
     let issues = project.issues.as_slice();
     let worktrees = project.worktrees.as_ref().into_iter().flatten();
     let worktrees = worktrees

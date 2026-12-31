@@ -11,14 +11,14 @@ pub mod daemon;
 pub mod daemon_log;
 pub mod hooks;
 pub mod issue_control;
-pub mod issue_status;
 pub mod ports;
 pub mod spec;
 pub mod text;
 pub mod triage;
 
 pub use egregore_config::{
-    MachineText, aeon, archon_checks, archon_files, compose, config, decision, environment, labels, migration, notify,
-    persistent, pickup, project_archons, prompts, roles, schema, secrets, share, stage, strata, template, templates,
+    MachineText, aeon, archon_checks, archon_files, compose, config, decision, environment, issue_status, labels,
+    migration, notify, persistent, project_archons, prompts, queue, roles, schema, secrets, share, stage, strata,
+    template, templates,
 };
 pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails, model_attribution};

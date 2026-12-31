@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
+use egregore_config::environment::AgentsConfig;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::{DaemonConfig, ProjectEntry};
 use egregore_factory_rules::error::{Error, Result};
@@ -79,6 +80,12 @@ fn project_root(start: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(fs::canonicalize(main_checkout_root(&checkout)?)?))
 }
 
+/// Returns what each role gets from this machine in the project whose checkout holds `path`.
+pub(crate) fn machine_agents_at(daemon_cfg: &DaemonConfig, path: &Path) -> Result<AgentsConfig> {
+    let entry = project_root(path)?.and_then(|root| listed_entry(daemon_cfg, &root));
+    entry.map_or_else(|| Ok(daemon_cfg.agents.clone()), |entry| Ok(daemon_cfg.agents_in(&RepoId::parse(&entry.repo)?)))
+}
+
 /// Returns the `[projects]` table whose path is `root`.
 fn listed_entry(daemon_cfg: &DaemonConfig, root: &Path) -> Option<ProjectEntry> {
     // A path that does not resolve cannot be this checkout, so it fails to match instead of failing the command.
@@ -88,7 +95,13 @@ fn listed_entry(daemon_cfg: &DaemonConfig, root: &Path) -> Option<ProjectEntry> 
 /// Builds an entry for a project the machine config does not list, named by its `origin` remote.
 fn unlisted_entry(root: PathBuf) -> Result<ProjectEntry> {
     let repo = origin_slug(&root)?;
-    Ok(ProjectEntry { repo: repo.to_string(), path: root, max_concurrent: None, archons: Vec::new() })
+    Ok(ProjectEntry {
+        repo: repo.to_string(),
+        path: root,
+        max_concurrent: None,
+        archons: Vec::new(),
+        agents: AgentsConfig::new(),
+    })
 }
 
 /// Reads the `owner/repo` slug from the `origin` remote of the checkout at `root`.

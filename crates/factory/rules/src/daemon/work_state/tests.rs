@@ -1087,7 +1087,7 @@ fn hand_opened(edit: impl FnOnce(&mut OpenPullRequest)) -> Scene {
     let mut pr = hand_opened_pull_request();
     edit(&mut pr);
     scene.project.open_prs = Observed::Fresh(vec![pr]);
-    scene.project.pickup_issues = Observed::Fresh(BTreeSet::from([IssueId::GitHub(5)]));
+    scene.project.queue_issues = Observed::Fresh(BTreeSet::from([IssueId::GitHub(5)]));
     scene
 }
 
@@ -1224,8 +1224,8 @@ fn a_claimed_issue_says_why_no_agent_repairs_its_pull_request() {
     };
 
     // Execute
-    let outside = red(|scene| scene.project.pickup_issues = Observed::Fresh(BTreeSet::new()));
-    let unread = red(|scene| scene.project.pickup_issues = Observed::Skipped);
+    let outside = red(|scene| scene.project.queue_issues = Observed::Fresh(BTreeSet::new()));
+    let unread = red(|scene| scene.project.queue_issues = Observed::Skipped);
     let forked = red(|scene| {
         let Observed::Fresh(open_prs) = &mut scene.project.open_prs else { return };
         open_prs.iter_mut().for_each(|pr| pr.origin = PullRequestOrigin::Fork);

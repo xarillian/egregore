@@ -22,17 +22,17 @@ use egregore_contracts::RepoId;
 /// The `[agents.<role>]` tables of a machine config or a project manifest, keyed by role.
 pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
 
-/// Refuses a machine config `[agents.<role>]` path that is relative, since the machine config serves every
-/// repository and has none to resolve it against.
+/// Refuses a machine config path that is relative in `agents`, the `[agents.<role>]` tables under `parent`, since a path
+/// there names a file on the machine.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] naming the role, the key, and the path.
-pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
+pub(crate) fn require_machine_paths(parent: &str, agents: &AgentsConfig) -> Result<()> {
     for (role, declared) in agents {
         if let Some(path) = declared.declared_paths().find(|path| !is_machine_path(path.raw)) {
             return Err(Error::Config(format!(
-                "[agents.{role}] {} in the machine config lists {}, a path relative to no repository: write it from \
+                "[{parent}agents.{role}] {} in the machine config lists {}, a path relative to no repository: write it from \
                  ~/ or /, or move it to [agents.{role}] in the project's .agents/egregore.toml",
                 path.key, path.raw
             )));
@@ -194,6 +194,14 @@ pub fn layered_table(role: &Role, machine: &AgentsConfig, manifest: &AgentsConfi
     RoleEnvironment::layered(&table(machine, role), &table(manifest, role))
 }
 
+/// Returns the tables that a project's agents get from this machine: those for every project under `own`, the ones for
+/// this project alone.
+#[must_use]
+pub fn machine_tables(every_project: &AgentsConfig, own: &AgentsConfig) -> AgentsConfig {
+    let roles = every_project.keys().chain(own.keys());
+    roles.map(|role| (role.clone(), layered_table(role, every_project, own))).collect()
+}
+
 fn table(agents: &AgentsConfig, role: &Role) -> RoleEnvironment {
     agents.get(role).cloned().unwrap_or_default()
 }
@@ -209,6 +217,7 @@ mod tests {
     use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path};
     use crate::prompts::PROMPTS;
     use crate::roles::Role;
+    use egregore_contracts::RepoId;
     use egregore_contracts::declared_env::profile_skills;
     use egregore_contracts::model_attribution::ModelAttribution;
 
@@ -220,6 +229,57 @@ mod tests {
 
     fn agents(toml_text: &str) -> Result<AgentsConfig, String> {
         toml::from_str::<Manifest>(toml_text).map(|m| m.agents).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn a_skill_chosen_for_one_project_reaches_only_the_agents_of_that_project() {
+        // Setup
+        let machine = crate::machine::DaemonConfig::parse(
+            r#"
+            [agents.implementation]
+            skills = ["~/skills/everywhere"]
+            [projects."acme/app"]
+            path = "/app"
+            [projects."acme/app".agents.implementation]
+            skills = ["~/skills/app"]
+            exclude_skills = ["~/skills/everywhere"]
+            [projects."acme/site"]
+            path = "/site"
+            "#,
+        )
+        .expect("machine config");
+        let given = |repo: &str| {
+            let table = machine.agents_in(&RepoId::parse(repo).expect("repo"));
+            let role = &table[&Role::Implementation];
+            (role.skills.clone(), role.exclude_skills.clone())
+        };
+
+        // Execute
+        let [app, site] = ["acme/app", "acme/site"].map(given);
+
+        // Assert
+        let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+        assert_eq!(app, (paths(&["~/skills/everywhere", "~/skills/app"]), paths(&["~/skills/everywhere"])));
+        assert_eq!(site, (paths(&["~/skills/everywhere"]), Vec::new()));
+    }
+
+    #[test]
+    fn the_tables_for_one_project_take_only_agent_roles_and_paths_on_the_machine() {
+        // Setup
+        let refusal = |role: &str| {
+            let config = format!(
+                "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/app\".agents.{role}]\nskills = [\"skills/one\"]\n"
+            );
+            crate::machine::DaemonConfig::parse(&config).expect_err(role).to_string()
+        };
+
+        // Execute
+        let relative = refusal("spec");
+        let archon = refusal("docs").replace("skills/one", "");
+
+        // Assert
+        assert!(relative.contains("[projects.\"acme/app\".agents.spec] skills"), "{relative}");
+        assert!(archon.contains("agents.docs]"), "{archon}");
     }
 
     #[test]

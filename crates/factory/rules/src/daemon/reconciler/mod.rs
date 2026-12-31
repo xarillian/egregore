@@ -33,9 +33,9 @@ pub use ci_repair::{CiRepair, WaitingRepair, delayed_ci_failures, waiting_repair
 pub(crate) use ci_repair::{ci_repair, has_repair_cause, sent_back};
 pub use claim_release::ClaimRelease;
 pub use dispatch::{Dispatch, forecast_dispatch};
-pub(crate) use dispatch::{pickup_hold, unchosen_pickup_hold};
+pub(crate) use dispatch::{launch_hold, unchosen_launch_hold};
 pub use issue_questions::IssueQuestions;
-pub use issue_return::IssueReturn;
+pub use issue_return::{IssueReturn, returned_issues_to_look_up};
 pub use lint_holds::LintHolds;
 pub use mention_notices::MentionNotices;
 pub use missing_claims::MissingClaims;

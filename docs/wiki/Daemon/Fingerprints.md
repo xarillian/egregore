@@ -21,7 +21,7 @@ The daemon mints the fingerprint once, at the first launch for an issue, and sto
 3. A fingerprint stored for the pull request itself is used.
 4. When the body has no marker and the head branch is the issue's own branch, the issue's stored fingerprint is used. A factory pull request that lost its marker is therefore still repaired. Comments, verdicts, and branch-update notices for it reach no agent until the marker is back in the body. When another open pull request carries that marker, the pull request is refused.
 5. When the body has a marker, the marker must name a fingerprint stored for an issue, and no other open pull request may carry it. Otherwise the pull request is refused and never gets a new fingerprint.
-6. When the body has no marker and the issue passes the [[Pickup filter]], the daemon mints a fingerprint from the pull request's number and title.
+6. When the body has no marker and the issue passes the [[Queue filter]], the daemon mints a fingerprint from the pull request's number and title.
 
 The daemon stores a new fingerprint in the ledger's `pull_request_fingerprints` table before it opens the worktree, and the first one recorded wins. The fingerprint belongs to the pull request and not to its issue, so two pull requests for one issue get two agents and two worktrees, and neither reaches the issue's implementing agent. The daemon does not write a marker into the body of such a pull request.
 

@@ -253,7 +253,7 @@ fn writes_label(req: &RecordedRequest, label: &str) -> bool {
 
 #[test]
 fn todo_issue_that_passes_triage_is_claimed_and_launched_in_the_same_pass() -> TestResult {
-    let factory = Factory::new("pickup-pass", CLEAR_BODY)?;
+    let factory = Factory::new("queue-pass", CLEAR_BODY)?;
 
     let summary = factory.pass()?;
 
@@ -266,7 +266,7 @@ fn todo_issue_that_passes_triage_is_claimed_and_launched_in_the_same_pass() -> T
 
 #[test]
 fn todo_issue_with_an_open_question_goes_back_to_backlog_and_launches_nothing() -> TestResult {
-    let factory = Factory::new("pickup-send-back", OPEN_BODY)?;
+    let factory = Factory::new("queue-send-back", OPEN_BODY)?;
 
     let summary = factory.pass()?;
 
@@ -293,7 +293,7 @@ fn todo_issue_with_an_open_question_goes_back_to_backlog_and_launches_nothing() 
 fn a_slot_goes_to_the_next_issue_until_one_passes_and_launches() -> TestResult {
     // Setup
     let issues = vec![(1, OPEN_BODY), (2, OPEN_BODY), (3, OPEN_BODY), (4, CLEAR_BODY)];
-    let factory = Factory::offering("pickup-next", issues)?;
+    let factory = Factory::offering("queue-next", issues)?;
 
     // Execute
     let summary = factory.pass()?;
@@ -322,7 +322,7 @@ fn an_issue_that_moved_to_in_progress_after_the_listing_is_left_alone_and_its_sl
     // Setup
     let issues = vec![(1, OPEN_BODY), (2, CLEAR_BODY), (3, CLEAR_BODY)];
     let status_of = |number| if number == 1 { "In progress" } else { "Todo" };
-    let factory = Factory::offering_with_status("pickup-moved", issues, status_of)?;
+    let factory = Factory::offering_with_status("queue-moved", issues, status_of)?;
 
     // Execute
     let summary = factory.pass()?;
@@ -345,7 +345,7 @@ fn an_issue_that_moves_to_in_progress_while_the_decision_model_judges_it_is_left
     let in_progress = Arc::new(AtomicBool::new(false));
     let read = Arc::clone(&in_progress);
     let status_of = move |_| if read.load(Ordering::SeqCst) { "In progress" } else { "Todo" };
-    let factory = Factory::offering_with_status("pickup-moved-midway", vec![(53, CLEAR_BODY)], status_of)?;
+    let factory = Factory::offering_with_status("queue-moved-midway", vec![(53, CLEAR_BODY)], status_of)?;
     let moving = move |_: &ProjectConfig| -> EgregoreResult<Option<Box<dyn ClassifierBackend>>> {
         Ok(Some(Box::new(MovingModel { moved: Arc::clone(&in_progress) })))
     };
@@ -366,7 +366,7 @@ fn an_issue_that_moves_to_in_progress_while_the_decision_model_judges_it_is_left
 #[test]
 fn a_pass_stops_after_triaging_ten_issues_and_logs_the_slots_it_only_planned() -> TestResult {
     // Setup
-    let factory = Factory::offering("pickup-cap", (1..=13).map(|number| (number, OPEN_BODY)).collect())?;
+    let factory = Factory::offering("queue-cap", (1..=13).map(|number| (number, OPEN_BODY)).collect())?;
 
     // Execute
     let summary = factory.pass()?;
@@ -387,9 +387,9 @@ fn a_pass_stops_after_triaging_ten_issues_and_logs_the_slots_it_only_planned() -
 }
 
 #[test]
-fn triage_at_pickup_writes_no_retired_stage_label() -> TestResult {
-    let passing = Factory::new("pickup-retired-pass", CLEAR_BODY)?;
-    let failing = Factory::new("pickup-retired-fail", OPEN_BODY)?;
+fn triage_in_the_queue_writes_no_retired_stage_label() -> TestResult {
+    let passing = Factory::new("queue-retired-pass", CLEAR_BODY)?;
+    let failing = Factory::new("queue-retired-fail", OPEN_BODY)?;
 
     passing.pass()?;
     failing.pass()?;
@@ -405,7 +405,7 @@ fn triage_at_pickup_writes_no_retired_stage_label() -> TestResult {
 #[test]
 fn a_pause_while_triage_judges_drops_the_verdict_and_ends_the_pass() -> TestResult {
     // Setup
-    let factory = Factory::new("pickup-paused", CLEAR_BODY)?;
+    let factory = Factory::new("queue-paused", CLEAR_BODY)?;
     let ledger = factory.ledger_path();
     let pausing = move |_: &ProjectConfig| -> EgregoreResult<Option<Box<dyn ClassifierBackend>>> {
         Ok(Some(Box::new(PausingModel { ledger: ledger.clone() })))
@@ -428,7 +428,7 @@ fn a_pause_while_triage_judges_drops_the_verdict_and_ends_the_pass() -> TestResu
 #[test]
 fn a_daemon_paused_before_its_pass_acts_applies_nothing_the_pass_planned() -> TestResult {
     // Setup
-    let factory = Factory::new("pickup-paused-before", CLEAR_BODY)?;
+    let factory = Factory::new("queue-paused-before", CLEAR_BODY)?;
     SqliteLedger::open(&factory.ledger_path())?.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
 
     // Execute

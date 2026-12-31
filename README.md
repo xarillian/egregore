@@ -83,7 +83,7 @@ Run `egregore <command> --help` for flags.
 | `egregore spec submit`, `review`, `pending` | Submit, approve or deny, or list design specifications. |
 | `egregore review request`, `submit`, `answer` | Request a review of a change by another agent, submit its report, or answer a finding. |
 | `egregore triage issue`, `review`, `lints` | Judge an issue or pull request (`review --dry-run` checks local changes without publishing). |
-| `egregore snag` | Log agent friction and file a snag issue per `[snags]`. |
+| `egregore snag` | Log agent friction, and file it as an issue when `[snags] file_issues` is on. |
 | `egregore lint` | Check the working tree diff against `.agents/lints/`. |
 | `egregore sync` | Provision labels, merge rule, and CI workflow file. |
 | `egregore diagnose` | Verify tools, credentials, config, merge rule, and local models. |

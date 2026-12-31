@@ -1,7 +1,7 @@
 //! Decides which pull requests a repair takes and which fingerprint its agent carries. CI repair and conflict hand-over
 //! both ask here.
 //!
-//! A pull request is in the project's filter when its issue is. An issue whose fingerprint is stored passed `[pickup]`
+//! A pull request is in the project's filter when its issue is. An issue whose fingerprint is stored passed `[queue]`
 //! when the daemon claimed it. The tracker answers for every other issue on each pass.
 
 use std::cell::LazyCell;
@@ -34,8 +34,8 @@ impl RepairFingerprint {
     }
 }
 
-/// Whether a pull request with this fingerprint still has to pass `[pickup]` through its issue.
-enum PickupCheck {
+/// Whether a pull request with this fingerprint still has to pass `[queue]` through its issue.
+enum QueueCheck {
     Passed(RepairFingerprint),
     Due(RepairFingerprint),
 }
@@ -51,18 +51,18 @@ pub(crate) fn repair_fingerprint(
     project: &ProjectWorld,
     pr: &OpenPullRequest,
 ) -> Result<RepairFingerprint, Condition> {
-    match pickup_check(world, project, pr)? {
-        PickupCheck::Passed(fingerprint) => Ok(fingerprint),
-        PickupCheck::Due(fingerprint) => {
+    match queue_check(world, project, pr)? {
+        QueueCheck::Passed(fingerprint) => Ok(fingerprint),
+        QueueCheck::Due(fingerprint) => {
             let issue = issue_of_pull_request(world, project, pr).ok_or(Condition::OutsideFilter)?;
-            let passing = project.pickup_issues.as_ref().ok_or(Condition::FilterUnread)?;
+            let passing = project.queue_issues.as_ref().ok_or(Condition::FilterUnread)?;
             if passing.contains(&issue) { Ok(fingerprint) } else { Err(Condition::OutsideFilter) }
         }
     }
 }
 
 /// Returns the issues in `project` the tracker is asked about: those of the open pull requests that need a repair which
-/// only `[pickup]` decides, or that the operator can send back to an agent.
+/// only `[queue]` decides, or that the operator can send back to an agent.
 #[must_use]
 pub fn issues_to_check(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
     // Reading what is held can copy the ledger, so read it only for a pull request that needs it.
@@ -71,7 +71,7 @@ pub fn issues_to_check(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSe
     });
     let open_prs = project.open_prs.as_ref().into_iter().flatten();
     open_prs
-        .filter(|pr| matches!(pickup_check(world, project, pr), Ok(PickupCheck::Due(_))))
+        .filter(|pr| matches!(queue_check(world, project, pr), Ok(QueueCheck::Due(_))))
         .filter(|pr| needs_repair(world, project, pr) || held.contains(&pr.number))
         .filter_map(|pr| issue_of_pull_request(world, project, pr))
         .collect()
@@ -91,26 +91,26 @@ fn needs_repair(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
     has_repair_cause(world, project, pr) || conflicts_with_default_branch(pr, &project.default_branch)
 }
 
-fn pickup_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<PickupCheck, Condition> {
+fn queue_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<QueueCheck, Condition> {
     if pr.origin == PullRequestOrigin::Fork {
         return Err(Condition::FromFork);
     }
     if let Some(owned) = world.archon_worktree_of(&project.repo, pr) {
-        return Ok(PickupCheck::Passed(RepairFingerprint::Stored(owned.fingerprint.clone())));
+        return Ok(QueueCheck::Passed(RepairFingerprint::Stored(owned.fingerprint.clone())));
     }
     let of_issue = unmarked_issue_fingerprint(world, project, pr);
     if let Some(own) = world.own_fingerprint(&project.repo, pr.number) {
         let own = RepairFingerprint::Stored(own.clone());
-        return Ok(if of_issue.is_some() { PickupCheck::Passed(own) } else { PickupCheck::Due(own) });
+        return Ok(if of_issue.is_some() { QueueCheck::Passed(own) } else { QueueCheck::Due(own) });
     }
     if Fingerprint::in_body(&pr.body).is_some() {
         let marked = world.pr_fingerprint(&project.repo, pr).ok_or(Condition::NoFingerprint)?;
-        return Ok(PickupCheck::Passed(RepairFingerprint::Stored(marked.clone())));
+        return Ok(QueueCheck::Passed(RepairFingerprint::Stored(marked.clone())));
     }
     match of_issue {
         Some(fingerprint) if world.is_marked_elsewhere(&project.repo, pr, fingerprint) => Err(Condition::NoFingerprint),
-        Some(fingerprint) => Ok(PickupCheck::Passed(RepairFingerprint::Stored(fingerprint.clone()))),
-        None => Ok(PickupCheck::Due(RepairFingerprint::New(minted(project, pr)))),
+        Some(fingerprint) => Ok(QueueCheck::Passed(RepairFingerprint::Stored(fingerprint.clone()))),
+        None => Ok(QueueCheck::Due(RepairFingerprint::New(minted(project, pr)))),
     }
 }
 
@@ -211,7 +211,7 @@ mod tests {
         fn new(open_prs: Vec<OpenPullRequest>, passing: impl IntoIterator<Item = u64>) -> Self {
             let project = ProjectWorld {
                 open_prs: Observed::Fresh(open_prs),
-                pickup_issues: Observed::Fresh(passing.into_iter().map(IssueId::GitHub).collect()),
+                queue_issues: Observed::Fresh(passing.into_iter().map(IssueId::GitHub).collect()),
                 ..empty_project(repo())
             };
             Self { project, ledger: LedgerSnapshot::default() }
@@ -269,8 +269,8 @@ mod tests {
         let marked = OpenPullRequest { body: of_issue(2).marker(), ..hand_opened(51, 2) };
         let mut world = World::new(vec![hand_opened(50, 1), marked], []);
         world.ledger.fingerprints.insert((repo(), IssueId::GitHub(2)), of_issue(2));
-        world.project.pickup_issues =
-            Observed::Failed(SourceFailure { call: "check issues against pickup", message: "HTTP 502".to_owned() });
+        world.project.queue_issues =
+            Observed::Failed(SourceFailure { call: "check issues against queue", message: "HTTP 502".to_owned() });
 
         // Execute
         let repairs = world.repairs();

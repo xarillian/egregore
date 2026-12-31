@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Issue control
 
-The operator can act on one issue without changing the [[Pickup filter]] or the state of the whole daemon. The buttons are in the [[Desktop window]], and a mod calls the same functions. The operator's choices are rows in `egregore.db`, so they last over a restart. Each pass reads them with the rest of the world, and the [[Daemon reconcilers|reconcilers]] and the [[Work state]] follow them.
+The operator can act on one issue without changing the [[Queue filter]] or the state of the whole daemon. The buttons are in the [[Desktop window]], and a mod calls the same functions. The operator's choices are rows in `egregore.db`, so they last over a restart. Each pass reads them with the rest of the world, and the [[Daemon reconcilers|reconcilers]] and the [[Work state]] follow them.
 
 ## The actions
 
@@ -53,8 +53,8 @@ An issue that the operator adds or starts can be at no stage, or under-specified
 
 | Tracker | Move to the triage stage | Who triages | A start that skips triage |
 |---|---|---|---|
-| GitHub | The status Todo, without `egregore:under-specified` | The daemon, at pickup | Claims the issue from any earlier status |
-| Forgejo | The stage in `egregore.db` | The daemon, at pickup | Claims the issue from any earlier stage |
+| GitHub | The status Todo, without `egregore:under-specified` | The daemon, in the queue | Claims the issue from any earlier status |
+| Forgejo | The stage in `egregore.db` | The daemon, in the queue | Claims the issue from any earlier stage |
 | GitLab | The label `egregore:triage` | CI, on the label | Claims the issue and removes every other stage label |
 | Linear | The state in `triage_state` | CI | Claims the issue from any earlier state |
 

@@ -12,7 +12,12 @@ use egregore_factory_rules::daemon::roles::Role;
 /// configured project has. A project whose folder is missing adds none.
 pub(super) fn installed_skills(home: &Path, config: &DaemonConfig) -> BTreeSet<String> {
     let shipped = Role::ALL.iter().flat_map(baseline_skills).map(|skill| skill.name.to_owned());
-    let declared: Vec<String> = config.agents.values().flat_map(|role| role.skills.iter().cloned()).collect();
+    let declared: Vec<String> = config
+        .agents
+        .values()
+        .chain(config.projects.iter().flat_map(|project| project.agents.values()))
+        .flat_map(|role| role.skills.iter().cloned())
+        .collect();
     let of_projects =
         config.projects.iter().flat_map(|project| Shelf::Project { root: &project.path, home }.skills(&[]));
     let found = Shelf::Home(home).skills(&declared).into_iter().chain(of_projects).map(|skill| skill.name);

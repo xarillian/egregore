@@ -1,4 +1,4 @@
-//! Issue triage passes an issue on its text and names the open blockers that hold its pickup.
+//! Issue triage passes an issue on its text and names the open blockers that hold it back.
 
 use crate::support::TestResult;
 use crate::support::{

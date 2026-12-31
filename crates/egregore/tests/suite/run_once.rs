@@ -65,15 +65,15 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     assert!(log.contains("list terminals   fault: Configuration error: `hc ls --json` failed"), "{log}");
 }
 
-/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,
+/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `queue` after its tables,
 /// returning stderr and whether the daemon logged a pass.
-fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
+fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
     let dir = ScratchDir::new()?;
     let project = dir.0.join("billing");
     fs::create_dir_all(project.join(".agents"))?;
     let manifest = format!(
         "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
-         [tracker]\nkind = \"gitlab\"\n\n{pickup}"
+         [tracker]\nkind = \"gitlab\"\n\n{queue}"
     );
     fs::write(project.join(".agents/egregore.toml"), manifest)?;
     let config_path = dir.0.join("config.toml");
@@ -100,20 +100,20 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
 }
 
 #[test]
-fn run_once_refuses_a_project_without_a_pickup_section_before_any_pass() {
+fn run_once_refuses_a_project_without_a_queue_section_before_any_pass() {
     let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
 
     assert!(!succeeded);
-    assert!(stderr.contains("egregore daemon run starts no project while any manifest lacks [pickup]"), "{stderr}");
+    assert!(stderr.contains("egregore daemon run starts no project while any manifest lacks [queue]"), "{stderr}");
     assert!(stderr.contains("acme/billing: "), "{stderr}");
     assert!(!passed, "the daemon logs no pass");
 }
 
 #[test]
 fn run_once_gets_past_the_gate_when_the_project_takes_every_issue() {
-    let (_succeeded, stderr, passed) = run_billing("[pickup]\nunfiltered = true\n").expect("run egregore");
+    let (_succeeded, stderr, passed) = run_billing("[queue]\nunfiltered = true\n").expect("run egregore");
 
-    assert!(!stderr.contains("[pickup]"), "{stderr}");
+    assert!(!stderr.contains("[queue]"), "{stderr}");
     assert!(passed, "the daemon starts a pass");
 }
 
@@ -124,7 +124,7 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     fs::create_dir_all(project.join(".agents")).expect("project dir");
     fs::write(
         project.join(".agents/egregore.toml"),
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[pickup]\nassignee = [\"@daemon\"]\n",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[queue]\nassignee = [\"@daemon\"]\n",
     )
     .expect("write manifest");
     let config_path = dir.0.join("config.toml");

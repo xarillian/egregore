@@ -34,10 +34,10 @@ fn judge(factory: &Factory, number: u64, readiness: IssueReadiness, reasons: &[&
     })?)
 }
 
-/// Returns a factory that triages at pickup and sent #42 back.
+/// Returns a factory that triages in the queue and sent #42 back.
 fn sent_back() -> TestResult<Factory> {
     let mut factory = Factory::new("", "")?;
-    factory.app.triage_at_pickup();
+    factory.app.triage_in_the_queue();
     factory.app.file(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
     judge(&factory, 42, IssueReadiness::NotReady, &["No criteria", "Two features"])?;
@@ -164,7 +164,7 @@ fn an_issue_that_triage_sent_back_is_not_published_while_an_agent_works_on_it() 
 fn an_under_specified_issue_that_issue_triage_did_not_send_back_is_not_published() -> TestResult {
     // Setup: triage never judged #42, and passed #43 before the spec agent sent it back.
     let mut factory = Factory::new("", "")?;
-    factory.app.triage_at_pickup();
+    factory.app.triage_in_the_queue();
     for number in [42, 43] {
         factory.app.file(number, "Load the manifest");
         factory.app.tracker.change(number, |issue| issue.stage = Stage::UnderSpecified);
@@ -184,7 +184,7 @@ fn an_under_specified_issue_that_issue_triage_did_not_send_back_is_not_published
 fn an_issue_that_triage_only_commented_on_is_published_while_it_keeps_its_label() -> TestResult {
     // Setup
     let mut factory = Factory::new("", "[triage]\non_fail = \"comment\"\n")?;
-    factory.app.triage_at_pickup();
+    factory.app.triage_in_the_queue();
     factory.app.offer(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.labels.push("egregore:under-specified".to_owned()));
     judge(&factory, 42, IssueReadiness::NotReady, &["No criteria"])?;
