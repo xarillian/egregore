@@ -14,6 +14,7 @@ mod operator_choices;
 mod operator_work;
 mod published;
 mod pull_request_changes;
+mod review_desk;
 mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;

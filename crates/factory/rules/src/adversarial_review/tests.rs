@@ -93,6 +93,65 @@ fn a_report_without_a_readable_finding_is_refused_with_the_reason() {
 }
 
 #[test]
+fn a_report_as_large_as_the_limit_is_read() {
+    // Setup
+    let title = "## Title\n\n";
+    let largest = format!("{title}{}", "x".repeat(MAX_REPORT_BYTES - title.len()));
+
+    // Execute
+    let findings = parse_report(&largest);
+
+    // Assert
+    assert_eq!(findings.expect("a report").len(), 1);
+}
+
+#[test]
+fn the_words_that_the_ledger_stores_for_states_and_cases_are_read_back() {
+    // Setup
+    let states = [
+        ("requested", ReviewState::Requested),
+        ("running", ReviewState::Running),
+        ("reported", ReviewState::Reported),
+        ("skipped", ReviewState::Skipped),
+        ("withdrawn", ReviewState::Withdrawn),
+    ];
+    let cases = [
+        ("stalled", ReviewCase::Stalled),
+        ("closed_without_report", ReviewCase::ClosedWithoutReport),
+        ("did_not_start", ReviewCase::DidNotStart),
+        ("usage_limit", ReviewCase::UsageLimit),
+        ("no_slots", ReviewCase::NoSlots),
+    ];
+
+    // Execute
+    let read_states = states.map(|(word, _)| ReviewState::parse(word).map(|state| (state.as_str(), state)));
+    let read_cases = cases.map(|(word, _)| ReviewCase::parse(word).map(|case| (case.as_str(), case)));
+
+    // Assert
+    assert_eq!(read_states, states.map(Some));
+    assert_eq!(read_cases, cases.map(Some));
+    assert_eq!((ReviewState::parse("later"), ReviewCase::parse("later")), (None, None));
+}
+
+#[test]
+fn a_reviewer_works_only_on_a_running_review_in_its_own_terminal() {
+    // Setup
+    let running = review(1, ReviewState::Running, Vec::new());
+    let reported = review(1, ReviewState::Reported, Vec::new());
+
+    // Execute
+    let works = [running.runs_in("t1"), running.runs_in("t2"), reported.runs_in("t1")];
+
+    // Assert
+    assert_eq!(works, [true, false, false]);
+}
+
+#[test]
+fn a_review_is_named_by_its_repository_issue_claim_and_number() {
+    assert_eq!(id(2).to_string(), "acme/app #7 episode 0 review 2");
+}
+
+#[test]
 fn text_that_names_a_login_or_closes_an_issue_cannot_be_quoted_in_a_pull_request() {
     // Setup
     let refused = [

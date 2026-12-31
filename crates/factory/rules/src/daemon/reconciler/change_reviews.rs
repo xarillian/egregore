@@ -13,6 +13,9 @@ use crate::ports::{OpenPullRequest, PullRequestOrigin, ReviewAnswer, StalledRun,
 
 use super::Reconciler;
 
+#[cfg(test)]
+mod tests;
+
 /// The passes in a row in which a reviewer may fail to start before the operator is asked.
 const FAILED_STARTS: u32 = 2;
 

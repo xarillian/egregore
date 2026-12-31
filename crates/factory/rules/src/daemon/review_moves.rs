@@ -11,6 +11,9 @@ use crate::daemon::world::WorldView;
 use crate::ports::{ReviewInquiry, UnreportedEnd};
 use crate::template::fill;
 
+#[cfg(test)]
+mod tests;
+
 /// A step that takes a review further, planned from `review` as the pass read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewMove {
@@ -190,7 +193,7 @@ pub(crate) fn review_inquiry(world: &WorldView<'_>, review: &ChangeReview, case:
             "{reviewer} stopped making progress. egregore nudged it once, and stopped it when that did not help."
         ),
         ReviewCase::ClosedWithoutReport => {
-            format!("The terminal of {reviewer} closed before it submitted a report.")
+            format!("{reviewer} ended before it submitted a report.")
         }
         ReviewCase::DidNotStart => format!(
             "{reviewer} did not start in {} passes in a row. The daemon log has the errors.",

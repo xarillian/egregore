@@ -15,7 +15,7 @@ use crate::world::{Factory, TestResult, lock, red};
 pub(crate) const MINUTE: u64 = 60;
 
 /// Gives the harness that reviews the changes of `claude` one slot.
-const ANTIGRAVITY: &str = "[harnesses.antigravity]\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n\
+pub(crate) const ANTIGRAVITY: &str = "[harnesses.antigravity]\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n\
                            default_model = \"gemini-pro\"\n";
 
 /// A factory whose agent on #42 has its change reviewed.
@@ -27,7 +27,7 @@ pub(crate) struct Reviewing {
 
 impl Reviewing {
     /// Launches the implementing agent in a project that asks for `reviews` reviews of each change.
-    fn new(machine: &str, reviews: u32) -> TestResult<Self> {
+    pub(crate) fn new(machine: &str, reviews: u32) -> TestResult<Self> {
         let manifest = format!("[adversarial_review]\nenabled = true\nreviews = {reviews}\n");
         let factory = Factory::new(machine, &manifest)?;
         factory.app.file(42, "Load the manifest");
@@ -51,7 +51,7 @@ impl Reviewing {
         Ok(reviewing)
     }
 
-    fn change(&self) -> ClaimedChange {
+    pub(crate) fn change(&self) -> ClaimedChange {
         ClaimedChange { repo: self.factory.app.repo.clone(), issue: IssueId::GitLab(42), episode: 0 }
     }
 
@@ -103,7 +103,7 @@ impl Reviewing {
         self.factory.herdr.take_sent(&self.author)
     }
 
-    fn reviews(&self) -> TestResult<Vec<ChangeReview>> {
+    pub(crate) fn reviews(&self) -> TestResult<Vec<ChangeReview>> {
         Ok(self.factory.ledger.reviews_of(&self.change())?)
     }
 

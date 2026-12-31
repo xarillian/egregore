@@ -1041,7 +1041,7 @@ mod tests {
     use super::{
         AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState,
         HARNESS_LABEL, PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo,
-        advance_activity, archon_in, board_name, is_busy_status, is_known_status,
+        advance_activity, archon_in, board_name, is_blocked_status, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -1072,6 +1072,11 @@ mod tests {
             since: 500,
             pressure: vec![PressureSpan { from: 400, until: 500 }, PressureSpan { from: 490, until: 600 }],
         }
+    }
+
+    #[test]
+    fn only_an_agent_that_waits_for_a_person_is_blocked() {
+        assert_eq!(["blocked", "working", "idle", ""].map(is_blocked_status), [true, false, false, false]);
     }
 
     #[test]

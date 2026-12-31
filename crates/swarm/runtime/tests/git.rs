@@ -5,9 +5,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use egregore_config::config::ForgeKind;
+use egregore_contracts::WorktreeManager as _;
 use egregore_contracts::git::{GitInspector as _, HoldReason, RuleRunner};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, TimedRuleRunner};
 use egregore_swarm_runtime::review_rules_dir;
+use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_test_support::git::TempRepo;
 use egregore_test_support::write_executable;
 
@@ -201,5 +203,48 @@ fn the_clones_of_the_review_rules_go_in_a_folder_of_egregores_own() -> TestResul
 
     // Assert
     assert!(clones.ends_with("egregore/review-rules"), "{}", clones.display());
+    Ok(())
+}
+
+#[test]
+fn a_reviewer_gets_a_copy_of_the_change_with_the_commit_it_started_from_until_the_copy_is_removed() -> TestResult {
+    // Setup
+    let project = Project::new("review-copy")?;
+    project.work.git(&["fetch", "--quiet", "origin"])?;
+    let copy = project.state.path.join("one");
+
+    // Execute
+    let base = LocalWorktreeManager.copy_commit(&project.work.path, &project.head, "main", &copy)?;
+    let copied = std::fs::read_to_string(copy.join("lib.rs"))?;
+    LocalWorktreeManager.remove_copy(&copy)?;
+    let is_left = copy.exists();
+    LocalWorktreeManager.remove_copy(&copy)?;
+
+    // Assert
+    assert_eq!((base, copied.as_str(), is_left), (project.base.clone(), "two\n", false));
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_cannot_be_removed_is_an_error() -> TestResult {
+    // Setup
+    let state = TempRepo::new("review-copy-file")?;
+    state.write("one", "")?;
+
+    // Execute
+    let removed = LocalWorktreeManager.remove_copy(&state.path.join("one"));
+
+    // Assert
+    assert!(removed.is_err(), "{removed:?}");
+    Ok(())
+}
+
+#[test]
+fn the_copies_for_reviewers_go_in_a_folder_of_egregores_own() -> TestResult {
+    // Execute
+    let copies = LocalWorktreeManager.review_copies_dir()?;
+
+    // Assert
+    assert!(copies.ends_with("egregore/reviews"), "{}", copies.display());
     Ok(())
 }
