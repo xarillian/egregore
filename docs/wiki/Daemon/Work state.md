@@ -41,6 +41,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `spec_with_operator` | Operator | The operator must rule on its spec |
 | `stalled_with_operator` | Operator | Its agent stalled as often as `max_session_stalls` allows, and the operator has not said how the work goes on (see [[Stall watch#Asking the operator]]) |
 | `left_to_operator` | Operator | Its agent stalled, and the operator keeps the pull request or sent the issue back |
+| `review_with_operator` | Operator | Its [[Adversarial review\|adversarial review]] cannot go on, and the operator has not said whether to skip it |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |
@@ -69,6 +70,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
 | `writing_spec` | Agent | An agent writes its spec |
 | `implementing` | Agent | An agent implements it |
+| `reviewing_change` | Agent | Its [[Adversarial review\|adversarial review]] waits for a reviewer or runs |
 | `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
 | `answering_review` | Agent | It has an unresolved thread, a new comment, a busy agent on a held pull request, or a change that review triage sent back |
 | `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |

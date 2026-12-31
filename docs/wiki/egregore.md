@@ -26,6 +26,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
+| How another agent reviews a change before its pull request | [[Adversarial review]], [[review]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]], [[spec submit]] |
 | Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[divine]], [[Daemon interface]] |
 | Tables or tuning data | [[SQLite ledger]] |
@@ -116,6 +117,7 @@ One note per `egregore` command.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
 - [[sync, diagnose, tally]]: Label and ruleset reconciliation, repository health checks, and tuning metrics.
 - [[spec submit]]: How a spec agent stores a spec in `egregore.db` (`specs` table) or hands the issue back as blocked, and how a reviewer rules on a spec.
+- [[review]]: How an implementing agent requests a review of its change (`egregore review`), how a reviewer reports, and how each finding is answered.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
 - [[divine]]: How servitors ask for approvals and answers, the aeon posts decisions, and the operator reads and rules on the board (`egregore divine`).
 - [[state]]: How `egregore state` answers questions about agents, pull requests, waits, faults, and changes with one SQL statement.
@@ -146,6 +148,7 @@ What the daemon does for each stage of an agent's work.
 - [[Comment hand-over]]: How a new comment on a pull request or issue reaches the agent working on it.
 - [[Stacked pull requests]]: How the daemon moves a pull request stacked on another when the one underneath merges or closes.
 - [[Spec stage]]: The optional stage where a spec agent saves a spec in `egregore.db` before implementation starts.
+- [[Adversarial review]]: The optional step where an agent on another harness reviews a change before its pull request opens.
 - [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, resumes its session, and asks the operator after repeated stalls.
 - [[Already-solved issues]]: The check an implementing agent makes before changing anything, and what follows when every criterion already holds.
 

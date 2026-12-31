@@ -110,6 +110,25 @@ dir = ".agents/specs"
 # table in the machine config, the operator approves every spec.
 approval = "aeon"
 
+[adversarial_review]
+# Optional. When true, another agent reviews each change before its pull request opens. The implementing agent decides
+# which findings it acts on.
+enabled = false
+# Optional. The most reviews of one change. The reviews end earlier when one finds nothing.
+reviews = 1
+# Optional. Instructions for the reviewer, in order. A list replaces the default, which is shown.
+steps = [
+  "Assume that the change is wrong, and try to prove it.",
+  "Look for bugs, acceptance criteria that it does not meet, missing tests, and security problems.",
+  "Report each problem with its file, its line, and an example that fails.",
+]
+# Optional. What by = "random" picks from, as "<harness>:<model>". "<harness>:" stands for the harness's default_model.
+random = ["claude:", "antigravity:"]
+# Optional. Who reviews the changes from each harness: a harness, or "random". The defaults are shown.
+claude = { by = "antigravity" } # model = "..." names the model that reviews
+antigravity = { by = "claude" }
+pi = { by = "claude" }
+
 [ci]
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
 repair_delay_minutes = 10

@@ -12,12 +12,13 @@ An agent is stalled when it shows one of these for its harness's `stall_minutes`
 | --- | --- |
 | Spec | Resting (`idle`, `done`, `error`, or no state) while its issue is claimed and no spec was submitted in the current claim episode. |
 | Implement | Resting while its issue is claimed and its branch has no open pull request. |
+| Review | Resting while its [[Adversarial review\|review]] is open and it filed no report. |
 | Repair | Resting while CI still fails on the head the daemon sent it, and no newer run of that workflow has started. |
 | Any | Working (any other state) with the same status message and foreground command, and no new transcript entry. |
 
-An implementing agent that rests with an open pull request waits for CI or review and is never stalled. A repair agent rests the same way once CI passes or a newer run starts. The stall watch skips an agent the daemon launched or messaged earlier in the pass, and skips a pass whose issue, pull request, or checkout reads failed for the agent's project.
+An implementing agent that rests with an open pull request waits for CI or review and is never stalled. Neither is one that rests while its [[Adversarial review|adversarial review]] is open. A repair agent rests the same way once CI passes or a newer run starts. The stall watch skips an agent the daemon launched or messaged earlier in the pass, and skips a pass whose issue, pull request, or checkout reads failed for the agent's project.
 
-The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, opening a pull request, or pushing a CI fix), and when the daemon closes its terminal. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A nudge in an earlier terminal does not count for a resumed session. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
+The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, `egregore review submit`, opening a pull request, or pushing a CI fix), and when the daemon closes its terminal. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A nudge in an earlier terminal does not count for a resumed session. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
 
 When the agent is still stalled `stall_minutes` after its nudge, the daemon stops it:
 
@@ -28,6 +29,8 @@ When the agent is still stalled `stall_minutes` after its nudge, the daemon stop
 The issue keeps its status and its claim, and the worktree and branch stay as they are.
 
 ## After a stop
+
+This section covers every agent but a reviewer. A stopped reviewer is not resumed. The daemon asks the operator whether to start a new one (see [[Adversarial review#When a review cannot go on]]).
 
 From the next pass, the stalled runs reconciler follows up each open stall. The first rule that matches decides:
 
@@ -145,4 +148,5 @@ A turn that the operator starts in the terminal has no such check, and neither h
 - [[Usage optimization]]
 - [[Comment hand-over]]
 - [[Spec stage]]
+- [[Adversarial review]]
 - [[status]]

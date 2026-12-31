@@ -29,13 +29,30 @@ Git reads `.git/config`, hooks, and each worktree's pointers on the host too, an
 
 A listed guardrail directory that does not exist yet is created before launch, so the servitor cannot create it either.
 
+## The sandbox of a reviewer
+
+The reviewer of the [[Adversarial review]] step reads code that another agent wrote and must not change it. The daemon makes a copy of the reviewed commit and its history below `$XDG_STATE_HOME/egregore/reviews/`, outside every sandbox, and the reviewer runs in the copy. Its mounts differ from those of a servitor:
+
+| Path | Reviewer |
+|---|---|
+| Its working directory | The copy, read-only, `.git` included |
+| The implementing agent's worktree, the main checkout, and its `.git` | Not mounted |
+| The shared build cache and the cargo registry | Not mounted |
+| The directory of `broker.sock`, and `~/.config/egregore/gh` | Not mounted, so it has no credential for the forge |
+| `~/.gitconfig`, `~/.config/git`, and `~/.ssh` | Not mounted |
+| `/tmp`, `/dev/shm`, `$XDG_RUNTIME_DIR`, and the home directory around the mounts | Empty and writable, at most 256 MiB each |
+| Harness state and sign-in, and the directory of `memory.db` | Writable, as for a servitor |
+
+- The copy keeps the URL of `origin` without its sign-in, because `egregore` reads the repository's name from it.
+- A reviewer does not build. `/tmp` is in memory that all agents share, so a build there fails with "No space left on device" once it passes the limit.
+
 ## No Herdr
 
 The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and mounts `/dev/null` over the file `hc` resolves to. Through the Herdr socket, `hc exec` and `hc file write` act outside any sandbox, so a servitor has no Herdr at all. Its environment leaves out the Herdr subagent instructions, and the `herdr-context` session hook prints nothing without `HC_TERMINAL_ID`. A servitor reaches the aeon with `egregore divine ask` and the operator with `egregore divine approval` (see [[divine]]). The daemon delivers each answer from outside.
 
 ## Issue commands
 
-`egregore.db` stays hidden, so `egregore spec submit` and `egregore issue resolve` go through the servitor's board socket, and the daemon runs them outside the sandbox. The daemon reads the servitor's repository, issue, and worktree from the labels it set on the servitor's terminal, and refuses a command for any other issue. See [[spec submit#From a servitor's sandbox]].
+`egregore.db` stays hidden, so `egregore spec submit` and `egregore issue resolve` go through the servitor's board socket, and the daemon runs them outside the sandbox. The daemon reads the servitor's repository, issue, and worktree from the labels it set on the servitor's terminal, and refuses a command for any other issue. See [[spec submit#From a servitor's sandbox]] and [[review]].
 
 `egregore snag` goes through the same socket. A servitor can report a snag about any project that the machine config lists. See [[report#From an agent's socket]].
 

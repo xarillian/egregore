@@ -77,6 +77,8 @@ Each pass and each observation asks the tracker for the issues updated since the
 | `issue_stages` | Stored issue stages for trackers such as Forgejo that keep stage state locally. |
 | `issue_choices` | What the operator chose about each issue (see [[Issue control]]), as JSON: whether the queue lists it, when they paused or held it, and the start that no agent took. The daemon deletes the row once the issue is closed. Added in `ledger` schema v11. |
 | `issue_changes` | The last change of each issue: the action, the choice that an undo restores, when the undo time ends, and whether it waits, applied, or was not applied. An ID is never used twice. Added in `ledger` schema v11. |
+| `change_reviews` | One row for each [[Adversarial review\|adversarial review]], by repository, issue, claim, and number: the branch, the commit, the author's and the reviewer's harness and model, the reviewer's terminal, the state, the failed starts in a row, the board question and its case, and the times. Added in `ledger` schema v12. |
+| `review_findings` | One row for each finding of a review: its number, title, and text, and what the implementing agent answered. Added in `ledger` schema v12. |
 | `daemon_state` | Single-row polling state and update timestamp. `polling` is 1 for Play, and `stopped` tells Stop apart from Pause. `Stopped` keeps `polling` at 0, so an older build reads it as paused. |
 | `stop_requests` | One row for each agent that was asked to stop: its terminal, name, and the times it was asked and resumed. Setting the polling state deletes the resumed rows, and each observation deletes the rows of closed terminals. |
 
