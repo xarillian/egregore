@@ -6,23 +6,22 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use egregore_contracts::FORGE_REQUEST_TIMEOUT;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
 
 /// A forge's answer to one request.
 pub type Response = ureq::http::Response<ureq::Body>;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// Builds the blocking agent every adapter sends through. It hands back error statuses as responses, so each adapter
 /// reads the status itself.
 pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build().into()
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(FORGE_REQUEST_TIMEOUT)).build().into()
 }
 
 /// Converts a transport failure, one that left no response to read, into [`Error::Http`].

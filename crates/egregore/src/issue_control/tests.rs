@@ -15,8 +15,8 @@ use egregore_contracts::{
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::ports::{
-    ChosenIssue, FoundIssues, ISSUE_LABEL, IssueAction, IssueChoiceStore as _, IssueId, IssueState, LedgerStore as _,
-    RepoId, Stage, StateStore as _, TrackedIssue, UndoTime,
+    ChosenIssue, ISSUE_LABEL, IssueAction, IssueChoiceStore as _, IssueId, IssueState, LedgerStore as _, RepoId, Stage,
+    StateStore as _, TrackedIssue, UndoTime,
 };
 use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_swarm_core::InMemorySwarmState;
@@ -101,10 +101,10 @@ impl Daemon {
             registry: agents.registry.clone(),
             swarm,
             db_path: database.to_path_buf(),
-            find_issues: Arc::new(|repo, asked: &BTreeSet<IssueId>| {
-                let is_open = asked.contains(&IssueId::GitHub(6));
-                let issues = is_open.then(|| issue(repo, 6, Stage::Triage)).into_iter().collect();
-                Ok(FoundIssues { issues, unstaged: BTreeSet::new() })
+            issue_states: Arc::new(|repo, asked: &BTreeSet<IssueId>| {
+                assert_eq!(*repo, self::repo());
+                let states = [(IssueId::GitHub(6), IssueState::Open), (IssueId::GitHub(7), IssueState::Closed)];
+                Ok(states.into_iter().filter(|(issue, _)| asked.contains(issue)).collect())
             }),
             agents: agents.clone(),
         });

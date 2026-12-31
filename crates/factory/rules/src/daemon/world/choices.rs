@@ -43,10 +43,19 @@ impl<'a> WorldView<'a> {
     /// Returns whether the operator keeps `pr` from merging, or can still undo its release.
     #[must_use]
     pub(crate) fn is_held(&self, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-        !self.ledger.issue_choices.is_empty()
-            && issue_of_pull_request(self, project, pr)
-                .and_then(|issue| self.chosen(&project.repo, &issue))
-                .is_some_and(|chosen| chosen.is_held(self.snapshot.now_epoch_secs))
+        self.chosen_for_pull_request(project, pr).is_some_and(|chosen| chosen.is_held(self.snapshot.now_epoch_secs))
+    }
+
+    /// Returns what the operator chose about the issue of `pr`, or `None` when they chose nothing.
+    pub(crate) fn chosen_for_pull_request(
+        &self,
+        project: &ProjectWorld,
+        pr: &OpenPullRequest,
+    ) -> Option<&'a ChosenIssue> {
+        if self.ledger.issue_choices.is_empty() {
+            return None;
+        }
+        self.chosen(&project.repo, &issue_of_pull_request(self, project, pr)?)
     }
 
     /// Returns the start of `issue` that is due and that no claim took.

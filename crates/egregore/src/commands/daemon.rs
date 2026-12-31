@@ -71,7 +71,7 @@ use crate::interface::{
     Unlocker, feed, subscribe_logs,
 };
 use crate::issue_command::command_log;
-use crate::issue_control::{FindIssues, PausedAgents};
+use crate::issue_control::{IssueStates, PausedAgents};
 use crate::key_desk::{KeyDesk, KeyDeskHost};
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
 use crate::local_models::LocalModels;
@@ -227,15 +227,15 @@ fn resume_in_terminal(ledger_path: Option<&Path>, log: &dyn DaemonLog, agent: &s
     resume_agent(&HerdrAdapter::default(), &ledger, log, agent, now_epoch_secs())
 }
 
-/// Returns what reads issues from the tracker of each project in `machine`, with the ledger at `ledger_path`.
-fn find_issues_in(machine: Live<DaemonConfig>, ledger_path: PathBuf) -> FindIssues {
+/// Returns what reads the state of issues from the tracker of each project in `machine`, with the ledger at `ledger_path`.
+fn issue_states_in(machine: Live<DaemonConfig>, ledger_path: PathBuf) -> IssueStates {
     Arc::new(move |repo, issues| {
         let machine = machine.current();
         let name = repo.to_string();
         let entry = machine.projects.iter().find(|project| project.repo == name);
         let entry = entry.ok_or_else(|| Error::Config(format!("the machine config has no project {repo}")))?;
         let config = ProjectConfig::load_layered(&entry.path, &machine.defaults)?;
-        build_tracker_with_machine(repo, &config, Some(&machine), Some(&ledger_path))?.find_issues(issues)
+        build_tracker_with_machine(repo, &config, Some(&machine), Some(&ledger_path))?.issue_states_among(issues)
     })
 }
 
@@ -524,7 +524,7 @@ fn run_foreground(
         bridge.clone(),
         swarm_handle,
         FactoryReadings { graphs: graph_registry.clone(), work: work_registry.clone(), output: recent_output.clone() },
-        IssueReach { find_issues: find_issues_in(issue_config.clone(), db_path.clone()), agents },
+        IssueReach { issue_states: issue_states_in(issue_config.clone(), db_path.clone()), agents },
         &shared_log,
     )?;
     startup.finish("ledger", &db_path.display().to_string())?;

@@ -1587,3 +1587,22 @@ pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, Stri
     factory.app.forge.finish_ci(&HeadCi::Passed);
     Ok((factory, agent))
 }
+
+/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
+pub(crate) struct ActsOnceDue<'a> {
+    pub(crate) is_due: &'a dyn Fn() -> bool,
+    pub(crate) act: &'a dyn Fn(),
+}
+
+impl DaemonLog for ActsOnceDue<'_> {
+    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
+        if (self.is_due)() {
+            (self.act)();
+        }
+        Ok(())
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+}

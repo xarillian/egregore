@@ -63,6 +63,8 @@ pub const ARCHON_HARNESS_LABEL: &str = "egregore.archon-harness";
 pub const ARCHON_LAUNCH_LABEL: &str = "egregore.archon-launch";
 /// How long the daemon takes at most to open the terminal of an archon. The server of a local model starts the slowest.
 pub const OPEN_TERMINAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the daemon waits at most for one answer of a tracker or a forge.
+pub const FORGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

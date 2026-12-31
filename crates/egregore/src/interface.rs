@@ -61,7 +61,7 @@ use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets
 use crate::approvals::ApprovalWriter;
 use crate::credentials::unlock_question;
 use crate::held_secrets::HeldSecrets;
-use crate::issue_control::{FindIssues, IssueControl, IssueControlSources, PausedAgents};
+use crate::issue_control::{IssueControl, IssueControlSources, IssueStates, PausedAgents};
 use crate::issue_desk::IssueDesks;
 use crate::key_desk::KeyDesk;
 use crate::live_machine::Live;
@@ -130,7 +130,7 @@ pub(crate) struct FactoryReadings {
 
 /// What `IssueControl` reaches outside the daemon: the trackers of the projects, and the agents of paused issues.
 pub(crate) struct IssueReach {
-    pub(crate) find_issues: FindIssues,
+    pub(crate) issue_states: IssueStates,
     pub(crate) agents: PausedAgents,
 }
 
@@ -156,7 +156,7 @@ impl DaemonRpcHost {
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         readings: FactoryReadings,
-        IssueReach { find_issues, agents }: IssueReach,
+        IssueReach { issue_states, agents }: IssueReach,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -181,7 +181,7 @@ impl DaemonRpcHost {
             registry: work.clone(),
             swarm: swarm.clone(),
             db_path: db_path.to_path_buf(),
-            find_issues,
+            issue_states,
             agents,
         };
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };

@@ -2,7 +2,7 @@
 //! resume apply when the undo time ends. Every other action applies at once.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -21,22 +21,23 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::issue_control::{AgentPresence, IssueStanding};
 use egregore_factory_rules::ports::{
-    ChosenIssue, ChosenIssues, FoundIssues, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, RepoId,
+    ChosenIssue, ChosenIssues, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueState, RepoId,
     StartChoice, UndoTime,
 };
 use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
 use egregore_factory_workflows::work_registry::{LocatedIssue, Reading, WorkRegistry, work_id};
 use egregore_swarm_server::SwarmHandle;
 
-use crate::off_thread::off_thread;
+use crate::off_thread::{off_thread, read_state};
 use crate::wiring::now_epoch_secs;
 use crate::work_viewer::not_read;
 
 /// How many issues one `outsideQueue` call returns at most.
 const OUTSIDE_LIMIT: usize = 40;
 
-/// Reads those of the issues that are open from the tracker of a project.
-pub(crate) type FindIssues = Arc<dyn Fn(&RepoId, &BTreeSet<IssueId>) -> Result<FoundIssues> + Send + Sync>;
+/// Reads the state of issues from the tracker of a project.
+pub(crate) type IssueStates =
+    Arc<dyn Fn(&RepoId, &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> + Send + Sync>;
 
 /// What `IssueControl` works with.
 #[derive(Clone)]
@@ -44,7 +45,7 @@ pub(crate) struct IssueControlSources {
     pub(crate) registry: WorkRegistry,
     pub(crate) swarm: SwarmHandle,
     pub(crate) db_path: PathBuf,
-    pub(crate) find_issues: FindIssues,
+    pub(crate) issue_states: IssueStates,
     pub(crate) agents: PausedAgents,
 }
 
@@ -149,7 +150,7 @@ impl IssueControl {
         let located = sources.registry.locate(&id).ok_or_else(not_read)?;
         let located = located.ok_or_else(|| Error::Validation(format!("No project of the daemon has `{id}`.")))?;
         let work =
-            IssueWork { db_path: sources.db_path.clone(), find_issues: Arc::clone(&sources.find_issues), located };
+            IssueWork { db_path: sources.db_path.clone(), issue_states: Arc::clone(&sources.issue_states), located };
         let change = off_thread(move || work.record(action, undo)).await?;
         self.follow(&change)?;
         Ok(change.id)
@@ -208,7 +209,8 @@ impl IssueControl {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let registry = &self.sources.registry;
         let trackers = registry.trackers().ok_or_else(not_read)?;
-        let (chosen, open) = self.read(|state| Ok((state.chosen_issues()?, state.open_issues()?))).await?;
+        let (chosen, open) =
+            read_state(&self.sources.db_path, |state| Ok((state.chosen_issues()?, state.open_issues()?))).await?;
         let polling = self.sources.swarm.state.polling_state()?;
         let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
         let listed: BTreeSet<String> =
@@ -286,15 +288,7 @@ impl IssueControl {
     }
 
     async fn chosen(&self) -> Result<ChosenIssues> {
-        self.read(StateReader::chosen_issues).await
-    }
-
-    async fn read<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&StateReader) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let db_path = self.sources.db_path.clone();
-        off_thread(move || read(&StateReader::open(&db_path)?)).await
+        read_state(&self.sources.db_path, StateReader::chosen_issues).await
     }
 
     async fn with_ledger<T: Send + 'static>(
@@ -329,7 +323,7 @@ const RETRY: Duration = Duration::from_secs(1);
 /// An action on one issue, for a thread that may block.
 struct IssueWork {
     db_path: PathBuf,
-    find_issues: FindIssues,
+    issue_states: IssueStates,
     located: LocatedIssue,
 }
 
@@ -347,8 +341,8 @@ impl IssueWork {
 
     /// Asks the tracker, since the ledger is only as fresh as the last pass.
     fn require_open(&self, repo: &RepoId, issue: &IssueId) -> Result<()> {
-        let found = (self.find_issues)(repo, &BTreeSet::from([issue.clone()]))?;
-        if found.issues.iter().any(|found| found.issue_id == *issue) {
+        let states = (self.issue_states)(repo, &BTreeSet::from([issue.clone()]))?;
+        if states.get(issue) == Some(&IssueState::Open) {
             return Ok(());
         }
         Err(Error::Validation(format!("{repo} has no open issue {issue}.")))

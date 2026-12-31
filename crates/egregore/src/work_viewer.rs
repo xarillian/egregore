@@ -26,6 +26,7 @@ use egregore_swarm_core::InMemorySwarmState;
 
 use crate::archon_session::expand_tilde_path;
 use crate::live_machine::Live;
+use crate::off_thread::read_state;
 use crate::wiring::now_epoch_secs;
 
 /// How many changes [`WorkItem::history`] holds at most.
@@ -63,7 +64,7 @@ impl fc::work_viewer::Server for WorkViewerServer {
         mut results: fc::work_viewer::WorkResults,
     ) -> capnp::Result<()> {
         let polling = self.sources.state.polling_state()?;
-        let chosen = self.sources.read_state(StateReader::chosen_issues).await?;
+        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
         let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
         let issues = self.sources.registry.issues(&reading).ok_or_else(not_read)?;
         write_list(results.get().init_issues(list_len(issues.len())), &issues, write_issue);
@@ -77,7 +78,7 @@ impl fc::work_viewer::Server for WorkViewerServer {
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id()?.to_str()?;
         let polling = self.sources.state.polling_state()?;
-        let chosen = self.sources.read_state(StateReader::chosen_issues).await?;
+        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
         let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
         match self.sources.registry.find(id, &reading).ok_or_else(not_read)? {
             Some(found) => {
@@ -177,7 +178,7 @@ impl WorkSources {
 
     /// Returns the newest changes to the issue and every step it moved to.
     async fn history(&self, repo: RepoId, issue: IssueId) -> Result<(Vec<WorkChange>, Vec<WorkStepChange>)> {
-        self.read_state(move |state| {
+        read_state(&self.db_path, move |state| {
             let changes = state.changes_about(&repo, &issue, HISTORY_LIMIT)?;
             Ok((changes.into_iter().map(work_change).collect(), state.step_changes_about(&repo, &issue)?))
         })
@@ -185,7 +186,7 @@ impl WorkSources {
     }
 
     async fn merged(&self, limit: u32) -> Result<Vec<MergedPullRequest>> {
-        self.read_state(move |state| state.merged_pull_requests(limit)).await
+        read_state(&self.db_path, move |state| state.merged_pull_requests(limit)).await
     }
 
     /// Returns the aeon when the machine config has one, then the agents that run, then the archons in config order.
@@ -202,16 +203,6 @@ impl WorkSources {
         });
         let archons = archons.await.map_err(|err| Error::Config(err.to_string()))?;
         Ok([Vec::from_iter(aeon), self.registry.mentionable_agents(), archons].concat())
-    }
-
-    /// Runs `read` on the database, on a thread that may block.
-    async fn read_state<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&StateReader) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let db_path = self.db_path.clone();
-        let read = move || read(&StateReader::open(&db_path)?);
-        tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))?
     }
 }
 

@@ -151,10 +151,13 @@ pub fn resume_issue(
     asked_since: u64,
     now_epoch_secs: u64,
 ) -> Result<()> {
+    let mut requests = ledger.stop_requests()?;
+    requests.retain(|request| request.is_open() && request.asked_at >= asked_since);
+    if requests.is_empty() {
+        return Ok(());
+    }
     let terminals = launcher.list_terminals()?;
-    let requests = ledger.stop_requests()?;
-    let asked = requests.iter().filter(|request| request.is_open() && request.asked_at >= asked_since);
-    for request in asked {
+    for request in &requests {
         let is_on_issue = |terminal: &TerminalInfo| request.is_for(terminal) && agents.work_in(terminal);
         if terminals.iter().any(is_on_issue)
             && let Err(error) = resume_agent(launcher, ledger, log, &request.terminal, now_epoch_secs)

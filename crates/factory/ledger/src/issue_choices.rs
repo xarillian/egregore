@@ -12,6 +12,7 @@ use egregore_factory_rules::ports::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::state::{id_to_sql, sql_to_id};
 use super::{DbResult as _, SqliteLedger, StateReader, issue_tracker_kind, write_transaction};
 
 /// An issue that the ledger has as open.
@@ -90,7 +91,7 @@ impl IssueChoiceStore for SqliteLedger {
             }
             write_choice(&tx, &change.repo, &change.issue, &change.before)?;
         }
-        tx.execute("DELETE FROM issue_changes WHERE id = ?1", [to_sql(id)]).db()?;
+        tx.execute("DELETE FROM issue_changes WHERE id = ?1", [id_to_sql(id)?]).db()?;
         tx.commit().db()?;
         Ok(change)
     }
@@ -108,7 +109,12 @@ impl IssueChoiceStore for SqliteLedger {
         };
         tx.execute(
             "UPDATE issue_changes SET undo_until_ms = ?2, undo_ms = ?3, state = ?4 WHERE id = ?1",
-            params![to_sql(id), to_sql(change.undo_until_ms), to_sql(change.undo_ms), state_name(change.state)],
+            params![
+                id_to_sql(id)?,
+                ms_to_sql(change.undo_until_ms),
+                ms_to_sql(change.undo_ms),
+                state_name(change.state)
+            ],
         )
         .db()?;
         tx.commit().db()?;
@@ -136,8 +142,11 @@ impl IssueChoiceStore for SqliteLedger {
         // An undo must not bring the start back.
         if let Some(change) = change {
             let before = to_json(&change.before.claimed())?;
-            tx.execute("UPDATE issue_changes SET before_json = ?2 WHERE id = ?1", params![to_sql(change.id), before])
-                .db()?;
+            tx.execute(
+                "UPDATE issue_changes SET before_json = ?2 WHERE id = ?1",
+                params![id_to_sql(change.id)?, before],
+            )
+            .db()?;
         }
         tx.commit().db()
     }
@@ -180,14 +189,14 @@ fn record_change(
             issue.to_string(),
             to_json(&action)?,
             to_json(&before)?,
-            to_sql(undo.until_ms()),
-            to_sql(undo.length_ms),
+            ms_to_sql(undo.until_ms()),
+            ms_to_sql(undo.length_ms),
             state_name(state)
         ],
     )
     .db()?;
     // Read the ID before the choice is written, which inserts a row too.
-    let id = from_sql(tx.last_insert_rowid())?;
+    let id = sql_to_id(tx.last_insert_rowid())?;
     if !action.waits() {
         write_choice(tx, repo, issue, &before.after(action, undo.from_secs()))?;
     }
@@ -212,7 +221,7 @@ fn apply(tx: &Transaction<'_>, change: IssueChange) -> Result<IssueChange> {
     // What waited for its undo time can no longer be undone, even when a newer change ends that time early.
     tx.execute(
         "UPDATE issue_changes SET state = ?2, undo_until_ms = 0 WHERE id = ?1",
-        params![to_sql(change.id), state_name(state)],
+        params![id_to_sql(change.id)?, state_name(state)],
     )
     .db()?;
     Ok(IssueChange { state, undo_until_ms: 0, ..change })
@@ -255,7 +264,7 @@ fn read_chosen_issues(conn: &Connection) -> Result<ChosenIssues> {
 }
 
 fn change_with(conn: &Connection, id: u64) -> Result<Option<IssueChange>> {
-    Ok(changes(conn, "WHERE id = ?1", [to_sql(id)])?.into_iter().next())
+    Ok(changes(conn, "WHERE id = ?1", [id_to_sql(id)?])?.into_iter().next())
 }
 
 fn change_of(conn: &Connection, repo: &RepoId, issue: &IssueId) -> Result<Option<IssueChange>> {
@@ -306,13 +315,13 @@ impl StoredChange {
     fn parse(self) -> Result<IssueChange> {
         let (repo, issue) = issue_key(&self.repo, &self.kind, &self.issue)?;
         Ok(IssueChange {
-            id: from_sql(self.id)?,
+            id: sql_to_id(self.id)?,
             repo,
             issue,
             action: from_json(&self.action)?,
             before: from_json(&self.before)?,
-            undo_until_ms: from_sql(self.undo_until_ms)?,
-            undo_ms: from_sql(self.undo_ms)?,
+            undo_until_ms: sql_to_ms(self.undo_until_ms)?,
+            undo_ms: sql_to_ms(self.undo_ms)?,
             state: parse_state(&self.state)?,
         })
     }
@@ -347,11 +356,11 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|err| Error::Database(format!("a stored choice about an issue: {err}")))
 }
 
-/// Converts an ID or a time in milliseconds. A time past what SQLite holds is stored as the latest it holds.
-fn to_sql(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
+/// Converts a time in milliseconds. A time past what SQLite holds is stored as the latest it holds.
+fn ms_to_sql(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-fn from_sql(value: i64) -> Result<u64> {
-    u64::try_from(value).map_err(|err| Error::Database(format!("a negative number about an issue: {err}")))
+fn sql_to_ms(ms: i64) -> Result<u64> {
+    u64::try_from(ms).map_err(|err| Error::Database(format!("a negative time of a change: {err}")))
 }

@@ -815,9 +815,7 @@ pub fn pull_requests_held_for_operator<'a>(
 
 /// Returns whether the operator keeps `pr` from merging. One that they released waits only for the undo time.
 fn is_held_by_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    issue_of_pull_request(world, project, pr)
-        .and_then(|issue| world.chosen(&project.repo, &issue))
-        .is_some_and(|chosen| chosen.choice.held_at.is_some())
+    world.chosen_for_pull_request(project, pr).is_some_and(|chosen| chosen.choice.held_at.is_some())
 }
 
 const fn operator_hold(condition: &Condition) -> Option<PullRequestHold> {

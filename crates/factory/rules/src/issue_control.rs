@@ -58,7 +58,7 @@ impl IssueStanding<'_> {
     }
 
     /// Returns the actions that the daemon takes on a listed issue now. Leaves out a start while one stands, which another
-    /// start would replace.
+    /// start would replace, and [`IssueActionKind::BringBack`], which takes a whole project.
     #[must_use]
     pub fn allowed_actions(&self) -> Vec<IssueActionKind> {
         let has_start = self.chosen.is_some_and(ChosenIssue::has_start);
@@ -69,8 +69,8 @@ impl IssueStanding<'_> {
             | IssueActionKind::Hold
             | IssueActionKind::Release
             | IssueActionKind::AddToQueue
-            | IssueActionKind::RemoveFromQueue
-            | IssueActionKind::BringBack => true,
+            | IssueActionKind::RemoveFromQueue => true,
+            IssueActionKind::BringBack => false,
         };
         IssueActionKind::ALL.into_iter().filter(is_offered).filter(|action| self.refusal(*action).is_none()).collect()
     }
@@ -79,7 +79,7 @@ impl IssueStanding<'_> {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::issue_control::IssueActionKind::{
-        self, AddToQueue, BringBack, Hold, Pause, Release, RemoveFromQueue, Resume, Start,
+        self, AddToQueue, Hold, Pause, Release, RemoveFromQueue, Resume, Start,
     };
     use egregore_contracts::issue_control::{IssueTriageGate, SlotGate};
 
@@ -139,6 +139,6 @@ mod tests {
         assert_eq!(paused, [Resume, Hold]);
         assert_eq!(held, [Release]);
         assert_eq!(started, [Hold, RemoveFromQueue]);
-        assert_eq!(removed, [Start, AddToQueue, BringBack]);
+        assert_eq!(removed, [Start, AddToQueue]);
     }
 }

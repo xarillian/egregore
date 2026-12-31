@@ -11,7 +11,7 @@ use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, AgentStage, RepoId, RunWork, SessionStall, StallOutcome, StallRecord, StalledRun,
 };
 
-use super::state::sql_to_id;
+use super::state::{id_to_sql, sql_to_id};
 use super::{DbResult as _, pr_number_from_sql, sql_to_epoch};
 
 pub(crate) fn run_session(conn: &Connection, terminal: &str) -> Result<Option<AgentSession>> {
@@ -178,8 +178,4 @@ fn replacements_before(conn: &Connection, id: i64, run: &AgentObservation) -> Re
         stmt.query_map(params![fingerprint.as_str(), run.stage.as_str(), id, replaced], |row| row.get(0)).db()?;
     let earlier: Vec<bool> = rows.collect::<rusqlite::Result<_>>().db()?;
     Ok(earlier.into_iter().take_while(|unanswered| *unanswered).count())
-}
-
-fn id_to_sql(id: u64) -> Result<i64> {
-    i64::try_from(id).map_err(|err| Error::Database(format!("run id out of range: {err}")))
 }

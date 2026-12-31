@@ -568,9 +568,7 @@ impl HoldReason {
             Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } | Self::AtMemoryLimit => None,
         }
     }
-}
 
-impl HoldReason {
     /// Returns whether agents hold every slot, and no cooldown or limit holds the work.
     pub(crate) const fn is_full_pool(&self) -> bool {
         match self {

@@ -2,8 +2,6 @@
 
 use egregore_contracts::DaemonPollingState;
 use egregore_factory_rules::daemon::world::is_busy_status;
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
-use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
     SlotGate, Stage, StartChoice, StopRequest, UndoTime,
@@ -13,7 +11,7 @@ use egregore_factory_workflows::work_registry::Reading;
 
 use crate::daemon_loop::driven_with;
 use crate::published::Published;
-use crate::world::{Factory, Inhibitor, TestResult};
+use crate::world::{ActsOnceDue, Factory, Inhibitor, TestResult};
 
 const MERGES: &str = "[review]\nauto_merge = \"squash\"\n";
 const START: IssueAction = start(IssueTriageGate::Respected, SlotGate::Respected);
@@ -237,25 +235,6 @@ fn a_start_waits_while_the_daemon_is_paused_and_says_so_until_play() -> TestResu
     Ok(())
 }
 
-/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
-struct ChoosesOnceDue<'a> {
-    is_due: &'a dyn Fn() -> bool,
-    act: &'a dyn Fn(),
-}
-
-impl DaemonLog for ChoosesOnceDue<'_> {
-    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
-        if (self.is_due)() {
-            (self.act)();
-        }
-        Ok(())
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        epoch_secs.to_string()
-    }
-}
-
 #[test]
 fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it() -> TestResult {
     for action in [IssueAction::RemoveFromQueue, IssueAction::Pause] {
@@ -264,7 +243,7 @@ fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it(
         factory.app.file(42, "Load the manifest");
         factory.app.file(43, "Draw the graph");
         let act = || drop(choose(&factory, 43, action, 900).expect("choose"));
-        let log = ChoosesOnceDue { is_due: &|| !launched(&factory).is_empty(), act: &act };
+        let log = ActsOnceDue { is_due: &|| !launched(&factory).is_empty(), act: &act };
         let deps = DaemonDeps { log: &log, ..factory.deps() };
 
         // Execute
@@ -284,7 +263,7 @@ fn a_hold_made_during_a_pass_stops_the_merge_that_the_pass_planned_before_it() -
     factory.app.forge.approve(8);
     factory.app.file(42, "Load the manifest");
     let act = || drop(choose(&factory, 40, IssueAction::Hold, 900).expect("hold"));
-    let log = ChoosesOnceDue { is_due: &|| true, act: &act };
+    let log = ActsOnceDue { is_due: &|| true, act: &act };
     let deps = DaemonDeps { log: &log, ..factory.deps() };
 
     // Execute

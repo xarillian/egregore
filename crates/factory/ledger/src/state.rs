@@ -802,6 +802,10 @@ pub(crate) fn stored_issue(issue: &IssueId) -> String {
     issue.number().map_or_else(|| issue.to_string(), |number| number.to_string())
 }
 
+pub(crate) fn id_to_sql(id: u64) -> Result<i64> {
+    i64::try_from(id).map_err(|err| Error::Database(format!("row id out of range: {err}")))
+}
+
 pub(crate) fn sql_to_id(id: i64) -> Result<u64> {
     u64::try_from(id).map_err(|err| Error::Database(format!("row id out of range: {err}")))
 }

@@ -44,14 +44,8 @@ impl FakeTerminals {
         Self::with(terminals)
     }
 
-    pub(crate) const fn with(terminals: Vec<TerminalInfo>) -> Self {
-        Self {
-            terminals,
-            listed: AtomicUsize::new(0),
-            down: AtomicBool::new(false),
-            sent: Mutex::new(Vec::new()),
-            refused: Mutex::new(None),
-        }
+    pub(crate) fn with(terminals: Vec<TerminalInfo>) -> Self {
+        Self { terminals, ..Self::default() }
     }
 
     /// Returns the address of each message sent, and forgets the messages.
