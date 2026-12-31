@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::aeon::{AeonConfig, AeonModelCandidate, is_aeon_terminal};
+use crate::config::ReviewerPair;
 use crate::context_limit::written_limit;
 use crate::error::{Error, Result};
 use crate::machine::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
@@ -210,6 +211,12 @@ impl PoolEntry {
         }
     }
 
+    /// Returns what a reviewer on `harness` runs: `model`, or the harness's `default_model` without one, at the harness's
+    /// `default_effort`.
+    fn of_reviewer(harness: &HarnessPoolEntry, model: Option<&str>) -> Self {
+        Self { model: or_default(model, &harness.default_model), ..Self::implicit(&Role::Reviewer, harness) }
+    }
+
     /// Returns the entry's slot capacity at `hour`.
     #[must_use]
     pub fn slot_limit(&self, schedule: ScheduleConfig, hour: u8) -> usize {
@@ -409,6 +416,13 @@ impl DaemonConfig {
     /// Returns the `[harnesses.<name>]` table named `name`.
     pub fn harness(&self, name: &str) -> Option<&HarnessPoolEntry> {
         self.harnesses.iter().find(|harness| harness.name == name)
+    }
+
+    /// Returns what the reviewer that `pair` names runs, or `None` when its harness has no slot by day or by night.
+    #[must_use]
+    pub fn reviewer_entry(&self, pair: &ReviewerPair) -> Option<PoolEntry> {
+        let harness = self.harness(&pair.harness).filter(|harness| harness.has_slots())?;
+        Some(PoolEntry::of_reviewer(harness, pair.model.as_deref()))
     }
 }
 

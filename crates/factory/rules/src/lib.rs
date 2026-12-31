@@ -2,6 +2,7 @@
 
 //! Factory domain rules, port traits, reconcilers, stall predicates, and structured factory events.
 
+pub mod adversarial_review;
 pub mod aeon_mail;
 pub mod aeon_pause;
 pub mod app_permissions;
