@@ -223,6 +223,8 @@ those files or the generated guide. The app rewrites them on start.
   `addToQueue` and `removeFromQueue` from `egregore`. They start and stop real agents,
   so never call them to try a mod out. `mod.open {"name": "add-issue"}` opens the
   dialog that adds an issue to the queue.
+- `SnapScroll` from `egregore` slides between children one at a time, as the
+  Inbox does. `snapBy`, `snapTo` and `snapPosition` move it and say where it is.
 - A mod reads egregore's metrics with `queryMetrics(sql, {since, project})` from
   `egregore`: one `select` on the tables that `MetricsTables` in `egregore.d.ts`
   lists. A query stops after 5 seconds.

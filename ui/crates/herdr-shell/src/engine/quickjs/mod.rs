@@ -836,6 +836,7 @@ impl Drop for NestedFlushGuard<'_> {
 }
 
 mod code_cache;
+mod cpu_time;
 mod dock_api;
 mod entity_api;
 pub(crate) mod host;

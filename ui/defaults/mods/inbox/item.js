@@ -318,7 +318,7 @@ function replyField(t, item, page) {
     .when(page.state === "disabled", (el) => el.opacity(DISABLED))
     .when(Boolean(field), (el) => el.child(Input.new(refusing ? field.reason : field.reply).flex_1().min_w(0)));
   return h_flex().flex_1().min_w(200).gap(4).items_stretch()
-    .child(page.picker.over(t, box, authorMark))
+    .child(page.picker.over(t, box, authorMark, field?.reply))
     .child(textButton(t, `send-${item.thread.id}`, { label: "Send", state: page.state }, (cx) => page.pressSend(item.thread.id, cx)));
 }
 

@@ -21,8 +21,8 @@
 
 use gpui::{
     Entity, IntoElement as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, WindowBounds, WindowOptions,
-    bounds, div, point, px, size,
+    ParentElement as _, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
+    WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
 use herdr_shell::{
     Capabilities, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime, policy::Policy,
@@ -404,7 +404,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
-    for name in ["setPageCount", "setFloatClearance"] {
+    for name in ["setPageCount", "setFloatClearance", "snapBy", "snapTo"] {
         let state = state.clone();
         module = module.function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());
@@ -464,6 +464,16 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         assert_eq!(args.props().get("terminal").and_then(HostValue::as_str), Some("t1"));
         drawn.borrow_mut().called.insert("Terminal".into());
         div().into_any_element()
+    });
+    let slid = state.clone();
+    module = module.component("SnapScroll", move |mut args, _, _| {
+        slid.borrow_mut().called.insert("SnapScroll".into());
+        div().children(args.take_children()).into_any_element()
+    });
+    let located = state.clone();
+    module = module.function("snapPosition", move |_| {
+        located.borrow_mut().called.insert("snapPosition".into());
+        Ok(to_host(&json!({ "at": "one", "to": "one", "moving": false })))
     });
     let found = state.clone();
     module = module.async_function("projectAt", move |_| {

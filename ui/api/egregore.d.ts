@@ -227,6 +227,48 @@ export function setFloatClearance(clearance: { right: number; bottom: number } |
  *  the whole view, not only in its parent. */
 export const Terminal: { new: (id: string, props: { terminal: string }) => import("gpui-kit").NativeElement };
 
+/** Where a `SnapScroll` is. */
+export interface SnapPosition {
+  /** The item in the middle of the area, or null before the first draw. */
+  at: string | null;
+  /** The item that the area comes to rest on, or null before the first draw. While the area follows a gesture, this is
+   *  the item that the gesture began on. */
+  to: string | null;
+  /** Whether the area slides or follows a gesture. */
+  moving: boolean;
+}
+
+/** Shows one child at a time, as large as its parent. Slides up and down between its children, and always comes to rest
+ *  on one whole child. A wheel notch moves it one child, and the notches during that slide add nothing. A touchpad pulls
+ *  the area with it, and `snapBy` and `snapTo` move it from code. When the system asks for reduced motion, every change
+ *  is immediate.
+ *
+ *  `items` names the children in order, with one key for each. When the list changes, the area stays on the child with
+ *  the same key. When the key of `to` leaves the list, the area shows the child that has its index, or else the last
+ *  one, at once. `items` that do not match the children draw a message instead. `id` must be unique in the whole view,
+ *  not only in its parent. The area keeps its place while its tab is hidden.
+ *
+ *  Every child gets exactly the size of the area. Put longer content in an `overflow_y_scrollbar()` area inside the
+ *  child. The wheel scrolls both, so give an element around that area an `on_scroll_wheel` that calls
+ *  `cx.stop_propagation()` until the content is at its end. Once the area follows a gesture, it takes the rest of that
+ *  gesture first.
+ *
+ *  Only the children on screen are painted. A child that is not `at`, not `to`, not between them, and not next to them
+ *  can be an empty `div()`. */
+export const SnapScroll: { new: (id: string, props: { items: string[] }) => import("gpui-kit").NativeElement };
+
+/** Slides a `SnapScroll` one item on (1) or back (-1), counted from `to`, so three calls in a row go three items on.
+ *  Returns the item it goes to. Returns null at the end, and before the first draw. Throws for any other direction. */
+export function snapBy(id: string, direction: 1 | -1): string | null;
+
+/** Moves a `SnapScroll` to an item: "smooth" slides over the items between, and "instant" shows it at once. Before the
+ *  first draw, the item is kept and the area starts there. Throws when the last draw did not have the item. */
+export function snapTo(id: string, item: string, behavior: "smooth" | "instant"): null;
+
+/** Where a `SnapScroll` is. Mods re-render when `at`, `to`, or `moving` changes, and not for each frame of a slide.
+ *  Check `moving` before a press acts on an item, because the item under the pointer may be on its way out. */
+export function snapPosition(id: string): SnapPosition;
+
 /** What the last read of the daemon found. `running`: whether the daemon answered. `error`: why the value is not
  *  current, or null. A value that is not current is the last one the daemon gave. Before the first answer
  *  `running` is false and `error` is null. In a space on another machine, `error` says that the daemon can only be

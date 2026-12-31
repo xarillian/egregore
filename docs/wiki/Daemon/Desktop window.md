@@ -112,7 +112,7 @@ The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the C
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
 
 | Function | Value |
 |---|---|
@@ -167,6 +167,8 @@ To replace the page, clone it with `mod.clone` or write a mod whose page is name
 
 The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that waits for the operator. It shows one item at a time, with the ranked list beside it, or below it in a page narrower than 900 px. An item is a thread of `inbox()`, or a held pull request or under-specified issue of `workForOperator()`. The merged pull requests follow the last item.
 
+- **Movement.** The wheel, a touchpad, `j`, `k`, the arrow keys, and a press on a title in the list slide the page to another item, with its answer bar. The page always comes to rest on one whole item. A wheel notch moves one item, and the notches during that slide add nothing. A notch or a gesture that reaches the end of a long item stays there, and the next one goes on. A step back into a long item shows its end. An item that leaves is replaced without a slide. When the system asks for reduced motion, nothing slides. The page uses `SnapScroll`.
+- **Answers during a slide.** Until the page comes to rest, no press or key answers an item, and typed text stays in its field.
 - **Answers.** A file request and a spec have **Approve** and **Refuse**, a poll has a button for each option, and a note has **Acknowledge**. Refusing a spec asks for the reason. Each works in the feed and in the list.
 - **Pull requests and issues.** Each shows why it waits, what triage said, and the size of a pull request. Its one button, **Open pull request** or **Open issue**, opens it on the forge, where the operator reviews it. The button works without the daemon.
 - **Order.** Pinned items come first. Among items of equal pins, a pull request or an issue stands below the threads that ask or are urgent, and above the threads that are only to be read. Pull requests come before issues.
@@ -205,6 +207,8 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 | `config/` | `archons/` | `controls.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
+
+`SnapScroll` is in `ui/src/mods/snap_scroll.rs`. The window keeps the place of each area by the copy of the mod and the `id`, moves it with each frame without running the mod, and redraws the mod only when `snapPosition` changes.
 
 ## The Metrics page
 

@@ -1184,6 +1184,30 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `Terminal.new("session", { terminal: address })`, as large as its parent. A click
   gives it the keyboard. The id must be unique in the mod's whole view.
 
+- `SnapScroll` of the `egregore` module shows one child at a time, as large as
+  its parent, and slides between them with the wheel, a touchpad, or your code:
+
+  ```js
+  SnapScroll.new("cards", { items: cards.map(({ id }) => id) })
+    .children(cards.map((card) => this.card(card)))
+  ```
+
+  - `items` names the children in order, with one key for each. The area stays on
+    the same key when the list changes.
+  - `snapBy("cards", 1)` and `snapBy("cards", -1)` slide one item on or back.
+    `snapTo("cards", id, "smooth")` slides to an item, and `"instant"` shows it
+    at once.
+  - `snapPosition("cards")` returns `{ at, to, moving }`. Check `moving` before a
+    press or a key acts on an item, because that item may be on its way out.
+  - Each child gets the size of the area. Put longer content in an
+    `overflow_y_scrollbar()` area, and stop the wheel from reaching the
+    `SnapScroll` with `on_scroll_wheel` and `cx.stop_propagation()` on an element
+    around it, until the content is at its end. The `inbox` mod does this.
+  - Pass an empty `div()` for a child that is not between `at` and `to`, and not
+    next to them.
+  - The id must be unique in the mod's whole view. With reduced motion, the area
+    changes items without a slide.
+
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own

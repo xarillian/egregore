@@ -46,6 +46,11 @@ export class AnsweringPage {
   // Puts a thread on screen before its reply field takes the keyboard.
   reveal(_listed, _cx) {}
 
+  // Whether the item under the pointer is on its way in or out. Nothing answers it then.
+  get isMoving() {
+    return false;
+  }
+
   // The size of what a thread says, in pixels.
   get textSize() {
     return 15;
@@ -132,9 +137,10 @@ export class AnsweringPage {
     return this.ready && !this.failure ? "enabled" : "disabled";
   }
 
-  // Whether a press comes so soon after an item left that it may be meant for that one. Each such press starts the pause
-  // again.
+  // Whether a press comes while the items move, or so soon after an item left that it may be meant for that one. Each
+  // press of the second kind starts the pause again.
   dropsPress() {
+    if (this.isMoving) return true;
     const now = Date.now();
     if (now >= this.pausedUntil) return false;
     this.pauseAnswers(now);
@@ -313,7 +319,7 @@ export class AnsweringPage {
   send(id, cx) {
     const field = this.fields.get(id);
     const listed = this.threads.find((thread) => thread.id === id);
-    if (!field || !listed || this.state === "disabled") return;
+    if (!field || !listed || this.state === "disabled" || this.isMoving) return;
     if (this.refusing?.thread === id) return this.sendReason(listed, field, cx);
     // The field gives Enter as a submit, which picks a name while the list is open.
     if (this.picker.choose()) return cx.notify();

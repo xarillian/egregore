@@ -5423,6 +5423,10 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Redraw => cx.notify(),
+            Request::AreaMoved(view) => {
+                gpui::App::notify(cx, view);
+                self.refresh_snapshot_mods(cx);
+            }
             Request::Sync => self.sync(window, cx),
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
@@ -11161,6 +11165,8 @@ export default class Probe extends View {
     #[cfg(unix)]
     include!("window/config_keys_tests.rs");
     include!("window/page_tests.rs");
+    #[cfg(unix)]
+    include!("window/snap_scroll_tests.rs");
     include!("window/api_version_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
