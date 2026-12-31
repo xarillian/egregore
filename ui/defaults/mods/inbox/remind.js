@@ -53,7 +53,7 @@ export function remindButton(t, thread, page) {
   const menu = page.menu?.thread === thread.id ? page.menu : null;
   const button = iconButton(t, `remind-${thread.id}`, { icon: "clock", label: "Remind me", state: page.state },
     (cx) => page.toggleMenu(thread, cx))
-    .track_focus(page.remindFocus)
+    .when(page.destination === thread.id, (el) => el.track_focus(page.remindFocus))
     .on_hover((hovered) => { page.overRemindButton = hovered; });
   return Popup.new(`remind-popup-${thread.id}`, button).flex_none()
     .when(Boolean(menu), (el) => el.content(menuList(t, thread, menu, page)));
