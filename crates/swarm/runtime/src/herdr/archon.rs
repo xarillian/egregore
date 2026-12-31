@@ -244,17 +244,19 @@ mod tests {
 case "$1 $5" in
     "ls egregore.archon=herald") echo '{"terminals":[{"address":"t1","cwd":"/","state":"finished"},{"address":"t2","cwd":"/","state":"live"},{"address":"t3","cwd":"/","state":"finished"}]}' ;;
     "ls egregore.archon=scribe") echo '{"terminals":[{"address":"t1","cwd":"/","state":"finished"},{"address":"t3","cwd":"/","state":"finished"}]}' ;;
+    "ls egregore.archon=smith") echo '{"terminals":[{"address":"t4","cwd":"/","state":"live"}]}' ;;
     "ls "*) echo '{"terminals":[]}' ;;
     *) case "$3" in
         t2) echo '{"address":"t2","status_ms":7999,"turn":4,"status":{"state":"done"},"labels":{"egregore.archon-harness":"pi","egregore.archon-launch":"a1"}}' ;;
+        t4) echo '{"address":"t4","status":{"state":"working"}}' ;;
         *) echo "{\"address\":\"$3\",\"finished_ms\":9000}" ;;
     esac ;;
 esac"#;
         let (hc, dir) = adapter("find", script);
 
         // Execute
-        let [live, finished, none] =
-            ["herald", "scribe", "nobody"].map(|name| hc.archon_terminal(name).expect("terminal"));
+        let [live, finished, working, none] =
+            ["herald", "scribe", "smith", "nobody"].map(|name| hc.archon_terminal(name).expect("terminal"));
 
         // Assert
         let live = live.expect("live");
@@ -262,6 +264,7 @@ esac"#;
         assert!(live.is_live() && live.is_at_rest() && live.was_started_as("a1") && !live.was_started_as("b2"));
         assert_eq!((live.harness(), live.model()), (Some("pi"), None));
         assert_eq!(finished.map(|gone| (gone.address, gone.finished_at)), Some(("t3".to_owned(), Some(9))));
+        assert!(working.is_some_and(|terminal| terminal.is_busy() && !terminal.is_at_rest()));
         assert_eq!(none, None);
         drop(fs::remove_dir_all(&dir));
     }

@@ -1159,9 +1159,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        ActionStatus, AgentAlarm, AgentWakeContext, AlarmStatus, BatchOutcome, CooldownState, HoldReason, ItemClosure,
-        LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, ManualWakeRequest, PeerRole, SlotAvailability,
-        TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator, WakeSource,
+        ActionStatus, AgentAlarm, AgentWakeContext, AlarmStatus, ArchonRecord, BatchOutcome, CooldownState, HoldReason,
+        ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, ManualWakeRequest, PeerRole,
+        SlotAvailability, TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator, WakeSource, WakeStart,
     };
     use crate::pacing::{PacingRecord, PairwisePacer};
     use crate::persistent::{
@@ -1182,6 +1182,48 @@ mod tests {
             wake: WakePolicy::default(),
             agent_wakes_per_day: 20,
         }
+    }
+
+    #[test]
+    fn an_archon_goes_on_with_its_session_only_on_the_harness_that_holds_it() {
+        // Setup
+        let archon = |session: Option<&str>, harness: Option<&str>| ArchonRecord {
+            name: "delvetown".to_owned(),
+            lifecycle: AgentLifecycle::OnDemand,
+            state: ArchonState::Sleeping,
+            terminal_address: None,
+            active_session_id: session.map(str::to_owned),
+            session_harness: harness.map(str::to_owned),
+            session_model: None,
+            last_context_tokens: 0,
+            last_wake_at: None,
+            last_turn_ended_at: None,
+            consecutive_failures: 0,
+            refused_wakes_today: 0,
+            refused_day_utc: None,
+            updated_at: 100,
+            retired_at: None,
+        };
+        let archons = [(Some("s1"), Some("claude")), (Some("s1"), Some("pi")), (Some("s1"), None), (None, None)];
+
+        // Execute
+        let sessions =
+            archons.map(|(session, harness)| archon(session, harness).session_on("claude").map(str::to_owned));
+
+        // Assert
+        assert_eq!(sessions, [Some("s1".to_owned()), None, Some("s1".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_wake_costs_what_the_session_added_and_all_of_a_count_that_began_again_at_zero() {
+        // Setup
+        let start = WakeStart { turns: 2, cost_microusd: 30 };
+
+        // Execute
+        let costs = [50, 30, 5].map(|counted| start.cost_until(counted));
+
+        // Assert
+        assert_eq!(costs, [20, 0, 5]);
     }
 
     fn waking_item(id: &str, peer: &str, role: PeerRole, thread: &str, arrived_at: u64) -> MailboxItem {

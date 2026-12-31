@@ -991,9 +991,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState, HARNESS_LABEL,
-        PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo, advance_activity,
-        board_name, is_busy_status, is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState,
+        HARNESS_LABEL, PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo,
+        advance_activity, archon_in, board_name, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -1024,6 +1024,20 @@ mod tests {
             since: 500,
             pressure: vec![PressureSpan { from: 400, until: 500 }, PressureSpan { from: 490, until: 600 }],
         }
+    }
+
+    #[test]
+    fn the_label_of_a_terminal_names_its_archon_even_when_herdr_shortened_the_terminals_name() {
+        // Setup
+        let labels = BTreeMap::from([(ARCHON_LABEL.to_owned(), "acme-app-herald".to_owned())]);
+        let labelled = TerminalInfo { labels, ..terminal("t1", Some("herald-1a2b3c"), "done") };
+        let named_alike = terminal("t2", Some("acme-app-herald"), "done");
+
+        // Execute
+        let archons = [&labelled, &named_alike].map(archon_in);
+
+        // Assert
+        assert_eq!(archons, [Some("acme-app-herald"), None]);
     }
 
     #[test]

@@ -242,6 +242,7 @@ mod tests {
 
         // Assert
         assert_eq!(records.len(), 3);
+        assert_eq!(records[0].timestamp, log.structured().local_time(101));
         assert_eq!(records[0].verb, "agent-held");
         assert_eq!(records[0].tone, LogTone::Warning);
         assert_eq!(records[1].verb, "agent-wake");

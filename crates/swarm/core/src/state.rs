@@ -1020,6 +1020,7 @@ pub(crate) mod tests {
             (own(), newest())
         });
         state.report_session_cost("ldthmrgp", 40).expect("cost");
+        let cost = state.session_cost("ldthmrgp").expect("cost");
         let reported = state.reported_sessions().expect("sessions").len();
         state.forget_sessions("ldthmrgp").expect("forget");
 
@@ -1027,6 +1028,7 @@ pub(crate) mod tests {
         let (first, second) = (Some("s1".to_owned()), Some("s2".to_owned()));
         let expected = [(None, None), (first.clone(), first.clone()), (first.clone(), second.clone()), (first, second)];
         assert_eq!(owned, expected);
+        assert_eq!(cost, Some(40));
         assert_eq!(reported, 3, "the activity watch still reads the subagent's transcript");
         assert_eq!((own(), newest(), state.session_cost("ldthmrgp").expect("cost")), (None, None, None));
     }

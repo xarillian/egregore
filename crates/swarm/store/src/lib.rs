@@ -332,6 +332,8 @@ mod tests {
         store.record_wake_start(&batch.batch_id, Some(start)).expect("start");
 
         // Assert
+        let in_a_wake = store.archons_in_a_wake().expect("read");
+        assert_eq!(in_a_wake.iter().map(String::as_str).collect::<Vec<_>>(), ["herald"]);
         let stored = store.get_batch(&batch.batch_id).expect("read").expect("present");
         assert_eq!((batch.start, stored.start), (None, Some(start)));
     }

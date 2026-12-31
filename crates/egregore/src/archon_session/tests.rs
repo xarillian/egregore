@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use egregore_contracts::ContextLimit;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -8,11 +9,17 @@ use egregore_factory_rules::ports::{ArchonWorktree, RepoId};
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::share::CpuShare;
 use egregore_harness_env::environment::Machine;
+use egregore_swarm_core::WakeStart;
 use egregore_swarm_runtime::agent_slice::{Shares, build_jobs, install_bash_env};
+use egregore_swarm_runtime::herdr::{ArchonTerminal, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{ArchonFolder, SandboxHost};
 use egregore_test_support::git::TempRepo;
+use egregore_test_support::write_executable;
 
-use super::{LaunchSite, SessionLaunch, wake_text};
+use super::{LaunchSite, SessionLaunch, TurnProgress, WatchedTurn, wake_text};
+
+/// When the wakes of these tests went to their terminals.
+const FIRED_AT: u64 = 1_000;
 
 fn sandbox_host(dir: &TempRepo) -> SandboxHost {
     let dir = &dir.path;
@@ -157,13 +164,87 @@ fn a_wake_that_is_too_long_for_a_command_line_is_read_from_a_file() {
     let dir = TempRepo::new("archon-wake").expect("dir");
     let folder = ArchonFolder::new(&dir.path, "herald");
     fs::create_dir_all(folder.workspace()).expect("workspace");
-    let long = "a long errand ".repeat(10_000);
+    let (short, long) = ("an errand ".repeat(5_000), "a long errand ".repeat(10_000));
 
     // Execute
-    let typed = [wake_text(&folder, "an errand"), wake_text(&folder, &long)].map(|text| text.expect("text"));
+    let typed = [wake_text(&folder, &short), wake_text(&folder, &long)].map(|text| text.expect("text"));
 
     // Assert
     let path = typed[1].split_whitespace().find(|word| word.starts_with('/')).expect("a path");
-    assert_eq!(typed[0], "an errand");
+    assert_eq!(typed[0], short);
     assert_eq!(fs::read_to_string(path.trim_end_matches(',')).expect("the wake"), long);
+}
+
+/// Returns a live terminal in `state` since `since`, in which `turns` turns ended.
+fn terminal(state: &str, since: u64, turns: u64) -> ArchonTerminal {
+    let dir = TempRepo::new("archon-turn").expect("dir");
+    let hc = dir.path.join("hc");
+    let script = format!(
+        r#"#!/bin/sh
+case "$1" in
+ls) echo '{{"terminals":[{{"address":"t1","cwd":"/","state":"live"}}]}}' ;;
+get) echo '{{"address":"t1","turn":{turns},"status_ms":{since}000,"status":{{"state":"{state}"}}}}' ;;
+esac
+"#
+    );
+    write_executable(&hc, &script).expect("fake hc");
+    let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
+    herdr.archon_terminal("herald").expect("read").expect("a terminal")
+}
+
+/// Returns a wake that went to `terminal` after two turns, on an archon that stalls after 100 seconds.
+fn turn_in(terminal: &ArchonTerminal) -> WatchedTurn<'_> {
+    WatchedTurn {
+        terminal: Some(terminal),
+        fired_at: FIRED_AT,
+        start: WakeStart { turns: 2, cost_microusd: 0 },
+        last_entry: None,
+        stall_secs: 100,
+    }
+}
+
+#[test]
+fn a_turn_ends_once_the_terminal_rests_after_the_wake_with_one_more_turn_than_before() {
+    let ended = TurnProgress::Ended;
+    let running = TurnProgress::Running;
+    let cases = [
+        ("the turn ended", ("done", FIRED_AT + 10, 3), ended),
+        ("no turn has ended since the wake", ("done", FIRED_AT + 10, 2), running.clone()),
+        ("the next turn already runs", ("working", FIRED_AT + 10, 3), running.clone()),
+        ("the terminal has rested since before the wake", ("done", FIRED_AT - 10, 3), running.clone()),
+        ("the terminal has only just come to rest", ("done", FIRED_AT + 19, 3), running),
+    ];
+    for (case, (state, since, turns), expected) in cases {
+        // Setup
+        let terminal = terminal(state, since, turns);
+
+        // Execute
+        let progress = turn_in(&terminal).progress(FIRED_AT + 20);
+
+        // Assert
+        assert_eq!(progress, expected, "{case}");
+    }
+}
+
+#[test]
+fn a_session_works_once_a_turn_ended_or_its_transcript_got_an_entry_after_the_wake() {
+    let cases = [
+        ("a turn had ended before the wake", 1, 0, None, true),
+        ("a turn ended after the wake", 0, 1, None, true),
+        ("the transcript got an entry with the wake", 0, 0, Some(FIRED_AT), true),
+        ("the last entry is older than the wake", 0, 0, Some(FIRED_AT - 1), false),
+        ("the session did nothing", 0, 0, None, false),
+    ];
+    for (case, before, turns, last_entry, expected) in cases {
+        // Setup
+        let terminal = terminal("working", FIRED_AT, turns);
+        let start = WakeStart { turns: before, cost_microusd: 0 };
+        let turn = WatchedTurn { start, last_entry, ..turn_in(&terminal) };
+
+        // Execute
+        let works = turn.session_works();
+
+        // Assert
+        assert_eq!(works, expected, "{case}");
+    }
 }
