@@ -1297,10 +1297,6 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
-        Err(unused_ledger_method())
-    }
-
     fn is_effect_applied(&self, _key: &EffectKey) -> Result<bool, Error> {
         Err(unused_ledger_method())
     }

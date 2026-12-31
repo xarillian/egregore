@@ -365,7 +365,7 @@ impl LinearAdapter {
                       fromState { name }
                       toState { name }
                       actor { id name displayName email app }
-                      botActor { name type subType }
+                      botActor { name type }
                     }
                   }
                 }

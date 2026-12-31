@@ -36,7 +36,12 @@ impl SqliteLedger {
         Ok(())
     }
 
-    pub(crate) fn do_list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
+    /// Lists the most recently updated snags.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    pub fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
         let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self
             .conn
