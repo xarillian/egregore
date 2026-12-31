@@ -298,6 +298,7 @@ pub(super) struct RestSecretName {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct RestIssueState {
+    pub(super) number: u64,
     pub(super) state: String,
     /// Set when the number names a pull request, which GitHub serves under the same path.
     #[serde(default)]

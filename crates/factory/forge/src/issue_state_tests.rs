@@ -17,6 +17,7 @@ use crate::round_trip_tests::Stages;
 const OPEN: u64 = 7;
 const CLOSED: u64 = 8;
 const PULL_REQUEST: u64 = 9;
+const TRANSFERRED: u64 = 10;
 const UNKNOWN: u64 = 99;
 
 fn repo() -> RepoId {
@@ -57,6 +58,22 @@ fn github_reads_an_open_and_a_closed_issue_and_leaves_out_a_pull_request_and_an_
 
     // Assert
     assert_eq!(states, open_and_closed(IssueId::GitHub));
+}
+
+#[test]
+fn github_leaves_out_an_issue_that_was_transferred_to_another_repository() {
+    // Setup
+    // GitHub redirects the old number, and the answer is the issue at its new number.
+    let moved = json!({ "number": 3, "state": "open" }).to_string();
+    let server = MockHttpServer::with_responses([MockResponse::json(200, moved)]).expect("server");
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let states = github.issue_states_among(&BTreeSet::from([IssueId::GitHub(TRANSFERRED)])).expect("issue states");
+
+    // Assert
+    assert_eq!(states, BTreeMap::new());
 }
 
 #[test]

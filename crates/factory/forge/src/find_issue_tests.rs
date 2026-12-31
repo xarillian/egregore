@@ -64,7 +64,7 @@ fn removed_labels(server: &MockHttpServer) -> Vec<String> {
 fn github(request: &RecordedRequest) -> MockResponse {
     if request.path != "/graphql" {
         let number = number_in(&request.path);
-        return MockResponse::json(200, json!({ "state": state_of(number) }).to_string());
+        return MockResponse::json(200, json!({ "number": number, "state": state_of(number) }).to_string());
     }
     let body: Value = serde_json::from_str(&request.body).expect("GraphQL body");
     let number = body["variables"]["number"].as_u64().unwrap_or(UNSTAGED);

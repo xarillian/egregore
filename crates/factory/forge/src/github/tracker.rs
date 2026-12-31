@@ -323,10 +323,13 @@ impl IssueTracker for GitHubAdapter {
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         let mut states = BTreeMap::new();
         for id in issues {
-            let path = format!("{}/issues/{}", self.repo_path(), Self::require_github_number(id)?);
+            let number = Self::require_github_number(id)?;
+            let path = format!("{}/issues/{number}", self.repo_path());
             // Read one issue at a time: a GraphQL query for several fails when GitHub does not know one of them.
             let issue: Option<RestIssueState> = self.rest_get_optional(&path)?;
-            if let Some(issue) = issue.filter(|issue| issue.pull_request.is_none()) {
+            // GitHub redirects the number of a transferred issue to the issue in its new repository.
+            let is_asked = |issue: &RestIssueState| issue.pull_request.is_none() && issue.number == number;
+            if let Some(issue) = issue.filter(is_asked) {
                 states.insert(id.clone(), issue_state(&issue.state));
             }
         }
