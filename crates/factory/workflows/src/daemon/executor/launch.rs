@@ -28,8 +28,8 @@ use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 use crate::prompts::{
-    KickoffContext, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
-    assemble_kickoff_prompt, assemble_spec_prompt,
+    AdversarialReview, KickoffContext, assemble_ci_repair_prompt, assemble_comment_handover_prompt,
+    assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt,
 };
 use crate::servitor::Servitor;
 
@@ -274,6 +274,11 @@ impl Executor<'_> {
             spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
             denial,
             earlier_agent,
+            adversarial_review: if project.config.adversarial_review.enabled {
+                AdversarialReview::On
+            } else {
+                AdversarialReview::Off
+            },
             reviews_so_far: reviews_so_far.as_ref(),
             signature: &signature,
         };

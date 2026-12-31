@@ -65,6 +65,7 @@ impl Factory {
         git(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
         git(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
         write_hc(&root)?;
+        label_terminal(&root, "spec", &root.join("wt"))?;
         fs::write(
             root.join("config.toml"),
             format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {:?}\n{}", root.join("app"), more_config(&root)),
@@ -75,6 +76,11 @@ impl Factory {
         let factory = Self { root, daemon, gitlab };
         wait_for_socket(&factory.root, &factory.socket())?;
         Ok(factory)
+    }
+
+    /// Turns the servitor into the agent that carries out `stage` in the checkout `dir`.
+    pub(crate) fn assign(&self, stage: &str, dir: &str) -> TestResult {
+        Ok(label_terminal(&self.root, stage, &self.root.join(dir))?)
     }
 
     pub(crate) fn socket(&self) -> PathBuf {
@@ -141,22 +147,33 @@ pub(crate) fn add_checkout(path: &Path, name: &str, host: &str) -> TestResult {
     Ok(())
 }
 
-/// Writes a fake `hc` that lists the servitor's terminal with the labels the daemon launched it with.
+/// Writes a fake `hc` that lists the servitor's terminal with the labels that [`label_terminal`] wrote.
 fn write_hc(root: &Path) -> io::Result<()> {
+    let listing =
+        serde_json::json!({ "terminals": [{ "address": "t1", "name": AGENT, "cwd": "/", "status": "working" }] });
+    let detail = root.join("terminal.json");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\nls) echo '{listing}';;\nget) cat '{}';;\n*) exit 1;;\nesac\n",
+        detail.display()
+    );
+    write_executable(&root.join("bin/hc"), &script)
+}
+
+/// Labels the servitor's terminal as the daemon does when it launches an agent for `stage` in `worktree`.
+fn label_terminal(root: &Path, stage: &str, worktree: &Path) -> io::Result<()> {
     let labels = serde_json::json!({
         "egregore.harness": "claude",
         "egregore.repo": "acme/app",
-        "egregore.stage": "spec",
+        "egregore.stage": stage,
         "egregore.issue": "#7",
-        "egregore.worktree": root.join("wt"),
+        "egregore.worktree": worktree,
         "egregore.model": "opus",
     });
-    let listing =
-        serde_json::json!({ "terminals": [{ "address": "t1", "name": AGENT, "cwd": "/", "status": "working" }] });
     let detail = serde_json::json!({ "address": "t1", "parent": null, "labels": labels });
-    let script =
-        format!("#!/bin/sh\ncase \"$1\" in\nls) echo '{listing}';;\nget) echo '{detail}';;\n*) exit 1;;\nesac\n");
-    write_executable(&root.join("bin/hc"), &script)
+    // Rename the file into place, because the daemon can read it at any time.
+    let written = root.join("terminal.json.new");
+    fs::write(&written, detail.to_string())?;
+    fs::rename(written, root.join("terminal.json"))
 }
 
 /// Records `kind` for issue 7's first claim episode in the daemon's database.

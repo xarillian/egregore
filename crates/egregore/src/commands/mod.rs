@@ -12,6 +12,7 @@ pub(crate) mod lint;
 mod listing;
 pub(crate) mod pr;
 pub(crate) mod prompt;
+pub(crate) mod review;
 mod scratch;
 pub(crate) mod snag;
 pub(crate) mod spec;

@@ -104,10 +104,14 @@ impl ReviewOutcome {
 const REVIEW_REPORT_MESSAGE: &str = include_str!("prompts/review_report_message.md").trim_ascii_end();
 const REVIEW_OVER_MESSAGE: &str = include_str!("prompts/review_over_message.md").trim_ascii_end();
 
-/// Returns what the implementing agent of `issue_arg` does once every finding has an answer, when review `next` follows.
+fn after_answers(issue_arg: &str, next: Option<u32>) -> String {
+    format!("Once every finding has an answer, {}", step_after_answers(issue_arg, next))
+}
+
+/// Returns what the implementing agent of `issue_arg` does after its last answer to a finding, when review `next` follows.
 #[must_use]
-pub fn after_answers(issue_arg: &str, next: Option<u32>) -> String {
-    let step = next.map_or_else(
+pub fn step_after_answers(issue_arg: &str, next: Option<u32>) -> String {
+    next.map_or_else(
         || {
             "rerun the project's verification if you changed anything, and open the pull request with `egregore pr open`."
                 .to_owned()
@@ -115,29 +119,24 @@ pub fn after_answers(issue_arg: &str, next: Option<u32>) -> String {
         |number| {
             format!("commit your changes, run `egregore review request {issue_arg}` for review {number}, and end your turn.")
         },
-    );
-    format!("Once every finding has an answer, {step}")
+    )
 }
 
 /// Returns the reviews of a change for an implementing agent that takes it over, with what it does next under `settings`, or
-/// `None` when the change has none.
+/// `None` when the change has none or the project no longer asks for any.
 #[must_use]
 pub fn reviews_so_far(settings: &AdversarialReviewConfig, reviews: &[ChangeReview]) -> Option<ReviewsSoFar> {
-    let issue = reviews.first()?.id.change.issue.to_string();
+    let issue = reviews.first().filter(|_| settings.enabled)?.id.change.issue.to_string();
     let issue_arg = issue.trim_start_matches('#');
     let next_step = match reviews_state(reviews, settings.reviews) {
-        ReviewsState::AwaitsReport { number } if settings.enabled => {
+        ReviewsState::AwaitsReport { number } => {
             format!("Review {number} has no report yet. End your turn, and egregore messages you when the review ends.")
         }
-        ReviewsState::AwaitsAnswers { .. } => {
-            after_answers(issue_arg, next_review(reviews, settings.reviews).filter(|_| settings.enabled))
-        }
-        ReviewsState::AwaitsRequest { number } if settings.enabled => {
+        ReviewsState::AwaitsAnswers { .. } => after_answers(issue_arg, next_review(reviews, settings.reviews)),
+        ReviewsState::AwaitsRequest { number } => {
             format!("Finish and commit the change. {}", request_step(issue_arg, number))
         }
-        ReviewsState::AwaitsReport { .. } | ReviewsState::AwaitsRequest { .. } | ReviewsState::Ended => {
-            "The reviews have ended, so finish the change and open its pull request.".to_owned()
-        }
+        ReviewsState::Ended => "The reviews have ended, so finish the change and open its pull request.".to_owned(),
     };
     let findings = reviews.iter().flat_map(|review| &review.findings).map(with_answer).collect::<Vec<_>>().join("\n\n");
     Some(ReviewsSoFar { next_step, findings })
@@ -161,7 +160,9 @@ fn with_answer(finding: &Finding) -> String {
     format!("### {id} {}\n\nAnswer: {answer}\n\n{}", reported.title, reported.text)
 }
 
-fn request_step(issue_arg: &str, number: u32) -> String {
+/// Returns how the implementing agent of `issue_arg` gets review `number`.
+#[must_use]
+pub fn request_step(issue_arg: &str, number: u32) -> String {
     format!("Run `egregore review request {issue_arg}` for review {number}, and end your turn.")
 }
 

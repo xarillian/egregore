@@ -3,6 +3,7 @@
 mod aeon_cli;
 mod agent_issue_commands;
 mod agent_limits;
+mod agent_review_commands;
 mod agent_snags;
 mod agy_hooks;
 mod archon_files;

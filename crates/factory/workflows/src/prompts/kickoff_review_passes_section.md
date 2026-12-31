@@ -3,4 +3,4 @@
 Before you open the pull request, do these steps in order on the whole change your branch makes against `{{default_branch}}`, and fix what each one finds:
 {{passes}}
 
-Rerun the project's verification after those fixes, then open the pull request.
+Rerun the project's verification after those fixes, then {{next_step}}

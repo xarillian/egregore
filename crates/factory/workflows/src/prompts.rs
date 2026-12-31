@@ -29,12 +29,21 @@ const STALLED_AGENT_SECTION: &str = include_str!("prompts/stalled_agent_section.
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
 const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md").trim_ascii_end();
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
+const KICKOFF_ADVERSARIAL_REVIEW_SECTION: &str =
+    include_str!("prompts/kickoff_adversarial_review_section.md").trim_ascii_end();
 const KICKOFF_REVIEWS_SO_FAR_SECTION: &str = include_str!("prompts/kickoff_reviews_so_far_section.md").trim_ascii_end();
 const REVIEWER_PROMPT_TEMPLATE: &str = include_str!("prompts/reviewer_prompt.md");
 const REVIEWER_SPEC_SECTION: &str = include_str!("prompts/reviewer_spec_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
 const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
+
+/// Whether another agent reviews a change before its pull request opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdversarialReview {
+    Off,
+    On,
+}
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
 pub(crate) struct KickoffContext<'a> {
@@ -51,10 +60,26 @@ pub(crate) struct KickoffContext<'a> {
     pub denial: Option<&'a SpecDenial>,
     /// The `## Earlier agent` section of an agent that takes over the work of a stalled one.
     pub earlier_agent: Option<&'a str>,
+    pub adversarial_review: AdversarialReview,
     /// The reviews of the change that the agent takes over.
     pub reviews_so_far: Option<&'a ReviewsSoFar>,
     /// What the agent ends each forge comment with.
     pub signature: &'a CommentSignature,
+}
+
+impl KickoffContext<'_> {
+    fn issue_arg(&self) -> String {
+        self.issue_id.to_string().trim_start_matches('#').to_owned()
+    }
+
+    /// Returns what the agent does once its change is finished and verified.
+    fn step_after_self_review(&self) -> &'static str {
+        match (self.reviews_so_far, self.adversarial_review) {
+            (Some(_), _) => "go on as `## Reviews so far` says.",
+            (None, AdversarialReview::On) => "have the change reviewed as `## Adversarial review` says.",
+            (None, AdversarialReview::Off) => "open the pull request.",
+        }
+    }
 }
 
 /// Inputs for rendering the prompt of a reviewer.
@@ -118,8 +143,9 @@ fn render_denied_spec_section(spec_ref: &str, spec: &str, denial: &SpecDenial) -
 
 /// Renders the `## Self-review` section for the steps in `passes`, done on the change against `default_branch`.
 #[must_use]
-pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[String]) -> String {
-    fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &render_steps(passes))])
+fn render_review_passes_section(default_branch: &str, passes: &[String], next_step: &str) -> String {
+    let values = [("default_branch", default_branch), ("passes", &render_steps(passes)), ("next_step", next_step)];
+    fill(KICKOFF_REVIEW_PASSES_SECTION, &values)
 }
 
 fn render_steps(steps: &[String]) -> String {
@@ -137,13 +163,16 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_KICKOFF_PROMPT_TEMPLATE, ctx);
     let mut extras: Vec<String> = ctx.earlier_agent.map(str::to_owned).into_iter().collect();
     if let Some(reviews) = ctx.reviews_so_far {
-        extras.push(render_reviews_so_far(ctx.issue_id.to_string().trim_start_matches('#'), reviews));
+        extras.push(render_reviews_so_far(&ctx.issue_arg(), reviews));
     }
     if let Some((spec_ref, text)) = ctx.spec_ref {
         extras.push(render_spec_section(spec_ref, text));
     }
     if !ctx.review_passes.is_empty() {
-        extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes));
+        extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes, ctx.step_after_self_review()));
+    }
+    if ctx.adversarial_review == AdversarialReview::On && ctx.reviews_so_far.is_none() {
+        extras.push(fill(KICKOFF_ADVERSARIAL_REVIEW_SECTION, &[("issue_arg", &ctx.issue_arg())]));
     }
     insert_before_issue_description(&mut rendered, &extras);
     rendered
@@ -359,13 +388,14 @@ mod tests {
     use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch, CommentSignature};
     use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
     use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
+    use egregore_factory_rules::daemon::review_moves::ReviewsSoFar;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     use super::{
-        DECISIONS_SECTION, KickoffContext, PULL_REQUEST_MARKERS, SPEC_LANDING, assemble_comment_handover_prompt,
-        assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt, render_review_passes_section,
-        render_spec_section,
+        AdversarialReview, DECISIONS_SECTION, KickoffContext, PULL_REQUEST_MARKERS, SPEC_LANDING,
+        assemble_comment_handover_prompt, assemble_conflict_repair_prompt, assemble_kickoff_prompt,
+        assemble_spec_prompt, render_review_passes_section, render_spec_section,
     };
 
     /// Issue #12 of `acme/factory`, titled "Add a flag".
@@ -408,6 +438,7 @@ mod tests {
                 spec_ref: None,
                 denial: None,
                 earlier_agent: None,
+                adversarial_review: AdversarialReview::Off,
                 reviews_so_far: None,
                 signature: &self.signature,
             }
@@ -421,6 +452,7 @@ mod tests {
         let passes = render_review_passes_section(
             "main",
             &["/simplify".to_owned(), "Review the change for bugs.".to_owned(), "/code-review".to_owned()],
+            "open the pull request.",
         );
 
         // Assert
@@ -699,6 +731,84 @@ mod tests {
         assert!(prompt.contains("the whole change your branch makes against `trunk`"), "{prompt}");
         assert!(prompt.contains("and fix what each one finds"), "{prompt}");
         assert!(!prompt.contains("Once the pull request is open and CI is green"), "{prompt}");
+    }
+
+    /// Returns the sections that the kickoff prompt of `kickoff` adds before the issue description.
+    fn added_sections(kickoff: &KickoffContext<'_>) -> String {
+        let prompt = assemble_kickoff_prompt(kickoff);
+        let (_, sections) = prompt.split_once("## Self-review").expect("self-review");
+        let (added, _) = sections.split_once("## Issue description").expect("description");
+        added.to_owned()
+    }
+
+    #[test]
+    fn with_the_adversarial_review_off_the_kickoff_prompt_is_unchanged() {
+        // Setup
+        let issue = issue();
+        let passes = ["/simplify".to_owned()];
+        let kickoff = KickoffContext { review_passes: &passes, ..issue.kickoff("Add flag.") };
+
+        // Execute
+        let added = added_sections(&kickoff);
+
+        // Assert
+        assert_eq!(
+            added,
+            "\n\nBefore you open the pull request, do these steps in order on the whole change your branch \
+             makes against `trunk`, and fix what each one finds:\n- `/simplify`\n\nRerun the project's verification \
+             after those fixes, then open the pull request.\n\n"
+        );
+    }
+
+    #[test]
+    fn with_the_step_on_the_agent_has_its_change_reviewed_after_its_own_review() {
+        // Setup
+        let issue = issue();
+        let passes = ["/simplify".to_owned()];
+        let kickoff = KickoffContext {
+            review_passes: &passes,
+            adversarial_review: AdversarialReview::On,
+            ..issue.kickoff("Add flag.")
+        };
+
+        // Execute
+        let added = added_sections(&kickoff);
+
+        // Assert
+        let (own, adversarial) = added.split_once("## Adversarial review\n").expect("the section");
+        assert!(own.ends_with("then have the change reviewed as `## Adversarial review` says.\n\n"), "{own}");
+        for line in
+            ["`egregore review request 12`", "egregore review answer 12 --finding <id> --declined", "are advice"]
+        {
+            assert!(adversarial.contains(line), "{line}: {adversarial}");
+        }
+        assert!(!added.contains("{{"), "{added}");
+    }
+
+    #[test]
+    fn an_agent_that_takes_a_reviewed_change_over_goes_on_where_its_reviews_stand() {
+        // Setup
+        let issue = issue();
+        let passes = ["/simplify".to_owned()];
+        let reviews = ReviewsSoFar {
+            next_step: "Run the next review.".to_owned(),
+            findings: "### 1.1 It panics\n\nAnswer: no answer yet\n\nIn lib.rs:7.".to_owned(),
+        };
+        let kickoff = KickoffContext {
+            review_passes: &passes,
+            adversarial_review: AdversarialReview::On,
+            reviews_so_far: Some(&reviews),
+            ..issue.kickoff("Add flag.")
+        };
+
+        // Execute
+        let prompt = assemble_kickoff_prompt(&kickoff);
+
+        // Assert
+        for text in ["Run the next review.", "### 1.1 It panics", "then go on as `## Reviews so far` says."] {
+            assert!(prompt.contains(text), "{text}: {prompt}");
+        }
+        assert!(!prompt.contains("## Adversarial review"), "{prompt}");
     }
 
     #[test]

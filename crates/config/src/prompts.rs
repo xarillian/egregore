@@ -101,6 +101,16 @@ pub const PROMPTS: &[Prompt] = &[
          fixes what it finds before it opens the pull request."
     ),
     prompt!(
+        "crates/factory/workflows/src/prompts/kickoff_adversarial_review_section.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the kickoff prompt, when the adversarial review is on",
+        "Says how to request a review and answer its findings before opening the pull request",
+        Some("daemon_kickoff_prompt"),
+        "The part of daemon_kickoff_prompt that explains the adversarial review. The agent requests a review of its \
+         commit, ends its turn until the report arrives, and decides which findings to act on. egregore leaves it out \
+         if the project has the step off."
+    ),
+    prompt!(
         "crates/factory/workflows/src/prompts/kickoff_reviews_so_far_section.md",
         Reader::Roles(IMPLEMENTATION),
         "In the kickoff prompt, when the agent takes over a change that has reviews",
@@ -629,7 +639,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "next_step",
         "The step that the agent should take now. In nudge, it is the text of one of the other nudge prompts. After a \
-         review, it says whether another one follows.",
+         review, it says whether another one follows. After self-review, it is how the change gets its pull request.",
     ),
     ("note", "What you wrote to the new agent when you answered. Empty if you wrote nothing."),
     ("old_head_sha", "The newest commit on the branch before the update."),
