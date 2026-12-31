@@ -413,6 +413,35 @@ fn a_review_beyond_the_number_that_the_project_asks_for_now_is_withdrawn() {
 }
 
 #[test]
+fn a_reviewer_waits_while_every_slot_of_its_harness_is_taken() {
+    // Setup
+    let another = terminal("another", "implement", "working");
+
+    // Execute
+    let starts = [Scene::requested(), Scene::requested().terminal(another)].map(|scene| scene.starts_reviewer());
+
+    // Assert
+    assert_eq!(starts, [true, false]);
+}
+
+#[test]
+fn the_stall_of_a_reviewer_ends_once_its_review_no_longer_runs() {
+    // Setup
+    let stalled = |state| {
+        let mut scene = Scene::new(review(1, state));
+        scene.ledger.stalled_runs.push(stalled_reviewer());
+        scene
+    };
+
+    // Execute
+    let ends = [ReviewState::Running, ReviewState::Reported]
+        .map(|state| stalled(state).intents().iter().any(|intent| matches!(intent.effect, Effect::EndStall(_))));
+
+    // Assert
+    assert_eq!(ends, [false, true]);
+}
+
+#[test]
 fn a_review_takes_one_step_in_a_pass() {
     // Setup
     let mut scene = Scene::requested();

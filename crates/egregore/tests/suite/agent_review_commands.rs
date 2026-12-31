@@ -2,6 +2,7 @@
 //! and, for the pull request, a forge token. A real daemon keeps the reviews in its own database.
 
 use std::fs;
+use std::path::Path;
 use std::process::Output;
 
 use egregore_factory_ledger::SqliteLedger;
@@ -64,10 +65,11 @@ impl Change {
     }
 
     fn open_pull_request(&self) -> TestResult<Output> {
-        self.open_pull_request_in("acme/app")
+        self.open_pull_request_in("acme/app", &self.factory.socket())
     }
 
-    fn open_pull_request_in(&self, repo: &str) -> TestResult<Output> {
+    /// Opens the pull request in `repo`, and asks the daemon at `socket` about its reviews.
+    fn open_pull_request_in(&self, repo: &str, socket: &Path) -> TestResult<Output> {
         self.factory.assign("implement", "wt")?;
         let args = ["pr", "open", repo, "--title", "Add a flag", "--body-file", "../sandbox/body.md", "--head"];
         let output = isolated::egregore(&self.factory.root.join("forge-home"))
@@ -75,7 +77,7 @@ impl Change {
             .arg("egregore/issue-7")
             .current_dir(self.factory.root.join("wt"))
             .env("GITLAB_TOKEN", "token")
-            .env("EGREGORE_BOARD_SOCKET", self.factory.socket())
+            .env("EGREGORE_BOARD_SOCKET", socket)
             .output()?;
         Ok(output)
     }
@@ -174,11 +176,29 @@ fn another_letter_case_of_the_repository_does_not_open_the_pull_request_without_
     let change = Change::start("review-case", "enabled = true\n")?;
 
     // Execute
-    let refused = change.open_pull_request_in("Acme/App")?;
+    let refused = change.open_pull_request_in("Acme/App", &change.factory.socket())?;
 
     // Assert
     assert!(!refused.status.success() && text(&refused).contains("review 1 was not requested"), "{}", text(&refused));
     assert!(change.opened()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn without_a_daemon_a_pull_request_opens_only_in_a_project_with_the_step_off() -> TestResult {
+    let opens_with = |enabled: &str| -> TestResult<(bool, String)> {
+        // Setup
+        let change = Change::start("review-no-daemon", &format!("enabled = {enabled}\n"))?;
+
+        // Execute
+        let output = change.open_pull_request_in("acme/app", Path::new("/nowhere/board.sock"))?;
+        Ok((!change.opened()?.is_empty(), text(&output)))
+    };
+
+    // Assert
+    let (on, off) = (opens_with("true")?, opens_with("false")?);
+    assert!(!on.0 && on.1.contains("whether the reviews of this change have ended"), "{}", on.1);
+    assert!(off.0, "{}", off.1);
     Ok(())
 }
 
