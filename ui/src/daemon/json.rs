@@ -3,10 +3,10 @@ use egregore_client::{
     AgentCounts, AllowanceLimit, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonWake, Attachment,
     AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold, GraphNode,
     GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, LinesChanged, MentionName, MergedPullRequest,
-    Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PollingUndo,
-    PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn,
-    WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo,
-    WorkSpec, WorkStepChange,
+    Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole,
+    PickupChoices, PollingUndo, PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail,
+    ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion,
+    WorkReactionUndo, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -485,6 +485,12 @@ pub(super) fn metrics_answer(answer: MetricsAnswer) -> Value {
         "rows": answer.rows.into_iter().map(row).collect::<Value>(),
         "cut_short": answer.cut_short,
     })
+}
+
+/// Returns what `pickupChoices` resolves with.
+pub(super) fn pickup_choices(choices: PickupChoices) -> Value {
+    let PickupChoices { open, labels, creators, statuses } = choices;
+    json!({ "open": open, "labels": labels, "creators": creators, "statuses": statuses })
 }
 
 fn metrics_value(value: MetricsValue) -> Value {

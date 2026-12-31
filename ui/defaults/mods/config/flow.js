@@ -3,6 +3,7 @@ import { PathBuilder, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { work } from "egregore";
 import { mark } from "./controls.js";
+import { run, setShared, shared } from "herdr";
 import { withParts } from "./prompts.js";
 import { APPROVAL, ASK_AFTER_STALLS, backlogRow, pageWarning, pages, rowsOf } from "./settings.js";
 import { CHART, NODE, STEPS, acts, arrows, corner, counts, nameOf, promptsOf, watched } from "./steps.js";
@@ -24,6 +25,12 @@ function arrowPath(points) {
 
 function outline(width, height) {
   return PathBuilder.stroke(2).dash_array([4, 4]).move_to(1, 1).line_to(width - 1, 1).line_to(width - 1, height - 1).line_to(1, height - 1).close().build();
+}
+
+// Opens the Filter panel of Home on a project. Home follows each new `at`, so asking for the same project again works too.
+function openFilter(project) {
+  setShared("home.filter", { project, at: (shared("home.filter")?.at ?? 0) + 1 });
+  run("page.open", { name: "Home" });
 }
 
 export class Flow {
@@ -92,6 +99,7 @@ export class Flow {
       .when(Boolean(what), el => el.child(div().mt(6).mb(10).line_height(1.5).child(what)))
       .when(place !== null && step.isOff(v, place), el => el.child(div().mb(10).text_color(t.muted).child(`Off in ${this.page.shortName(place)}.`)))
       .when(warning !== null, el => el.child(controls.alert(warning ?? "")))
+      .when(step.id === "queue" && place !== null, el => el.child(h_flex().child(controls.button("open-filter", "Open the filter", () => openFilter(place)))))
       .children(this.rows(step).map(row => controls.row(row, { isStacked: true })))
       .when(kind !== null, el => el.child(h_flex().mt(12).child(controls.button("step-rules", `${count} ${one}${count === 1 ? "" : "s"}`, () => this.page.go(place, step.page)))))
       .when(sent.length > 0, el => el.child(div().mt(22).mb(4).text_size(16).font_semibold().child("Prompts")).children(sent.map(prompt => prompts.row(prompt))));

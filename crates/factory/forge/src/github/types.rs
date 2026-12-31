@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::offered_issue::OfferedIssue;
 use crate::updated_issue::UpdatedIssue;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
@@ -273,6 +274,13 @@ pub(super) struct GraphQlActor {
     #[serde(rename = "__typename")]
     pub(super) typename: Option<String>,
     pub(super) login: String,
+}
+
+impl GraphQlActor {
+    /// Returns the actor as the `author:` qualifier of a search names it, which is `app/<login>` for a GitHub App.
+    fn searched_author(self) -> String {
+        if self.typename.as_deref() == Some("Bot") { format!("app/{}", self.login) } else { self.login }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -837,6 +845,31 @@ pub(super) struct GraphQlUpdatedIssuesData {
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlUpdatedIssuesRepository {
     pub(super) issues: Page<UpdatedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssuesData {
+    pub(super) repository: Option<GraphQlOfferedIssuesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssuesRepository {
+    pub(super) issues: Page<GraphQlOfferedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssue {
+    labels: Nodes<NamedNode>,
+    author: Option<GraphQlActor>,
+}
+
+impl GraphQlOfferedIssue {
+    pub(super) fn offered(self) -> OfferedIssue {
+        OfferedIssue {
+            labels: self.labels.nodes.into_iter().map(|label| label.name).collect(),
+            creator: self.author.map(GraphQlActor::searched_author),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -157,6 +157,12 @@ impl GitLabAdapter {
         self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
     }
 
+    /// Returns the path that lists the open issues matching `query`, or every open one, without paging.
+    fn open_issues_path(&self, query: Option<&str>) -> String {
+        let narrowing = query.map(|query| format!("&{query}")).unwrap_or_default();
+        format!("/projects/{}/issues?state=opened{narrowing}", self.encoded_project())
+    }
+
     /// Returns the note of egregore's own account that holds the triage feedback on issue `iid`.
     fn feedback_note(&self, iid: u64) -> Result<Option<GitLabNote>> {
         let notes_path = format!("/projects/{}/issues/{iid}/notes?per_page=100", self.encoded_project());

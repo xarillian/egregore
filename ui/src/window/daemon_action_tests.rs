@@ -405,13 +405,16 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
         ["removeWorkReaction", "issue:acme/app#4", "pin"],
         ["queryMetrics", "SELECT 1"],
+        ["pickupChoices", "acme/app"],
+        ["countPassingPickup", "acme/app", { "labels": ["agent"] }],
     ] }));
-    let acted = acted(cx, 12);
+    let acted = acted(cx, 14);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
     assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
     assert_eq!(metrics_queries(&daemon), Vec::<String>::new());
+    assert_eq!(pickup_questions(&daemon), Vec::<String>::new());
 }
 
 #[test]
@@ -1102,4 +1105,98 @@ fn pause_beside_query(cx: &mut gpui::TestAppContext) {
     // Assert
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "Pause waited for the query: {:?}", started.elapsed());
     assert_eq!(changes(&daemon), ["change_polling Paused"]);
+}
+
+/// Returns the questions about a pickup filter that reached the daemon.
+fn pickup_questions(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
+    let is_question = |asked: &&String| asked.starts_with("pickup_choices ") || asked.starts_with("count_passing ");
+    daemon.answers().asked.iter().filter(is_question).cloned().collect()
+}
+
+/// Asks what a filter of `acme/app` can hold, and how many issues pass `labels = ["agent"]`.
+fn ask_about_a_filter() -> serde_json::Value {
+    serde_json::json!([["pickupChoices", "acme/app"], ["countPassingPickup", "acme/app", { "labels": ["agent"] }]])
+}
+
+#[test]
+fn a_question_about_a_filter_resolves_with_its_answer_or_rejects_with_the_reason_of_the_daemon() {
+    with_a_runtime_dir("mod_asks_about_a_filter");
+}
+
+#[gpui::test]
+fn mod_asks_about_a_filter(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_asks_about_a_filter") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let choices = egregore_client::PickupChoices {
+        open: 2,
+        labels: vec!["agent".into()],
+        creators: vec!["bob".into()],
+        statuses: vec!["Todo".into()],
+    };
+    daemon.answers().pickup_choices = Some(choices);
+    daemon.answers().passing_pickup = [Ok(1), Err("[pickup] sets no filter".to_owned())].into();
+    let mut calls = ask_about_a_filter();
+    calls.as_array_mut().unwrap().push(json!(["countPassingPickup", "acme/app", {}]));
+
+    // Execute
+    let (_view, cx) = open_action_probe(cx, calls);
+    let acted = acted(cx, 3);
+
+    // Assert
+    let choices = json!({ "open": 2, "labels": ["agent"], "creators": ["bob"], "statuses": ["Todo"] });
+    assert_eq!(acted[..2], [json!({ "value": choices }), json!({ "value": 1 })]);
+    assert!(acted[2]["error"].as_str().unwrap().ends_with("[pickup] sets no filter"), "{acted:?}");
+    let asked = [
+        "pickup_choices acme/app",
+        r#"count_passing acme/app {"labels":["agent"]}"#,
+        "count_passing acme/app {}",
+    ];
+    assert_eq!(pickup_questions(&daemon), asked);
+}
+
+#[test]
+fn a_question_about_a_filter_rejects_in_a_check_and_does_not_reach_the_daemon() {
+    with_a_runtime_dir("check_asks_about_a_filter");
+}
+
+#[gpui::test]
+fn check_asks_about_a_filter(cx: &mut gpui::TestAppContext) {
+    if !running_alone("check_asks_about_a_filter") {
+        return;
+    }
+    // Setup: as `egregore-ui check` starts, before any mod loads.
+    let daemon = daemon_with(&[]);
+    crate::mods::install_check_policy();
+
+    // Execute
+    let (_view, cx) = open_action_probe(cx, ask_about_a_filter());
+    let acted = acted(cx, 2);
+
+    // Assert
+    let refused = "A check reads nothing from the daemon.";
+    assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(refused)), "{acted:?}");
+    assert_eq!(pickup_questions(&daemon), Vec::<String>::new());
+}
+
+#[test]
+fn a_question_about_a_filter_rejects_without_a_daemon() {
+    with_a_runtime_dir("no_daemon_for_a_filter");
+}
+
+#[gpui::test]
+fn no_daemon_for_a_filter(cx: &mut gpui::TestAppContext) {
+    if !running_alone("no_daemon_for_a_filter") {
+        return;
+    }
+
+    // Execute
+    let (_view, cx) = open_action_probe(cx, ask_about_a_filter());
+    let acted = acted(cx, 2);
+
+    // Assert
+    assert!(acted.iter().all(|acted| acted["error"].is_string()), "{acted:?}");
 }

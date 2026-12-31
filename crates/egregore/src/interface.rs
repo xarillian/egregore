@@ -67,6 +67,7 @@ use crate::live_machine::Live;
 use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
+use crate::pickup_viewer::{PickupSources, pickup_viewer_client};
 use crate::rpc::{call, call_if_live};
 use crate::snag_desk::SnagDesks;
 use crate::usage_viewer::{UsageSources, usage_viewer_client};
@@ -187,6 +188,7 @@ impl DaemonRpcHost {
             home,
             zone: TimeZone::system(),
         };
+        let pickup = PickupSources::new(issue_config.clone(), db_path.to_path_buf());
         let host = RpcThread {
             sockets: sockets.clone(),
             divining,
@@ -199,6 +201,7 @@ impl DaemonRpcHost {
             work,
             usage,
             metrics,
+            pickup,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -251,6 +254,7 @@ struct RpcThread {
     work: WorkSources,
     usage: UsageSources,
     metrics: MetricsSources,
+    pickup: PickupSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -282,6 +286,7 @@ impl RpcThread {
                 work: work_viewer_client(self.work),
                 usage: usage_viewer_client(self.usage),
                 metrics: metrics_viewer_client(self.metrics),
+                pickup: pickup_viewer_client(self.pickup),
             };
             let factory = (self.graphs, viewers);
             let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);

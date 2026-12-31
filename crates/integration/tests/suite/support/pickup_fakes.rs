@@ -137,9 +137,23 @@ pub(crate) fn is_filter_query(req: &RecordedRequest) -> bool {
     graphql_variables(req)["search"].is_string() && !req.body.contains("status { name }")
 }
 
-/// Answers `req` when it is an issue search, a search that follows a cursor one page at a time.
+/// Returns the page of `nodes` that starts at the cursor `after`, as GitHub and Linear write one.
+fn page_after(nodes: &[Value], after: &Value) -> Value {
+    let start = after.as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
+    let end = start + SEARCH_PAGE;
+    let page: Vec<&Value> = nodes.iter().skip(start).take(SEARCH_PAGE).collect();
+    json!({ "pageInfo": { "hasNextPage": end < nodes.len(), "endCursor": end.to_string() }, "nodes": page })
+}
+
+/// Answers `req` when it is an issue search, a search that follows a cursor one page at a time, or the listing of every
+/// open issue.
 pub(crate) fn github_search_reply(issues: &[FakeIssue], req: &RecordedRequest) -> Option<(u16, String)> {
     let variables = graphql_variables(req);
+    if req.body.contains("issues(states: OPEN") {
+        let nodes: Vec<Value> = issues.iter().map(github_node).collect();
+        let page = page_after(&nodes, &variables["after"]);
+        return Some((200, json!({ "data": { "repository": { "issues": page } } }).to_string()));
+    }
     let nodes = match github_search(issues, variables["search"].as_str()?) {
         Ok(nodes) => nodes,
         Err(unknown) => return Some((400, json!({ "message": unknown }).to_string())),
@@ -150,11 +164,7 @@ pub(crate) fn github_search_reply(issues: &[FakeIssue], req: &RecordedRequest) -
             json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string(),
         ));
     }
-    let start = variables["after"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
-    let end = start + SEARCH_PAGE;
-    let page: Vec<&Value> = nodes.iter().skip(start).take(SEARCH_PAGE).collect();
-    let page_info = json!({ "hasNextPage": end < nodes.len(), "endCursor": end.to_string() });
-    Some((200, json!({ "data": { "search": { "pageInfo": page_info, "nodes": page } } }).to_string()))
+    Some((200, json!({ "data": { "search": page_after(&nodes, &variables["after"]) } }).to_string()))
 }
 
 fn github_search(issues: &[FakeIssue], search: &str) -> Result<Vec<Value>, String> {
@@ -226,6 +236,7 @@ fn github_node(issue: &FakeIssue) -> Value {
         "title": format!("Issue {}", issue.number),
         "createdAt": "2026-12-02T00:00:00Z",
         "issueType": null,
+        "author": { "__typename": "User", "login": issue.creator },
         "status": { "name": github_status(issue) },
         "labels": { "nodes": issue.all_labels().iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() },
         "blockedBy": { "nodes": [] }
@@ -265,6 +276,8 @@ fn gitlab_listing(issues: &[FakeIssue], query: &str) -> Result<Vec<Value>, Strin
         .collect::<Result<_, _>>()?;
     // GitLab lists the issues with any of the repeated `iids[]`.
     let (iids, params): (Vec<_>, Vec<_>) = params.into_iter().partition(|(key, _)| key == "iids[]");
+    let sent = |name: &str| params.iter().find(|(key, _)| key == name).and_then(|(_, value)| value.parse().ok());
+    let (page, per_page): (usize, usize) = (sent("page").unwrap_or(1), sent("per_page").unwrap_or(20));
     let mut found = Vec::new();
     for issue in issues {
         let mut keep = iids.is_empty() || iids.iter().any(|(_, iid)| *iid == issue.number.to_string());
@@ -278,18 +291,19 @@ fn gitlab_listing(issues: &[FakeIssue], query: &str) -> Result<Vec<Value>, Strin
                 "description": null,
                 "labels": gitlab_labels(issue),
                 "issue_type": "issue",
+                "author": { "username": issue.creator, "bot": false },
                 "created_at": "2026-12-02T00:00:00Z"
             }));
         }
     }
-    Ok(found)
+    Ok(found.into_iter().skip((page - 1) * per_page).take(per_page).collect())
 }
 
 fn gitlab_parameter(issue: &FakeIssue, key: &str, value: &str) -> Result<bool, String> {
     let labels = gitlab_labels(issue);
     Ok(match key {
         "state" => value == "opened",
-        "per_page" => true,
+        "page" | "per_page" => true,
         "labels" => value.split(',').all(|label| labels.contains(&label)),
         "not[labels]" => !value.split(',').any(|label| labels.contains(&label)),
         "scope" if value == "assigned_to_me" => issue.assignee == Some(GITHUB_LOGIN),
@@ -324,6 +338,9 @@ fn percent_decode(value: &str) -> String {
 /// Linear workflow state names the fake team uses, matching the default `[tracker]` states.
 const LINEAR_CLAIMED: &str = "In Progress";
 
+/// The workflow state that Linear moves an issue to when it repeats another one.
+pub(crate) const LINEAR_DUPLICATE: &str = "Duplicate";
+
 /// Starts a Linear fake for team `OPS` that evaluates the listing's `IssueFilter` over `issues`. Each project is
 /// known by the ID `proj-<name>`.
 pub(crate) fn linear(issues: Vec<FakeIssue>) -> std::io::Result<MockServer> {
@@ -342,7 +359,22 @@ pub(crate) fn linear(issues: Vec<FakeIssue>) -> std::io::Result<MockServer> {
                     Err(unknown) => return (400, json!({ "errors": [{ "message": unknown }] }).to_string()),
                 }
             }
-            json!({ "issues": { "nodes": nodes } })
+            // Only a query that follows a cursor reads the later pages.
+            let page = if req.body.contains("$after") {
+                page_after(&nodes, &variables["after"])
+            } else {
+                json!({ "nodes": nodes })
+            };
+            json!({ "issues": page })
+        } else if req.body.contains("teams(filter") {
+            let states = [
+                ("Todo", "unstarted"),
+                (LINEAR_CLAIMED, "started"),
+                ("Done", "completed"),
+                (LINEAR_DUPLICATE, "duplicate"),
+            ];
+            let states = states.map(|(name, kind)| json!({ "id": name, "name": name, "type": kind }));
+            json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": states } }] } })
         } else {
             return (404, "{}".to_owned());
         };
@@ -374,6 +406,7 @@ fn linear_node(issue: &FakeIssue) -> Value {
         "branchName": format!("ops-{}", issue.number),
         "state": { "name": linear_state(issue) },
         "labels": { "nodes": issue.labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() },
+        "creator": { "displayName": issue.creator },
         "inverseRelations": { "nodes": [] }
     })
 }
@@ -386,7 +419,10 @@ fn linear_matches(issue: &FakeIssue, filter: &Value) -> Result<bool, String> {
             "and" => every(clause, |part| linear_matches(issue, part))?,
             "or" => any(clause, |part| linear_matches(issue, part))?,
             "team" => clause == &json!({ "key": { "eq": "OPS" } }),
-            "state" if clause["type"]["nin"] == json!(["completed", "canceled"]) => true,
+            "state" if clause["type"]["nin"].is_array() => {
+                let kind = if issue.status == LINEAR_DUPLICATE { "duplicate" } else { "started" };
+                !name_in(&clause["type"]["nin"], kind)
+            }
             "state" => name_in(&clause["name"]["in"], linear_state(issue)),
             "number" => clause["in"].as_array().is_some_and(|numbers| numbers.contains(&json!(issue.number))),
             "assignee" => user_clause(issue.assignee, clause)?,

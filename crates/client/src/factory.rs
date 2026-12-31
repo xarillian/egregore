@@ -4,9 +4,11 @@ use egregore_contracts::error::Result;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery};
+use egregore_contracts::pickup::PickupChoices;
 use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::metrics::{read_answer, write_query};
+use egregore_contracts::wire::pickup::read_choices;
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
 use egregore_contracts::wire::work::{read_issue, read_item, read_mention_name, read_merged, read_work_for_operator};
@@ -147,6 +149,44 @@ pub async fn rpc_query_metrics(service: &fc::factory_service::Client, query: &Me
     write_query(req.get().init_query(), query);
     let resp = req.send().promise.await?;
     read_answer(resp.get()?.get_answer()?)
+}
+
+/// Returns what the open issues of `project` offer its pickup filter, from `PickupViewer`.
+///
+/// The daemon stops waiting for the tracker after [`PICKUP_TIME_LIMIT`](egregore_contracts::pickup::PICKUP_TIME_LIMIT).
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, for a project the daemon does not
+/// know, and when the tracker gives no answer.
+pub async fn rpc_pickup_choices(service: &fc::factory_service::Client, project: &str) -> Result<PickupChoices> {
+    let viewer = service.pickup_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.choices_request();
+    req.get().set_project(project);
+    let resp = req.send().promise.await?;
+    read_choices(resp.get()?.get_choices()?)
+}
+
+/// Returns how many open issues of `project` pass `pickup`, a `[pickup]` table as JSON, from `PickupViewer`. The
+/// project's manifest need not hold the table.
+///
+/// The daemon stops waiting for the tracker after [`PICKUP_TIME_LIMIT`](egregore_contracts::pickup::PICKUP_TIME_LIMIT).
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, for a project the daemon does not know, for a
+/// table that a manifest could not hold, and when the tracker gives no answer.
+pub async fn rpc_count_passing_pickup(
+    service: &fc::factory_service::Client,
+    project: &str,
+    pickup: &str,
+) -> Result<u32> {
+    let viewer = service.pickup_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.count_passing_request();
+    req.get().set_project(project);
+    req.get().set_pickup(pickup);
+    let resp = req.send().promise.await?;
+    Ok(resp.get()?.get_issues())
 }
 
 #[cfg(test)]

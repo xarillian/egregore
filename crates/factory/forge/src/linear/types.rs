@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::offered_issue::OfferedIssue;
+
 /// Linear's `/oauth/token` answer, which follows OAuth's snake_case field names, unlike its camelCase GraphQL API.
 #[derive(Debug, Deserialize)]
 pub(super) struct OAuthTokenResponse {
@@ -184,6 +186,27 @@ pub(super) struct OpenLinearIssueNode {
     pub(super) inverse_relations: Nodes<RawInverseRelation>,
     #[serde(default)]
     pub(super) history: Nodes<RawIssueHistory>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct OfferedLinearIssue {
+    labels: Nodes<NamedNode>,
+    creator: Option<DisplayedUser>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayedUser {
+    display_name: String,
+}
+
+impl OfferedLinearIssue {
+    pub(super) fn offered(self) -> OfferedIssue {
+        OfferedIssue {
+            labels: self.labels.nodes.into_iter().map(|label| label.name).collect(),
+            creator: self.creator.map(|user| user.display_name),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

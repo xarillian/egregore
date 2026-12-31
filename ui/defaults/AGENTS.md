@@ -1687,6 +1687,11 @@ functions that change the board or an archon write anything.
   `where day >= :since and project = coalesce(:project, project)`. A query is stopped after 5 seconds. It resolves once, so
   call it from an event, a timer, or the first render, and never on each render. Every number of tokens or uses is a sum
   for a day, so add them up with `sum`. Issues and pull requests are values such as `egregore#528`, which join tables.
+- `pickupChoices(project)` reads what the open issues of a project offer a `[pickup]` filter: how many there are (`open`),
+  their `labels` and `creators`, and the `statuses` that the tracker has. `countPassingPickup(project, pickup)` counts the
+  open issues that pass a `[pickup]` table, which need not be saved. Both ask the tracker, so call them as `queryMetrics`,
+  and only after something changed. They reject after 30 seconds without an answer. The Filter panel of the shipped `home`
+  mod uses both.
 
 ## herdr-core (`hc`)
 

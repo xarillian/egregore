@@ -470,6 +470,14 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         queried.borrow_mut().called.insert("queryMetrics".into());
         Ok(std::future::ready(Ok(to_host(&json!({ "columns": ["n"], "rows": [[1]], "cut_short": false })))))
     });
+    let choices = json!({ "open": 2, "labels": ["agent"], "creators": ["alice"], "statuses": ["Todo"] });
+    for (name, answer) in [("pickupChoices", choices), ("countPassingPickup", json!(1))] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&answer))))
+        });
+    }
     for name in ["previewConfig", "saveConfig"] {
         let state = state.clone();
         module = module.async_function(name, move |_| {

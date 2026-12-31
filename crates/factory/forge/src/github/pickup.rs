@@ -25,14 +25,7 @@ pub(super) fn searches(
     } else {
         filter.statuses().iter().map(String::as_str).collect()
     };
-    let narrowing = narrowing_terms(filter, names);
-    let unclaimed = assignees.iter().flat_map(|assignee| {
-        statuses.iter().map(|status| {
-            let terms = [format!("status:{}", qualified(status)), assignee_term(*assignee)];
-            std::iter::once(base.clone()).chain(terms).chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
-        })
-    });
-    std::iter::once(claimed).chain(unclaimed).collect()
+    std::iter::once(claimed).chain(filtered_searches(filter, repo, assignees, names, &statuses)).collect()
 }
 
 /// Returns the searches that together list `repo`'s open issues passing `filter`, one per assignee. They name no status,
@@ -43,12 +36,40 @@ pub(super) fn passing_searches(
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
 ) -> Vec<String> {
+    filtered_searches(filter, repo, assignees, names, &[])
+}
+
+/// Returns the searches of [`passing_searches`], narrowed to the statuses of `filter` when it sets any, one per assignee
+/// and status pair.
+pub(super) fn counted_searches(
+    filter: &PickupFilter,
+    repo: &RepoId,
+    assignees: &[AssigneeTerm<'_>],
+    names: &LabelNames,
+) -> Vec<String> {
+    let statuses: Vec<&str> = filter.statuses().iter().map(String::as_str).collect();
+    filtered_searches(filter, repo, assignees, names, &statuses)
+}
+
+/// Returns one search per assignee and status pair, or one per assignee without `statuses`.
+fn filtered_searches(
+    filter: &PickupFilter,
+    repo: &RepoId,
+    assignees: &[AssigneeTerm<'_>],
+    names: &LabelNames,
+    statuses: &[&str],
+) -> Vec<String> {
     let narrowing = narrowing_terms(filter, names);
-    let search = |assignee: &AssigneeTerm<'_>| {
-        let terms = [open_issues(repo), assignee_term(*assignee)];
-        terms.into_iter().chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
+    let mut status_terms: Vec<Option<String>> =
+        statuses.iter().map(|status| Some(format!("status:{}", qualified(status)))).collect();
+    if status_terms.is_empty() {
+        status_terms.push(None);
+    }
+    let search = |status: Option<&String>, assignee: AssigneeTerm<'_>| {
+        let terms = std::iter::once(open_issues(repo)).chain(status.cloned()).chain([assignee_term(assignee)]);
+        terms.chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
     };
-    assignees.iter().map(search).collect()
+    assignees.iter().flat_map(|assignee| status_terms.iter().map(|status| search(status.as_ref(), *assignee))).collect()
 }
 
 fn open_issues(repo: &RepoId) -> String {

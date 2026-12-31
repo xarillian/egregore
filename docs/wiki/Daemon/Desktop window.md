@@ -73,7 +73,7 @@ The **Config** page edits every setting of this computer and of each project tha
 
 The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 
-The page shows only the names of MCP servers, because their definitions can hold secrets. The settings of the aeon and the archons are on [[#The Archons page]]. The keys of `[pickup]` have no row yet, so edit the file for them. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
+The page shows only the names of MCP servers, because their definitions can hold secrets. The settings of the aeon and the archons are on [[#The Archons page]]. The keys of `[pickup]` are in the Filter panel of the [[#Home page]], which **Open the filter** at the **Queue** step of a project opens. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
 
 The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod has. The Keys page is the one part that the window draws itself. The mod places the component `keys_page()` from the module `egregore-ui`, which only keeps the space free, and the window draws the rows over it (`ui/src/config_keys/`). A mod therefore hears no key that is typed there. The mod learns only whether a needed key is missing or locked, from `needsKey()`. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
 
@@ -112,7 +112,7 @@ The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the C
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
 
 | Function | Value |
 |---|---|
@@ -143,6 +143,8 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 
 `queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 
+`pickupChoices(project)` resolves once with what the open issues of a project offer a [[Pickup filter]], and `countPassingPickup(project, pickup)` with how many of them pass a table that need not be saved. Both ask the tracker. They reject for the same reasons, when egregore's parser refuses the table, and after 30 seconds.
+
 The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, one for each wake, message, and dismissal of an archon, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
@@ -154,6 +156,7 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 - **Aeon.** The page draws the live terminal of this computer that is labelled `egregore.role=aeon`. Without one, it says how to start an aeon.
 - **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
 - **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
+- **Filter.** The panel edits the [[Pickup filter]] of one project, which is what egregore takes and not what the queue shows. It says how many open issues match, or that egregore does not start until the project has a filter. A red square marks each project without one. Changes are a draft with **Save**, **Discard**, **Undo**, and **Commit**, as on [[#The Config page]], and the draft stays while the panel is closed. When the tracker gives no answer, the panel shows the reason in place of the count, and labels, statuses, and authors are typed.
 - **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
 - **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
 - **Inbox item.** It is the first item in the order of the Inbox that needs the operator: a thread with an open attachment, a held pull request, or an under-specified issue. It is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason. The answer buttons do nothing for 500 ms after they appear or change, because they take the place of queue rows.
@@ -161,7 +164,7 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 
 To replace the page, clone it with `mod.clone` or write a mod whose page is named Home, as for [[#The Config page]].
 
-`openThread(id, { refuse })` in `inbox/item.js` opens the Inbox at a thread, or at a pull request or issue that it lists. It sets the shared value `inbox.open`, which the Inbox follows once for each new `at`. An item that the Inbox does not list changes nothing.
+`openThread(id, { refuse })` in `inbox/item.js` opens the Inbox at a thread, or at a pull request or issue that it lists. It sets the shared value `inbox.open`, which the Inbox follows once for each new `at`. An item that the Inbox does not list changes nothing. The Config page opens the Filter panel on a project in the same way, with the shared value `home.filter`.
 
 ## Inbox page
 
@@ -204,7 +207,8 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 | `inbox/` | `item/`, `home/` | `answering.js`, `item.js`, `items.js`, `mentions.js`, `picker.js` |
 | `item/` | `home/` | `drawing.js`, `work.js` |
 | `sheet-pane/` | `home/` | `banner.js` |
-| `config/` | `archons/` | `controls.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
+| `config/` | `archons/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
+| `config/` | `home/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 

@@ -251,3 +251,112 @@ fn forgejo_keeps_the_issues_asked_about_that_the_filter_admits_whether_or_not_th
     // Assert
     assert_eq!(passing, [IssueId::Forgejo(7), IssueId::Forgejo(10)]);
 }
+
+#[test]
+fn an_issue_that_two_listed_assignees_hold_counts_once() {
+    // Setup
+    let both = "assignee = [\"alice\", \"carol\"]";
+    let page = json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [{ "number": 7 }] });
+    let on_github = serving(move |_| json!({ "data": { "search": page.clone() } }));
+    let on_gitlab = serving(|_| json!([{ "iid": 7 }]));
+    let base = on_github.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
+        .with_pickup(filter("github", both), "austin");
+    let gitlab =
+        GitLabAdapter::with_api_base(repo(), on_gitlab.base_url(), "tok").with_pickup(filter("gitlab", both), "austin");
+
+    // Execute
+    let counts = (github.count_passing_pickup().expect("count"), gitlab.count_passing_pickup().expect("count"));
+
+    // Assert
+    assert_eq!(counts, (1, 1));
+    assert_eq!((on_github.requests().len(), on_gitlab.requests().len()), (2, 2), "one search for each assignee");
+}
+
+#[test]
+fn the_choices_come_from_open_issues_alone_and_name_a_github_app_as_a_search_does() {
+    // Setup
+    let on_github = serving(|_| {
+        let issue = |kind: &str, login: &str| json!({ "labels": { "nodes": [] }, "author": { "__typename": kind, "login": login } });
+        let nodes =
+            json!([issue("Bot", "servitor"), issue("User", "bob"), { "labels": { "nodes": [] }, "author": null }]);
+        json!({ "data": { "repository": { "issues": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes } } } })
+    });
+    let on_gitlab = serving(|_| json!([]));
+    let base = on_github.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), on_gitlab.base_url(), "tok");
+
+    // Execute
+    let choices = github.pickup_choices().expect("choices");
+    let none = gitlab.pickup_choices().expect("choices");
+
+    // Assert
+    assert_eq!((choices.open, choices.creators), (3, vec!["app/servitor".to_owned(), "bob".to_owned()]));
+    assert!(on_github.requests()[0].body.contains("states: OPEN"));
+    assert_eq!(none.open, 0);
+    assert_eq!(on_gitlab.requests()[0].path, "/projects/acme%2Fapp/issues?state=opened&per_page=100&page=1");
+}
+
+/// Serves five open issues and a pull request of a Forgejo repository. Two issues pass the filter
+/// `labels = ["agent"], creator = "bob"` with the default assignees.
+fn forgejo_issues(request: &RecordedRequest) -> Value {
+    if request.path == "/user" {
+        return json!({ "login": "servitor" });
+    }
+    let issue = |number: u64, label: &str, creator: &str, assignee: &str| {
+        let assignees = if assignee.is_empty() { json!([]) } else { json!([{ "login": assignee }]) };
+        json!({
+            "number": number, "title": "Fix it", "state": "open", "body": "", "created_at": "2026-12-02T00:00:00Z",
+            "user": { "login": creator }, "labels": [{ "id": 1, "name": label }], "assignees": assignees
+        })
+    };
+    let mut pull_request = issue(11, "review", "dave", "");
+    pull_request["pull_request"] = json!({ "merged": false });
+    json!([
+        issue(7, "agent", "bob", ""),
+        issue(8, "other", "bob", "servitor"),
+        issue(9, "agent", "carol", ""),
+        issue(10, "agent", "bob", "erin"),
+        issue(12, "agent", "bob", "servitor"),
+        pull_request
+    ])
+}
+
+#[test]
+fn forgejo_counts_the_open_issues_that_the_filter_admits_at_any_stage_and_offers_them_all() {
+    // Setup
+    let server = serving(forgejo_issues);
+    let pickup = filter("github", "labels = [\"agent\"]\ncreator = \"bob\"");
+    let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok").with_pickup(pickup, "austin");
+    let stages = Stages::default();
+    stages.set_stage(&repo(), &IssueId::Forgejo(7), Stage::InProgress).expect("stage");
+    let tracker = StagedForgejoTracker::new(forgejo, Arc::new(stages));
+
+    // Execute
+    let passing = tracker.count_passing_pickup().expect("count");
+    let choices = tracker.pickup_choices().expect("choices");
+
+    // Assert
+    assert_eq!(passing, 2);
+    assert_eq!((choices.open, choices.labels), (5, vec!["agent".to_owned(), "other".to_owned()]));
+    assert_eq!((choices.creators, choices.statuses), (vec!["bob".to_owned(), "carol".to_owned()], Vec::new()));
+}
+
+#[test]
+fn linear_counts_nothing_without_an_assignee_and_asks_for_no_issue() {
+    // Setup
+    let server = serving(linear_team);
+    let config = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n").expect("manifest");
+    let auth = LinearAuth::ApiKey("lin_key".to_owned());
+    let linear = LinearAdapter::with_graphql_url(auth, server.base_url(), config.tracker.states)
+        .with_pickup(filter("linear", "assignee = [\"@maintainer\"]"))
+        .with_team_key(Some("OPS".to_owned()));
+
+    // Execute
+    let passing = linear.count_passing_pickup().expect("count");
+
+    // Assert
+    assert_eq!(passing, 0);
+    assert!(server.requests().is_empty());
+}

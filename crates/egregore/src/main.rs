@@ -40,6 +40,7 @@ mod needed_secrets;
 mod off_thread;
 mod operator_bridge;
 mod persistent_runner;
+mod pickup_viewer;
 mod projects;
 mod repeated_failure;
 mod rounds;

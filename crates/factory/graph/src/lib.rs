@@ -271,8 +271,8 @@ mod rpc_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use egregore_client::{
-        MetricsQuery, MetricsValue, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
-        rpc_query_metrics, rpc_work,
+        MetricsQuery, MetricsValue, rpc_all_graph_snapshots, rpc_count_passing_pickup, rpc_graph_snapshot,
+        rpc_list_graph_projects, rpc_query_metrics, rpc_work,
     };
     use egregore_contracts::factory_capnp as fc;
     use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
@@ -292,11 +292,14 @@ mod rpc_tests {
 
     impl fc::metrics_viewer::Server for NoViewer {}
 
+    impl fc::pickup_viewer::Server for NoViewer {}
+
     fn no_viewers() -> CallerViewers {
         CallerViewers {
             work: capnp_rpc::new_client(NoViewer),
             usage: capnp_rpc::new_client(NoViewer),
             metrics: capnp_rpc::new_client(NoViewer),
+            pickup: capnp_rpc::new_client(NoViewer),
         }
     }
 
@@ -355,6 +358,33 @@ mod rpc_tests {
 
         // Assert
         assert_eq!(answer.expect("answer").rows, Vec::<Vec<MetricsValue>>::new());
+    }
+
+    /// A `PickupViewer` that counts seven issues under every filter.
+    struct SevenPassing;
+
+    impl fc::pickup_viewer::Server for SevenPassing {
+        async fn count_passing(
+            self: capnp::capability::Rc<Self>,
+            _params: fc::pickup_viewer::CountPassingParams,
+            mut results: fc::pickup_viewer::CountPassingResults,
+        ) -> capnp::Result<()> {
+            results.get().set_issues(7);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_factory_service_hands_out_the_pickup_viewer_it_was_given() {
+        // Setup
+        let viewers = CallerViewers { pickup: capnp_rpc::new_client(SevenPassing), ..no_viewers() };
+        let service = service_client(GraphRegistry::new(), viewers);
+
+        // Execute
+        let passing = rpc_count_passing_pickup(&service, "acme/app", "{}").await;
+
+        // Assert
+        assert_eq!(passing.expect("count"), 7);
     }
 
     #[tokio::test]

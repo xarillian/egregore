@@ -189,6 +189,18 @@ impl LinearAdapter {
         }
     }
 
+    /// Looks up the team with key `team_key`, with its workflow states.
+    fn team(&self, team_key: &str) -> Result<RawTeam> {
+        let query = r"
+            query($key: String!) {
+              teams(filter: {key: {eq: $key}}) { nodes { id key states { nodes { id name type } } } }
+            }
+        ";
+        let data: TeamLookupData = self.graphql(query, &serde_json::json!({ "key": team_key }))?;
+        let team = data.teams.nodes.into_iter().next();
+        team.ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))
+    }
+
     fn require_identifier(id: &IssueId) -> Result<&str> {
         match id {
             IssueId::Linear(ident) => Ok(ident.as_str()),

@@ -7,6 +7,7 @@ use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 pub mod graph;
 pub mod keys;
 pub mod metrics;
+pub mod pickup;
 pub mod usage;
 pub mod work;
 
