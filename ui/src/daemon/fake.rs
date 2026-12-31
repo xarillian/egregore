@@ -260,6 +260,8 @@ pub(crate) struct Answers {
     pub(crate) keys: Option<FakeKeys>,
     /// Why the fake refuses to hold anything, when set.
     pub(crate) refusal: Option<String>,
+    /// Why the fake refuses to show a thread or a graph, when set.
+    pub(crate) unread: Option<String>,
 }
 
 impl Answers {
@@ -834,13 +836,17 @@ impl dc::board_reader::Server for Server {
         mut results: dc::board_reader::GetThreadResults,
     ) -> capnp::Result<()> {
         let id = params.get()?.get_thread_id()?.get_value()?.to_string()?;
-        let (found, reads) = {
+        let (found, reads, unread) = {
             let mut answers = self.0.lock().unwrap();
             answers.asked.push(format!("get_thread {id}"));
-            (answers.threads.iter().find(|thread| thread.id == id).cloned(), answers.thread_reads)
+            let found = answers.threads.iter().find(|thread| thread.id == id).cloned();
+            (found, answers.thread_reads, answers.unread.clone())
         };
         if reads == Answering::Hung {
             std::future::pending::<()>().await;
+        }
+        if let Some(unread) = unread {
+            return Err(refused(&unread));
         }
         let thread = found.ok_or_else(|| capnp::Error::failed(format!("no thread {id}")))?;
         write_detail(results.get().init_thread(), &thread)
@@ -1226,6 +1232,9 @@ impl fc::graph_viewer::Server for Server {
         let project = text_str(params.get()?.get_project()?)?.to_owned();
         let mut answers = self.0.lock().unwrap();
         answers.asked.push(format!("graph {project}"));
+        if let Some(unread) = &answers.unread {
+            return Err(refused(unread));
+        }
         if let Some(graph) = answers.graphs.iter().find(|graph| graph.project == project) {
             let mut found = results.get();
             found.set_found(true);

@@ -10,15 +10,15 @@ import { isWaitingForOperator } from "./waiting.js";
 
 const STEP_BAR = { line: 5, gap: 3, padding: 3, textSize: 13 };
 
-// What the issue waits for. Text that waits for the operator opens the thread that asks.
+// What the issue waits for. Text that waits for the operator opens the item of the Inbox that asks.
 function condition(t, issue, page) {
   const first = firstCondition(issue.conditions);
   if (!first) return [];
   const text = conditionText(first);
   const waits = isWaitingForOperator(first);
-  const thread = waits ? page.threadOf(issue) : null;
-  const shown = thread
-    ? Button.new(`queue-thread-${issue.id}`).tooltip(thread.title).cursor_pointer().underline().on_click(() => openThread(thread.id))
+  const asking = waits ? page.askingFor(issue) : null;
+  const shown = asking
+    ? Button.new(`queue-thread-${issue.id}`).tooltip(asking.title).cursor_pointer().underline().on_click(() => openThread(asking.id))
     : div().id(`queue-condition-${issue.id}`);
   return [
     ...conditionMark(t, first),

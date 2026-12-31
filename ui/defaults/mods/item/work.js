@@ -43,6 +43,8 @@ export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1
 
 // A condition in a few words, or its whole reason when the page has no shorter text for it.
 export function conditionText({ name, reason, waits_on }) {
+  // You approved it, and it merges once the time to undo that ends.
+  if (name === "held_by_operator" && waits_on !== "operator") return "Approving";
   const waiting = ASKING.includes(name) ? WAITING_FOR[waits_on] : undefined;
   return SHORT[name] ?? waiting ?? capitalized(reason);
 }
