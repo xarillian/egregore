@@ -221,7 +221,7 @@ pub struct ProjectWorld {
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     /// Those of `issues` that the operator added or started and that the tracker has at no stage. Each reads as
-    /// [`Stage::Triage`].
+    /// [`Stage::Triage`](crate::daemon::Stage::Triage).
     pub unstaged: BTreeSet<IssueId>,
     /// The issues that pass `[pickup]` among those of
     /// [`issues_to_check`](crate::daemon::repair_fingerprint::issues_to_check), read after the ledger.

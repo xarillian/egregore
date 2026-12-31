@@ -527,7 +527,12 @@ export default class KitchenSink extends View {
       await messageArchon("triage", "Look at #7");
       await dismissMail("triage", "item-1");
       await start("acme/app#4", { skip: ["triage", "slots"] });
-      for (const change of [pause, resume, hold, release, addToQueue, removeFromQueue]) await change("acme/app#4");
+      await pause("acme/app#4");
+      await resume("acme/app#4");
+      await hold("acme/app#4");
+      await release("acme/app#4");
+      await addToQueue("acme/app#4");
+      await removeFromQueue("acme/app#4");
       await bringBackRemoved("acme/app");
       await issuesOutsideQueue("store");
       await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
