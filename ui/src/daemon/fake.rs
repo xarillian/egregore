@@ -4,7 +4,7 @@ use capnp::capability::Rc;
 use egregore_client::{
     ArchonActivity, ArchonChange, ArchonChangeKind, AttachmentPayload, DaemonPollingState, Dismissal, FlagState,
     GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange, KeyChangeKind, KeyPage, KeyRow, KeySource, KeyState,
-    MentionName, MergedPullRequest, MetricsAnswer, PasswordManager, PeerRole, PollingUndo, ReactionKind,
+    MentionName, MergedPullRequest, MetricsAnswer, MetricsQuery, PasswordManager, PeerRole, PollingUndo, ReactionKind,
     ReactionTarget, RemindWhen, Reminder, ThreadId, Unlocking, WorkForOperator, WorkIssue, WorkItem, WorkReactionKind,
     WorkReactionUndo, WorkReactions, divining_capnp as dc, factory_capnp as fc, keys_capnp as kc,
     rpc_set_polling_state, swarm_capnp as sc,
@@ -197,6 +197,8 @@ pub(crate) enum Answering {
     Hung,
 }
 
+pub(crate) type AnswerMetrics = Box<dyn Fn(&MetricsQuery) -> Result<MetricsAnswer, String> + Send>;
+
 #[derive(Default)]
 pub(crate) struct Answers {
     pub(crate) thread_reads: Answering,
@@ -220,8 +222,11 @@ pub(crate) struct Answers {
     pub(crate) graphs: Vec<GraphSnapshot>,
     pub(crate) mention_names: Vec<MentionName>,
     pub(crate) usage: Vec<HarnessUsage>,
-    /// What the factory answers each metrics query with in turn. It never answers a query past the last.
+    /// What the factory answers each metrics query with in turn. It never answers a query past the last, unless
+    /// `answer_metrics` does.
     pub(crate) metrics: VecDeque<Result<MetricsAnswer, String>>,
+    /// Answers each query that `metrics` has no answer for, by what the query asks.
+    pub(crate) answer_metrics: Option<AnswerMetrics>,
     /// Newest first.
     pub(crate) merged: Vec<MergedPullRequest>,
     /// What waits for the operator, or `None` while the factory has not read its projects.
@@ -1129,7 +1134,7 @@ impl fc::metrics_viewer::Server for Server {
         let answer = {
             let mut answers = self.0.lock().unwrap();
             answers.asked.push(format!("metrics {} since {:?} project {:?}", query.sql, query.since, query.project));
-            answers.metrics.pop_front()
+            answers.metrics.pop_front().or_else(|| answers.answer_metrics.as_ref().map(|answer| answer(&query)))
         };
         let Some(answer) = answer else { return std::future::pending().await };
         write_answer(results.get().init_answer(), &answer.map_err(|reason| refused(&reason))?);

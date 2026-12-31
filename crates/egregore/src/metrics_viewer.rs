@@ -5,6 +5,7 @@
 mod names;
 mod published;
 mod rows;
+mod skills;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -40,8 +41,10 @@ pub(crate) struct MetricsSources {
     pub(crate) db_path: PathBuf,
     /// The memory log. A machine without one has no rows for what it holds.
     pub(crate) memory_path: PathBuf,
-    /// Names the projects.
+    /// Names the projects, and lists where their skills are.
     pub(crate) config: Live<DaemonConfig>,
+    /// The home directory, whose skills agents can use.
+    pub(crate) home: PathBuf,
     /// The time zone of every day and time in the published tables.
     pub(crate) zone: TimeZone,
 }
@@ -114,7 +117,8 @@ impl MetricsSources {
         query: &MetricsQuery,
         deadline: Instant,
     ) -> Result<MetricsAnswer> {
-        let names = ProjectNames::new(&self.config.current().projects);
+        let config = self.config.current();
+        let names = ProjectNames::new(&config.projects);
         let parameters = Parameters {
             since: query.since.as_deref().map(calendar_day).transpose()?.unwrap_or_default(),
             project: query.project.as_deref().map(|project| names.published(project)),
@@ -127,6 +131,8 @@ impl MetricsSources {
             ledger,
             memory: self.memory(deadline)?,
             board,
+            home: self.home.clone(),
+            config,
             work: OnceCell::new(),
         };
         for table in tables {

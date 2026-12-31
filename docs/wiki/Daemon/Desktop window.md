@@ -206,6 +206,20 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 
+## The Metrics page
+
+The `metrics` mod in `ui/defaults/mods/metrics` draws dashboards of charts over the [[Published tables]]. It ships three, in this order: **Usage**, **Issues**, and **Skills**. The top of the page sets the time (7 days, 30 days, or all time) and the project for every chart.
+
+- **Charts.** A chart is a title, a type, and a query. The editor beside the charts makes the query with menus, or takes SQL. A query that fails keeps the last chart that worked, shows its error, and cannot be saved. Outside the editor, the error is in the chart. A chart without data says what is missing.
+- **Reading a chart.** The pointer or the keyboard on a mark shows its values. The button beside the title shows the chart as a table. A chart has four colors at most, and the rest of a split is **Other**. A series keeps its color when the time or the project changes.
+- **Files.** Each dashboard is one JSON file, and `ui/defaults/AGENTS.md` has the format. `mods/<mod>/dashboards/` holds those of a mod, and `dashboards/` in the window's home holds the operator's own.
+- **Copies.** egregore restores the shipped mods on every start, so a change to a mod's dashboard is saved as a copy in `dashboards/<mod>/`, which the page shows instead. **Restore the original** deletes the copy. A copy does not get what a later version changes in the original.
+- **Undo.** A bar offers to undo the last save or removal for 8 seconds. It writes the old file back.
+- **New data.** The page asks again every 5 minutes while it is on screen, when the daemon starts again after a failure, and when the day changes. It asks one query at a time. A dashboard file that another program saves appears at once. If it changes or removes the chart in the editor, the draft can no longer be saved.
+- **Limits.** `queryMetrics` returns 2,000 rows at most, and a chart of a longer answer says so.
+
+A mod reads files only below the login home, so `listed_folders` in `ui/src/mods.rs` lets this mod list `mods/` and `dashboards/` of a window home elsewhere. A clone of the mod whose page is also named Metrics takes its place, shows the same copies, and adds no second set of dashboards. In a window home outside the login home, a clone has no such permission and shows an error.
+
 ## Mod API version
 
 The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share one version, a whole number that starts at 1. A mod reads it with `apiVersion()`, and `api_version` in its `mod.json` names the version that it needs. The window supports one version at a time.

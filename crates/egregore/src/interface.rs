@@ -170,19 +170,21 @@ impl DaemonRpcHost {
         ));
         let FactoryReadings { graphs, work, output } = readings;
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
+        let home = SandboxHost::for_machine()?.home;
         let work = WorkSources {
             registry: work,
             state: swarm.state.clone(),
             divining: divining.clone(),
             db_path: db_path.to_path_buf(),
             config: issue_config.clone(),
-            home: SandboxHost::for_machine()?.home,
+            home: home.clone(),
         };
         let metrics = MetricsSources {
             divining: divining.clone(),
             db_path: db_path.to_path_buf(),
             memory_path: default_db_path().map_err(|err| Error::Config(err.to_string()))?,
             config: issue_config.clone(),
+            home,
             zone: TimeZone::system(),
         };
         let host = RpcThread {

@@ -301,6 +301,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("reactToWork", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeWorkReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("queryMetrics", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -1911,7 +1912,7 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     std::fs::create_dir(&home).unwrap();
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
-        .with_capabilities(capabilities_at(home, staged.0.clone(), true))
+        .with_capabilities(capabilities_at(home, staged.0.clone(), &["mods"]))
         .with_host_module(egregore_module(&values))
         .unwrap()
         .with_host_module(module(values, calls.clone()))

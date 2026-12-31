@@ -1,0 +1,14 @@
+{
+  "name": "Skills",
+  "order": 30,
+  "charts": [
+    { "title": "Uses of each skill", "type": "bars", "query": { "table": "skill_uses", "measure": "uses", "by": "skill" } },
+    { "title": "Skill uses per day", "type": "columns", "query": { "table": "skill_uses", "measure": "uses", "by": "day" } },
+    {
+      "title": "Which agents use which skills",
+      "type": "grid",
+      "wide": true,
+      "query": { "table": "skill_uses", "measure": "uses", "by": "skill", "split": "agent" }
+    }
+  ]
+}

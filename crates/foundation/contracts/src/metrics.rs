@@ -154,6 +154,7 @@ pub const PUBLISHED_TABLES: &[PublishedTable] = &[
         name: "step_changes",
         columns: &[text("issue"), text("project"), text("step"), text("waits_on"), text("since"), text("until")],
     },
+    PublishedTable { name: "skills", columns: &[text("skill")] },
     PublishedTable { name: "usage_limits", columns: &[text("time"), text("harness"), text("resets")] },
 ];
 

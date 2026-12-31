@@ -1,0 +1,7 @@
+{
+  "api_version": 1,
+  "place": "none",
+  "title": "Metrics",
+  "focusable": true,
+  "page": { "name": "Metrics", "icon": "mods/metrics/metrics.svg", "order": 40 }
+}

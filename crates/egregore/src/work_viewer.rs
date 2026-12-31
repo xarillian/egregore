@@ -489,6 +489,7 @@ mod tests {
             db_path: sources.db_path.clone(),
             memory_path: sources.home.join("memory.db"),
             config: sources.config.clone(),
+            home: sources.home.clone(),
             zone: TimeZone::UTC,
         })
     }

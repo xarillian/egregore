@@ -90,6 +90,15 @@ fn drawn(cx: &mut gpui::VisualTestContext, id: &str) -> Option<gpui::Bounds<gpui
     cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
 }
 
+/// Returns whether an element is drawn at `now`, where the draw before had it, and keeps `now` for the next call.
+///
+/// A click at the place of an element that still moves misses it.
+fn is_still(last: &mut Option<gpui::Bounds<gpui::Pixels>>, now: Option<gpui::Bounds<gpui::Pixels>>) -> bool {
+    let is_still = now.is_some() && now == *last;
+    *last = now;
+    is_still
+}
+
 fn once_drawn(cx: &mut gpui::VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
     once(cx, &format!("{id} to be drawn"), |cx| drawn(cx, id))
 }
@@ -777,7 +786,8 @@ fn inbox_no_daemon(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let (_view, mut daemon, cx) = open_inbox(cx, three_notes());
-    once_current(cx, "thr-1");
+    // The buttons come with the thread's own read, after the list.
+    once_drawn(cx, "bar-att-thr-1-0");
     assert!(drawn(cx, "inbox-error").is_none());
 
     // Execute
@@ -1804,6 +1814,7 @@ fn inbox_reminder_changed(cx: &mut gpui::TestAppContext) {
 /// Serves the items of the prototype of Home, the Inbox, and the issue page, and the activity of the archons in it, until
 /// it is stopped, for a window started with the same `XDG_RUNTIME_DIR`, so that a screenshot can be compared with the
 /// prototype's. The sessions show the terminal in `EGREGORE_SAMPLE_TERMINAL`.
+/// The Metrics page gets the answers in the file that `EGREGORE_SAMPLE_METRICS` names, as `sample_metrics` reads it.
 #[test]
 #[ignore = "runs until it is stopped"]
 fn serve_the_items_of_the_prototype() {
@@ -1919,6 +1930,7 @@ fn serve_the_items_of_the_prototype() {
         answers.for_operator = Some(vec![held, vague]);
         answers.items = items_of_the_prototype(now);
         answers.mention_names = mention_names();
+        answers.answer_metrics = std::env::var_os("EGREGORE_SAMPLE_METRICS").map(|file| sample_metrics(file.as_ref()));
         answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
         answers.graphs = vec![blocking_graph()];
         answers.archons = archons_of_the_prototype(now);
