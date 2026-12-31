@@ -147,6 +147,49 @@ fn a_run_holds_each_state_its_agent_reaches_and_then_its_outcome() {
 }
 
 #[test]
+fn a_run_keeps_each_model_that_answered_it_once_and_none_from_before_it_or_after_its_end() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    let answer = |model: &str, at: u64| ledger.record_run_model("t1", model, at).expect("record");
+
+    // Execute
+    answer("claude-haiku-5-5", T0 - 1);
+    answer("claude-opus-5-6", T0);
+    answer("claude-opus-5-6", T0 + 60);
+    answer("claude-sonnet-5-6", T0 + 120);
+    ledger.end_run("t1", "merged", T0 + 180).expect("end");
+    answer("claude-fable-5-2", T0 + 240);
+
+    // Assert
+    assert_eq!(
+        column(&ledger, "SELECT run || ' ' || model FROM run_models ORDER BY model"),
+        [Some("1 claude-opus-5-6".to_owned()), Some("1 claude-sonnet-5-6".to_owned())]
+    );
+}
+
+#[test]
+fn upgrading_a_version_13_ledger_records_the_models_of_a_run_that_is_still_open() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    ledger
+        .conn
+        .execute_batch(
+            "DROP TABLE run_models;
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 14;",
+        )
+        .expect("version 13");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+    ledger.record_run_model("t1", "claude-opus-5-6", T0 + 60).expect("record");
+
+    // Assert
+    assert_eq!(column(&ledger, "SELECT model FROM run_models"), [Some("claude-opus-5-6".to_owned())]);
+}
+
+#[test]
 fn an_agent_whose_terminal_closed_is_gone_and_one_the_daemon_never_launched_gets_a_run() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");

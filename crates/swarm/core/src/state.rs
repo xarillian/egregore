@@ -447,7 +447,8 @@ impl InMemorySwarmState {
         Ok(self.lock()?.session_costs.get(agent).copied())
     }
 
-    /// Forgets the sessions of `agent`, their cost, and its last entry, so that a new agent with the name starts without them.
+    /// Forgets the sessions of `agent`, their cost, their models, and its last entry, so that a new agent with the name
+    /// starts without them.
     ///
     /// # Errors
     ///
@@ -457,6 +458,7 @@ impl InMemorySwarmState {
         inner.sessions.remove(agent);
         inner.readings.last_entries.remove(agent);
         inner.readings.sessions.remove(agent);
+        inner.readings.models.remove(agent);
         inner.session_costs.remove(agent);
         drop(inner);
         Ok(())
@@ -472,6 +474,24 @@ impl InMemorySwarmState {
         let mut inner = self.lock()?;
         if inner.sessions.get(agent).is_some_and(|sessions| sessions.contains(session)) {
             let last = inner.readings.last_entries.entry(agent.to_owned()).or_default();
+            *last = at.max(*last);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Records that `model` answered a request of `agent` in `session` at `at` (Unix epoch seconds). A subagent's session
+    /// adds no model, and neither does one that was forgotten while its transcript was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn record_model(&self, agent: &str, session: &ReportedSession, model: &str, at: u64) -> Result<()> {
+        let mut inner = self.lock()?;
+        let is_reported = inner.sessions.get(agent).is_some_and(|sessions| sessions.contains(session));
+        if is_reported && session.as_agent_session().is_some() {
+            let models = inner.readings.models.entry(agent.to_owned()).or_default();
+            let last = models.entry(model.to_owned()).or_default();
             *last = at.max(*last);
         }
         drop(inner);
@@ -652,6 +672,8 @@ impl SwarmRuntimeState for InMemorySwarmState {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeMap;
+
     use egregore_contracts::time::UndoTime;
     use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
     use egregore_contracts::{
@@ -1111,6 +1133,35 @@ pub(crate) mod tests {
         // Assert
         assert_eq!(entries, [Some(50), Some(50)]);
         assert_eq!((forgotten, last_entry()), (None, None));
+    }
+
+    #[test]
+    fn an_agent_keeps_the_newest_answer_of_each_model_but_none_of_a_subagent_or_a_forgotten_session() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let subagent = ReportedSession { root_session_id: "s1".to_owned(), ..session("sub") };
+        for reported in [session("s1"), subagent.clone()] {
+            state.report_session("ldthmrgp", reported).expect("report");
+        }
+        let answer = |session: &ReportedSession, model: &str, at: u64| {
+            state.record_model("ldthmrgp", session, model, at).expect("record");
+        };
+        let models = || state.agent_readings().expect("readings").models.remove("ldthmrgp");
+
+        // Execute
+        for (model, at) in [("claude-opus-5-6", 50), ("claude-sonnet-5-6", 60), ("claude-opus-5-6", 40)] {
+            answer(&session("s1"), model, at);
+        }
+        answer(&subagent, "claude-haiku-5-5", 70);
+        let kept = models();
+        state.forget_sessions("ldthmrgp").expect("forget");
+        let forgotten = models();
+        answer(&session("s1"), "claude-opus-5-6", 80);
+
+        // Assert
+        let expected = [("claude-opus-5-6", 50), ("claude-sonnet-5-6", 60)].map(|(model, at)| (model.to_owned(), at));
+        assert_eq!(kept, Some(BTreeMap::from(expected)));
+        assert_eq!((forgotten, models()), (None, None));
     }
 
     fn dismissal(item: &str) -> ArchonAct {

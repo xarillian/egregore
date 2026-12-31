@@ -31,13 +31,14 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 
 | Table | Holds |
 |---|---|
-| `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. The fingerprint, the session ID, and the transcript path were added in `ledger` schema v9. |
+| `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, the model that egregore asked for, worktree, state and since when, status message, start, end, and outcome. The fingerprint, the session ID, and the transcript path were added in `ledger` schema v9. |
+| `run_models` | One row for each model that answered a run, by the ID that the harness writes in the transcript, such as `claude-opus-5-6` where `runs.model` says `opus`. A run whose model changed has several rows, and a run that got no answer has none. The models of subagents are left out. Added in `ledger` schema v14. |
 | `stalls` | One row for each run that the [[Stall watch#After a stop\|stall watch]] stopped: when and why, the step the agent owed, the report, its last message, the head of its pull request, how many times its session did not start working in time (added in schema v10), why the session could not be resumed, the board thread, and how and when the stall ended. An open stall has no `ended_at`. A stall whose issue the operator sent back has the outcome `sent_back` while it is still open. Added in `ledger` schema v9. |
 | `pull_requests` | Each factory pull request's issue, title, head SHA, CI, review triage verdict, state, and when it opened and merged. `opened_at`, added in `ledger` schema v8, is empty on older rows. |
 | `issues` | Each issue of a project as its tracker last held it: the title, the state, and when it opened, closed, and was last updated. Added in `ledger` schema v8. Only the [[Published tables]] read it. |
 | `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
-| `changes` | Every change to the tables above except `stalls` and `issues`, and every other daemon action on agent work, with the old and new values and the reason. |
+| `changes` | Every change to the tables above except `run_models`, `stalls`, and `issues`, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |
 | `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as last recorded. A closed issue keeps its row. |
 | `step_changes` | One row for each change of step: the issue, the old and new step, who the issue waited on in the step it left, and when the pass saw the change. |
@@ -46,6 +47,17 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 The daemon writes a state row and its `changes` row in one transaction, then prints the [[Daemon log and console|daemon log]] line from the committed row.
 
 A run ends when Herdr says its terminal finished. It ends at the time of the pass that found it gone when Herdr gives no finish time, or gives one before the run started or after that pass.
+
+This query lists the models that worked on issue 42, by stage. A repair run has a pull request and no issue, so the query finds it through `pull_requests`:
+
+```sql
+SELECT stage, harness, run_models.model FROM runs JOIN run_models ON run_models.run = runs.id
+WHERE repo = 'owner/repo' AND (issue = '#42' OR pull_request IN (
+    SELECT number FROM pull_requests WHERE pull_requests.repo = runs.repo AND pull_requests.issue = 42))
+ORDER BY runs.id;
+```
+
+The daemon reads the newest request of each transcript every 5 seconds and records its model in the next pass or observation. A model is missing when it answered only between two reads, or when the run ended before the next pass.
 
 `step_changes` needs care in a query:
 

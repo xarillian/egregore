@@ -55,6 +55,17 @@ impl StateStore for SqliteLedger {
         super::stalls::run_session(&self.conn, terminal)
     }
 
+    fn record_run_model(&self, terminal: &str, model: &str, at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO run_models (run, model)
+                 SELECT id, ?2 FROM runs WHERE terminal = ?1 AND ended_at IS NULL AND started_at <= ?3",
+                params![terminal, model, rfc3339_utc(at)?],
+            )
+            .db()?;
+        Ok(())
+    }
+
     fn record_stall(&self, terminal: &str, stall: &StallRecord, at: u64) -> Result<()> {
         super::stalls::record_stall(&self.conn, terminal, stall, at)
     }

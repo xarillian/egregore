@@ -1070,6 +1070,9 @@ impl StateStore for VerdictLedger {
     fn run_session(&self, _: &str) -> Result<Option<AgentSession>, Error> {
         Err(unused_ledger_method())
     }
+    fn record_run_model(&self, _: &str, _: &str, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
     fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }

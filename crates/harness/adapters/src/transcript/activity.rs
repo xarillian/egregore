@@ -31,10 +31,18 @@ pub struct NewestEntry {
     pub read: io::Result<()>,
 }
 
-/// Reads when one session last acted, and remembers each file that it read, so that an unchanged file is not read again.
+/// Reads when one session last acted and its newest request, and remembers each file that it read, so that an unchanged
+/// file is not read again.
 #[derive(Debug, Default)]
 pub struct SessionReader {
     files_read: BTreeMap<PathBuf, FileRead>,
+    request_read: Option<RequestRead>,
+}
+
+#[derive(Debug)]
+struct RequestRead {
+    last_write: LastWrite,
+    request: Option<RequestUsage>,
 }
 
 #[derive(Debug)]
@@ -77,6 +85,25 @@ impl SessionReader {
             newest.at = newest.at.max(last);
         }
         newest
+    }
+
+    /// Returns the newest request in the session at `transcript` that names the model that answered it, or `None` when the
+    /// last 8 MiB hold none. The requests of Claude Code's subagents are in files of their own, so they never count.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `transcript` cannot be read or is not a regular file.
+    pub fn newest_request(&mut self, harness: HarnessKind, transcript: &Path) -> io::Result<Option<RequestUsage>> {
+        let Some(last_write) = last_write(transcript)? else {
+            return Ok(None);
+        };
+        if let Some(read) = self.request_read.as_ref().filter(|read| read.last_write == last_write) {
+            return Ok(read.request.clone());
+        }
+        let request =
+            last_record(transcript, |record| usage(harness, record).filter(|request| !request.model.is_empty()))?;
+        self.request_read = Some(RequestRead { last_write, request: request.clone() });
+        Ok(request)
     }
 
     fn last_entry_at(&mut self, harness: HarnessKind, path: PathBuf, last_write: LastWrite) -> io::Result<Option<u64>> {
@@ -471,6 +498,40 @@ mod tests {
         // Assert
         let used: Vec<(&str, u64)> = requests.iter().map(|used| (used.key.as_str(), used.output_tokens)).collect();
         assert_eq!(used, [("m3", 9), ("m2", 7)]);
+    }
+
+    #[test]
+    fn the_newest_request_is_the_last_one_that_names_a_model_and_a_later_one_replaces_it() {
+        // Setup
+        let project = Project::new();
+        let request = |id: &str, at: u64, model: &str| {
+            json!({
+                "type": "assistant", "timestamp": rfc3339_utc(at).expect("time"),
+                "message": { "id": id, "role": "assistant", "model": model, "usage": { "output_tokens": 5 } }
+            })
+        };
+        let result = record(HarnessKind::Claude, Entry::ToolResult, 130);
+        let mut lines =
+            vec![request("m1", 100, "opus"), request("m2", 110, "<synthetic>"), request("m3", 120, ""), result];
+        let transcript = project.0.path.join(TRANSCRIPT);
+        let mut reader = SessionReader::default();
+        let mut newest = || {
+            let request = reader.newest_request(HarnessKind::Claude, &transcript).expect("transcript");
+            request.map(|request| (request.key, request.model))
+        };
+
+        // Execute
+        let missing = newest();
+        project.write(TRANSCRIPT, &lines);
+        let [first, unchanged] = [newest(), newest()];
+        lines.push(request("m4", 140, "sonnet"));
+        project.write(TRANSCRIPT, &lines);
+        let switched = newest();
+
+        // Assert
+        let answered = |id: &str, model: &str| Some((id.to_owned(), model.to_owned()));
+        assert_eq!([missing, first, unchanged], [None, answered("m1", "opus"), answered("m1", "opus")]);
+        assert_eq!(switched, answered("m4", "sonnet"));
     }
 
     #[test]

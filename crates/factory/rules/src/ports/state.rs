@@ -281,6 +281,14 @@ pub trait StateStore {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>>;
 
+    /// Records that `model` answered a request at `at` (Unix epoch seconds) in the open run of `terminal`. A run keeps each
+    /// model once. A request from before the run, which a resumed session still holds, records nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_run_model(&self, terminal: &str, model: &str, at: u64) -> Result<()>;
+
     /// Records that the open run in `terminal` stalled. A run keeps its first stall, and a terminal without an open run
     /// gets none.
     ///

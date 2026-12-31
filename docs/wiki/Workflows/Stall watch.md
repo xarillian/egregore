@@ -92,7 +92,7 @@ A Claude Code agent in the sandbox shows no status message, and its foreground c
 - **What counts:** a tool call, a tool result, or a message from the agent. On Claude Code, the entries of the session's subagents count too, including the agents of a workflow. On Antigravity, each subagent reports its own session.
 - **What does not count:** a user message, and any record that the harness writes for itself. A nudge is one of these, so it does not restart the quiet time of a silent agent.
 
-Every 5 seconds, the running daemon reads the newest entry of each session from the end of its files, up to 8 MiB of each file. It skips a file that has not changed since it was last read. A transcript that it cannot read is logged as a fault, and the other files of the session still count. An agent whose hooks could not report a session is judged on its terminal alone.
+Every 5 seconds, the running daemon reads the newest entry of each session from the end of its files, up to 8 MiB of each file. It skips a file that has not changed since it was last read. The same read takes the model of the newest request for `run_models` in the [[SQLite ledger]]. A transcript that it cannot read is logged as a fault, and the other files of the session still count. An agent whose hooks could not report a session is judged on its terminal alone.
 
 A command that runs for longer than `stall_minutes` adds no entry until it ends, so its agent is nudged, and stopped and resumed one window later. Raise `stall_minutes` for a project with longer commands.
 
