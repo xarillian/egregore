@@ -640,3 +640,17 @@ fn an_archon_that_may_not_change_the_project_is_barred_although_another_archon_m
         });
     }
 }
+
+#[test]
+fn a_harness_that_did_not_start_an_agent_is_out_for_new_agents_only_and_does_not_cool_down() {
+    // Setup
+    let mut overlay = PassOverlay::default();
+
+    // Execute
+    overlay.fail_start("claude");
+
+    // Assert
+    assert_eq!(overlay.harnesses_not_starting.iter().collect::<Vec<_>>(), ["claude"]);
+    assert!(overlay.harnesses_not_resuming.is_empty());
+    assert!(overlay.cooling_harnesses.is_empty());
+}

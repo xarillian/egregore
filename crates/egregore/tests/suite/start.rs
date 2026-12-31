@@ -33,6 +33,7 @@ case "$cmd" in
       sep=,
     done
     echo ']}' ;;
+  get) printf '{"address":"%s","status":{"state":"working"},"labels":{}}\n' "$2" ;;
   run)
     printf '%s\n' "$@" end-of-run >> "$dir/hc_runs"
     while [ $# -gt 0 ]; do

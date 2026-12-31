@@ -28,6 +28,11 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     if model.screen == Screen::Config {
         return config_view(key.code);
     }
+    if model.panel == Panel::Graph
+        && let Some(direction) = arrow(key.code)
+    {
+        return Some(Action::GraphMove(direction));
+    }
     if let Some(way) = scroll(key.code) {
         return Some(Action::Scroll(way));
     }
@@ -43,10 +48,6 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (_, _, KeyCode::Char('r')) => Some(Action::Resume),
         (_, _, KeyCode::Char('c')) => Some(Action::ShowConfig),
         (Panel::Log, _, KeyCode::Char('q')) => Some(Action::AskQuit),
-        (Panel::Graph, _, KeyCode::Left) => Some(Action::GraphMove(GraphDir::Left)),
-        (Panel::Graph, _, KeyCode::Right) => Some(Action::GraphMove(GraphDir::Right)),
-        (Panel::Graph, _, KeyCode::Up) => Some(Action::GraphMove(GraphDir::Up)),
-        (Panel::Graph, _, KeyCode::Down) => Some(Action::GraphMove(GraphDir::Down)),
         (Panel::Graph, _, KeyCode::Tab) => Some(Action::GraphNextProject),
         (Panel::Graph, _, KeyCode::BackTab) => Some(Action::GraphPrevProject),
         (Panel::Graph, _, KeyCode::Char('0') | KeyCode::Home) => Some(Action::GraphResetView),
@@ -66,7 +67,7 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
 }
 
 /// Returns the scroll a turn of the mouse wheel stands for, outside prompts while the daemon runs. Mouse capture takes
-/// the wheel from the terminal, so the interface scrolls what the arrow keys scroll.
+/// the wheel from the terminal, so the interface scrolls what `j` and `k` scroll.
 pub(crate) fn wheel(model: &Model, kind: MouseEventKind) -> Option<Action> {
     if model.phase != Phase::Running || model.prompt != Prompt::None {
         return None;
@@ -88,6 +89,17 @@ fn config_view(code: KeyCode) -> Option<Action> {
         return Some(Action::Scroll(way));
     }
     [KeyCode::Char('c'), KeyCode::Esc].contains(&code).then_some(Action::HideConfig)
+}
+
+fn arrow(code: KeyCode) -> Option<GraphDir> {
+    [
+        (KeyCode::Left, GraphDir::Left),
+        (KeyCode::Right, GraphDir::Right),
+        (KeyCode::Up, GraphDir::Up),
+        (KeyCode::Down, GraphDir::Down),
+    ]
+    .into_iter()
+    .find_map(|(key, direction)| (key == code).then_some(direction))
 }
 
 fn scroll(code: KeyCode) -> Option<Scroll> {
@@ -448,6 +460,10 @@ mod tests {
         // Graph panel
         model.panel = Panel::Graph;
         assert_eq!(action(&model, key(KeyCode::Left)), Some(Action::GraphMove(GraphDir::Left)));
+        assert_eq!(action(&model, key(KeyCode::Up)), Some(Action::GraphMove(GraphDir::Up)));
+        assert_eq!(action(&model, key(KeyCode::Down)), Some(Action::GraphMove(GraphDir::Down)));
+        assert_eq!(action(&model, key(KeyCode::Char('k'))), Some(Action::Scroll(Scroll::Up)));
+        assert_eq!(action(&model, key(KeyCode::Char('j'))), Some(Action::Scroll(Scroll::Down)));
         assert_eq!(action(&model, key(KeyCode::BackTab)), Some(Action::GraphPrevProject));
         assert_eq!(action(&model, key(KeyCode::Home)), Some(Action::GraphResetView));
 

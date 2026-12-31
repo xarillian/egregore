@@ -862,15 +862,8 @@ impl CliOperator {
             .ask_divining(|service| async move { rpc_get_spec(&service, spec_id).await })?
             .ok_or_else(|| format!("spec `{spec_id}` was not found in egregore.db"))?;
         let draft = env::temp_dir().join(format!("egregore-spec-{}.md", issue.trim_start_matches('#')));
-        fs::write(&draft, format!("{}\n", spec.body.trim()))
-            .map_err(|err| format!("could not write {}: {err}", draft.display()))?;
         let editor = env::var("EDITOR").ok().filter(|e| !e.is_empty()).unwrap_or_else(|| "vi".to_owned());
-        let status =
-            Process::new(&editor).arg(&draft).status().map_err(|err| format!("{editor} did not start: {err}"))?;
-        if !status.success() {
-            return Err(format!("{editor} exited without saving, so the spec revision was cancelled"));
-        }
-        let revised = fs::read_to_string(&draft).map_err(|err| format!("could not read {}: {err}", draft.display()))?;
+        let revised = edit_spec(&editor, &draft, &spec.body)?;
         let att_id = AttachmentId::parse(attachment_id).map_err(|err| err.to_string())?;
         self.paths.sockets.ask_divining(|service| async move {
             rpc_revise_spec(&service, &att_id, &operator_name(), AuthorRole::Operator, &revised, "", now_epoch_secs())
@@ -878,6 +871,25 @@ impl CliOperator {
         })?;
         Ok(())
     }
+}
+
+/// Opens `body` in `editor` as the file `draft` and returns the text the operator saved.
+///
+/// # Errors
+///
+/// Returns why there is no revision to approve: the editor failed, or the operator left the text as it was.
+fn edit_spec(editor: &str, draft: &Path, body: &str) -> std::result::Result<String, String> {
+    let offered = format!("{}\n", body.trim());
+    fs::write(draft, &offered).map_err(|err| format!("could not write {}: {err}", draft.display()))?;
+    let status = Process::new(editor).arg(draft).status().map_err(|err| format!("{editor} did not start: {err}"))?;
+    if !status.success() {
+        return Err(format!("{editor} exited without saving, so the spec revision was cancelled"));
+    }
+    let revised = fs::read_to_string(draft).map_err(|err| format!("could not read {}: {err}", draft.display()))?;
+    if revised.trim() == offered.trim() {
+        return Err("the spec was not changed, so it was not approved. Press y to approve it as it is".to_owned());
+    }
+    Ok(revised)
 }
 
 impl Operator for CliOperator {
@@ -1111,9 +1123,31 @@ mod tests {
     use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
     use egregore_interface::{UsageLimit, UsageLimits};
 
-    use super::{DAY_SECS, usage_limits};
+    use egregore_test_support::{temp_socket_dir, write_executable};
+
+    use super::{DAY_SECS, edit_spec, usage_limits};
 
     const NOW: u64 = 1_000;
+
+    #[test]
+    fn a_spec_left_as_it_was_in_the_editor_is_not_a_revision() {
+        // Setup
+        let dir = temp_socket_dir("edit-spec");
+        let editor = dir.join("editor");
+        write_executable(&editor, "#!/bin/sh\necho '2. Added.' >> \"$1\"\n").expect("editor");
+        let (draft, body) = (dir.join("spec.md"), "1. Add `--flag`.");
+
+        // Execute
+        let left = edit_spec("true", &draft, body);
+        let failed = edit_spec("false", &draft, body);
+        let edited = edit_spec(&editor.display().to_string(), &draft, body);
+
+        // Assert
+        assert!(left.is_err_and(|why| why.contains("was not changed, so it was not approved")));
+        assert!(failed.is_err_and(|why| why.contains("the spec revision was cancelled")));
+        assert_eq!(edited.as_deref(), Ok("1. Add `--flag`.\n2. Added.\n"));
+        drop(std::fs::remove_dir_all(&dir));
+    }
 
     #[test]
     fn usage_limits_name_the_harness_the_model_and_the_aeon_with_their_local_times() {

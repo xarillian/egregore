@@ -199,12 +199,15 @@ fn the_daemon_asks_gh_for_the_token_at_startup() {
     fs::write(scratch.path.join("daemon.toml"), config).expect("daemon config");
     let (config, ledger) = (scratch.arg("daemon.toml"), scratch.arg("ledger.db"));
 
+    support::write_stand_in(&scratch.path.join("fake-bin/hc"), "echo '{\"terminals\":[]}'").expect("hc");
+
     // Execute
     let output = scratch
         .egregore(LOGGED_OUT, &[], &["daemon", "run", "--once", "--config", &config, "--ledger", &ledger])
         .expect("run");
 
     // Assert
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_names_every_source(&stderr(&output));
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"), "gh runs once per process");
 }

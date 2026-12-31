@@ -859,6 +859,19 @@ impl Model {
         self.selected = self.selected.min(self.feed.len().saturating_sub(1));
     }
 
+    /// Shows why `command` failed, and opens again the attachment it was to resolve.
+    pub(crate) fn command_failed(&mut self, command: &Command, message: String) {
+        self.notice = Some(Notice::warning(message));
+        let (Command::SubmitVerdict { attachment_id, .. } | Command::ReviseSpec { attachment_id, .. }) = command else {
+            return;
+        };
+        if let Some(detail) = &mut self.open_thread
+            && let Some(attachment) = detail.attachments.iter_mut().find(|found| found.id == *attachment_id)
+        {
+            attachment.verdict = None;
+        }
+    }
+
     fn mark_open_attachment_resolved(&mut self, attachment_id: &str, verdict: BoardVerdict, choice: Option<String>) {
         if let Some(detail) = &mut self.open_thread
             && let Some(att) = detail.attachments.iter_mut().find(|a| a.id == attachment_id)
@@ -1068,6 +1081,25 @@ mod tests {
             issue: "42".to_owned(),
         };
         assert_eq!(asked, Some(revise));
+    }
+
+    #[test]
+    fn a_spec_whose_revision_failed_can_still_be_ruled_on() {
+        // Setup
+        let mut model = open_spec();
+        let revise = model.apply(Action::Revise).expect("a command");
+
+        // Execute
+        let while_revising = model.apply(Action::Approve);
+        model.command_failed(&revise, "the spec was not changed".to_owned());
+        let afterwards = model.apply(Action::Approve);
+
+        // Assert
+        assert_eq!(while_revising, None);
+        assert!(
+            matches!(afterwards, Some(Command::SubmitVerdict { verdict: BoardVerdict::Approve, .. })),
+            "{afterwards:?}"
+        );
     }
 
     #[test]
