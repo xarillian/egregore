@@ -1,8 +1,6 @@
 //! Converts decoupled [`AgentLaunchSpec`] and [`AeonLaunchSpec`] requests into `crates/harness/core` launch specs.
 
-use egregore_contracts::{
-    AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, HookProfile, Result, SubagentAccess,
-};
+use egregore_contracts::{AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, HookProfile, Result, SubagentAccess};
 use egregore_harness_core::environment::{CodeIntelligence, CompactAt, EnvironmentSpec, Subagents, ToolRestrictions};
 use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
 use egregore_harness_core::{HarnessKind, HookEvent};
@@ -51,10 +49,10 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle, compaction: CompactAt) ->
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `spec.harness` is not a supported harness name.
+/// Returns [`egregore_contracts::Error::Validation`] if `spec.harness` is not a supported harness name.
 pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
     Ok(LaunchSpec {
-        harness: harness_named(&spec.harness)?,
+        harness: HarnessKind::require_named(&spec.harness)?,
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         mode: None,
@@ -73,10 +71,10 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `spec.harness` is not a supported harness name.
+/// Returns [`egregore_contracts::Error::Validation`] if `spec.harness` is not a supported harness name.
 pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
     Ok(LaunchSpec {
-        harness: harness_named(&spec.harness)?,
+        harness: HarnessKind::require_named(&spec.harness)?,
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         mode: spec.mode.clone(),
@@ -89,10 +87,6 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         startup_network: StartupNetwork::Standard,
         environment: to_environment_spec(&spec.environment, CompactAt(spec.context_limit.tokens())),
     })
-}
-
-fn harness_named(name: &str) -> Result<HarnessKind> {
-    HarnessKind::named(name).ok_or_else(|| Error::Validation(format!("unsupported harness `{name}`")))
 }
 
 #[cfg(test)]

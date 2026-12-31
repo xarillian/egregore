@@ -5,7 +5,7 @@ const DEFAULT_ASSIGNEES = ["@daemon", "@maintainer", "@none"];
 const PEOPLE = { "@daemon": "egregore", "@maintainer": "You", "@none": "Nobody" };
 
 // Each condition with its name in a row and in the menu that adds it. `on` lists the trackers that take it, when not all do.
-export const CONDITIONS = [
+const CONDITIONS = [
   { key: "priority", name: "Priority", adds: "Priority" },
   { key: "labels", name: "With", adds: "With a label" },
   { key: "exclude_labels", name: "Without", adds: "Without a label" },

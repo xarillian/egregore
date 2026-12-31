@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use egregore_contracts::issue_control::{IssueActionKind, IssueChangeState, IssueTriageGate, SlotGate};
+pub use egregore_contracts::time::UndoTime;
+use egregore_contracts::time::undo_over_at_secs;
 
 use crate::error::Result;
 
@@ -178,26 +180,6 @@ impl IssueChange {
     }
 }
 
-/// The time in which a change can be undone, in milliseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UndoTime {
-    pub from_ms: u64,
-    pub length_ms: u64,
-}
-
-impl UndoTime {
-    #[must_use]
-    pub const fn until_ms(self) -> u64 {
-        self.from_ms.saturating_add(self.length_ms)
-    }
-
-    /// Returns when the change is made, in Unix epoch seconds.
-    #[must_use]
-    pub const fn from_secs(self) -> u64 {
-        self.from_ms / 1000
-    }
-}
-
 /// What the operator chose about an issue, with the last change of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChosenIssue {
@@ -210,7 +192,7 @@ impl ChosenIssue {
     fn undo_of(&self, kind: IssueActionKind, now: u64) -> Option<u64> {
         let change = self.change.as_ref().filter(|change| change.action.kind() == kind)?;
         let runs = change.state == IssueChangeState::Applied && change.undo_until_ms > now.saturating_mul(1000);
-        runs.then(|| change.undo_until_ms.div_ceil(1000))
+        runs.then(|| undo_over_at_secs(change.undo_until_ms))
     }
 
     /// Returns when the undo time of adding the issue ends, while it runs at `now` (Unix epoch seconds).
@@ -267,7 +249,7 @@ impl ChosenIssue {
     pub fn waiting_start(&self) -> Option<(StartChoice, u64)> {
         let change = self.change.as_ref().filter(|change| change.state == IssueChangeState::Waiting)?;
         let IssueAction::Start(start) = change.action else { return None };
-        Some((start, change.undo_until_ms.div_ceil(1000)))
+        Some((start, undo_over_at_secs(change.undo_until_ms)))
     }
 }
 
@@ -406,18 +388,6 @@ mod tests {
 
         // Assert
         assert_eq!(settled, [true, false, false, false, false]);
-    }
-
-    #[test]
-    fn an_undo_time_starts_in_the_second_of_its_change_and_ends_its_length_later() {
-        // Setup
-        let undo = UndoTime { from_ms: 900_500, length_ms: 10_000 };
-
-        // Execute
-        let times = (undo.from_secs(), undo.until_ms());
-
-        // Assert
-        assert_eq!(times, (900, 910_500));
     }
 
     #[test]

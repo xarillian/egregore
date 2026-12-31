@@ -7,7 +7,7 @@ use std::time::Duration;
 use egregore_contracts::SpecReview;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
-use egregore_contracts::time::{as_ms, now_ms};
+use egregore_contracts::time::{UndoTime, now_ms};
 use egregore_divining_domain::{
     ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
@@ -15,7 +15,7 @@ use egregore_divining_domain::{
     WorkReactionKind,
 };
 use egregore_divining_rank::{RankedThread, rank};
-use egregore_divining_store::{Application, BoardWrite, DiviningStore, GivenAnswer, SpecVerdictGiven, UndoPeriod};
+use egregore_divining_store::{Application, BoardWrite, DiviningStore, GivenAnswer, SpecVerdictGiven};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
@@ -369,7 +369,7 @@ impl StoreHandle {
         kind: WorkReactionKind,
         undo_time: Duration,
     ) -> Result<u64> {
-        self.run(move |store| store.react_to_work(&work, &revision, kind, undo_period(undo_time))).await
+        self.run(move |store| store.react_to_work(&work, &revision, kind, UndoTime::starting_now(undo_time))).await
     }
 
     /// Takes the reaction `id` to work back. See [`DiviningStore::undo_work_reaction`].
@@ -468,7 +468,7 @@ impl StoreHandle {
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
     pub async fn hold(&self, action: HeldAction, undo_time: Duration) -> Result<u64> {
-        self.run(move |store| store.hold(&action, undo_period(undo_time))).await
+        self.run(move |store| store.hold(&action, UndoTime::starting_now(undo_time))).await
     }
 
     /// Writes the waiting answer `id` to the board, and broadcasts what it wrote.
@@ -512,7 +512,7 @@ impl StoreHandle {
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
     pub async fn send_again(&self, id: u64, undo_time: Duration) -> Result<()> {
-        self.run(move |store| store.send_again(id, undo_period(undo_time))).await
+        self.run(move |store| store.send_again(id, UndoTime::starting_now(undo_time))).await
     }
 
     /// Lists every held action, oldest first.
@@ -566,11 +566,6 @@ impl StoreHandle {
         .await
         .inspect(|_| self.news.notify_one())
     }
-}
-
-/// Returns an undo time of `length` that starts now.
-fn undo_period(length: Duration) -> UndoPeriod {
-    UndoPeriod { now_ms: now_ms(), undo_ms: as_ms(length) }
 }
 
 /// Announces `message` to live subscribers.
