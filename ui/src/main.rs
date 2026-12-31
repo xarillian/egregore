@@ -242,8 +242,7 @@ fn main() {
         .run(move |cx| {
             // macOS keeps an app running without windows by default.
             cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
-            let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
-            if let Err(e) = cx.text_system().add_fonts(fonts) {
+            if let Err(e) = cx.text_system().add_fonts(settings::bundled_fonts()) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
             }
             settings::note_fonts(cx.text_system().all_font_names());

@@ -628,6 +628,91 @@ fn an_icon_from_the_bundled_font_is_centered_or_starts_at_its_cell() {
     }
 }
 
+/// Draws a row of `(text, bold)` with the bundled fonts, and returns the column, width, and text of each run.
+fn text_runs(platform: gpui_wgpu::CosmicTextSystem, cells: &[(&str, bool)]) -> Vec<(usize, f32, String)> {
+    let platform = Arc::new(platform);
+    TextSystem::new(platform.clone()).add_fonts(crate::settings::bundled_fonts()).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+    let view = |_: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty);
+    let window = cx.open_window(size(px(PANE.0), px(PANE.1)), view).unwrap();
+    let row: Vec<vt::Cell> = cells
+        .iter()
+        .flat_map(|&(text, bold)| {
+            let wide = ["中", "直", "한"].contains(&text);
+            let cell = vt::Cell { text: text.into(), bold, wide, ..Default::default() };
+            std::iter::once(cell).chain(wide.then(vt::Cell::default))
+        })
+        .collect();
+    cx.update_window(window.into(), |_, window, _| {
+        let cell = cell_size(window);
+        row_ops(&row, cell, None, window)
+            .into_iter()
+            .filter_map(|op| match op {
+                RowOp::Text { x, line } => Some((x, line.width() / cell.width, line.text.to_string())),
+                _ => None,
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Returns the weight that a terminal asks for to draw `text`.
+fn weight_of(text: &str, bold: bool) -> f32 {
+    let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+    let system = Arc::new(TextSystem::new(platform));
+    system.add_fonts(crate::settings::bundled_fonts()).unwrap();
+    let cell = vt::Cell { text: text.into(), bold, ..Default::default() };
+    font_of_cell(&cell, &WindowTextSystem::new(system)).weight.0
+}
+
+#[test]
+fn bold_text_that_the_font_lacks_is_drawn_at_the_weight_of_bold_fallback_fonts() {
+    for text in ["✔", "☑", "★", "中", "直", "한", "ع"] {
+        assert_eq!(weight_of(text, true), 700.0, "bold {text}");
+        assert_eq!(weight_of(text, false), 400.0, "regular {text}");
+    }
+    for text in ["a", "✓", "→", "⌘", "⚠", "✗", "●", "❯", "⚡", "\u{e0a0}"] {
+        assert_eq!(weight_of(text, true), 600.0, "bold {text}");
+    }
+}
+
+#[test]
+fn text_that_the_font_lacks_is_drawn_at_400_when_regular_text_has_another_weight() {
+    // Setup
+    let mut settings = (*crate::settings::get()).clone();
+    settings.font_weight = 500;
+    crate::settings::set(settings);
+
+    // Execute
+    let weights = ["✔", "中", "a", "✓"].map(|text| weight_of(text, false));
+    let runs = text_runs(
+        gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT),
+        &[("a", false), ("✔", false), ("b", false)],
+    );
+
+    // Assert
+    assert_eq!(weights, [400.0, 400.0, 500.0, 500.0]);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+}
+
+#[test]
+fn bold_text_that_the_font_lacks_keeps_the_columns_of_the_text_around_it() {
+    // Setup
+    let without_system_fonts = || gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT);
+
+    // Execute
+    let between_regular =
+        text_runs(without_system_fonts(), &[("a", false), ("✔", true), ("b", false), ("中", true), ("c", false)]);
+    let between_bold =
+        text_runs(without_system_fonts(), &[("o", true), ("k", true), ("✔", true), ("o", true), ("k", true)]);
+
+    // Assert
+    let run = |x, width, text: &str| (x, width, text.to_owned());
+    let expected = [run(0, 1.0, "a"), run(1, 1.0, "✔"), run(2, 1.0, "b"), run(3, 2.0, "中"), run(5, 1.0, "c")];
+    assert_eq!(between_regular, expected);
+    assert_eq!(between_bold, [run(0, 2.0, "ok"), run(2, 1.0, "✔"), run(3, 2.0, "ok")]);
+}
+
 #[test]
 fn a_saved_shot_is_a_png_of_what_the_window_shows_and_leaves_no_other_file() {
     // Setup

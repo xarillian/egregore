@@ -71,7 +71,7 @@ export class Prompts {
     const { t, controls } = this.page;
     const template = FROM_TEMPLATE[name];
     return h_flex().w_full().max_w(1000).items_start().gap(18).py(8).border_b_1().border_color(t.border).line_height(1.45)
-      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)))
+      .child(mono(div().w(290).flex_none().text_size(13.5).font_medium()).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)))
       .when(template !== undefined, el => el.child(controls.press(`template-of-${name}`, () => this.openTemplate(template)).underline().child(`${TEMPLATE_NAMES[template]} template`)));
   }
 
@@ -108,8 +108,8 @@ export class Prompts {
     };
     const row = (a, b, c) => h_flex().w_full().items_start().gap(18).border_b_1().border_color(t.border).py(8).line_height(1.45).child(a).child(b).child(c);
     return [v_flex().w_full().max_w(1000)
-      .child(row(div().w(270).flex_none().child("Placeholder"), div().flex_1().child("What egregore puts there"), div().w(230).flex_none().child("Used in")).text_size(13).text_color(t.muted))
-      .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5)).child(braces(name)), div().flex_1().min_w(0).child(controls.prose(`means-${name}`, meaning, t.foreground)), cell(name))))];
+      .child(row(div().w(270).flex_none().child("Placeholder"), div().flex_1().child("What egregore puts there"), div().w(230).flex_none().child("Used in")).text_size(13).font_medium().text_color(t.muted))
+      .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5).font_medium()).child(braces(name)), div().flex_1().min_w(0).child(controls.prose(`means-${name}`, meaning, t.foreground)), cell(name))))];
   }
 
   // What each placeholder stands for, in a prompt or else in a template.

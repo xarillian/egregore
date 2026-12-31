@@ -40,7 +40,7 @@ The layout the window had before is `egregore-classic`, "Classic" in Settings > 
 The window ships a light theme, `egregore-light`, and a dark one, `egregore-dark`, in `ui/defaults/themes`. Without a chosen theme, it shows the one that matches the system's appearance, and `appearance` in `settings.json` picks one of the two. A theme chosen in a layout or in `settings.json` stays. The Herdr 98 layout keeps its own look.
 
 - Corners are square and nothing casts a shadow. Status dots stay round.
-- The interface font is Jost and the terminal font is JetBrains Mono. Both ship with the window.
+- The interface font is Jost and the terminal font is JetBrains Mono. Both ship with the window. On Linux, it also ships both at weights 500, 600, and 700, because its text system draws a variable font only at the default weight. `ui/scripts/weight-instances.py` makes those files from the variable fonts.
 - `red` marks what needs the operator. The graph on Home also uses it for the path of the issue under the pointer. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
 - Text in both themes has a contrast of at least 4.5 to 1. A test in `ui/src/settings.rs` checks the pairs of colors.
 
