@@ -94,7 +94,7 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
 }
 
 #[test]

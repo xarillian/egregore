@@ -16,6 +16,7 @@ pub mod guardrails;
 pub mod hooks;
 pub mod identity;
 pub mod ids;
+pub mod issue_control;
 pub mod keys;
 pub mod log;
 pub mod metrics;
@@ -34,7 +35,7 @@ pub mod xdg;
 
 pub use context_limit::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
 pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, keys_capnp, swarm_capnp};
-pub use error::{Error, Result};
+pub use error::{Error, Result, too_late_to_undo};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
 pub use ids::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};

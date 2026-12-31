@@ -1,0 +1,283 @@
+//! What the operator chose about single issues, and the port that stores it.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use egregore_contracts::issue_control::{IssueActionKind, IssueChangeState, IssueTriageGate, SlotGate};
+
+use crate::error::Result;
+
+use super::{IssueId, RepoId};
+
+/// The operator's word on whether the queue lists an issue, whatever `[pickup]` matches. Times are Unix epoch seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueChoice {
+    Added { at: u64 },
+    Removed { at: u64 },
+}
+
+/// The operator's order to start an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartChoice {
+    pub triage: IssueTriageGate,
+    pub slots: SlotGate,
+    /// When the operator asked (Unix epoch seconds).
+    pub at: u64,
+}
+
+/// What the operator chose about one issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueChoice {
+    pub queue: Option<QueueChoice>,
+    /// When the operator paused it (Unix epoch seconds).
+    pub paused_at: Option<u64>,
+    /// When the operator held its pull request (Unix epoch seconds).
+    pub held_at: Option<u64>,
+    /// The start that no claim has taken yet.
+    pub start: Option<StartChoice>,
+    /// The slot gate of the start that the last claim took, for the launch that takes over the issue's spec.
+    pub handover_slots: SlotGate,
+}
+
+/// What the operator does to an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueAction {
+    Start(StartChoice),
+    Pause,
+    Resume,
+    Hold,
+    Release,
+    AddToQueue,
+    RemoveFromQueue,
+    BringBack,
+}
+
+impl IssueAction {
+    #[must_use]
+    pub const fn kind(self) -> IssueActionKind {
+        match self {
+            Self::Start(_) => IssueActionKind::Start,
+            Self::Pause => IssueActionKind::Pause,
+            Self::Resume => IssueActionKind::Resume,
+            Self::Hold => IssueActionKind::Hold,
+            Self::Release => IssueActionKind::Release,
+            Self::AddToQueue => IssueActionKind::AddToQueue,
+            Self::RemoveFromQueue => IssueActionKind::RemoveFromQueue,
+            Self::BringBack => IssueActionKind::BringBack,
+        }
+    }
+
+    /// Returns whether the action applies only once it can no longer be undone.
+    #[must_use]
+    pub const fn waits(self) -> bool {
+        self.kind().waits()
+    }
+}
+
+impl IssueChoice {
+    /// Returns the choice once `action`, taken at `at` (Unix epoch seconds), applies to this one.
+    ///
+    /// A start also resumes the issue and adds it to the queue. A removal drops a start that no claim took.
+    #[must_use]
+    pub const fn after(mut self, action: IssueAction, at: u64) -> Self {
+        match action {
+            IssueAction::Start(start) => {
+                self.queue = Some(QueueChoice::Added { at: start.at });
+                self.paused_at = None;
+                self.start = Some(start);
+            }
+            IssueAction::Pause => self.paused_at = Some(at),
+            IssueAction::Resume => self.paused_at = None,
+            IssueAction::Hold => self.held_at = Some(at),
+            IssueAction::Release => self.held_at = None,
+            IssueAction::AddToQueue => self.queue = Some(QueueChoice::Added { at }),
+            IssueAction::RemoveFromQueue => {
+                self.queue = Some(QueueChoice::Removed { at });
+                self.start = None;
+            }
+            IssueAction::BringBack => self.queue = None,
+        }
+        self
+    }
+
+    /// Returns the choice once a claim took its start.
+    #[must_use]
+    pub fn claimed(mut self) -> Self {
+        self.handover_slots = self.start.take().map_or(SlotGate::Respected, |start| start.slots);
+        self
+    }
+
+    #[must_use]
+    pub const fn is_removed(&self) -> bool {
+        matches!(self.queue, Some(QueueChoice::Removed { .. }))
+    }
+
+    /// Returns when the operator added the issue to the queue, or `None` when they did not.
+    #[must_use]
+    pub const fn added_at(&self) -> Option<u64> {
+        match self.queue {
+            Some(QueueChoice::Added { at }) => Some(at),
+            Some(QueueChoice::Removed { .. }) | None => None,
+        }
+    }
+}
+
+/// The last change of an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueChange {
+    /// Never used twice, so the ID of an earlier change undoes nothing.
+    pub id: u64,
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub action: IssueAction,
+    /// The choice that an undo restores.
+    pub before: IssueChoice,
+    /// When the change can no longer be undone (milliseconds since the Unix epoch).
+    pub undo_until_ms: u64,
+    pub undo_ms: u64,
+    pub state: IssueChangeState,
+}
+
+/// The time in which a change can be undone, in milliseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoTime {
+    pub from_ms: u64,
+    pub length_ms: u64,
+}
+
+impl UndoTime {
+    #[must_use]
+    pub const fn until_ms(self) -> u64 {
+        self.from_ms.saturating_add(self.length_ms)
+    }
+
+    /// Returns when the change is made, in Unix epoch seconds.
+    #[must_use]
+    pub const fn from_secs(self) -> u64 {
+        self.from_ms / 1000
+    }
+}
+
+/// What the operator chose about an issue, with the last change of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChosenIssue {
+    pub choice: IssueChoice,
+    pub change: Option<IssueChange>,
+}
+
+impl ChosenIssue {
+    /// Returns when the undo time of a `kind` change ends (Unix epoch seconds, rounded up), while it runs at `now`.
+    fn undo_of(&self, kind: IssueActionKind, now: u64) -> Option<u64> {
+        let change = self.change.as_ref().filter(|change| change.action.kind() == kind)?;
+        let runs = change.state == IssueChangeState::Applied && change.undo_until_ms > now.saturating_mul(1000);
+        runs.then(|| change.undo_until_ms.div_ceil(1000))
+    }
+
+    /// Returns when the undo time of adding the issue ends, while it runs at `now` (Unix epoch seconds).
+    #[must_use]
+    pub fn just_added(&self, now: u64) -> Option<u64> {
+        self.undo_of(IssueActionKind::AddToQueue, now).or_else(|| self.undo_of(IssueActionKind::BringBack, now))
+    }
+
+    /// Returns when the undo time of releasing the pull request ends, while it runs at `now` (Unix epoch seconds).
+    #[must_use]
+    pub fn just_released(&self, now: u64) -> Option<u64> {
+        self.undo_of(IssueActionKind::Release, now)
+    }
+
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.choice.paused_at.is_some()
+    }
+
+    /// Returns whether the pull request may not merge at `now` (Unix epoch seconds): the operator holds it, or can
+    /// still undo its release.
+    #[must_use]
+    pub fn is_held(&self, now: u64) -> bool {
+        self.choice.held_at.is_some() || self.just_released(now).is_some()
+    }
+
+    /// Returns the start that waits for its undo time, with when that ends (Unix epoch seconds, rounded up).
+    #[must_use]
+    pub fn waiting_start(&self) -> Option<(StartChoice, u64)> {
+        let change = self.change.as_ref().filter(|change| change.state == IssueChangeState::Waiting)?;
+        let IssueAction::Start(start) = change.action else { return None };
+        Some((start, change.undo_until_ms.div_ceil(1000)))
+    }
+}
+
+/// The issues that the operator chose something about.
+pub type ChosenIssues = BTreeMap<(RepoId, IssueId), ChosenIssue>;
+
+/// Persistence port for the operator's choices about single issues. Each write is one transaction.
+pub trait IssueChoiceStore {
+    /// Returns the choice about each issue, with its last change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored row that does not parse.
+    fn chosen_issues(&self) -> Result<ChosenIssues>;
+
+    /// Records `action` on `issue` and returns the change. Applies it now unless [`IssueAction::waits`].
+    ///
+    /// Settles the issue's earlier change first: applies one that waits, and forgets one that was not applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn change_issue(&self, repo: &RepoId, issue: &IssueId, action: IssueAction, undo: UndoTime) -> Result<IssueChange>;
+
+    /// Records [`IssueAction::BringBack`] on each issue of `repo` that the operator removed, and returns the changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn bring_back_removed(&self, repo: &RepoId, undo: UndoTime) -> Result<Vec<IssueChange>>;
+
+    /// Applies the waiting change `id` and returns it, or `None` when it was undone, replaced, or applied before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn settle_issue_change(&self, id: u64) -> Result<Option<IssueChange>>;
+
+    /// Undoes the change `id` and returns it: restores the choice before one that applied, and drops one that did not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::too_late_to_undo`] when the change was replaced or its undo time ended before
+    /// `now_ms`, or [`crate::error::Error::Database`] on storage failure.
+    fn undo_issue_change(&self, id: u64, now_ms: u64) -> Result<IssueChange>;
+
+    /// Makes the change `id`, which the daemon did not apply, wait for a new undo time, and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Validation`] when no such change exists, or [`crate::error::Error::Database`] on
+    /// storage failure.
+    fn send_issue_change_again(&self, id: u64, undo: UndoTime) -> Result<IssueChange>;
+
+    /// Marks each waiting change as not applied, for what an earlier daemon left behind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn mark_issue_changes_not_applied(&self) -> Result<()>;
+
+    /// Ends the start of `issue` once a claim took it. The hand-over of its spec keeps the slot gate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn take_start(&self, repo: &RepoId, issue: &IssueId) -> Result<()>;
+
+    /// Forgets the choices about the issues of `repo` that the ledger has as closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn drop_choices_of_closed_issues(&self, repo: &RepoId) -> Result<()>;
+}

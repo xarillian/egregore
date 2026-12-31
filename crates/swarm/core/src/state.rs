@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
     ActivityMark, AgentReadings, AgentSession, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo,
-    PressureSpan, RepoId, Result, SwarmRuntimeState,
+    PressureSpan, RepoId, Result, SwarmRuntimeState, too_late_to_undo,
 };
 use egregore_harness_core::HarnessKind;
 
@@ -52,12 +52,6 @@ struct AeonLimit {
     terminal: String,
     harness: Option<String>,
     until: u64,
-}
-
-/// Returns the error of an undo after the undo time.
-#[must_use]
-pub fn too_late_to_undo() -> Error {
-    Error::Validation("This can no longer be undone.".to_owned())
 }
 
 /// What the operator did to an archon, with what an undo needs.
