@@ -61,7 +61,9 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
     let db = home.join("board/egregore.db");
     fs::create_dir_all(home.join("board"))?;
     fs::create_dir_all(sockets.join("agents/other"))?;
-    fs::write(sockets.join("divining.sock"), "")?;
+    for operator_socket in ["divining.sock", "factory.sock"] {
+        fs::write(sockets.join(operator_socket), "")?;
+    }
     let binary_dir = Path::new(env!("CARGO_BIN_EXE_egregore")).parent().ok_or_else(|| io::Error::other("no dir"))?;
     let sandbox = Sandbox::new(SandboxHost {
         bwrap: Some(bwrap),
@@ -110,7 +112,9 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
     assert_eq!(down.matches("no daemon answers").count(), 2, "{down}");
     assert!(after.contains("lin_second") && !after.contains("no daemon answers"), "{after}");
     assert!(visible.contains("board.sock") && visible.contains("broker.sock"), "{visible}");
-    assert!(!visible.contains("other") && !visible.contains("divining.sock"), "{visible}");
+    for hidden in ["other", "divining.sock", "factory.sock"] {
+        assert!(!visible.contains(hidden), "{hidden}: {visible}");
+    }
     drop(fs::remove_dir_all(&home));
     Ok(())
 }
