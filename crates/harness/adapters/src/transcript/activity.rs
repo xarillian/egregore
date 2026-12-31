@@ -31,8 +31,8 @@ pub struct NewestEntry {
     pub read: io::Result<()>,
 }
 
-/// Reads when one session last acted and its newest request, and remembers each file that it read, so that an unchanged file
-/// is not read again.
+/// Reads when one session last acted and its newest request, and remembers each file that it read, so that an unchanged
+/// file is not read again.
 #[derive(Debug, Default)]
 pub struct SessionReader {
     files_read: BTreeMap<PathBuf, FileRead>,
@@ -88,8 +88,7 @@ impl SessionReader {
     }
 
     /// Returns the newest request in the session at `transcript` that names the model that answered it, or `None` when the
-    /// last 8 MiB hold none. The requests of Claude Code's subagents are in files of their own,
-    /// so they never count.
+    /// last 8 MiB hold none. The requests of Claude Code's subagents are in files of their own, so they never count.
     ///
     /// # Errors
     ///

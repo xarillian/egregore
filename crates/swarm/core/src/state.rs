@@ -447,7 +447,8 @@ impl InMemorySwarmState {
         Ok(self.lock()?.session_costs.get(agent).copied())
     }
 
-    /// Forgets the sessions of `agent`, their cost, their models, and its last entry, so that a new agent with the name starts without them.
+    /// Forgets the sessions of `agent`, their cost, their models, and its last entry, so that a new agent with the name
+    /// starts without them.
     ///
     /// # Errors
     ///
