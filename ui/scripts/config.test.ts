@@ -170,11 +170,12 @@ test("a search finds settings by name and key, and pages by name and group", () 
   expect(search(v, APP, "no such thing")).toEqual({ pages: [], rows: [] });
 });
 
-test("the states of an issue are shown for Linear alone", () => {
+test("GitHub has a status for its backlog, and Linear has one for each step of an issue", () => {
   const names = (kind: string) => rowsOf(values({ "tracker.kind": file(kind) }), APP, pages(APP).find(page => page.id === "project")).map(row => row.name);
 
-  expect(names("linear")).toContain("Backlog");
-  expect(names("github")).not.toContain("Backlog");
+  expect(names("linear")).toEqual(expect.arrayContaining(["Backlog", "Status for ready issues"]));
+  expect(names("github")).toContain("Backlog");
+  expect(names("github")).not.toContain("Status for ready issues");
   expect(names("github")).toContain("Priorities, highest first");
 });
 

@@ -38,6 +38,9 @@ pub use archon::{ArchonStart, ArchonTerminal, Sent};
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const SPACE_LABEL: &str = "herdr.space";
+/// The space that egregore's window gives the daemon's terminal, for its agents. Herdr shows every terminal with
+/// [`SPACE_LABEL`] in a tab, and no tab shows the daemon.
+const AGENTS_SPACE_LABEL: &str = "egregore.agents-space";
 const TAB_LABEL: &str = "herdr.tab";
 /// Bounds the walk up a terminal's parents, so a cycle in Herdr's answers cannot hang a launch.
 const MAX_PARENT_DEPTH: usize = 16;
@@ -405,7 +408,10 @@ impl HerdrAdapter {
         let mut terminal = self.own_terminal.clone()?;
         for _ in 0..MAX_PARENT_DEPTH {
             let info = self.get_terminal_detail(&terminal)?;
-            if let Some(space) = info.labels.get(SPACE_LABEL).filter(|s| !s.is_empty()) {
+            if let Some(space) = [AGENTS_SPACE_LABEL, SPACE_LABEL]
+                .iter()
+                .find_map(|label| info.labels.get(*label).filter(|s| !s.is_empty()))
+            {
                 return Some(space.clone());
             }
             terminal = info.parent.filter(|s| !s.is_empty())?;
