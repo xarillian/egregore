@@ -9,6 +9,9 @@ import { about, found, isAwake, refusedName } from "./states.js";
 
 export const LIST_WIDTH = 250;
 
+// What the daemon says of the archons, with the terminals of the window, in which their sessions are open.
+export const archonsNow = () => ({ ...archons(), terminals: terminals() });
+
 // A yellow triangle for an archon that is awake, and an outlined one for an archon that sleeps.
 export function archonMark(t, isOn) {
   return isOn ? mark(t, "aeon") : svg("mods/archons/asleep.svg").size(11).flex_none().text_color(t.muted);
@@ -75,7 +78,7 @@ export class List {
 
   draw() {
     const { t, v, controls } = this.page;
-    const read = { ...archons(), terminals: terminals() };
+    const read = archonsNow();
     const group = ({ project }) => {
       const placed = v.archons(project);
       const name = project === null ? "Global" : v.shortName(project);

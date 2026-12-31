@@ -18,8 +18,8 @@ export function refusedName(v, project, name) {
   return [...placed, ...v.archons(project)].some(archon => archon.name === name) ? "This name is taken." : null;
 }
 
-// What the daemon says of one archon in `read`, which is its `archons()` with the window's `terminals()`: `activity` is
-// null when it does not run the archon. A daemon that ended leaves its last answer, which says nothing of now.
+// What the daemon says of one archon: `activity` is null when it does not run the archon. A daemon that ended leaves its
+// last answer, which says nothing of now.
 export function found(read, archon) {
   if (!read.running) return { activity: null, isWaking: false };
   const activity = read.archons.find(({ name }) => name === archon.full_name) ?? null;
@@ -32,6 +32,7 @@ export const terminalOf = (terminals, archon) =>
   terminals.find(({ state, labels }) => state === "live" && labels?.["egregore.archon"] === archon.full_name);
 
 // Whether an archon works, for a wake of the daemon or for what you typed in its terminal, which the daemon does not know.
+// `read` is what `archonsNow` returns.
 export function isAwake(read, archon) {
   const { activity, isWaking } = found(read, archon);
   const inTerminal = terminalOf(read.terminals, archon)?.status;

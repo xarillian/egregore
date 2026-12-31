@@ -112,8 +112,11 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
     /// Returns the first error once every agent has had its turn. A message that was not delivered is not recorded, so
     /// the next round sends it again.
     fn round(&self, stopped: &[StoppedProcesses], now: u64) -> Result<()> {
+        if stopped.is_empty() {
+            return Ok(());
+        }
         let polling = self.ledger.daemon_polling_state()?;
-        if stopped.is_empty() || polling == DaemonPollingState::Stopped {
+        if polling == DaemonPollingState::Stopped {
             return Ok(());
         }
         let unheard = self.unheard(stopped)?;

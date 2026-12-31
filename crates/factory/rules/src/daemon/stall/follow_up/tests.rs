@@ -12,7 +12,7 @@ use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::{Reconciler as _, StalledRuns};
 use crate::daemon::stall::{earlier_agent_report, resume_message, send_back_comment, stall_question};
 use crate::daemon::work_state::{Condition, KeptUntil, state_of};
-use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
+use crate::daemon::world::testing::{empty_project, passed_pr, paused_issue, queued_issue};
 use crate::daemon::world::{
     LedgerSnapshot, Observed, PassOverlay, ProjectWorld, STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff,
     WorldSnapshot, WorldView,
@@ -20,10 +20,9 @@ use crate::daemon::world::{
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    AgentObservation, AgentSession, AgentStage, Checkout, ChosenIssue, ChosenIssues, ClosedPullRequest, CommentKind,
-    CommentTarget, ForgeComment, IssueAction, IssueChoice, IssueId, OpenPullRequest, PullRequestOrigin, RepoId,
-    RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StallRecord, StalledRun,
-    TerminalActivity, TerminalInfo,
+    AgentObservation, AgentSession, AgentStage, Checkout, ClosedPullRequest, CommentKind, CommentTarget, ForgeComment,
+    IssueId, OpenPullRequest, PullRequestOrigin, RepoId, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict,
+    StallAnswer, StallOutcome, StallRecord, StalledRun, TerminalActivity, TerminalInfo,
 };
 
 const WORKTREE: &str = "/repo/.agents/worktrees/issue-21";
@@ -264,10 +263,7 @@ fn a_pause_during_a_pass_overrules_the_question_about_its_own_stalled_agent_and_
     // Setup
     let mut scene = Scene::new();
     scene.config.max_session_stalls = NonZeroU32::MIN;
-    let paused = |number| {
-        let choice = IssueChoice::default().after(IssueAction::Pause, 900);
-        ChosenIssues::from([((repo(), IssueId::GitHub(number)), ChosenIssue { choice, change: None })])
-    };
+    let paused = |number| paused_issue(repo(), IssueId::GitHub(number));
 
     // Execute
     let overruled = scene.look(|world, _| {

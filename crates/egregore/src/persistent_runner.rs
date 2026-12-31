@@ -47,7 +47,7 @@ use crate::archon_session::{
     LaunchSite, SessionLaunch, TurnProgress, WakeClaims, WatchedTurn, close_terminal_at_rest, draft_in, takes_a_wake,
     wake_text,
 };
-use crate::archon_watch::ArchonRequest;
+use crate::archon_watch::{ArchonRequest, ask};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::live_machine::{Live, Machine};
 use crate::local_models::LocalModels;
@@ -78,7 +78,7 @@ impl ManualWakeQueue {
                 return Ok(());
             }
             map.insert(agent.to_owned(), (reason.to_owned(), source));
-            requests.send(ArchonRequest::Wake).map_err(|_closed| Error::Config("the daemon is ending".to_owned()))
+            ask(&requests, ArchonRequest::Wake)
         })
     }
 

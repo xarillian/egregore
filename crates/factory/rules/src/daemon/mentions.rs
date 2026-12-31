@@ -439,7 +439,7 @@ mod tests {
     use crate::daemon::effect::Effect;
     use crate::daemon::overrule::is_overruled;
     use crate::daemon::reconciler::{BoardMailDelivery, MentionNotices, Reconciler as _};
-    use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
+    use crate::daemon::world::testing::{empty_project, passed_pr, paused_issue, queued_issue};
     use crate::daemon::world::{
         FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MentionedIssue, Observed, PassOverlay,
         REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -447,8 +447,8 @@ mod tests {
     use crate::daemon::{DaemonConfig, QueuedIssue};
     use crate::fingerprint::Fingerprint;
     use crate::ports::{
-        AgentStage, ArchonWorktree, ChosenIssue, ChosenIssues, IssueAction, IssueChoice, IssueId, Letter, Mention,
-        OpenPullRequest, RepoId, SpecReview, SpecRuling, SpecVerdict, Stage, TerminalActivity, TerminalInfo,
+        AgentStage, ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, SpecReview, SpecRuling,
+        SpecVerdict, Stage, TerminalActivity, TerminalInfo,
     };
 
     const PROJECTS: [&str; 3] = ["acme/app", "acme/app-web", "acme/other"];
@@ -637,8 +637,7 @@ mod tests {
         };
         let notice = |terminals, review| texts(terminals, review, unheard(&["issue-12"]));
         let paused_notice = |terminals, review| {
-            let paused = ChosenIssue { choice: IssueChoice::default().after(IssueAction::Pause, 900), change: None };
-            let issue_choices = ChosenIssues::from([((repo("acme/app"), IssueId::GitHub(12)), paused)]);
+            let issue_choices = paused_issue(repo("acme/app"), IssueId::GitHub(12));
             texts(terminals, review, LedgerSnapshot { issue_choices, ..unheard(&["issue-12"]) })
         };
 
@@ -742,8 +741,7 @@ mod tests {
         let project = "[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\n";
         let allowed = format!("{project}implement_in = [\"acme/app\"]\n");
 
-        let paused = ChosenIssue { choice: IssueChoice::default().after(IssueAction::Pause, 900), change: None };
-        let paused = ChosenIssues::from([((repo("acme/app"), IssueId::GitHub(12)), paused)]);
+        let paused = paused_issue(repo("acme/app"), IssueId::GitHub(12));
 
         // Execute
         let intents = seen(&allowed, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
@@ -757,8 +755,8 @@ mod tests {
         let mailed: Vec<_> = intents
             .into_iter()
             .map(|intent| {
-                let Effect::MailLetter { archon, letter } = &intent.effect else { panic!("not a letter: {intent:?}") };
-                (archon.clone(), letter.addressees.clone())
+                let Effect::MailLetter { owned, letter } = &intent.effect else { panic!("not a letter: {intent:?}") };
+                (owned.archon.clone(), letter.addressees.clone())
             })
             .collect();
         let under = |subject: &str| ("herald".to_owned(), BTreeSet::from([subject.to_owned()]));

@@ -410,6 +410,18 @@ pub(crate) struct Tracker {
 }
 
 impl Tracker {
+    /// Reports GitLab issue `number` as `state` since `updated_at` to each read of the updated issues, and no other.
+    pub(crate) fn update(&self, number: u64, state: IssueState, updated_at: u64) {
+        *lock(&self.updated) = vec![TrackedIssue {
+            id: IssueId::GitLab(number),
+            title: "Load the manifest".to_owned(),
+            state,
+            opened_at: 100,
+            closed_at: (state == IssueState::Closed).then_some(updated_at),
+            updated_at,
+        }];
+    }
+
     /// Closes issue `number`, which leaves the open listing.
     pub(crate) fn close(&self, number: u64) {
         self.remove(number);
@@ -1598,15 +1610,15 @@ pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, Stri
     Ok((factory, agent))
 }
 
-/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
+/// Runs `act` at each event for which `is_due`, as the operator may choose at any time.
 pub(crate) struct ActsOnceDue<'a> {
-    pub(crate) is_due: &'a dyn Fn() -> bool,
+    pub(crate) is_due: &'a dyn Fn(&DaemonEvent<'_>) -> bool,
     pub(crate) act: &'a dyn Fn(),
 }
 
 impl DaemonLog for ActsOnceDue<'_> {
-    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
-        if (self.is_due)() {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        if (self.is_due)(event) {
             (self.act)();
         }
         Ok(())

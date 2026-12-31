@@ -186,7 +186,7 @@ impl Executor<'_> {
                 };
                 self.post_lint_hold(&hold)?
             }
-            Effect::MailLetter { archon, letter } => self.mail_letter(&intent.repo, archon, letter)?,
+            Effect::MailLetter { owned, letter } => self.mail_letter(&intent.repo, &owned.archon, letter)?,
             Effect::PostMentionNotice(notice) => self.post_mention_notice(notice)?,
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;

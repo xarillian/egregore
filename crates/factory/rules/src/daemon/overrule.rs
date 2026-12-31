@@ -1,7 +1,6 @@
 //! Whether the operator's choices since a pass read them forbid an effect that the pass planned.
 
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReplacedWork};
-use crate::daemon::mentions::archon_letters;
 use crate::daemon::world::{LedgerSnapshot, WorldView};
 use crate::ports::{ChosenIssues, IssueId};
 
@@ -42,10 +41,7 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         Effect::AskAboutStall { stalled, .. } => {
             stalled.run.fingerprint.as_ref().is_some_and(|fingerprint| now.is_paused_work(fingerprint))
         }
-        Effect::MailLetter { archon, letter } => {
-            !archon_letters(&now).iter().any(|(owned, due)| owned.archon == *archon && due == letter)
-        }
-        Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
+        Effect::MailLetter { owned, .. } | Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
             let project = world.project(repo);
             let open = project.and_then(|project| Some((project, project.open_pull_request(*pr_number)?)));

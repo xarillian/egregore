@@ -242,6 +242,10 @@ fn bringing_back_removed_issues_leaves_other_projects_and_each_undo_the_other_is
     assert_eq!(removed, [&(repo(), IssueId::GitHub(7)), &(other, IssueId::GitHub(7))]);
 }
 
+fn tracked(id: IssueId, state: IssueState) -> TrackedIssue {
+    TrackedIssue { id, title: "Fix it".to_owned(), state, opened_at: 100, closed_at: None, updated_at: 200 }
+}
+
 #[test]
 fn choices_survive_a_restart_until_the_issue_closes() {
     // Setup
@@ -253,21 +257,13 @@ fn choices_survive_a_restart_until_the_issue_closes() {
     }
     let ledger = SqliteLedger::open(&path).expect("ledger");
     let after_restart = StateReader::open(&path).expect("reader").chosen_issues().expect("choices");
-    let tracked = |state| TrackedIssue {
-        id: issue(),
-        title: "Fix it".to_owned(),
-        state,
-        opened_at: 100,
-        closed_at: None,
-        updated_at: 200,
-    };
-    ledger.observe_issues(&repo(), "github", &[tracked(IssueState::Open)]).expect("issues");
+    ledger.observe_issues(&repo(), "github", &[tracked(issue(), IssueState::Open)]).expect("issues");
     ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
     let while_open = choice(&ledger, &issue());
     let open = StateReader::open(&path).expect("reader").open_issues().expect("open issues");
 
     // Execute
-    ledger.observe_issues(&repo(), "github", &[tracked(IssueState::Closed)]).expect("issues");
+    ledger.observe_issues(&repo(), "github", &[tracked(issue(), IssueState::Closed)]).expect("issues");
     ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
 
     // Assert
@@ -283,15 +279,7 @@ fn a_hold_on_a_closed_issue_stays_until_its_pull_request_closes_too() {
         // Setup
         let ledger = ledger();
         ledger.change_issue(&repo(), &issue, IssueAction::Hold, NOW).expect("hold");
-        let closed = TrackedIssue {
-            id: issue.clone(),
-            title: "Fix it".to_owned(),
-            state: IssueState::Closed,
-            opened_at: 100,
-            closed_at: Some(200),
-            updated_at: 200,
-        };
-        ledger.observe_issues(&repo(), "tracker", &[closed]).expect("issues");
+        ledger.observe_issues(&repo(), "tracker", &[tracked(issue.clone(), IssueState::Closed)]).expect("issues");
         let open = PullRequestObservation {
             number: 51,
             issue: Some(issue.clone()),

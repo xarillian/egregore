@@ -48,9 +48,7 @@ enum Opening {
 pub(crate) fn terminal_hook(requests: Sender<ArchonRequest>) -> OpenTerminalHook {
     Arc::new(move |archon| {
         let (reply, answer) = mpsc::channel();
-        requests
-            .send(ArchonRequest::OpenTerminal { archon: archon.to_owned(), reply })
-            .map_err(|_closed| Error::Config("the daemon is ending".to_owned()))?;
+        ask(&requests, ArchonRequest::OpenTerminal { archon: archon.to_owned(), reply })?;
         answer
             .recv_timeout(OPEN_TERMINAL_TIMEOUT)
             .map_err(|err| Error::Config(format!("no answer about the terminal of {archon}: {err}")))?
@@ -59,9 +57,16 @@ pub(crate) fn terminal_hook(requests: Sender<ArchonRequest>) -> OpenTerminalHook
 
 /// Returns the hook that has the archons' thread look now whether an archon is due.
 pub(crate) fn due_archons_hook(requests: Sender<ArchonRequest>) -> DueArchonsHook {
-    Arc::new(move || {
-        requests.send(ArchonRequest::Wake).map_err(|_closed| Error::Config("the daemon is ending".to_owned()))
-    })
+    Arc::new(move || ask(&requests, ArchonRequest::Wake))
+}
+
+/// Sends `request` to the archons' thread.
+///
+/// # Errors
+///
+/// Returns an error once the thread has ended.
+pub(crate) fn ask(requests: &Sender<ArchonRequest>, request: ArchonRequest) -> Result<()> {
+    requests.send(request).map_err(|_closed| Error::Config("the daemon is ending".to_owned()))
 }
 
 /// The archons and what they run on. Its connections to the database are its own.

@@ -9,8 +9,7 @@ use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
 use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{
-    IssueId, IssueState, IssueTracker as _, LedgerStore as _, Letter, OpenRequest, StateStore as _, TrackedIssue,
-    WaitObservation,
+    IssueId, IssueState, IssueTracker as _, LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation,
 };
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
@@ -840,14 +839,7 @@ fn the_first_pass_reads_every_issue_and_the_next_reads_from_the_newest_recorded_
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
     let (_path, state) = readable_ledger(&mut factory)?;
-    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
-        id: IssueId::GitLab(42),
-        title: "Load the manifest".to_owned(),
-        state: IssueState::Closed,
-        opened_at: 100,
-        closed_at: Some(700),
-        updated_at: 900,
-    }];
+    factory.app.tracker.update(42, IssueState::Closed, 900);
 
     // Execute
     factory.pass(1_000)?;
@@ -865,14 +857,7 @@ fn a_pass_reads_every_issue_again_after_the_project_moves_to_another_team() -> T
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
     factory.app.config.tracker.team_key = Some("OPS".to_owned());
-    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
-        id: IssueId::GitLab(42),
-        title: "Load the manifest".to_owned(),
-        state: IssueState::Open,
-        opened_at: 100,
-        closed_at: None,
-        updated_at: 900,
-    }];
+    factory.app.tracker.update(42, IssueState::Open, 900);
 
     // Execute
     factory.pass(1_000)?;
