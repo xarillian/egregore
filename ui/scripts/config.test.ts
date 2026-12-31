@@ -117,12 +117,12 @@ test("each issue is counted at one step, by the first rule that matches", () => 
     issue("pull_request", [{ name: "held_by_review_triage", waits_on: "operator" }]), issue("pull_request", [{ name: "review_triage" }]),
     issue("pull_request", [{ name: "merge" }]), issue("pull_request", [{ name: "paused_by_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "ci" }]), issue("pull_request", [{ name: "of_a_later_egregore" }]),
     issue("spec", [{ name: "stalled_with_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "stalled_with_operator", waits_on: "operator" }]),
-    issue("implementation", [{ name: "reviewing_change", waits_on: "agent" }]), issue("implementation", [{ name: "review_with_operator", waits_on: "operator" }]),
+    issue("implementation", [{ name: "reviewing_change", waits_on: "agent" }]), issue("implementation", [{ name: "review_with_operator", waits_on: "operator" }]), issue("implementation", [{ name: "reviewer_awaits_operator", waits_on: "operator" }]),
     issue("merged"), issue("queued", [], "acme/other"),
   ];
 
   expect(counts(work, APP)).toEqual({
-    queue: 1, backlog: 2, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, adversarial: 2, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 3, merged: 1,
+    queue: 1, backlog: 2, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, adversarial: 3, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 3, merged: 1,
   });
 });
 

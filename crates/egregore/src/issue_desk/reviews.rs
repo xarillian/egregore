@@ -107,7 +107,7 @@ impl IssueDeskServer {
     pub(super) async fn reviews_for_pull_request(&self, repo: String) -> capnp::Result<PullRequestReviews> {
         let assignment = self.assignment().await?;
         let desks = Arc::clone(&self.desks);
-        Ok(off_thread(move || desks.reviews_for_pull_request(&assignment, repo)).await?)
+        Ok(off_thread(move || desks.reviews_for_pull_request(&assignment, &repo)).await?)
     }
 }
 
@@ -127,20 +127,20 @@ impl IssueDesks {
 
     /// Returns what the reviews mean for a pull request of the servitor in `repo`. Only the change of an implementing agent
     /// for its own issue has reviews.
-    fn reviews_for_pull_request(&self, assignment: &Assignment, repo: String) -> Result<PullRequestReviews> {
+    fn reviews_for_pull_request(&self, assignment: &Assignment, repo: &str) -> Result<PullRequestReviews> {
         let LabelledAgent { repo: own, stage, work, .. } = &assignment.agent;
         let issue = match (stage, work) {
             (AgentStage::Review, _) => {
                 return Err(Error::Validation("a reviewer cannot open a pull request".to_owned()));
             }
-            (AgentStage::Implement, Work::Issue(issue)) if repo == own.to_string() => issue.clone(),
+            (AgentStage::Implement, Work::Issue(issue)) if repo.eq_ignore_ascii_case(&own.to_string()) => issue.clone(),
             (AgentStage::Spec | AgentStage::Implement | AgentStage::Repair, Work::Issue(_) | Work::PullRequest(_)) => {
                 return Ok(PullRequestReviews::Ended { section: None });
             }
         };
         let machine = self.machine.current();
         let checkout = IssueCheckout::read(assignment.project_checkout(&machine)?, &machine.defaults)?;
-        let issue = assignment.authorize(&checkout, &AskedIssue { repo, issue })?;
+        let issue = assignment.authorize(&checkout, &AskedIssue { repo: own.to_string(), issue })?;
         self.at_review_desk(&checkout, &issue, |desk| desk.for_pull_request())
     }
 
@@ -185,15 +185,19 @@ fn committed_change(assignment: &Assignment, checkout: &IssueCheckout, issue: &I
 }
 
 /// Asks the daemon at `socket` what the reviews of the agent's change mean for a pull request in `repo`. `None` when no
-/// daemon answers. Only the socket of a servitor has a desk, so no other agent has reviews.
+/// daemon answers, or one from before the adversarial review does. Only the socket of a servitor has a desk, so no other agent has reviews.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails.
 pub(crate) fn ask_reviews_for_pull_request(socket: &Path, repo: &str) -> Result<Option<PullRequestReviews>> {
     call_if_live_within(socket, ANSWER_WITHIN, async |service: dc::divining_service::Client| {
-        Ok(reviews_for_pull_request(&service, repo).await?)
+        match reviews_for_pull_request(&service, repo).await {
+            Err(err) if err.kind == capnp::ErrorKind::Unimplemented => Ok(None),
+            answered => Ok(Some(answered?)),
+        }
     })
+    .map(Option::flatten)
 }
 
 async fn reviews_for_pull_request(

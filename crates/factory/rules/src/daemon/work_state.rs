@@ -18,6 +18,7 @@ mod tests;
 pub use blocking::blocking_requests;
 pub use choice::UnchosenState;
 pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
+use egregore_contracts::is_blocked_status;
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::borrow::Cow;
@@ -31,7 +32,7 @@ use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::reconciler::{
     DenialRoute, OpenReviewStep, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint,
-    is_triage_due, judgement_due, next_of_open, pickup_hold, review_hold, sent_back, unheard_verdict,
+    is_of_change, is_triage_due, judgement_due, next_of_open, pickup_hold, review_hold, sent_back, unheard_verdict,
 };
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
@@ -295,7 +296,8 @@ impl<'p, 'w> Pass<'p, 'w> {
             (Step::Queued, self.queued_waits(project, queued))
         } else if let Some(pr) = issues.pull_requests.get(issue) {
             pull_request = Some(pr.number);
-            (Step::PullRequest, self.pull_request_waits(issues, issue, pr))
+            let review = self.review_wait_beside_pull_request(project, issue);
+            (Step::PullRequest, self.pull_request_waits(issues, issue, pr).into_iter().chain(review).collect())
         } else if !(claimed && owes_spec(world, repo, issue)) && self.is_merged(issues, issue) {
             (Step::Merged, Vec::new())
         } else if let Some(spec) = standing_spec(world, repo, issue) {
@@ -336,7 +338,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         if !waits.is_empty() {
             return waits;
         }
-        if let Some(wait) = self.review_outcome_wait(&issues.project.repo, issue, &working) {
+        if let Some(wait) = self.review_outcome_wait(&issues.project.repo, issue, Some(&working)) {
             return vec![wait];
         }
         let agents = issue_agents(world, &issues.project.repo, issue);
@@ -360,14 +362,24 @@ impl<'p, 'w> Pass<'p, 'w> {
         }
     }
 
+    /// Returns the wait for the review of a change that goes on while a pull request from another branch names its issue.
+    fn review_wait_beside_pull_request(&self, project: &ProjectWorld, issue: &IssueId) -> Option<Wait> {
+        let review = self.world.pending_review(&project.repo, issue)?;
+        let of_change = project.open_prs.as_ref()?.iter().any(|pr| is_of_change(pr, review));
+        if of_change {
+            return None;
+        }
+        self.open_review_wait(project, issue).or_else(|| self.review_outcome_wait(&project.repo, issue, None))
+    }
+
     /// Returns the wait for the implementing agent to hear how the review of its change ended and go on with `working`.
     /// `None` when it has heard, or still works.
-    fn review_outcome_wait(&self, repo: &RepoId, issue: &IssueId, working: &Condition) -> Option<Wait> {
+    fn review_outcome_wait(&self, repo: &RepoId, issue: &IssueId, working: Option<&Condition>) -> Option<Wait> {
         let review = self.world.pending_review(repo, issue).filter(|review| !review.state.is_open())?;
         let fingerprint = self.world.issue_fingerprint(repo, issue)?;
         match self.slots.hand_over_state(self.world, repo, fingerprint, &review.branch) {
             HandOverState::Underway => None,
-            HandOverState::Due => Some(Wait::Due(Some(working.clone()))),
+            HandOverState::Due => Some(Wait::Due(working.cloned())),
             HandOverState::Held(hold) => Some(Wait::Now(hold)),
         }
     }
@@ -391,7 +403,12 @@ impl<'p, 'w> Pass<'p, 'w> {
         if review.state == ReviewState::Requested && !world.was_review_advanced(review) {
             return Some(Wait::Now(self.reviewer_hold(project, review).unwrap_or(reviewing)));
         }
-        Some(self.work_wait(world.reviewer_of(review), reviewing))
+        let reviewer = world.reviewer_of(review);
+        if let Some(blocked) = reviewer.filter(|reviewer| is_blocked_status(&reviewer.status_state)) {
+            let asked = blocked.activity.status_message.clone();
+            return Some(Wait::Now(Condition::ReviewerAwaitsOperator { terminal: blocked.address.clone(), asked }));
+        }
+        Some(self.work_wait(reviewer, reviewing))
     }
 
     /// Returns what keeps a reviewer from starting on `review`.

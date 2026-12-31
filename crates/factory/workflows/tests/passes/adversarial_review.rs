@@ -284,6 +284,64 @@ fn a_reviewer_that_does_not_start_in_two_passes_leaves_the_review_to_the_operato
 }
 
 #[test]
+fn a_tracker_that_cannot_be_read_delays_the_reviewer_without_a_question() -> TestResult {
+    // Setup
+    let mut reviewing = Reviewing::requested(ANTIGRAVITY, 1)?;
+    reviewing.factory.app.tracker.fail_lookups_with(Some("HTTP 502"));
+    for _ in 0..3 {
+        reviewing.pass()?;
+    }
+    let launched_meanwhile = reviewing.launched_reviewers().len();
+    reviewing.factory.app.tracker.fail_lookups_with(None);
+
+    // Execute
+    reviewing.pass()?;
+
+    // Assert
+    assert_eq!(launched_meanwhile, 0);
+    assert_eq!(reviewing.questions()?, []);
+    reviewing.reviewer()?;
+    Ok(())
+}
+
+#[test]
+fn a_reviewer_at_a_question_for_a_person_waits_for_the_operator_until_its_report_is_in() -> TestResult {
+    // Setup
+    let mut reviewing = Reviewing::started()?;
+    let reviewer = reviewing.reviewer()?;
+    reviewing.factory.herdr.turn(&reviewer, "blocked");
+
+    // Execute
+    reviewing.pass()?;
+    reviewing.pass_after(90 * MINUTE)?;
+    let at_question = (reviewing.waits()?, reviewing.factory.herdr.take_sent(&reviewer), reviewing.reviewer()?);
+    reviewing.report(1, &[])?;
+    reviewing.factory.herdr.turn(&reviewer, "blocked");
+    reviewing.pass()?;
+
+    // Assert
+    assert_eq!(at_question, (vec!["reviewer_awaits_operator".to_owned()], Vec::new(), reviewer));
+    assert_eq!(reviewing.questions()?, []);
+    assert_eq!(reviewing.factory.herdr.agent("review"), None, "nobody needs the answer after the report");
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_from_another_branch_for_the_same_issue_leaves_the_review_open() -> TestResult {
+    // Setup
+    let mut reviewing = Reviewing::requested(ANTIGRAVITY, 1)?;
+    reviewing.factory.app.open_pull_request(9, 42);
+    reviewing.factory.app.rewrite_all("someone/manifest", "Closes #42");
+
+    // Execute
+    reviewing.pass()?;
+
+    // Assert
+    assert_eq!(reviewing.state()?, ReviewState::Running);
+    Ok(())
+}
+
+#[test]
 fn a_usage_limit_holds_the_review_until_the_reset_and_the_operator_can_skip_it() -> TestResult {
     // Setup
     for answer in [ReviewAnswer::Unanswered, ReviewAnswer::GoOn, ReviewAnswer::Skip] {

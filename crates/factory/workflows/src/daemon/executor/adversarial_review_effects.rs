@@ -136,12 +136,13 @@ impl Executor<'_> {
         Ok(copies.join(format!("{}-{}-{episode}-{number}", repo.folder_name(), issue.worktree_slug())))
     }
 
-    /// Builds the launch of a reviewer in a copy of the reviewed commit.
+    /// Builds the launch of a reviewer in a copy of the reviewed commit. A copy that fails counts as a failed start. A failed
+    /// read of the issue or the spec does not, because a later pass can succeed without the operator.
     pub(super) fn reviewer(
         &self,
         launch: &ReviewLaunch,
         snapshot: &WorldSnapshot,
-        overlay: &PassOverlay,
+        overlay: &mut PassOverlay,
     ) -> Outcome<AgentLaunchSpec> {
         let ReviewLaunch { review, title, entry } = launch;
         let ClaimedChange { repo, issue, .. } = &review.id.change;
@@ -151,6 +152,9 @@ impl Executor<'_> {
         let copy = self.review_copy(&review.id)?;
         let copied =
             self.deps.worktrees.copy_commit(&project.path, &review.commit, &project.config.default_branch, &copy);
+        if copied.is_err() {
+            self.record_failed_reviewer_start(launch, overlay)?;
+        }
         let base = attempt("copy commit for review", copied)?;
         let prompt = assemble_reviewer_prompt(&ReviewerContext {
             review,

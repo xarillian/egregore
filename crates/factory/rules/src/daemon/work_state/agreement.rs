@@ -165,19 +165,24 @@ impl Action {
                         | Condition::NoAgent { .. }
                 )
             }),
-            Self::StartReviewer => state.step == Step::Implementation && holds(&Condition::ReviewingChange),
+            Self::StartReviewer => {
+                matches!(state.step, Step::Implementation | Step::PullRequest) && holds(&Condition::ReviewingChange)
+            }
+            // The conditions of a pull request from another branch say nothing about the change in review.
             Self::TellReviewOutcome => {
-                state.step == Step::Implementation
-                    && !held.any(|condition| {
-                        matches!(
-                            condition,
-                            Condition::ReviewingChange
-                                | Condition::ReviewWithOperator { .. }
-                                | Condition::StalledWithOperator { .. }
-                                | Condition::FingerprintLive { .. }
-                                | Condition::NoFreeSlot { .. }
-                        )
-                    })
+                state.step == Step::PullRequest
+                    || (state.step == Step::Implementation
+                        && !held.any(|condition| {
+                            matches!(
+                                condition,
+                                Condition::ReviewingChange
+                                    | Condition::ReviewWithOperator { .. }
+                                    | Condition::ReviewerAwaitsOperator { .. }
+                                    | Condition::StalledWithOperator { .. }
+                                    | Condition::FingerprintLive { .. }
+                                    | Condition::NoFreeSlot { .. }
+                            )
+                        }))
             }
         }
     }

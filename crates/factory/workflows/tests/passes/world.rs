@@ -483,6 +483,9 @@ impl Tracker {
 
 impl IssueTracker for Tracker {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        if let Some(error) = &*lock(&self.lookup_down) {
+            return Err(Error::Tracker(error.clone()));
+        }
         let issues = lock(&self.issues);
         let issue = issues.iter().find(|issue| issue.issue_id == *id);
         let issue = issue.ok_or_else(|| Error::Tracker(format!("no issue {id}")))?;

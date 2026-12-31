@@ -28,7 +28,7 @@ mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
 pub use change_reviews::ChangeReviews;
-pub(crate) use change_reviews::{OpenReviewStep, next_of_open};
+pub(crate) use change_reviews::{OpenReviewStep, is_of_change, next_of_open};
 pub use ci_repair::{CiRepair, WaitingRepair, delayed_ci_failures, waiting_repairs};
 pub(crate) use ci_repair::{ci_repair, has_repair_cause, sent_back};
 pub use claim_release::ClaimRelease;

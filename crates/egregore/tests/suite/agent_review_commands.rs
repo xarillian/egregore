@@ -64,8 +64,12 @@ impl Change {
     }
 
     fn open_pull_request(&self) -> TestResult<Output> {
+        self.open_pull_request_in("acme/app")
+    }
+
+    fn open_pull_request_in(&self, repo: &str) -> TestResult<Output> {
         self.factory.assign("implement", "wt")?;
-        let args = ["pr", "open", "acme/app", "--title", "Add a flag", "--body-file", "../sandbox/body.md", "--head"];
+        let args = ["pr", "open", repo, "--title", "Add a flag", "--body-file", "../sandbox/body.md", "--head"];
         let output = isolated::egregore(&self.factory.root.join("forge-home"))
             .args(args)
             .arg("egregore/issue-7")
@@ -161,6 +165,20 @@ fn a_pull_request_opens_only_after_the_last_review_or_a_report_without_findings(
         let bodies = change.opened()?;
         assert!(matches!(bodies.as_slice(), [body] if !body.contains("Adversarial review")), "{bodies:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn another_letter_case_of_the_repository_does_not_open_the_pull_request_without_a_review() -> TestResult {
+    // Setup
+    let change = Change::start("review-case", "enabled = true\n")?;
+
+    // Execute
+    let refused = change.open_pull_request_in("Acme/App")?;
+
+    // Assert
+    assert!(!refused.status.success() && text(&refused).contains("review 1 was not requested"), "{}", text(&refused));
+    assert!(change.opened()?.is_empty());
     Ok(())
 }
 

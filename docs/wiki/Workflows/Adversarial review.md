@@ -20,7 +20,7 @@ A project opts in with `[adversarial_review] enabled = true` in its manifest. A 
 
 The reviews of a change have ended when its latest report has no findings, when it has as many reports as `reviews` allows, or when the operator skipped the review.
 
-Only an implementing agent whose issue has no pull request can request a review. Later commits, CI repair, conflict repair, and comments on the pull request start none. Pull requests of archons and of people never enter the step.
+Only an implementing agent whose issue has no pull request can request a review. Later commits, CI repair, conflict repair, and comments on the pull request start none. Pull requests of archons and of people never enter the step. A pull request on another branch that names the issue does not end the review of the agent's change.
 
 The daemon reads `enabled` and `reviews` from the manifest in the project's main checkout. An agent therefore cannot turn the step off by editing the manifest in its worktree.
 
@@ -51,11 +51,11 @@ The change waits, and the daemon asks the operator on the board. The implementin
 |---|---|---|
 | The reviewer stalled, and the daemon stopped it (see [[Stall watch]]) | **Start a new reviewer**, **Skip the review** | The change waits |
 | The reviewer's terminal closed without a report | The same | The change waits |
-| The reviewer did not start in two passes in a row | The same | The change waits |
+| The copy could not be made, or the reviewer did not start, in two passes in a row | The same | The change waits |
 | The harness or the model is at its usage limit | **Wait for the reset**, **Skip the review** | The review starts or goes on after the reset |
 | The harness has no slots by day or by night, or no table in the machine config. For `random`, no pair has a harness with slots | **Keep waiting**, **Skip the review** | The review starts once a reviewer has a harness with slots |
 
-A reviewer can also stop at a question of its harness that only a person can answer. It keeps its terminal, `egregore status` shows it as blocked with the question, and the [[Stall watch]] leaves it alone. Claude Code asks whether to trust each repository it has not seen, and every copy is a new repository. A Claude Code reviewer therefore stops at that question in each review.
+A reviewer can also stop at a question of its harness that only a person can answer. It keeps its terminal and its slot, the issue waits on the operator with the question as the reason, and the [[Stall watch]] leaves the reviewer alone. Claude Code asks whether to trust each repository it has not seen, and every copy is a new repository. A Claude Code reviewer therefore stops at that question in each review.
 
 A harness whose slots are all in use, or that has none at this hour, is an ordinary wait. The issue then has the condition `no_free_slot`, and the daemon asks nothing.
 
@@ -85,7 +85,7 @@ No pause or stop uses up a review, and none counts as a stall.
 
 ## Where the operator sees it
 
-- The issue stays at the step `implementation`. It has the condition `reviewing_change` while a review waits or runs, and `review_with_operator` while a question is open (see [[Work state]]).
+- The issue stays at the step `implementation`. It has the condition `reviewing_change` while a review waits or runs, `review_with_operator` while a question is open, and `reviewer_awaits_operator` while the reviewer's harness asks a person something (see [[Work state]]).
 - `egregore status` lists the reviewer with its harness and model.
 - `egregore diagnose` warns when the step is on and a harness that implements issues has a reviewer without slots.
 - The settings page of the [[Desktop window]] has a page **Adversarial review**, and the chart on its Workflow page has a box for the step.

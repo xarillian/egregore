@@ -1,14 +1,15 @@
 //! Takes each review of a change from its request to the agent that asked for it.
 
+use egregore_contracts::is_blocked_status;
+
 use crate::adversarial_review::{ChangeReview, ReviewCase, ReviewState, next_review};
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReviewLaunch};
 use crate::daemon::review_moves::{Hearing, ReviewMove, ReviewOutcome, ReviewStep, case_over, review_inquiry};
 use crate::daemon::slots::{BranchHandover, MissingCheckout, Slots};
 use crate::daemon::stall::UsageLimitPause;
-use crate::daemon::work_state::issue_of_pull_request;
 use crate::daemon::world::{ISSUE_LABEL, ProjectWorld, REPO_LABEL, WorldView, is_reviewer};
 use crate::daemon::{DispatchPlan, QueuedIssue};
-use crate::ports::{ReviewAnswer, StalledRun, TerminalInfo, UnreportedEnd};
+use crate::ports::{OpenPullRequest, PullRequestOrigin, ReviewAnswer, StalledRun, TerminalInfo, UnreportedEnd};
 
 use super::Reconciler;
 
@@ -85,7 +86,10 @@ fn advance(world: &WorldView<'_>, project: &ProjectWorld, review: &ChangeReview,
     if let Some(question) = &review.question {
         return vec![move_on(ReviewStep::WithdrawQuestion { why: case_over(question.case) })];
     }
-    let has_rested = !world.reviewer_of(review).is_some_and(|reviewer| world.is_terminal_mid_turn(reviewer));
+    // One that waits for a person has reported already, so nobody needs to answer it.
+    let is_working =
+        |reviewer: &TerminalInfo| world.is_terminal_mid_turn(reviewer) && !is_blocked_status(&reviewer.status_state);
+    let has_rested = !world.reviewer_of(review).is_some_and(is_working);
     let closing = (review.closed_at.is_none() && has_rested).then(|| move_on(ReviewStep::CloseReviewer));
     let telling = if review.holds_change() { tell(world, project, review, slots) } else { None };
     closing.into_iter().chain(telling).collect()
@@ -163,7 +167,7 @@ fn need(world: &WorldView<'_>, project: &ProjectWorld, review: &ChangeReview) ->
     let settings = &project.adversarial_review;
     Some(if claimed_issue(project, review)?.is_none() || !is_current {
         Need::Over("The issue closed or lost its claim, so its change needs no review.")
-    } else if open_prs.iter().any(|pr| issue_of_pull_request(world, project, pr).as_ref() == Some(&change.issue)) {
+    } else if open_prs.iter().any(|pr| is_of_change(pr, review)) {
         Need::Over("The change has a pull request, so it needs no review before one.")
     } else if !settings.enabled {
         Need::Dropped("The project turned the adversarial review off.")
@@ -172,6 +176,12 @@ fn need(world: &WorldView<'_>, project: &ProjectWorld, review: &ChangeReview) ->
     } else {
         Need::Kept
     })
+}
+
+/// Returns whether `pr` proposes the change of `review`. Another pull request for the same issue does not: `egregore pr open`
+/// still asks the implementing agent for its reviews.
+pub(crate) fn is_of_change(pr: &OpenPullRequest, review: &ChangeReview) -> bool {
+    pr.origin == PullRequestOrigin::SameRepository && pr.head_ref == review.branch
 }
 
 /// Returns the issue of `review` while it is claimed. The outer `None` says that the issues were not freshly read.

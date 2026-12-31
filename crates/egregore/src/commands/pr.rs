@@ -161,8 +161,7 @@ fn ended_reviews(repo: &str, config: &ProjectConfig) -> Result<Option<String>> {
         }
         Some(PullRequestReviews::Ended { section }) => Ok(section),
         None if config.adversarial_review.enabled => Err(Error::Config(format!(
-            "no daemon answers at {}, so egregore cannot tell whether the reviews of this change have ended. Run the \
-             command again later",
+            "no daemon at {} can say whether the reviews of this change have ended. Run the command again later",
             socket.display()
         ))),
         None => Ok(None),

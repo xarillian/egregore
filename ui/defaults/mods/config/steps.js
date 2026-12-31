@@ -107,7 +107,7 @@ export function placeOf(issue) {
   if (has(issue, "not_ready", "under_specified")) return "backlog";
   if (has(issue, "start_with_operator")) return "issues";
   if (has(issue, "stalled_with_operator")) return "stall";
-  if (has(issue, "reviewing_change", "review_with_operator")) return "adversarial";
+  if (has(issue, "reviewing_change", "review_with_operator", "reviewer_awaits_operator")) return "adversarial";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";

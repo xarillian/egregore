@@ -87,6 +87,11 @@ pub enum Condition {
     ReviewWithOperator {
         thread: String,
     },
+    /// The harness of the reviewer in `terminal` asks something that only a person can answer.
+    ReviewerAwaitsOperator {
+        terminal: String,
+        asked: Option<String>,
+    },
     SpecWithAeon,
     OpenBlockers(Vec<String>),
     DefaultBranchRed,
@@ -266,6 +271,7 @@ impl Condition {
             | Self::CiInconclusive { .. }
             | Self::StalledWithOperator { .. }
             | Self::ReviewWithOperator { .. }
+            | Self::ReviewerAwaitsOperator { .. }
             | Self::LeftToOperator { .. }
             | Self::PollingPaused
             | Self::StartsOnPlay
@@ -327,6 +333,7 @@ impl Condition {
             | Self::AnsweringReview
             | Self::ReviewingChange
             | Self::ReviewWithOperator { .. }
+            | Self::ReviewerAwaitsOperator { .. }
             | Self::SpecWithAeon
             | Self::OpenBlockers(_)
             | Self::DefaultBranchRed
@@ -380,6 +387,7 @@ impl Condition {
             Self::AnsweringReview => "answering_review",
             Self::ReviewingChange => "reviewing_change",
             Self::ReviewWithOperator { .. } => "review_with_operator",
+            Self::ReviewerAwaitsOperator { .. } => "reviewer_awaits_operator",
             Self::SpecWithAeon => "spec_with_aeon",
             Self::OpenBlockers(_) => "open_blockers",
             Self::DefaultBranchRed => "default_branch_red",
@@ -454,6 +462,7 @@ impl Condition {
             | Self::AnsweringReview
             | Self::ReviewingChange
             | Self::ReviewWithOperator { .. }
+            | Self::ReviewerAwaitsOperator { .. }
             | Self::SpecWithAeon
             | Self::OpenBlockers(_)
             | Self::DefaultBranchRed
@@ -510,6 +519,10 @@ impl fmt::Display for Condition {
             Self::ReviewingChange => f.write_str("another agent reviews its change"),
             Self::ReviewWithOperator { thread } => {
                 write!(f, "egregore asks the operator in {thread} how the review of its change goes on")
+            }
+            Self::ReviewerAwaitsOperator { terminal, asked } => {
+                write!(f, "the reviewer of its change waits for the operator in {terminal}")?;
+                asked.as_ref().map_or(Ok(()), |asked| write!(f, ": {asked}"))
             }
             Self::SpecWithAeon => f.write_str("its spec waits for the aeon's review"),
             Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),

@@ -42,21 +42,6 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        let launched = self.start_agent(intent, launch, snapshot, overlay, summary);
-        if let (Err(_) | Ok(Applied::NotStarted), LaunchIntent::Review(launch)) = (&launched, launch) {
-            self.record_failed_reviewer_start(launch, overlay)?;
-        }
-        launched
-    }
-
-    fn start_agent(
-        &self,
-        intent: &Intent,
-        launch: &LaunchIntent,
-        snapshot: &WorldSnapshot,
-        overlay: &mut PassOverlay,
-        summary: &mut PassSummary,
-    ) -> Outcome<Applied> {
         let spec = match launch {
             LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, None, None, snapshot, overlay)?,
             LaunchIntent::Respec { plan, denial } => {
@@ -167,7 +152,11 @@ impl Executor<'_> {
         }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
-        let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
+        let launched = self.deps.launcher.launch(&spec);
+        if let (LaunchIntent::Review(launch), Err(_) | Ok(LaunchOutcome::NotStarted { .. })) = (launch, &launched) {
+            self.record_failed_reviewer_start(launch, overlay)?;
+        }
+        let terminal_address = match attempt("launch agent", launched)? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
             LaunchOutcome::RateLimited { reason } => {
                 if matches!(launch, LaunchIntent::Replace(_) | LaunchIntent::Review(_)) {

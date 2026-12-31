@@ -42,6 +42,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `stalled_with_operator` | Operator | Its agent stalled as often as `max_session_stalls` allows, and the operator has not said how the work goes on (see [[Stall watch#Asking the operator]]) |
 | `left_to_operator` | Operator | Its agent stalled, and the operator keeps the pull request or sent the issue back |
 | `review_with_operator` | Operator | Its [[Adversarial review\|adversarial review]] cannot go on, and the operator has not said whether to skip it |
+| `reviewer_awaits_operator` | Operator | The harness of its reviewer asks something that only a person can answer, such as whether to trust the copy |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |
