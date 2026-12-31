@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
-    PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StateStore as _, StepObservation,
-    TrackedIssue, UsageLimitObservation, WaitObservation,
+    ObservedModels, PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StateStore as _,
+    StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 use egregore_test_support::TempDatabase;
 use rusqlite::Connection;
@@ -127,8 +129,9 @@ fn a_run_holds_each_state_its_agent_reaches_and_then_its_outcome() {
 
     // Execute
     let launched = ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
-    let unchanged = ledger.observe_agents(&[agent("t1", "working")], &[], T0 + 60).expect("same");
-    let idle = ledger.observe_agents(&[agent("t1", "idle")], &[], T0 + 120).expect("idle");
+    let unchanged =
+        ledger.observe_agents(&[agent("t1", "working")], &[], &ObservedModels::new(), T0 + 60).expect("same");
+    let idle = ledger.observe_agents(&[agent("t1", "idle")], &[], &ObservedModels::new(), T0 + 120).expect("idle");
     let since = column(&ledger, "SELECT state_since FROM runs");
     let ended = ledger.end_run("t1", "merged", T0 + 180).expect("end").expect("an open run");
     let again = ledger.end_run("t1", "merged", T0 + 240).expect("already ended");
@@ -151,21 +154,54 @@ fn a_run_keeps_each_model_that_answered_it_once_and_none_from_before_it_or_after
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
-    let answer = |model: &str, at: u64| ledger.record_run_model("t1", model, at).expect("record");
+    let models = |pairs: &[(&str, u64)]| {
+        ObservedModels::from([(
+            "ldthmrgp".to_owned(),
+            pairs.iter().map(|(model, at)| ((*model).to_owned(), *at)).collect::<BTreeMap<_, _>>(),
+        )])
+    };
 
     // Execute
-    answer("claude-haiku-5-5", T0 - 1);
-    answer("claude-opus-5-6", T0);
-    answer("claude-opus-5-6", T0 + 60);
-    answer("claude-sonnet-5-6", T0 + 120);
+    let live = [agent("t1", "working")];
+    ledger
+        .observe_agents(
+            &live,
+            &[],
+            &models(&[("claude-haiku-5-5", T0 - 1), ("claude-opus-5-6", T0), ("claude-sonnet-5-6", T0 + 120)]),
+            T0 + 120,
+        )
+        .expect("record");
+    ledger.observe_agents(&live, &[], &models(&[("claude-opus-5-6", T0 + 150)]), T0 + 150).expect("repeat");
     ledger.end_run("t1", "merged", T0 + 180).expect("end");
-    answer("claude-fable-5-2", T0 + 240);
+    ledger.observe_agents(&[], &[], &models(&[("claude-fable-5-2", T0 + 240)]), T0 + 240).expect("after end");
 
     // Assert
     assert_eq!(
         column(&ledger, "SELECT run || ' ' || model FROM run_models ORDER BY model"),
         [Some("1 claude-opus-5-6".to_owned()), Some("1 claude-sonnet-5-6".to_owned())]
     );
+}
+
+#[test]
+fn a_gone_run_records_models_that_answered_before_it_finished_and_not_after() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    let models = ObservedModels::from([(
+        "ldthmrgp".to_owned(),
+        BTreeMap::from([
+            ("before-start".to_owned(), T0 - 1),
+            ("claude-opus-5-6".to_owned(), T0 + 15),
+            ("after-finish".to_owned(), T0 + 31),
+        ]),
+    )]);
+    let finished = [FinishedTerminal { terminal: "t1".to_owned(), finished_at: T0 + 30 }];
+
+    // Execute
+    ledger.observe_agents(&[], &finished, &models, T0 + 60).expect("observe gone");
+
+    // Assert
+    assert_eq!(column(&ledger, "SELECT model FROM run_models"), [Some("claude-opus-5-6".to_owned())]);
 }
 
 #[test]
@@ -180,10 +216,12 @@ fn upgrading_a_version_13_ledger_records_the_models_of_a_run_that_is_still_open(
              DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 14;",
         )
         .expect("version 13");
+    let models =
+        ObservedModels::from([("ldthmrgp".to_owned(), BTreeMap::from([("claude-opus-5-6".to_owned(), T0 + 60)]))]);
 
     // Execute
     init_schema(&ledger.conn).expect("upgrade");
-    ledger.record_run_model("t1", "claude-opus-5-6", T0 + 60).expect("record");
+    ledger.observe_agents(&[agent("t1", "working")], &[], &models, T0 + 60).expect("record");
 
     // Assert
     assert_eq!(column(&ledger, "SELECT model FROM run_models"), [Some("claude-opus-5-6".to_owned())]);
@@ -197,7 +235,7 @@ fn an_agent_whose_terminal_closed_is_gone_and_one_the_daemon_never_launched_gets
     let repair = AgentObservation { work: RunWork::PullRequest(51), model: None, ..agent("t2", "working") };
 
     // Execute
-    let changes = ledger.observe_agents(&[repair], &[], T0 + 60).expect("observe");
+    let changes = ledger.observe_agents(&[repair], &[], &ObservedModels::new(), T0 + 60).expect("observe");
 
     // Assert
     assert_eq!(lines(&changes), ["#42/ldthmrgp outcome ->gone", "PR 51/ldthmrgp implement ->working"]);
@@ -215,7 +253,7 @@ fn a_run_ends_at_the_pass_time_when_its_finish_time_is_missing_or_outside_the_ru
     let times = [finished("t1", T0 + 30), finished("t2", T0 - 1), finished("t3", T0 + 61)];
 
     // Execute
-    ledger.observe_agents(&[], &times, T0 + 60).expect("observe");
+    ledger.observe_agents(&[], &times, &ObservedModels::new(), T0 + 60).expect("observe");
 
     // Assert
     let pass = Some("2026-12-22T20:01:00Z".to_owned());
@@ -308,7 +346,7 @@ fn a_new_status_message_is_stored_without_a_change() {
     let busy = AgentObservation { status_message: Some("running tests".to_owned()), ..agent("t1", "working") };
 
     // Execute
-    let changes = ledger.observe_agents(&[busy], &[], T0 + 60).expect("observe");
+    let changes = ledger.observe_agents(&[busy], &[], &ObservedModels::new(), T0 + 60).expect("observe");
 
     // Assert
     assert_eq!(changes, []);

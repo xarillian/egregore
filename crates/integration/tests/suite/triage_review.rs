@@ -23,11 +23,12 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChangeReviewStore, ChosenIssues,
     ClassifierBackend, ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction,
-    IssueChange, IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestAction, PullRequestChange,
-    PullRequestChangeStore, PullRequestChanges, PullRequestObservation, PullRequestOrigin, RecordedPullRequest, RepoId,
-    Resolution, ReviewRequest, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput, SnagRecord, StackedBase,
-    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo,
-    TriageVerdict, TriageVerdictRecord, UndoTime, UnreportedEnd, UsageLimitObservation, WaitObservation,
+    IssueChange, IssueChoiceStore, IssueId, LedgerStore, ObservedModels, OverrideRecord, PullRequestAction,
+    PullRequestChange, PullRequestChangeStore, PullRequestChanges, PullRequestObservation, PullRequestOrigin,
+    RecordedPullRequest, RepoId, Resolution, ReviewRequest, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput,
+    SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation,
+    StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UndoTime, UnreportedEnd, UsageLimitObservation,
+    WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1070,9 +1071,6 @@ impl StateStore for VerdictLedger {
     fn run_session(&self, _: &str) -> Result<Option<AgentSession>, Error> {
         Err(unused_ledger_method())
     }
-    fn record_run_model(&self, _: &str, _: &str, _: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
     fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
@@ -1094,7 +1092,13 @@ impl StateStore for VerdictLedger {
     fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
-    fn observe_agents(&self, _: &[AgentObservation], _: &[FinishedTerminal], _: u64) -> Result<Vec<Change>, Error> {
+    fn observe_agents(
+        &self,
+        _: &[AgentObservation],
+        _: &[FinishedTerminal],
+        _: &ObservedModels,
+        _: u64,
+    ) -> Result<Vec<Change>, Error> {
         Err(unused_ledger_method())
     }
     fn open_run_terminals(&self) -> Result<Vec<String>, Error> {
