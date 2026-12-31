@@ -1747,7 +1747,11 @@ proptest! {
         };
         for reconciler in DEFAULT_RECONCILERS.into_iter().filter(|reconciler| reconciler.name() != "stalled runs") {
             for intent in reconciler.reconcile(&view) {
-                let Effect::LaunchAgent(_) = &intent.effect else { continue };
+                let Effect::LaunchAgent(launch) = &intent.effect else { continue };
+                // A reviewer reads a copy of the change, and the agent that follows the stall still goes on with it.
+                if matches!(**launch, LaunchIntent::Review(_)) {
+                    continue;
+                }
                 let Some((number, _)) = built.action(&intent.effect) else { continue };
                 prop_assert!(!is_held(&fingerprint(number)), "{}: {intent:?}", reconciler.name());
             }
