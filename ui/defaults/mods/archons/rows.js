@@ -43,10 +43,8 @@ function runsOn(v, archon) {
   return { first: null, harness: valueOf(v, archon, "harness"), at: of(archon) };
 }
 
-const CONTEXT = {
-  aeon: "When the session reaches this size, the harness replaces the earlier messages with a summary.",
-  archon: "The archon continues the same session each time it wakes. When the session reaches this size, the archon writes a note about its unfinished work, and its next wake starts a new session from that note.",
-};
+const COMPACTION = "When the session reaches this size, the harness replaces the earlier messages with a summary.";
+const CONTEXT = { aeon: COMPACTION, archon: `The archon continues the same session each time it wakes. ${COMPACTION}` };
 
 function HARNESS(v, archon) {
   const { isAeon, full_name: role } = archon;
@@ -65,7 +63,6 @@ function HARNESS(v, archon) {
       help: isAeon ? "If the harness or model of the aeon reaches a usage limit, egregore starts the aeon on the first fallback that is available." : "If the harness or model reaches a usage limit, the archon wakes on the first fallback that is available.",
     }),
     first && at("Mode", "mode", "text", null, { help: `A mode of the harness that ${isAeon ? "the aeon" : "the archon"} runs in. The names differ by harness.` }),
-    !isAeon && of(archon)("Keep the session ready for", "idle_ttl_secs", "num", 3000, { x: 60, by: 5, unit: "min", help: "After a turn, the archon's process stays loaded this long, so that the next wake starts sooner. At 0, the process ends with the turn." }),
   ].filter(Boolean);
 }
 

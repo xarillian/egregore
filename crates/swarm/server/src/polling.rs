@@ -1,9 +1,10 @@
 //! Changes the polling state so that the operator can undo it. Pause and Stop apply at once, and Play when the undo time
 //! ends. A daemon that ends drops a Play that waits.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::time::{as_ms, now_ms};
 use egregore_contracts::{DaemonPollingState, PollingUndo};
 
 use crate::handle::SwarmHandle;
@@ -16,7 +17,7 @@ pub(crate) fn change(handle: &SwarmHandle, to: DaemonPollingState) -> Result<Opt
         handle.report_polling(to, (handle.now_epoch_secs)())?;
     }
     let undo_time = (handle.undo_time)();
-    let undo_ms = u64::try_from(undo_time.as_millis()).unwrap_or(u64::MAX);
+    let undo_ms = as_ms(undo_time);
     let Some(change) = handle.state.change_polling(to, now_ms().saturating_add(undo_ms), undo_ms)? else {
         return Ok(None);
     };
@@ -94,14 +95,6 @@ const fn changed_at_secs(change: &PollingUndo) -> u64 {
     change.undo_until_ms.saturating_sub(change.undo_ms) / 1_000
 }
 
-pub(crate) fn now_ms() -> u64 {
-    u64::try_from(since_epoch().as_millis()).unwrap_or(u64::MAX)
-}
-
-pub(crate) fn since_epoch() -> Duration {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -113,13 +106,13 @@ mod tests {
         rpc_change_polling, rpc_polling_state, rpc_polling_undo, rpc_set_polling_state, rpc_undo_polling,
     };
     use egregore_contracts::swarm_capnp as sc;
+    use egregore_contracts::time::now_ms;
     use egregore_contracts::{DaemonPollingState, Error, PollingUndo, StopRequest};
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
     use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
-    use super::now_ms;
     use crate::{SwarmHandle, spawn_swarm_uds_server};
 
     const POLLING: DaemonPollingState = DaemonPollingState::Polling;

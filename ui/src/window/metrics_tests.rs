@@ -98,7 +98,7 @@ impl<'a> MetricsPage<'a> {
     }
 
     fn text(&mut self) -> String {
-        drawn_text(&self.view, self.cx)
+        text_of_the_mods(&self.view, self.cx)
     }
 
     #[track_caller]

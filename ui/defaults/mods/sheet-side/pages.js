@@ -8,7 +8,7 @@ import { icon, iconButton, openMachines, paletteHint, stopPress } from "./menus.
 import { current, shownName, spaceMark, SpaceList } from "./spaces.js";
 import { findNode, toggleSidebar } from "./sidebar.js";
 import { UsageRows } from "./usage.js";
-import { AEON, workRows, workingArchons } from "./work.js";
+import { AEON, wakingArchons, workRows } from "./work.js";
 
 // The window buttons sit over the sidebar's top where the layout draws the title bar.
 const underLights = () => window()?.platform === "macos" && window()?.titlebar === "none" && !window()?.fullscreen;
@@ -272,12 +272,12 @@ export class PagesSidebar {
     }
     this.spaceRows(children, t, folded, listed);
     this.usageRows(children, t, folded);
-    const awake = workingArchons(archons());
-    if (!folded && work.length + awake.length) children.push(this.heading(t, "Agents"));
-    // The archons follow the aeon, which `workRows` puts first.
+    const waking = wakingArchons(archons(), terminals());
+    if (!folded && work.length + waking.length) children.push(this.heading(t, "Agents"));
+    // An archon that wakes follows the aeon, which `workRows` puts first.
     const aeons = work.filter(agent => agent.name === AEON);
     for (const agent of aeons) this.addAgent(children, t, agent, folded);
-    for (const archon of awake) this.addArchon(children, t, archon, folded);
+    for (const archon of waking) this.addArchon(children, t, archon, folded);
     for (const agent of work.slice(aeons.length)) this.addAgent(children, t, agent, folded);
     return children;
   }

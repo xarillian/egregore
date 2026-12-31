@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind, HookProfile, SHARED_TARGET_ENV};
+use egregore_contracts::{ARCHON_ENV, CiCheck, HookKind, SHARED_TARGET_ENV};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -182,12 +182,11 @@ fn describe_event(event: HookEvent) -> String {
 
 /// Returns the roles whose launch wires `event`, or which other sessions run it.
 fn sessions_running(event: HookEvent) -> String {
+    let any_archon = Role::Archon("archon".to_owned());
     let roles: Vec<&str> = Role::ALL
         .iter()
-        .filter(|role| {
-            let profile = if role.is_archon() { HookProfile::Archon } else { HookProfile::TaskBranch };
-            hook_events(profile).contains(&event)
-        })
+        .chain([&any_archon])
+        .filter(|role| hook_events(role.hook_profile()).contains(&event))
         .map(Role::as_str)
         .collect();
     if matches!(event, HookEvent::Herdr | HookEvent::Mending) {
@@ -201,7 +200,7 @@ fn sessions_running(event: HookEvent) -> String {
 
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
 const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, aeon, archon, on Claude Code only";
-const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
+const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, archon, on pi only";
 
 /// Describes the session hooks that are no [`HookEvent`]: two that `oneironautics` answers, which the operator's harness
 /// config registers, two that Egregore's pi extensions handle themselves, and Claude Code's status line.
@@ -422,6 +421,8 @@ fn hook_verdict(
     let project = root.unwrap_or(&directory);
 
     let verdict = match event {
+        // The session of an archon can move into the operator's own checkout, whose git config stays as it is.
+        HookEvent::Start if env::var_os(ARCHON_ENV).is_some() => HookVerdict::Allow,
         HookEvent::Start => {
             let verdict = run_start(project)?;
             share_units(|worktree, shared| take_units(worktree, shared, TAKE_LIMIT), root)?;
@@ -731,7 +732,7 @@ mod tests {
         assert!(guard.contains("  Roles:   spec, implementation\n"), "{guard}");
         assert!(guard.contains("  CI:      review triage must hold"), "{guard}");
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
-        assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
+        assert!(secrets.contains("  Roles:   spec, implementation, aeon, archon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
     }
 

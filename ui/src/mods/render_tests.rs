@@ -238,8 +238,10 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .unwrap_or_else(|| json!({ "running": true, "error": null, "archons": [], "changes": [] }));
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
-    let url = "https://github.com/acme/app/issues/7";
-    let issue = json!({ "project": "acme/app", "issue": "#7", "unique_key": true, "url": url });
+    let issue = json!({
+        "id": "acme/app#7", "project": "acme/app", "issue": "#7", "unique_key": true, "title": "Load the manifest", "step": "queued",
+        "conditions": [], "labels": [], "url": "https://github.com/acme/app/issues/7",
+    });
     HostModule::new("egregore")
         .function("inbox", move |_| Ok(to_host(&inbox)))
         .function("thread", move |arguments| {
@@ -249,6 +251,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         })
         .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
         .function("workItem", |_| Ok(to_host(&json!({ "running": true, "error": null, "item": null }))))
+        .function("graph", |_| Ok(to_host(&json!({ "running": true, "error": null, "graph": null }))))
         .component("Terminal", super::embedded_terminals::terminal_component(0))
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
@@ -261,6 +264,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("daemon", move |_| Ok(to_host(&daemon)))
         .function("archons", move |_| Ok(to_host(&archons)))
         .async_function("wakeArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("openArchonTerminal", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("messageArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("dismissMail", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
@@ -1440,7 +1444,7 @@ fn the_undo_bar_names_each_change_of_an_archon_by_its_short_name(cx: &mut TestAp
     let change = |id: &str, kind: &str, archon: &str| json!({ "id": id, "kind": kind, "archon": archon, "undo_until": 0, "undo_ms": 5000 });
     let changes = [
         change("archon-1", "wake", "triage"),
-        change("archon-2", "message", "acme__app__docs"),
+        change("archon-2", "message", "acme__app___2e-js__docs"),
         change("archon-3", "dismiss", "triage"),
     ];
     values

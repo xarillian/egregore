@@ -11,8 +11,8 @@ use egregore_swarm_core::wire::{
     read_polling_undo, read_terminal, to_capnp_closure, to_capnp_polling, write_mailbox_item_request,
 };
 use egregore_swarm_core::{
-    AgentAlarm, ArchonActivity, ArchonChange, ArchonSummary, AttachPreparation, ItemClosure, MuteAction,
-    RpcEnqueueOutcome, RpcMailboxItemRequest,
+    AgentAlarm, ArchonActivity, ArchonChange, ArchonSummary, ItemClosure, MuteAction, RpcEnqueueOutcome,
+    RpcMailboxItemRequest,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -400,35 +400,17 @@ pub async fn rpc_trigger_wake(service: &sc::swarm_service::Client, agent: &str, 
     Ok(())
 }
 
-/// Prepares interactive attachment to an agent via `PersistentAgentControl`.
+/// Returns the address of the archon's Herdr terminal, which the daemon starts when none is live.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Ipc`] on RPC failure or permission denial.
-pub async fn rpc_prepare_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<AttachPreparation> {
+/// Returns [`Error::Ipc`] on RPC failure, permission denial, or when the terminal does not start.
+pub async fn rpc_open_terminal(service: &sc::swarm_service::Client, agent: &str) -> Result<String> {
     let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
-    let mut req = ctrl.prepare_attach_request();
+    let mut req = ctrl.open_terminal_request();
     req.get().set_agent(agent);
     let resp = req.send().promise.await?;
-    let r = resp.get()?;
-    Ok(AttachPreparation {
-        session_id: r.get_session_id()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
-        harness: r.get_harness()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
-        model: r.get_model()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
-    })
-}
-
-/// Completes interactive attachment to an agent via `PersistentAgentControl`.
-///
-/// # Errors
-///
-/// Returns [`Error::Ipc`] on RPC failure or permission denial.
-pub async fn rpc_complete_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<()> {
-    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
-    let mut req = ctrl.complete_attach_request();
-    req.get().set_agent(agent);
-    req.send().promise.await?;
-    Ok(())
+    resp.get()?.get_address()?.to_string().map_err(|err| Error::Ipc(err.to_string()))
 }
 
 /// Schedules a one-shot alarm for `agent` at `fire_at` via `PersistentAgentControl`.

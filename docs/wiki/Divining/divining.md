@@ -59,6 +59,7 @@ The text alone is not enough on GitLab, nor when the tracker and the forge are d
 |---|---|
 | A pull request that the lints hold | `pull_request` |
 | A spec, and the question whether to start an issue | `issue` |
+| A question about a stalled agent | `issue`, or `pull_request` for a repair |
 | A decision or spec review that `egregore divine migrate` copied | `issue` |
 | A thread from `egregore divine post` or `record` | What `--parent-kind` gives, else unknown |
 
@@ -112,7 +113,7 @@ These changes end a reminder that waits for one. They do not end a reminder that
 
 - Someone other than the operator replies. A notice that a [[Divining bridges#Mentions|mention]] reached no agent does not count.
 - A new version comes: a later spec for the same repository and issue, or a later `file_request` of the same author for one of the same files.
-- The thread starts to block work, which means that it holds an issue in the [[Work state]]. A spec that waits for the operator blocks work also while its agent works again. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do, and a thread starts to block work when that changes. A thread recorded as blocking when the reminder was set ends it only after it has stopped and starts again. A daemon that polls some of the projects records the threads of the others as not blocking, so their reminders can end when it polls them again. A pass that could not read every project in full records nothing.
+- The thread starts to block work, which means that it holds an issue in the [[Work state]]. A spec that waits for the operator blocks work also while its agent works again. A lint hold blocks work until its head changes or the hold is cleared, so a CI rerun on that head ends no reminder. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do, and a thread starts to block work when that changes. A thread recorded as blocking when the reminder was set ends it only after it has stopped and starts again. A daemon that polls some of the projects records the threads of the others as not blocking, so their reminders can end when it polls them again. A pass that could not read every project in full records nothing.
 
 A change of rank ends no reminder.
 

@@ -86,10 +86,15 @@ pub struct StalledRun {
     /// How many stalls in a row on this fingerprint and stage ended in a new agent without the operator's answer,
     /// counting this one.
     pub unanswered_replacements: usize,
-    /// Why the harness could not continue the session, once it refused to.
+    /// How many times the session did not start working in time when the daemon resumed it.
+    pub resume_timeouts: u32,
+    /// Why the daemon gave the session up, once the harness could not continue it.
     pub resume_failure: Option<String>,
     /// The board thread that asks the operator about the stall.
     pub thread: Option<String>,
+    /// Whether the operator sent the issue back. The stall stays open and keeps agents off the open pull request of the
+    /// issue.
+    pub is_sent_back: bool,
 }
 
 impl StalledRun {
@@ -207,6 +212,14 @@ pub struct UsageLimitObservation {
     pub resets_at: Option<u64>,
 }
 
+/// A pull request the ledger holds as open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedPullRequest {
+    pub number: u64,
+    /// Epoch seconds at which its record last changed, when it was still open.
+    pub recorded_at: u64,
+}
+
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference
 /// and its changes in one transaction, and returns the changes it committed.
 pub trait StateStore {
@@ -283,6 +296,13 @@ pub trait StateStore {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn open_stalls(&self) -> Result<Vec<StalledRun>>;
 
+    /// Counts one more time that the session of stalled run `id` did not start working in time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_resume_timeout(&self, id: u64) -> Result<()>;
+
     /// Records why the session of stalled run `id` cannot be resumed.
     ///
     /// # Errors
@@ -297,7 +317,14 @@ pub trait StateStore {
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn record_stall_question(&self, id: u64, thread: &str) -> Result<()>;
 
-    /// Ends the stall of run `id`, unless it already ended.
+    /// Records that the operator sent the issue of stalled run `id` back, which leaves the stall open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_sent_back(&self, id: u64) -> Result<()>;
+
+    /// Ends the stall of run `id`, unless it already ended. A stall whose issue was sent back keeps that as its outcome.
     ///
     /// # Errors
     ///
@@ -332,6 +359,13 @@ pub trait StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn issues_read_until(&self, repo: &RepoId, source: &str) -> Result<Option<u64>>;
+
+    /// Lists the pull requests of `repo` recorded as open, which includes any that ended while no daemon ran.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn recorded_open_pull_requests(&self, repo: &RepoId) -> Result<Vec<RecordedPullRequest>>;
 
     /// Replaces what waits in `repo`.
     ///

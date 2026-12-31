@@ -40,7 +40,8 @@ The query runs on a copy because an authorizer cannot keep a query away from the
 | Time, copy included | 5 seconds (`QUERY_TIME_LIMIT`) | The query is stopped, and the promise rejects with the limit |
 | Rows | 2,000 (`MAX_ROWS`) | The rest is left out, and `cut_short` is true |
 | Size of an answer | 4 MiB | The rest is left out, and `cut_short` is true |
-| Size of one value | 1 MiB | The promise rejects |
+| Size of one value | 64 KiB | The promise rejects |
+| Size of a `LIKE` or `GLOB` pattern | 1 KiB | The promise rejects |
 
 Queries wait for each other in a queue of their own, with a connection of their own. A slow query delays no other function of the window, such as Pause.
 

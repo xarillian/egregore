@@ -11,7 +11,9 @@ use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, IssueId, StallOutcome, StallQuestion, StalledRun};
+use egregore_factory_rules::ports::{
+    AgentLaunchSpec, AgentWork, IssueId, NotResumedCause, StallOutcome, StallQuestion, StalledRun,
+};
 
 use super::launch::{AgentCheckout, RepairTarget};
 use super::{Applied, Executor, Failure, Outcome, PassSummary, attempt};
@@ -148,19 +150,26 @@ impl Executor<'_> {
         }
     }
 
-    /// Records that the harness did not continue the session of `launch`, so that the next pass starts a new agent.
-    pub(super) fn keep_from_resuming(
+    /// Records that the harness did not continue the session of `launch`, so that the next pass starts a new agent. After
+    /// the first timeout, the next pass resumes the session once more, because a machine under load starts it slowly.
+    pub(super) fn follow_failed_resume(
         &self,
         launch: &LaunchIntent,
         reason: &str,
+        cause: NotResumedCause,
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
         let LaunchIntent::Resume { stalled, .. } = launch else {
             let error = Error::Validation(format!("a new session was not resumed: {reason}"));
             return Err(Failure { call: "launch agent", error });
         };
-        attempt("record failed resume", self.deps.ledger.record_resume_failure(stalled.id, reason))?;
-        overlay.fail_resume(stalled.id, &stalled.run.harness);
+        if cause == NotResumedCause::StartTimeout && stalled.resume_timeouts == 0 {
+            attempt("record slow resume", self.deps.ledger.record_resume_timeout(stalled.id))?;
+        } else {
+            attempt("record failed resume", self.deps.ledger.record_resume_failure(stalled.id, reason))?;
+            overlay.lose_session(stalled.id);
+        }
+        overlay.fail_resume(&stalled.run.harness);
         self.log(&DaemonEvent::SessionNotResumed { agent: &LabelledAgent::of_run(&stalled.run), reason })?;
         Ok(Applied::Deferred)
     }
@@ -198,7 +207,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Releases the issue of `stalled` with a report and the operator's `note` as a comment.
+    /// Releases the issue of `stalled` with a report and the operator's `note` as a comment. The stall stays open, so that
+    /// the next pass can keep agents off an open pull request of the issue.
     pub(super) fn send_back_stalled(
         &self,
         stalled: &StalledRun,
@@ -211,7 +221,8 @@ impl Executor<'_> {
         // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
         let signed = format!("{}\n\n{}", send_back_comment(stalled, note), AgentMarker::for_issue(issue));
         attempt("release stalled issue", self.project(&stalled.run.repo)?.tracker.drop_claim(issue, &signed))?;
-        self.end_stall(stalled, StallOutcome::SentBack, overlay)?;
+        attempt("record issue sent back", self.deps.ledger.record_sent_back(stalled.id))?;
+        self.note_stall_end(stalled, StallOutcome::SentBack, overlay)?;
         Ok(Applied::Done)
     }
 
@@ -222,6 +233,10 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
     ) -> Outcome<()> {
         attempt("record stall end", self.deps.ledger.end_stall(stalled.id, outcome, self.now_epoch_secs))?;
+        self.note_stall_end(stalled, outcome, overlay)
+    }
+
+    fn note_stall_end(&self, stalled: &StalledRun, outcome: StallOutcome, overlay: &mut PassOverlay) -> Outcome<()> {
         overlay.end_stall(stalled.id, outcome);
         self.log(&DaemonEvent::StallEnded { agent: &LabelledAgent::of_run(&stalled.run), outcome })
     }

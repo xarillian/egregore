@@ -1,36 +1,28 @@
 //! `egregore archon`: manage archons (long-lived persistent agents), durable mailboxes, alarms,
-//! briefings, muted peers, manual wakes, interactive attach, and log tailing over
-//! `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
+//! briefings, muted peers, manual wakes, terminals, and log tailing over `EGREGORE_SWARM_SOCKET` or
+//! `swarm.sock`.
 
-use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command as Process, ExitCode};
-use std::time::Duration;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_client::{
-    rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
-    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
-    rpc_set_mute, rpc_trigger_wake,
+    rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_enqueue_mailbox_item, rpc_list_alarms,
+    rpc_list_archons, rpc_open_terminal, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute,
+    rpc_trigger_wake,
 };
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::{
-    BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
+use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::{
+    Error, HarnessLauncher as _, LogBlock, LogRecord, PaneManager as _, Result, is_aeon_name, is_aeon_terminal,
 };
-use egregore_contracts::{ARCHON_ENV, Error, LogBlock, LogRecord, Result};
-use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::environment::AgentEnvironment;
-use egregore_factory_rules::persistent::ArchonConfig;
-use egregore_factory_rules::ports::{ArchonWorktree, LedgerStore as _};
-use egregore_harness_core::environment::Compaction;
-use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 use egregore_swarm_core::{
     ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
-use egregore_swarm_runtime::agent_slice::Shares;
-use egregore_swarm_runtime::sandbox::SandboxHost;
+use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
@@ -39,13 +31,17 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::OutputFormat;
-use crate::archon_room::{ArchonLaunch, archon_launch};
 use crate::rpc::call_if_live;
 use crate::wiring::{
-    agent_identity, load_optional_daemon_config_with_valid_archons, now_epoch_secs, open_ledger, resolve_ledger_path,
+    build_herdr_launcher, build_readonly_herdr_launcher, load_optional_daemon_config_with_valid_archons,
+    now_epoch_secs, resolve_ledger_path,
 };
 
 const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long the window may take to list a terminal that the daemon has just started.
+const LISTED_WITHIN: Duration = Duration::from_secs(3);
+const FOCUS_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
@@ -67,7 +63,7 @@ pub(crate) enum AgentAction {
     Wake(AgentWakeArgs),
     /// Schedule, list, or cancel one-shot wake alarms for an archon.
     Alarm(AgentAlarmArgs),
-    /// Pause an `on_demand` worker and attach interactively to its session.
+    /// Show an archon's terminal, which the daemon starts when none is open.
     Attach(AgentAttachArgs),
     /// Stream recent or live log lines mentioning one archon.
     Tail(AgentTailArgs),
@@ -404,7 +400,6 @@ fn write_status_json(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> R
         "session_harness": agent.session_harness,
         "session_model": agent.session_model,
         "last_context_tokens": agent.last_context_tokens,
-        "has_handoff_note": agent.handoff_note.is_some(),
         "refused_wakes_today": agent.refused_wakes_today,
         "pending_items": snap.pending.len(),
         "pending_alarms": snap.alarms.iter().map(|a| serde_json::json!({
@@ -441,10 +436,8 @@ fn write_status_text(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> i
     }
     writeln!(
         out,
-        "Context tokens: {} | Refused wakes today: {} | Handoff note: {}",
-        agent.last_context_tokens,
-        agent.refused_wakes_today,
-        if agent.handoff_note.is_some() { "present" } else { "none" }
+        "Context tokens: {} | Refused wakes today: {}",
+        agent.last_context_tokens, agent.refused_wakes_today,
     )?;
     writeln!(out, "\nPending mailbox items ({}):", snap.pending.len())?;
     for item in &snap.pending {
@@ -807,126 +800,56 @@ fn parse_absolute_timestamp(raw: &str) -> Result<u64> {
 }
 
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
-    let swarm = resolve_swarm_socket_path()?;
+    let name = &args.name;
+    let is_aeon = is_aeon_name(name);
     let daemon_cfg = load_optional_daemon_config_with_valid_archons(args.config.as_deref())?;
-    let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.archons.iter().find(|a| a.name == args.name));
-    // An archon without a config would resume outside its sandbox.
-    if agent_cfg.is_none() && args.name != Role::Aeon.as_str() {
-        return Err(Error::Config(format!(
-            "no config defines an archon `{}`, so there is no sandbox to resume it in",
-            args.name
-        )));
+    let is_configured = daemon_cfg.as_ref().is_some_and(|cfg| cfg.archons.iter().any(|archon| archon.name == *name));
+    if !is_aeon && !is_configured {
+        return Err(Error::Config(format!("no config defines an archon `{name}`")));
     }
-    let agent = args.name.clone();
-    let prep = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-        rpc_prepare_attach(&service, &agent).await
-    })?;
-    let Some(prep) = prep else {
-        writeln!(io::stderr().lock(), "No daemon is running.")?;
+    let herdr = match &daemon_cfg {
+        Some(config) => build_herdr_launcher(config, args.config.as_deref(), None)?,
+        None => build_readonly_herdr_launcher(),
+    };
+    let address = if is_aeon {
+        herdr.list_terminals()?.into_iter().find(is_aeon_terminal).map(|aeon| aeon.address)
+    } else {
+        open_terminal(&herdr, name)?
+    };
+    let Some(address) = address else {
+        writeln!(io::stderr().lock(), "`{name}` has no terminal, and no daemon started one.")?;
         return Ok(ExitCode::FAILURE);
     };
-
-    let archon = match daemon_cfg.as_ref().zip(agent_cfg) {
-        Some((config, archon)) => {
-            Some(AttachedArchon { config, archon, identity: agent_identity(config, args.config.as_deref())? })
-        }
-        None => None,
-    };
-    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, archon.as_ref());
-    let agent_done = args.name.clone();
-    drop(call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-        rpc_complete_attach(&service, &agent_done).await
-    }));
-    resume_result?;
-    Ok(ExitCode::SUCCESS)
+    // Inside Herdr, the window shows the terminal, since one terminal cannot show another.
+    if herdr.own_terminal().is_some() {
+        focus_once_listed(&herdr, &address)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let status = herdr.attach(&address)?;
+    Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-/// A configured archon, and who its tools act as.
-struct AttachedArchon<'a> {
-    config: &'a DaemonConfig,
-    archon: &'a ArchonConfig,
-    identity: AgentIdentityConfig,
+/// Focuses the terminal at `address` in the window. Waits up to [`LISTED_WITHIN`] for the window to list it.
+fn focus_once_listed(herdr: &HerdrAdapter, address: &str) -> Result<()> {
+    let asked = Instant::now();
+    loop {
+        match herdr.focus_terminal(address) {
+            Err(_) if asked.elapsed() < LISTED_WITHIN => thread::sleep(FOCUS_RETRY_INTERVAL),
+            shown_or_refused => return shown_or_refused,
+        }
+    }
 }
 
-fn run_interactive_resume(
-    agent_name: &str,
-    harness: &str,
-    session_id: &str,
-    archon: Option<&AttachedArchon<'_>>,
-) -> Result<()> {
-    let mut sandbox_host = SandboxHost::for_machine()?;
-    // No daemon may have run since the last reboot, so the slice may not have its limits yet.
-    if let Some(AttachedArchon { config, .. }) = archon
-        && let Some(reason) = sandbox_host.limit_agents(Shares::of_machine(config))
-    {
-        writeln!(io::stderr().lock(), "{agent_name} runs without CPU and memory limits, because {reason}")?;
+/// Returns the terminal that archon `name` has open, or asks the daemon to start one. Returns `None` when there is neither
+/// a terminal nor a daemon.
+fn open_terminal(herdr: &HerdrAdapter, name: &str) -> Result<Option<String>> {
+    if let Some(open) = herdr.live_archon_terminal(name)? {
+        return Ok(Some(open.address));
     }
-    let worktrees = if archon.is_some() { open_ledger(None)?.archon_worktrees()? } else { Vec::new() };
-    let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, archon, &sandbox_host, &worktrees)?;
-    let (program, rest) =
-        argv.split_first().ok_or_else(|| Error::Config("interactive attach command is empty".to_owned()))?;
-    let status = Process::new(program).args(rest).current_dir(&cwd).envs(&env).status()?;
-    if !status.success() {
-        return Err(Error::Config(format!("interactive attach `{program}` exited with {status}")));
-    }
-    Ok(())
-}
-
-/// Builds the command that resumes `session_id` of `agent_name` in this terminal, its directory, and its environment. A
-/// configured archon runs in the sandbox and as the identity that a woken one has. The aeon has none, so it gets only its sockets.
-fn build_attach_command(
-    agent_name: &str,
-    harness: &str,
-    session_id: &str,
-    archon: Option<&AttachedArchon<'_>>,
-    sandbox_host: &SandboxHost,
-    worktrees: &[ArchonWorktree],
-) -> Result<(Vec<String>, PathBuf, BTreeMap<String, String>)> {
-    if session_id.trim().is_empty() {
-        return Err(Error::Config("agent has no active session ID to resume yet".to_owned()));
-    }
-    let Some(AttachedArchon { config, archon, identity }) = archon else {
-        let env = BTreeMap::from([
-            (BOARD_SOCKET_ENV.to_owned(), agent_socket_path(agent_name)?.display().to_string()),
-            (SWARM_SOCKET_ENV.to_owned(), agent_swarm_socket_path(agent_name)?.display().to_string()),
-            (ARCHON_ENV.to_owned(), agent_name.to_owned()),
-        ]);
-        return Ok((resume_command(harness, session_id, None)?, std::env::current_dir()?, env));
-    };
-    let ArchonLaunch { scope, sandbox, folder } = archon_launch(config, archon, sandbox_host, worktrees)?;
-    let environment = AgentEnvironment::for_archon(&archon.name, &config.agents).to_environment_bundle();
-    let attribution = AttributionCheck::for_setting(environment.declared.model_attribution())?;
-    let resumed = resume_command(harness, session_id, Some(&folder.sessions()))?;
-    let resumed = wrap_with_identity(resumed, identity, &attribution)?;
-    Ok(([scope, sandbox, resumed].concat(), folder.workspace(), BTreeMap::new()))
-}
-
-/// Returns the command that resumes `session_id` in `harness`. A configured archon keeps its sessions in `session_dir`.
-///
-/// Its resumed session compacts only at the model's window, as a woken one does, so that the user's own setting cannot
-/// compact it before its handoff. The pi session loads no extension that compacts it.
-fn resume_command(harness: &str, session_id: &str, session_dir: Option<&Path>) -> Result<Vec<String>> {
-    let compaction = session_dir.map(|_| Compaction::AtModelWindow);
-    match harness {
-        "claude" | "" => {
-            let mut cmd = vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()];
-            cmd.extend(compaction.into_iter().flat_map(|c| ["--autocompact".to_owned(), c.claude_autocompact()]));
-            Ok(cmd)
-        }
-        "antigravity" => {
-            let env = compaction.into_iter().flat_map(|c| ["env".to_owned(), c.agy_override()]);
-            Ok(env.chain(["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()]).collect())
-        }
-        "pi" => {
-            let mut cmd = vec!["pi".to_owned()];
-            if let Some(dir) = session_dir {
-                cmd.extend(["--session-dir".to_owned(), dir.display().to_string()]);
-            }
-            cmd.extend(["--session".to_owned(), session_id.to_owned()]);
-            Ok(cmd)
-        }
-        other => Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
-    }
+    let archon = name.to_owned();
+    call_if_live::<sc::swarm_service::Client, _>(&resolve_swarm_socket_path()?, |service| async move {
+        rpc_open_terminal(&service, &archon).await
+    })
 }
 
 fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {
@@ -997,7 +920,7 @@ mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
     use egregore_swarm_core::ArchonSummary;
 
-    use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
+    use super::{format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
 
     #[test]
     fn parse_alarm_time_accepts_relative_durations_and_timestamps_and_rejects_bad_input() {
@@ -1025,12 +948,12 @@ mod tests {
     }
 
     #[test]
-    fn format_summary_line_and_matches_agent_and_resume_validation_behave_as_expected() {
+    fn a_summary_line_names_the_queue_and_a_log_line_matches_the_archon_that_it_mentions() {
         // Setup
         let summary = ArchonSummary {
             name: "herald".to_owned(),
             lifecycle: "on_demand".to_owned(),
-            state: "warm_idle".to_owned(),
+            state: "sleeping".to_owned(),
             queued_waking: 2,
             queued_passive: 1,
             next_wake_at: None,
@@ -1056,74 +979,12 @@ mod tests {
 
         // Execute
         let line = format_summary_line(&summary);
-        let dir = std::env::temp_dir().join(format!("egregore-attach-test-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        let host = egregore_swarm_runtime::sandbox::SandboxHost {
-            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
-            systemd_run: None,
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            home: dir.join("home"),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
-        let cfg =
-            egregore_factory_rules::daemon::DaemonConfig::parse("[archons.herald]\ncpu_share = 0.05\n").expect("cfg");
-        let identity = super::AgentIdentityConfig::Untouched;
-        let herald = super::AttachedArchon { config: &cfg, archon: &cfg.archons[0], identity };
-        let herald = Some(&herald);
-        let [claude, agy] = ["claude", "antigravity"].map(|harness| {
-            let (argv, _, _) =
-                build_attach_command("herald", harness, "sess-1", herald, &host, &[]).expect("configured attach");
-            argv
-        });
-        let empty_resume = build_attach_command("herald", "claude", "", None, &host, &[]);
-        let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host, &[]);
-        let (pi_argv, pi_cwd, _) =
-            build_attach_command("herald", "pi", "sess-1", herald, &host, &[]).expect("pi attach");
-        let whole = egregore_factory_rules::share::CpuShare::new(1.0).expect("a share");
-        let limited = egregore_swarm_runtime::sandbox::SandboxHost {
-            systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares { cpu: Some(whole), memory: None },
-            ..host.clone()
-        };
-        let (scoped_argv, _, _) =
-            build_attach_command("herald", "pi", "sess-1", herald, &limited, &[]).expect("scoped attach");
-        let (aeon_argv, _, aeon_env) =
-            build_attach_command("aeon", "pi", "sess-1", None, &limited, &[]).expect("aeon attach");
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
         assert!(matches_agent(&matching_text, "herald"));
         assert!(matches_agent(&matching_sentence, "herald"));
         assert!(!matches_agent(&non_matching, "herald"));
-        assert!(claude.windows(2).any(|w| w == ["--autocompact", "1000000"]), "{claude:?}");
-        assert!(agy.iter().any(|w| w == "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"), "{agy:?}");
-        assert_eq!(scoped_argv[0], "/usr/bin/systemd-run");
-        assert!(scoped_argv.join(" ").contains(" -- /usr/bin/bwrap "), "{scoped_argv:?}");
         assert!(!matches_agent(&block_record, "herald"));
-        assert!(empty_resume.is_err());
-        assert!(bad_harness.is_err());
-        assert_eq!(pi_argv[0], "/usr/bin/bwrap");
-        assert!(
-            pi_argv
-                .windows(2)
-                .any(|w| w == ["--session-dir", &dir.join("state/archons/herald/sessions").display().to_string()])
-        );
-        assert!(pi_argv.windows(2).any(|w| w == ["--session", "sess-1"]));
-        assert!(!pi_argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS"), "{pi_argv:?}");
-        let jobs = |share| egregore_swarm_runtime::agent_slice::build_jobs(share).expect("jobs").to_string();
-        let own = jobs(egregore_factory_rules::share::CpuShare::new(0.05).expect("a share"));
-        assert!(scoped_argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own]), "{scoped_argv:?}");
-        assert_eq!(aeon_argv, ["pi", "--session", "sess-1"]);
-        assert!(pi_argv.windows(3).any(|w| w == ["--setenv", "EGREGORE_ARCHON", "herald"]), "{pi_argv:?}");
-        assert_eq!(aeon_env.get("EGREGORE_ARCHON").map(String::as_str), Some("aeon"));
-        assert_eq!(pi_cwd, dir.join("state/archons/herald/workspace"));
-        drop(std::fs::remove_dir_all(&dir));
     }
 }

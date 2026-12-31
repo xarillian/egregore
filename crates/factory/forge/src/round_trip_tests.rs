@@ -7,9 +7,9 @@ use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::{LinearStates, TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FinishedIssues, HeadCi, IssueId, IssueTracker,
-    Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore,
-    StatusSource, StatusState, StatusVerdict, TriageFeedback,
+    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FeedbackVerdict, FinishedIssues, HeadCi, IssueId,
+    IssueTracker, Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy,
+    StageStore, StatusSource, StatusState, StatusVerdict, TriageFeedback,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -302,8 +302,7 @@ fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs()
     assert_eq!(on_forgejo, [Some("2026-12-07T09:00:00Z".to_owned()), None]);
 }
 
-/// A listed pull request whose posted `Review triage` status did not pass, so the listing on GitLab and Forgejo read no
-/// threads.
+/// A listed pull request that could not merge, so the listing on GitLab and Forgejo read no threads.
 fn listed(number: u64) -> OpenPullRequest {
     OpenPullRequest {
         opened_at: None,
@@ -335,15 +334,17 @@ fn every_forge_tells_whether_a_listed_pull_request_has_an_unresolved_thread() {
         ("/api/v4/projects/acme%2Fapp/merge_requests/7/discussions", RESOLVED),
         ("/api/v4/projects/acme%2Fapp/merge_requests/8/discussions", UNRESOLVED),
         (
-            "/api/v1/repos/acme/app/pulls/7/comments",
+            "/api/v1/repos/acme/app/pulls/7/reviews/1/comments",
             r#"[{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":{"login":"dev"}}]"#,
         ),
         (
-            "/api/v1/repos/acme/app/pulls/8/comments",
+            "/api/v1/repos/acme/app/pulls/8/reviews/2/comments",
             r#"[{"id":2,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
                 "path":"src/lib.rs","position":5,"resolver":null}]"#,
         ),
+        ("/api/v1/repos/acme/app/pulls/7/reviews", r#"[{"id":1,"state":"COMMENT"}]"#),
+        ("/api/v1/repos/acme/app/pulls/8/reviews", r#"[{"id":2,"state":"COMMENT"}]"#),
     ]);
     let base = server.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
@@ -683,16 +684,21 @@ fn gitlab_gives_no_size_when_it_leaves_a_file_out_of_the_diff() {
 }
 
 #[test]
-fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edited_it() {
+fn gitlab_reads_the_marked_note_of_its_own_account_back_as_what_issue_triage_said_when_it_last_edited_it() {
     // Setup
-    let server = serving(&[(
-        "/api/v4/projects/acme%2Fapp/issues/7/notes",
-        r#"[{"id":1,"body":"Issue triage was here:\n\n- not this","system":false,"author":{"username":"dev"},
-             "created_at":"2026-12-12T01:00:00Z"},
-            {"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- No criteria",
-             "system":false,"author":{"username":"egregore"},
-             "created_at":"2026-12-12T01:00:00Z","updated_at":"2026-12-13T01:00:00Z"}]"#,
-    )]);
+    let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":1,"body":"Issue triage was here:\n\n- not this","system":false,"author":{"username":"dev"},
+                 "created_at":"2026-12-12T01:00:00Z"},
+                {"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- No criteria",
+                 "system":false,"author":{"username":"egregore"},
+                 "created_at":"2026-12-12T01:00:00Z","updated_at":"2026-12-13T01:00:00Z"},
+                {"id":3,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- Too long",
+                 "system":false,"author":{"username":"dev"},"created_at":"2026-12-14T01:00:00Z"}]"#,
+        ),
+    ]);
     let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
 
     // Execute
@@ -700,7 +706,10 @@ fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edit
 
     // Assert
     let reasons = vec!["No criteria".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
 }
 
@@ -789,16 +798,24 @@ fn linear(server: &MockHttpServer) -> LinearAdapter {
     LinearAdapter::with_graphql_url(LinearAuth::ApiKey("key".to_owned()), server.base_url(), states)
 }
 
+/// Returns a comment on Linear by the account that reads it.
+fn own_comment(body: &str, created_at: &str) -> serde_json::Value {
+    comment_by(&serde_json::json!({ "name": "egregore", "app": true, "isMe": true }), body, created_at)
+}
+
+fn comment_by(user: &serde_json::Value, body: &str, created_at: &str) -> serde_json::Value {
+    serde_json::json!({ "body": body, "createdAt": created_at, "user": user })
+}
+
 #[test]
 fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
     // Setup
-    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
     let sent_back = |reason: &str| format!("Issue triage moved this issue back to Backlog:\n\n* {reason}\n\nFix it.");
     let server = linear_with(&serde_json::json!([
-        comment(&sent_back("Too long"), "2026-12-11T01:00:00Z"),
-        comment(&sent_back("Two features"), "2026-12-13T01:00:00Z"),
-        comment(&sent_back("No criteria"), "2026-12-12T01:00:00Z"),
-        comment("I split it.", "2026-12-14T01:00:00Z"),
+        own_comment(&sent_back("Too long"), "2026-12-11T01:00:00Z"),
+        own_comment(&sent_back("Two features"), "2026-12-13T01:00:00Z"),
+        own_comment(&sent_back("No criteria"), "2026-12-12T01:00:00Z"),
+        own_comment("I split it.", "2026-12-14T01:00:00Z"),
     ]));
 
     // Execute
@@ -806,8 +823,49 @@ fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
 
     // Assert
     let reasons = vec!["Two features".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
+}
+
+#[test]
+fn linear_reads_a_pass_as_the_last_verdict_on_an_issue_that_was_sent_back_before() {
+    // Setup
+    let server = linear_with(&serde_json::json!([
+        own_comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"),
+        own_comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
+    ]));
+
+    // Execute
+    let feedback = linear(&server).triage_feedback(&IssueId::Linear("OPS-7".to_owned())).expect("feedback");
+
+    // Assert
+    assert_eq!(feedback, Some(TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 }));
+}
+
+#[test]
+fn linear_reads_a_verdict_only_from_a_comment_of_its_own_account() {
+    // Setup
+    let accounts = [
+        serde_json::json!({ "name": "dev", "app": false, "isMe": false }),
+        serde_json::json!({ "name": "sync", "app": true, "isMe": false }),
+        serde_json::Value::Null,
+    ];
+    let sent_back = "Issue triage moved this issue back to Backlog:\n\n* No criteria";
+    let mut comments = accounts.map(|user| comment_by(&user, sent_back, "2026-12-14T01:00:00Z")).to_vec();
+    let without_own = linear_with(&comments.clone().into());
+    comments.push(own_comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"));
+    let with_own = linear_with(&comments.into());
+
+    // Execute
+    let issue = IssueId::Linear("OPS-7".to_owned());
+    let read = [without_own, with_own].map(|server| linear(&server).triage_feedback(&issue).expect("feedback"));
+
+    // Assert
+    let passed = TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 };
+    assert_eq!(read, [None, Some(passed)]);
 }
 
 #[test]
@@ -839,6 +897,7 @@ fn linear_moves_an_issue_that_triage_sent_back_to_its_not_ready_state_and_commen
 fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
     // Setup
     let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
         (
             "/api/v4/projects/acme%2Fapp/issues/7/notes",
             r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nold","system":false,"author":{"username":"egregore"},
@@ -862,6 +921,31 @@ fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
 }
 
 #[test]
+fn gitlab_posts_a_note_when_only_another_account_wrote_a_marked_one() {
+    // Setup
+    let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nold","system":false,"author":{"username":"dev"},
+                 "created_at":"2026-12-12T01:00:00Z"}]"#,
+        ),
+    ]);
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    gitlab
+        .mark_not_ready(&IssueId::GitLab(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("sent back");
+
+    // Assert
+    let written = written(&server);
+    let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
+    assert!(note.starts_with("POST /api/v4/projects/acme%2Fapp/issues/7/notes "), "{note}");
+}
+
+#[test]
 fn each_tracker_names_the_status_that_it_shows_for_an_under_specified_issue() {
     // Setup
     let server = serving(&[]);
@@ -875,4 +959,59 @@ fn each_tracker_names_the_status_that_it_shows_for_an_under_specified_issue() {
 
     // Assert
     assert_eq!(statuses, ["Backlog", "egregore:under-specified", "Parked"]);
+}
+
+#[test]
+fn a_pull_request_that_closed_before_a_full_page_of_later_ones_is_still_listed() {
+    // Setup
+    const SINCE: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    let github_pull = |number: u64, closed: &str, updated: &str| {
+        format!(
+            r#"{{"number":{number},"title":"t","head":{{"ref":"h"}},"base":{{"ref":"main"}},"closed_at":"{closed}","updated_at":"{updated}"}}"#
+        )
+    };
+    let later = github_pull(8, "2026-01-03T00:00:00Z", "2026-01-03T00:00:00Z");
+    let missed = github_pull(7, "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z");
+    let before = github_pull(6, "2025-12-30T00:00:00Z", "2025-12-31T00:00:00Z");
+    let github_forge = serving_two_pages(list_of(100, &later), format!("[{missed},{}]", vec![before; 99].join(",")));
+    let merge_request = |iid: u64, state: &str| {
+        format!(
+            r#"{{"iid":{iid},"title":"t","state":"{state}","source_branch":"h","target_branch":"main","closed_at":"2026-01-02T00:00:00Z"}}"#
+        )
+    };
+    let gitlab_forge =
+        serving_two_pages(list_of(100, &merge_request(8, "opened")), format!("[{}]", merge_request(7, "closed")));
+    let github_url = github_forge.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &github_url, format!("{github_url}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", gitlab_forge.base_url()), "tok");
+
+    // Execute
+    let on_github = github.list_closed_pull_requests(SINCE).expect("closed on GitHub");
+    let on_gitlab = gitlab.list_closed_pull_requests(SINCE).expect("closed on GitLab");
+
+    // Assert
+    assert_eq!(on_github.iter().filter(|pr| pr.number == 7).count(), 1);
+    assert!(on_github.iter().all(|pr| pr.number != 6));
+    assert_eq!(on_gitlab.iter().map(|pr| pr.number).collect::<Vec<_>>(), [7]);
+    assert_eq!(github_forge.requests().len(), 2, "GitHub is asked for no page past the first older pull request");
+}
+
+#[test]
+fn github_lists_every_pull_request_that_closed_in_the_second_of_the_cursor_across_pages() {
+    // Setup
+    const SINCE: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    let closed_at_the_cursor = |number: u64| {
+        format!(
+            r#"{{"number":{number},"title":"t","head":{{"ref":"h"}},"base":{{"ref":"main"}},"closed_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}}"#
+        )
+    };
+    let forge = serving_two_pages(list_of(100, &closed_at_the_cursor(8)), list_of(1, &closed_at_the_cursor(7)));
+    let url = forge.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &url, format!("{url}/graphql"), "tok");
+
+    // Execute
+    let closed = github.list_closed_pull_requests(SINCE).expect("closed");
+
+    // Assert
+    assert!(closed.iter().any(|pr| pr.number == 7), "the second page is read");
 }

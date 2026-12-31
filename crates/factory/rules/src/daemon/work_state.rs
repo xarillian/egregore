@@ -15,7 +15,7 @@ mod agreement;
 mod tests;
 
 pub use blocking::blocking_requests;
-pub use condition::{Condition, Repair, WaitsOn};
+pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -312,7 +312,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             ImplementingAgent::Stalled(stalled) => Some(world.stall_with_operator(stalled).map_or_else(
                 || {
                     let working = Condition::working_at(stalled.run.stage);
-                    Wait::unless_held(self.slots.stall_hold(world, stalled), Some(working))
+                    Wait::unless_held(self.slots.follow_up_hold(world, stalled), Some(working))
                 },
                 Wait::Now,
             )),
@@ -471,8 +471,9 @@ impl<'p, 'w> Pass<'p, 'w> {
                 waits.push(Wait::Now(Condition::CiInconclusive { conclusion: conclusion.clone() }));
             }
         }
-        // The lints wait for CI to pass, so CI that did not says nothing of them until they posted a status.
-        if pr.lints.is_some() && matches!(pr.ci, HeadCi::Failed(_) | HeadCi::Other(_)) {
+        // The lints start once CI passes, so a status on any other head comes from an earlier run of its CI. It holds while
+        // CI repeats, and `passed_waits` reads it once CI has passed.
+        if pr.lints.is_some() && pr.ci != HeadCi::Passed {
             waits.extend(lints_condition(world, project, pr).map(Wait::Now));
         }
         waits.extend(repair_due.map(|due| {

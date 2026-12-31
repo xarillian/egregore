@@ -489,6 +489,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         Resource::LintReports,
         Resource::PickupIssues,
         Resource::FailingSince,
+        Resource::MentionedIssues,
     ];
 
     // Execute
@@ -506,6 +507,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
             Resource::FailedRuns,
             Resource::PickupIssues,
             Resource::FailingSince,
+            Resource::MentionedIssues,
         ]
     );
 }
@@ -637,4 +639,18 @@ fn an_archon_that_may_not_change_the_project_is_barred_although_another_archon_m
             assert_eq!(view.fingerprinted_agent(&owned.fingerprint), expected, "{archon}");
         });
     }
+}
+
+#[test]
+fn a_harness_that_did_not_start_an_agent_is_out_for_new_agents_only_and_does_not_cool_down() {
+    // Setup
+    let mut overlay = PassOverlay::default();
+
+    // Execute
+    overlay.fail_start("claude");
+
+    // Assert
+    assert_eq!(overlay.harnesses_not_starting.iter().collect::<Vec<_>>(), ["claude"]);
+    assert!(overlay.harnesses_not_resuming.is_empty());
+    assert!(overlay.cooling_harnesses.is_empty());
 }

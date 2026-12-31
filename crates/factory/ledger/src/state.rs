@@ -8,8 +8,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
-    PullRequestEnding, PullRequestObservation, RepoId, RunWork, StallOutcome, StallRecord, StalledRun, StateStore,
-    StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
+    PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StallOutcome, StallRecord,
+    StalledRun, StateStore, StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
@@ -63,12 +63,20 @@ impl StateStore for SqliteLedger {
         super::stalls::open_stalls(&self.conn)
     }
 
+    fn record_resume_timeout(&self, id: u64) -> Result<()> {
+        super::stalls::record_resume_timeout(&self.conn, id)
+    }
+
     fn record_resume_failure(&self, id: u64, reason: &str) -> Result<()> {
         super::stalls::record_resume_failure(&self.conn, id, reason)
     }
 
     fn record_stall_question(&self, id: u64, thread: &str) -> Result<()> {
         super::stalls::record_stall_question(&self.conn, id, thread)
+    }
+
+    fn record_sent_back(&self, id: u64) -> Result<()> {
+        super::stalls::record_sent_back(&self.conn, id)
     }
 
     fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()> {
@@ -127,6 +135,26 @@ impl StateStore for SqliteLedger {
             )
             .db()?;
         newest.map(sql_to_epoch).transpose()
+    }
+
+    fn recorded_open_pull_requests(&self, repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT number, CAST(strftime('%s', updated_at) AS INTEGER) FROM pull_requests
+                 WHERE repo = ?1 AND state = ?2 ORDER BY number",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![repo.to_string(), OPEN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter()
+            .map(|(number, at)| {
+                Ok(RecordedPullRequest { number: pr_number_from_sql(number)?, recorded_at: sql_to_epoch(at)? })
+            })
+            .collect()
     }
 
     fn observe_waits(&self, repo: &RepoId, waits: &[WaitObservation], at: u64) -> Result<Vec<Change>> {

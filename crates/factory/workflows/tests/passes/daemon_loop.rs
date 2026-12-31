@@ -259,8 +259,10 @@ fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
 }
 
 #[test]
-fn a_paused_or_stopped_factory_with_work_ready_writes_to_no_forge_tracker_or_agent() -> TestResult {
-    for standby in [DaemonPollingState::Paused, DaemonPollingState::Stopped] {
+fn a_paused_or_stopped_factory_with_work_ready_does_none_of_it_and_only_a_paused_one_gives_the_aeon_its_mail()
+-> TestResult {
+    for (standby, mailed) in [(DaemonPollingState::Paused, vec!["send t-aeon"]), (DaemonPollingState::Stopped, vec![])]
+    {
         // Setup
         let factory = Factory::new("[aeon]\n", "[review]\nauto_merge = \"squash\"\n")?;
         factory.app.file(42, "Load the manifest");
@@ -278,21 +280,24 @@ fn a_paused_or_stopped_factory_with_work_ready_writes_to_no_forge_tracker_or_age
             controller.polling_changed(standby, &mut inhibitor);
             controller.stand_by();
             controller.stand_by();
-            let asked = (factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings());
-            on_standby = Some((asked, factory.log.with(" fault ")));
+            on_standby = Some((factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings()));
+            assert_eq!(factory.log.with(" fault "), Vec::<String>::new());
             set_polling(&factory, controller, DaemonPollingState::Polling)?;
             controller.tick(&mut inhibitor);
             Ok(())
         })?;
 
         // Assert
-        assert_eq!(on_standby, Some(((Vec::new(), Vec::new(), 0), Vec::new())), "{standby:?}");
+        let (writes_on_standby, journal_on_standby, namings) = on_standby.ok_or("the controller stood by")?;
+        assert_eq!((writes_on_standby, namings), (Vec::new(), 0), "{standby:?}");
+        assert_eq!(journal_on_standby, mailed, "{standby:?}");
         let (writes, journal) = (factory.writes(), factory.worktrees.take_journal());
         for write in ["claim_issue", "merge_pull_request"] {
             assert!(writes.iter().any(|call| call == write), "{standby:?}, {write} was ready: {writes:?}");
         }
         assert!(journal.iter().any(|entry| entry == "launch implement"), "{standby:?}: {journal:?}");
-        assert!(journal.iter().any(|entry| entry == "send t-aeon"), "{standby:?}, the aeon had news: {journal:?}");
+        let is_mailed_now = journal.iter().any(|entry| entry == "send t-aeon");
+        assert_eq!(is_mailed_now, mailed.is_empty(), "{standby:?}, the aeon has news once: {journal:?}");
     }
     Ok(())
 }
@@ -364,6 +369,85 @@ fn a_pull_request_closed_unmerged_while_paused_returns_its_issue_after_a_resume(
     assert_eq!(while_paused, Some(Vec::new()));
     assert_eq!(factory.writes(), ["set_stage"]);
     assert_eq!(factory.log.with("PR 7 closed without merging").len(), 1, "{:?}", factory.log.with(""));
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_closed_unmerged_while_no_daemon_ran_returns_its_issue_once_a_daemon_that_starts_paused_resumes()
+-> TestResult {
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    factory.app.open_pull_request(7, 42);
+    factory.pass(900)?;
+    factory.app.abandon_all(1_000);
+    factory.restart();
+    let mut inhibitor = Inhibitor::default();
+    let mut while_paused = None;
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.stand_by();
+        controller.stand_by();
+        while_paused = Some(factory.writes());
+        controller.tick(&mut inhibitor);
+    })?;
+
+    // Assert
+    assert_eq!(while_paused, Some(Vec::new()));
+    assert_eq!(factory.writes(), ["set_stage"]);
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_closed_unmerged_while_no_daemon_ran_returns_its_issue_after_a_first_pass_that_could_not() -> TestResult
+{
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    factory.app.open_pull_request(7, 42);
+    factory.pass(900)?;
+    factory.app.abandon_all(1_000);
+    factory.restart();
+
+    // Execute
+    factory.app.tracker.refuse_moves(Some("HTTP 502"));
+    factory.pass(1_100)?;
+    let after_refusal = factory.writes();
+    factory.app.tracker.refuse_moves(None);
+    factory.pass(1_200)?;
+
+    // Assert
+    assert_eq!(after_refusal, Vec::<String>::new());
+    assert_eq!(factory.writes(), ["set_stage"]);
+    Ok(())
+}
+
+#[test]
+fn a_first_pass_that_fails_for_a_project_keeps_its_cursor_at_the_oldest_close_or_else_at_the_time_of_the_read()
+-> TestResult {
+    // Setup
+    let mut with_a_close = Factory::new("", "")?;
+    with_a_close.app.file(42, "Load the manifest");
+    with_a_close.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    with_a_close.app.open_pull_request(7, 42);
+    with_a_close.pass(900)?;
+    with_a_close.app.abandon_all(1_000);
+    with_a_close.restart();
+    with_a_close.app.tracker.refuse_moves(Some("HTTP 502"));
+    let without_a_close = Factory::new("", "")?;
+    without_a_close.app.file(43, "Save the manifest");
+    without_a_close.app.tracker.refuse_claims(Some("HTTP 502"));
+
+    // Execute
+    with_a_close.pass(1_100)?;
+    without_a_close.pass(1_100)?;
+
+    // Assert
+    assert_eq!(with_a_close.closed_prs_cursor()?, Some(1_000));
+    assert_eq!(without_a_close.closed_prs_cursor()?, Some(1_100));
     Ok(())
 }
 
@@ -440,10 +524,6 @@ fn question_with_operator(agent: &str) -> OpenRequest {
     asked
 }
 
-fn recorded_blocking(factory: &Factory) -> TestResult<Vec<Vec<BlockingRequest>>> {
-    Ok(factory.specs.blocking.lock().map_err(|err| err.to_string())?.clone())
-}
-
 #[test]
 fn a_pass_and_an_observation_while_paused_tell_the_board_which_requests_hold_work() -> TestResult {
     // Setup
@@ -451,14 +531,14 @@ fn a_pass_and_an_observation_while_paused_tell_the_board_which_requests_hold_wor
     let agents = implementing(&factory, &[42])?;
     factory.herdr.turn(&agents[0], "idle");
     factory.specs.set_open_requests(vec![question_with_operator(&agents[0])])?;
-    let before = recorded_blocking(&factory)?.len();
+    let before = factory.recorded_blocking().len();
 
     // Execute
     factory.pass(1_060)?;
     driven(&factory, |controller| controller.stand_by())?;
 
     // Assert
-    let recorded = recorded_blocking(&factory)?.split_off(before);
+    let recorded = factory.recorded_blocking().split_off(before);
     let asked = [BlockingRequest::Question("q-1".to_owned())];
     assert_eq!(recorded, [asked.clone(), asked]);
     Ok(())
@@ -478,7 +558,7 @@ fn a_pass_that_could_not_read_a_project_tells_the_board_nothing() -> TestResult 
     })?;
 
     // Assert
-    assert_eq!(recorded_blocking(&factory)?, [Vec::new()]);
+    assert_eq!(factory.recorded_blocking(), [Vec::new()]);
     Ok(())
 }
 
@@ -891,20 +971,20 @@ fn an_agent_that_continues_after_a_long_stop_gets_a_whole_stall_window() -> Test
 }
 
 #[test]
-fn a_pass_already_under_way_at_pause_holds_the_aeons_mail() -> TestResult {
+fn a_pass_already_under_way_at_stop_holds_the_aeons_mail() -> TestResult {
     // Setup
     let factory = Factory::new("[aeon]\n", "")?;
     factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
-    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_000)?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
 
     // Execute
     factory.pass(1_000)?;
-    let while_paused = factory.worktrees.take_journal();
+    let while_stopped = factory.worktrees.take_journal();
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_100)?;
     factory.pass(1_100)?;
 
     // Assert
-    assert_eq!(while_paused, Vec::<String>::new());
+    assert_eq!(while_stopped, Vec::<String>::new());
     assert_eq!(factory.worktrees.take_journal(), ["send t-aeon"]);
     Ok(())
 }
@@ -1053,6 +1133,23 @@ fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
     let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
     let priorities: Vec<_> = issues.into_iter().map(|issue| (issue.id, issue.priority)).collect();
     assert_eq!(priorities, [("acme/app#41".to_owned(), Some("soon".to_owned())), ("acme/app#42".to_owned(), None)]);
+    Ok(())
+}
+
+#[test]
+fn a_published_issue_has_the_labels_of_its_tracker() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.labels = vec!["bug".to_owned(), "ui".to_owned()]);
+    let published = Published::new("work-labels");
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    let item = published.work.find("acme/app#42", DaemonPollingState::Polling).flatten().ok_or("not published")?;
+    assert_eq!(item.issue.labels, ["bug", "ui"]);
     Ok(())
 }
 

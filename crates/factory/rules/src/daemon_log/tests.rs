@@ -23,8 +23,9 @@ use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
     FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
-    OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StallOutcome, StallRecord,
-    StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
+    OpenPullRequest, PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage, StallOutcome,
+    StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation,
+    WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -278,7 +279,7 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
             "PR 7 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "#11 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "PR 7 told: archon herald (the conflict of pull request #7 with main) [app]",
-            "PR 7 agent: hibernated archon herald (its sandbox does not mount new.toml read-only) [app]",
+            "PR 7 agent: closed the terminal of archon herald (its sandbox does not mount new.toml read-only) [app]",
         ]
     );
 }
@@ -445,13 +446,10 @@ fn each_usage_limit_a_harness_reports_is_stored_with_only_the_reset_time_it_gave
         rested_at: 100,
     };
     let (known, unknown) = (aeon(Some("claude")), aeon(None));
-    let refused =
-        |harness, cause| DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at: 7, reason: "no", cause };
     let events = [
         DaemonEvent::AeonPausedAtUsageLimit { pause: &known, cooldown_ends_at: 1_800 },
         DaemonEvent::AeonPausedAtUsageLimit { pause: &unknown, cooldown_ends_at: 1_800 },
-        refused("pi", RefusalCause::UsageLimit),
-        refused("antigravity", RefusalCause::StartTimeout),
+        DaemonEvent::HarnessRateLimited { harness: "pi", cooldown_ends_at: 7, reason: "no" },
         DaemonEvent::AeonModelRateLimited { harness: "codex", model: "fable", cooldown_ends_at: 7, reason: "429" },
     ];
     let (ledger, records) = (Ledger::default(), Records::default());
@@ -482,12 +480,7 @@ fn a_limit_names_when_it_ends() {
 
     // Execute
     let agent = line(&DaemonEvent::AgentPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 7_000 });
-    let harness = line(&DaemonEvent::HarnessRateLimited {
-        harness: "claude",
-        cooldown_ends_at: 7,
-        reason: "429",
-        cause: RefusalCause::UsageLimit,
-    });
+    let harness = line(&DaemonEvent::HarnessRateLimited { harness: "claude", cooldown_ends_at: 7, reason: "429" });
     let model = line(&DaemonEvent::AeonModelRateLimited {
         harness: "claude",
         model: "fable",
@@ -780,11 +773,19 @@ impl StateStore for Ledger {
         Ok(Vec::new())
     }
 
+    fn record_resume_timeout(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn record_resume_failure(&self, _: u64, _: &str) -> Result<()> {
         Ok(())
     }
 
     fn record_stall_question(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_sent_back(&self, _: u64) -> Result<()> {
         Ok(())
     }
 
@@ -838,6 +839,10 @@ impl StateStore for Ledger {
 
     fn issues_read_until(&self, _repo: &RepoId, _source: &str) -> Result<Option<u64>> {
         Ok(None)
+    }
+
+    fn recorded_open_pull_requests(&self, _repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
+        Ok(Vec::new())
     }
 
     fn observe_waits(&self, _repo: &RepoId, _waits: &[WaitObservation], _at: u64) -> Result<Vec<Change>> {

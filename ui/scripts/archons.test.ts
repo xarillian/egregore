@@ -6,8 +6,8 @@ import { load, named, schema, source } from "./test-support";
 const { addFallback, approve, needsApproval, partsOf, removeFallback, rowsOf } =
   await load("archons", "rows.js", "({ addFallback, approve, needsApproval, partsOf, removeFallback, rowsOf })",
     { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s, slotCells });
-const { about, ago, refusedName, sender, sessionRefusal, status, wakeLines, wakeRefusal } =
-  await load("archons", "states.js", "({ about, ago, refusedName, sender, sessionRefusal, status, wakeLines, wakeRefusal })");
+const { about, ago, refusedName, sender, sessionRefusal, status, terminalOf, wakeLines, wakeRefusal } =
+  await load("archons", "states.js", "({ about, ago, refusedName, sender, sessionRefusal, status, terminalOf, wakeLines, wakeRefusal })");
 
 const APP = "acme/app";
 const CONFIG = "/home/config.toml";
@@ -54,6 +54,19 @@ test("the archons are listed by place and by name, with those of the draft among
   expect(v.archons(APP).map(({ name }: any) => name)).toEqual(["a-note", "docs"]);
   expect(called(v, "scribe").isNew).toBe(true);
   expect(called(v, "triage").isNew).toBeFalsy();
+});
+
+test("a new archon of a project gets the name that egregore reads its file under", () => {
+  const nameIn = (project: string, name: string) => {
+    const v = new Values();
+    v.load({ places: [place(null, CONFIG, {}, []), place(project, "/app/.agents/egregore.toml", {}, [])], error: null });
+    return v.addArchon(project, name);
+  };
+
+  expect(nameIn("Acme/my_app", "docs")).toBe("acme__my_app__docs");
+  expect(nameIn("acme/app.js", "docs")).toBe("acme__app___2e-js__docs");
+  expect(nameIn("acme/_app", "docs")).toBe("acme_____5f-app__docs");
+  expect(nameIn("acme/a__b", "release_")).toBe("acme__a___5f-___5f-b__release___5f-");
 });
 
 test("a new archon is one change, also after its settings and prompt change", () => {
@@ -388,7 +401,7 @@ test("the first plain line of a prompt says what its archon is for, also before 
 });
 
 const read = (activity: object | null = null, changes: object[] = []) => ({
-  running: true, archons: activity ? [{ name: "triage", state: "sleeping", has_session: false, next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
+  running: true, archons: activity ? [{ name: "triage", state: "sleeping", next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
 });
 
 test("the status of an archon follows its state, the daemon, its next wake, and its events", () => {
@@ -402,29 +415,41 @@ test("the status of an archon follows its state, the daemon, its next wake, and 
     [triage, read({ state: "working" }), "polling", "Working"],
     [triage, read({ state: "starting" }), "polling", "Working"],
     [triage, read({}, [wake]), "polling", "Working"],
-    [triage, read({ state: "attached" }), "polling", "In your session"],
     [triage, read(), null, "Asleep until the daemon starts"],
     [triage, { ...read({ state: "working" }, [wake]), running: false }, null, "Asleep until the daemon starts"],
-    [triage, read({}), "paused", "Asleep until the daemon starts"],
+    [triage, read({}), "stopped", "Asleep until the daemon starts"],
+    [triage, read({}), "paused", "Asleep until you message it"],
     [{ ...triage, error: "no" }, read(), "polling", "Off"],
     [triage, read({ next_wake_at: at }), "polling", "Wakes in 5 min"],
-    [triage, read({ state: "warm_idle", next_wake_at: at - 10 * MINUTE }), "polling", "Wakes in 1 min"],
+    [triage, read({ next_wake_at: at - 10 * MINUTE }), "polling", "Wakes in 1 min"],
     [triage, read({ next_wake_at: at + 60 * MINUTE }), "polling", "Wakes at 10:05"],
     [watches, read({ state: "error" }), "polling", "Asleep until the next event"],
     [triage, read({}), "polling", "Asleep until you message it"],
   ] as const) expect(status(of, seen, polling, at - 5 * MINUTE)).toBe(shown);
 });
 
-test("an archon is not woken while it is awake, and its session is not opened while it works or has none", () => {
+test("an archon is not woken while it works or the daemon holds its wakes back", () => {
   const triage = called(values(), "triage");
 
   expect(wakeRefusal(triage, read({}), "polling")).toBe(null);
-  expect(wakeRefusal(triage, read({ state: "attached" }), "polling")).toBe("It is already awake");
+  expect(wakeRefusal(triage, read({}), "paused")).toBe(null);
+  expect(wakeRefusal(triage, read({ state: "working" }), "polling")).toBe("It is already awake");
   expect(wakeRefusal(triage, read(), null)).toBe("The daemon is not running");
-  expect(wakeRefusal(triage, read({}), "paused")).toBe("The daemon is paused");
-  expect(sessionRefusal(triage, read({ has_session: true }))).toBe(null);
-  expect(sessionRefusal(triage, read({ has_session: true, state: "working" }))).toBe("It is working");
-  expect(sessionRefusal(triage, read({}))).toBe("It has no session yet");
+  expect(wakeRefusal(triage, read({}), "stopped")).toBe("The daemon is stopped");
+});
+
+test("the session of an archon opens in the live terminal with its label, or in one that the daemon starts", () => {
+  // Setup
+  const triage = called(values(), "triage");
+  const labelled = (address: string, state: string, archon: string) => ({ address, state, labels: { "egregore.archon": archon } });
+  const terminals = [{ address: "t1", state: "live" }, labelled("t2", "finished", "triage"), labelled("t3", "live", "docs"), labelled("t4", "live", "triage")];
+
+  // Execute and Assert
+  expect(terminalOf(terminals, triage).address).toBe("t4");
+  expect(terminalOf(terminals.slice(0, 3), triage)).toBe(undefined);
+  expect(sessionRefusal(triage, read({}))).toBe(null);
+  expect(sessionRefusal(triage, read())).toBe("It has not started yet");
+  expect(sessionRefusal(triage, { ...read({}), running: false })).toBe("The daemon is not running");
 });
 
 test("a name that egregore cannot use is refused with the reason", () => {

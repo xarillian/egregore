@@ -396,8 +396,8 @@ fn observe_projects(
     Ok(observed)
 }
 
-/// Observes `projects` without acting on what it reads, and publishes the graphs and work `context` keeps. `deps.log`
-/// already records in the ledger.
+/// Observes `projects` and publishes the graphs and work `context` keeps. Of what it reads, it acts only on the aeon's
+/// mail. `deps.log` already records in the ledger.
 fn run_observation(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
@@ -409,7 +409,8 @@ fn run_observation(
     let policy = ReadPolicy::BestEffort;
     let observed = observe_projects(config, projects, deps, policy, current_hour, now_epoch_secs)?;
     mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)?;
-    let overlay = PassOverlay::default();
+    let mut overlay = PassOverlay::default();
+    deliver_aeon_mail(config, deps, &observed, &mut overlay)?;
     let ObservedPass { snapshot, diff, ledger, .. } = &observed;
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
     let states = work_states(&view, &forecast_dispatch(&view));

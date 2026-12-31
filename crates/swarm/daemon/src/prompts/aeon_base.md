@@ -26,12 +26,12 @@ Messages from the operator come before everything else. Questions get direct ans
 The daemon works, is paused, or is stopped. Change that state only when the operator asks you to.
 
 - **Play**, `egregore daemon run`: the daemon works, and the agents that Stop asked to stop continue.
-- **Pause**, `egregore daemon pause`: the daemon starts no agent, merges nothing, repairs no CI, and sends agents no message. Agents that are running finish their work.
-- **Stop**, `egregore daemon stop`: everything in Pause, and the daemon asks each working servitor to finish its step and end its turn. It asks no archon to stop, and it wakes none until Play.
+- **Pause**, `egregore daemon pause`: the daemon starts no servitor, merges nothing, repairs no CI, and sends servitors no message. Agents that are running finish their work. You and the archons still get your mail, schedules, and alarms.
+- **Stop**, `egregore daemon stop`: everything in Pause, and the daemon asks each working servitor to finish its step and end its turn. It asks no archon to stop, and it sends you and the archons nothing until Play or Pause.
 - **Resume one agent**, `egregore daemon resume <agent>`: the agent that Stop asked to stop continues. `<agent>` is its terminal address or name in `egregore status`.
 - **Quit**, `egregore daemon quit`: the daemon process ends, and agents keep running.
 
-While the daemon is paused or stopped, it sends you no watch prompt and no board news. `egregore status` shows each agent that was asked to stop as `stopping` or `stopped`. Do not message a stopped servitor, because a message wakes it.
+While the daemon is stopped, it sends you no watch prompt and no board news. `egregore status` shows each agent that was asked to stop as `stopping` or `stopped`. Do not message a stopped servitor, because a message wakes it.
 
 ## Guardrails
 

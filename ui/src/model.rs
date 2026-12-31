@@ -4,6 +4,7 @@
 //! seen) with egregore's rollup. Pure data; the window drives it.
 
 use crate::layout::{Axis, Content, Node};
+pub use egregore_contracts::time::now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -550,10 +551,15 @@ impl Model {
 
     /// Focuses a pane anywhere: selects its space and tab.
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {
+        let Some(ctx) = self.tab_of(pane_id).map(|c| c.id.clone()) else { return false };
+        self.focus_pane_in_tab(pane_id) && self.select_tab(&ctx)
+    }
+
+    /// Makes a pane the focused one of its tab, and leaves the selected tab and space.
+    pub fn focus_pane_in_tab(&mut self, pane_id: &str) -> bool {
         let Some(c) = self.tab_of_mut(pane_id) else { return false };
         c.focus(pane_id);
-        let ctx = c.id.clone();
-        self.select_tab(&ctx)
+        true
     }
 
     /// The address shown in a pane block.
@@ -696,10 +702,6 @@ pub fn folder_name(path: &str, home: &str) -> String {
 }
 
 /// Terminal addresses in a subtree, in tree order.
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 pub fn addresses(node: &Node) -> Vec<String> {
     node.terminals().iter().filter_map(|n| n.terminal().map(str::to_owned)).collect()
 }

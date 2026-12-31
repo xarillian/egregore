@@ -29,10 +29,11 @@ export function found(read, archon) {
 
 const isWorking = ({ activity, isWaking }) => isWaking || ["starting", "working"].includes(activity?.state);
 
-export function isAwake(read, archon) {
-  const now = found(read, archon);
-  return isWorking(now) || now.activity?.state === "attached";
-}
+export const isAwake = (read, archon) => isWorking(found(read, archon));
+
+// The terminal that the session of an archon is open in. Its label tells it from every other.
+export const terminalOf = (terminals, archon) =>
+  terminals.find(({ state, labels }) => state === "live" && labels?.["egregore.archon"] === archon.full_name);
 
 const clock = at => {
   const date = new Date(at);
@@ -44,10 +45,9 @@ export function status(archon, read, polling, now = Date.now()) {
   if (archon.isNew) return "Not saved";
   const seen = found(read, archon);
   if (isWorking(seen)) return "Working";
-  if (seen.activity?.state === "attached") return "In your session";
-  if (polling !== "polling") return "Asleep until the daemon starts";
+  if (polling !== "polling" && polling !== "paused") return "Asleep until the daemon starts";
   if (archon.error) return "Off";
-  if (!seen.activity) return "Starts with the daemon's next pass";
+  if (!seen.activity) return "Starts in a few seconds";
   const at = seen.activity.next_wake_at;
   if (at !== null) {
     const minutes = Math.max(1, Math.ceil((at - now) / MINUTE));
@@ -59,15 +59,14 @@ export function status(archon, read, polling, now = Date.now()) {
 // Why the archon cannot be woken now, or null.
 export function wakeRefusal(archon, read, polling) {
   if (isAwake(read, archon)) return "It is already awake";
-  if (polling === "paused") return "The daemon is paused";
-  return polling === "polling" && found(read, archon).activity ? null : "The daemon is not running";
+  if (polling === "stopped") return "The daemon is stopped";
+  return polling !== null && found(read, archon).activity ? null : "The daemon is not running";
 }
 
-// Why the session of the archon cannot be opened now, or null.
+// Why the session of an archon without a terminal cannot be opened now, or null.
 export function sessionRefusal(archon, read) {
-  const seen = found(read, archon);
-  if (isWorking(seen)) return "It is working";
-  return seen.activity?.has_session ? null : "It has no session yet";
+  if (!read.running) return "The daemon is not running";
+  return found(read, archon).activity ? null : "It has not started yet";
 }
 
 export function ago(at, now = Date.now()) {

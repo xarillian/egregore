@@ -1,6 +1,6 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
-//! daemon may already have it. Changes of the board, changes of the daemon, and metrics queries each have a queue and a
-//! socket of their own, so that Pause waits behind neither a slow board nor a slow query.
+//! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, and
+//! metrics queries each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
 use super::{
     Act, Failure,
     json::{
@@ -14,10 +14,10 @@ use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, MetricsQuery, NewEngagementEvent,
     ReactionKind, RemindWhen, Result, ThreadId, VerdictKind, WorkReactionKind, divining_capnp as dc,
-    factory_capnp as fc, rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_message_archon, rpc_query_metrics,
-    rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction,
-    rpc_send_again, rpc_undo, rpc_undo_archon_change, rpc_undo_polling, rpc_undo_work_reaction, rpc_wake_archon,
-    swarm_capnp as sc,
+    factory_capnp as fc, rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_message_archon, rpc_open_terminal,
+    rpc_query_metrics, rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder,
+    rpc_remove_work_reaction, rpc_send_again, rpc_undo, rpc_undo_archon_change, rpc_undo_polling,
+    rpc_undo_work_reaction, rpc_wake_archon, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 pub(super) enum Action {
     Board(BoardAction),
     Daemon(DaemonAction),
+    OpenTerminal(String),
     Metrics(MetricsQuery),
 }
 
@@ -135,6 +136,7 @@ impl TryFrom<Act> for Action {
             Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
             Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
             Act::WakeArchon { name } => Self::Daemon(DaemonAction::WakeArchon(name)),
+            Act::OpenArchonTerminal { name } => Self::OpenTerminal(name),
             Act::MessageArchon { name, text } => Self::Daemon(DaemonAction::MessageArchon(name, text)),
             Act::DismissMail { name, item } => Self::Daemon(DaemonAction::DismissMail(name, item)),
             Act::QueryMetrics { sql, since, project } => Self::Metrics(MetricsQuery { sql, since, project }),
@@ -274,6 +276,11 @@ pub(super) async fn change_daemon(client: &sc::swarm_service::Client, action: &D
         }
         DaemonAction::UndoArchonChange(id) => rpc_undo_archon_change(client, *id).await.map(|()| Value::Null),
     }
+}
+
+/// Returns what `openArchonTerminal` resolves with.
+pub(super) async fn open_terminal(client: &sc::swarm_service::Client, archon: &String) -> Result<Value> {
+    rpc_open_terminal(client, archon).await.map(Value::String)
 }
 
 /// Returns what `queryMetrics` resolves with.

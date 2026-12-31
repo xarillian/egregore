@@ -1,12 +1,11 @@
 // The top of the page of an archon: its name, what it does now, and what you can do with it.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { archons, daemon, wakeArchon } from "egregore";
+import { archons, daemon, openArchonTerminal, wakeArchon } from "egregore";
 import { notify, panes, run, terminals } from "herdr";
 import { archonMark } from "./list.js";
 import { approve, needsApproval } from "./rows.js";
-import { isAwake, sessionRefusal, status, wakeRefusal } from "./states.js";
-import { same } from "./values.js";
+import { isAwake, sessionRefusal, status, terminalOf, wakeRefusal } from "./states.js";
 
 export const failed = title => error => notify({ title, body: error.message, level: "error" });
 
@@ -22,12 +21,16 @@ const pollingNow = () => {
 
 const aeonTerminal = () => terminals().find(terminal => terminal.state === "live" && terminal.labels?.["egregore.role"] === "aeon");
 
-// Opens the session of an archon in a tab, or shows the tab that has it.
-function openSession({ name, full_name }) {
-  const argv = ["egregore", "archon", "attach", full_name];
-  const opened = terminals().find(terminal => terminal.state === "live" && same(terminal.argv, argv));
-  if (opened) showTerminal(opened.address);
-  else run("tab.new", { name, argv });
+// How long the window may take to list a terminal that the daemon has just started.
+const LISTED_WITHIN = 3000;
+const LOOK_EVERY = 50;
+
+// Shows the terminal of an archon. The daemon starts it first when none is open, and it then continues the same session.
+async function openSession(archon, cx) {
+  const open = terminalOf(terminals(), archon);
+  const address = open?.address ?? await openArchonTerminal(archon.full_name);
+  for (let waited = 0; waited < LISTED_WITHIN && !terminalOf(terminals(), archon); waited += LOOK_EVERY) await cx.sleep(LOOK_EVERY);
+  showTerminal(address);
 }
 
 export class Header {
@@ -46,9 +49,11 @@ export class Header {
       return [this.button("archon-session", "Open session", () => showTerminal(terminal.address), terminal ? null : "The aeon is not running")];
     }
     if (archon.isNew) return [];
+    const refusal = terminalOf(terminals(), archon) ? null : sessionRefusal(archon, read);
+    const open = cx => cx.spawn(cx => openSession(archon, cx).catch(failed(`Could not open the session of ${archon.name}`)));
     return [
       this.button("archon-wake", "Wake now", () => { wakeArchon(archon.full_name).catch(failed(`Could not wake ${archon.name}`)); }, wakeRefusal(archon, read, pollingNow())),
-      this.button("archon-session", "Open session", () => openSession(archon), sessionRefusal(archon, read)),
+      this.button("archon-session", "Open session", open, refusal),
     ];
   }
 

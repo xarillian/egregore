@@ -11,9 +11,9 @@ use egregore_contracts::{
 };
 
 use crate::{
-    AgentAlarm, AlarmStatus, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonState,
-    ArchonSummary, ArchonWake, BatchOutcome, ItemClosure, MailboxPriority, PeerRole, RpcEnqueueOutcome,
-    RpcMailboxItemRequest, TriggerKind,
+    AgentAlarm, AlarmStatus, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonState, ArchonSummary,
+    ArchonWake, BatchOutcome, ItemClosure, MailboxPriority, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    TriggerKind,
 };
 
 pub fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
@@ -468,7 +468,6 @@ pub fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::
 pub fn write_archon_activity(mut builder: sc::archon_activity::Builder<'_>, activity: &ArchonActivity) {
     builder.set_name(&activity.name);
     builder.set_state(activity.state.as_str());
-    builder.set_has_session(activity.session == ArchonSession::Kept);
     if let Some(at) = activity.next_wake_at {
         builder.set_has_next_wake_at(true);
         builder.set_next_wake_at(at);
@@ -486,7 +485,6 @@ pub fn read_archon_activity(reader: sc::archon_activity::Reader<'_>) -> capnp::R
     Ok(ArchonActivity {
         name: reader.get_name()?.to_string()?,
         state: ArchonState::parse(reader.get_state()?.to_str()?).map_err(capnp::Error::from)?,
-        session: if reader.get_has_session() { ArchonSession::Kept } else { ArchonSession::Missing },
         next_wake_at: reader.get_has_next_wake_at().then_some(reader.get_next_wake_at()),
         mail: reader.get_mail()?.iter().map(read_archon_mail).collect::<capnp::Result<_>>()?,
         wakes: reader.get_wakes()?.iter().map(read_archon_wake).collect::<capnp::Result<_>>()?,
@@ -756,26 +754,17 @@ mod properties {
     }
 
     fn archon_activity() -> impl Strategy<Value = ArchonActivity> {
-        let states = vec![
-            ArchonState::Sleeping,
-            ArchonState::Starting,
-            ArchonState::Working,
-            ArchonState::WarmIdle,
-            ArchonState::Attached,
-            ArchonState::Error,
-        ];
+        let states = vec![ArchonState::Sleeping, ArchonState::Starting, ArchonState::Working, ArchonState::Error];
         (
             any::<String>(),
             select(states),
-            select(vec![ArchonSession::Kept, ArchonSession::Missing]),
             any::<Option<u64>>(),
             prop::collection::vec(archon_mail(), 0..4),
             prop::collection::vec(archon_wake(), 0..4),
         )
-            .prop_map(|(name, state, session, next_wake_at, mail, wakes)| ArchonActivity {
+            .prop_map(|(name, state, next_wake_at, mail, wakes)| ArchonActivity {
                 name,
                 state,
-                session,
                 next_wake_at,
                 mail,
                 wakes,

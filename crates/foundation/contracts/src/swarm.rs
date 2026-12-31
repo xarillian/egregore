@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,17 @@ pub const DAEMON_ROLE_VALUE: &str = "daemon";
 /// Terminal label naming the harness the aeon runs on. It is not [`HARNESS_LABEL`], because that label claims a harness
 /// slot and the aeon holds none.
 pub const AEON_HARNESS_LABEL: &str = "egregore.aeon-harness";
+
+/// Terminal label naming the archon that runs in the terminal. An archon's terminal has no [`HARNESS_LABEL`], because
+/// that label claims a harness slot and an archon holds none.
+pub const ARCHON_LABEL: &str = "egregore.archon";
+/// Terminal label naming the harness that an archon runs on.
+pub const ARCHON_HARNESS_LABEL: &str = "egregore.archon-harness";
+/// Terminal label carrying a hash of the command that an archon's terminal started with, without its session and its
+/// first message. The daemon replaces a terminal whose hash is out of date.
+pub const ARCHON_LAUNCH_LABEL: &str = "egregore.archon-launch";
+/// How long the daemon takes at most to open the terminal of an archon. The server of a local model starts the slowest.
+pub const OPEN_TERMINAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -334,6 +346,12 @@ pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
     by_name || by_label
 }
 
+/// Returns the archon that runs in `terminal`. The label decides, because Herdr's name for the terminal can be shortened.
+#[must_use]
+pub fn archon_in(terminal: &TerminalInfo) -> Option<&str> {
+    terminal.labels.get(ARCHON_LABEL).map(String::as_str)
+}
+
 /// Returns the name the agent in `terminal` goes by on the board: `aeon` for the aeon, whatever its terminal is called,
 /// and its terminal's name for an agent the daemon launched.
 #[must_use]
@@ -398,8 +416,11 @@ pub enum HookProfile {
     /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
     #[default]
     TaskBranch,
-    /// Archon (long-lived persistent agent) hook set (`Secrets`, `Filter`) without task-branch guard or stop gates.
+    /// Hook set of an archon (`Start`, `Secrets`, `Filter`), without the guard and stop gates of a task branch. `Start`
+    /// only reports the session, so that the daemon can resume one whose turns called no tool.
     Archon,
+    /// Hook set of the aeon (`Secrets`, `Filter`). `Start` would set `core.hooksPath` in the operator's own checkout.
+    Aeon,
 }
 
 /// Whether an agent receives Herdr subagent orchestration instructions.
@@ -530,22 +551,27 @@ pub enum LaunchOutcome {
         terminal_address: String,
         tab: TabNaming,
     },
+    /// The harness said it is at a usage or rate limit.
     RateLimited {
         reason: String,
-        cause: RefusalCause,
+    },
+    /// A new agent did not start working in time. No terminal of the launch is left.
+    NotStarted {
+        reason: String,
     },
     /// The harness could not continue the session that the launch names. No terminal of the launch is left.
     NotResumed {
         reason: String,
+        cause: NotResumedCause,
     },
 }
 
-/// Why a launch counts as rate-limited, which starts a cooldown either way.
+/// Why a launch did not continue its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusalCause {
-    /// The harness said it is at a usage or rate limit.
-    UsageLimit,
-    /// The terminal did not start working in time, for a reason egregore does not know.
+pub enum NotResumedCause {
+    /// The harness ended, or the transcript of the session is gone.
+    SessionLost,
+    /// The session did not start working in time. A machine under load can cause this, so another try can work.
     StartTimeout,
 }
 
@@ -960,9 +986,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState, HARNESS_LABEL,
-        PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo, advance_activity,
-        board_name, is_busy_status, is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState,
+        HARNESS_LABEL, PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo,
+        advance_activity, archon_in, board_name, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -993,6 +1019,20 @@ mod tests {
             since: 500,
             pressure: vec![PressureSpan { from: 400, until: 500 }, PressureSpan { from: 490, until: 600 }],
         }
+    }
+
+    #[test]
+    fn the_label_of_a_terminal_names_its_archon_even_when_herdr_shortened_the_terminals_name() {
+        // Setup
+        let labels = BTreeMap::from([(ARCHON_LABEL.to_owned(), "acme-app-herald".to_owned())]);
+        let labelled = TerminalInfo { labels, ..terminal("t1", Some("herald-1a2b3c"), "done") };
+        let named_alike = terminal("t2", Some("acme-app-herald"), "done");
+
+        // Execute
+        let archons = [&labelled, &named_alike].map(archon_in);
+
+        // Assert
+        assert_eq!(archons, [Some("acme-app-herald"), None]);
     }
 
     #[test]

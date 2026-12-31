@@ -43,14 +43,6 @@ pub struct ArchonSummary {
     pub last_batch_outcome: String,
 }
 
-/// Session coordinates returned by `PersistentAgentControl::prepareAttach`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachPreparation {
-    pub session_id: String,
-    pub harness: String,
-    pub model: String,
-}
-
 /// Whether `set_mute` adds or removes a peer from the quiet list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MuteAction {
@@ -63,20 +55,12 @@ pub enum MuteAction {
 pub struct ArchonActivity {
     pub name: String,
     pub state: ArchonState,
-    pub session: ArchonSession,
     /// When the archon wakes next, in seconds since the epoch, or `None` when no known time wakes it.
     pub next_wake_at: Option<u64>,
     /// The pending items, newest first.
     pub mail: Vec<ArchonMail>,
     /// The last wakes, newest first.
     pub wakes: Vec<ArchonWake>,
-}
-
-/// Whether an archon has a session that the operator can open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchonSession {
-    Kept,
-    Missing,
 }
 
 /// A pending mailbox item of an archon.

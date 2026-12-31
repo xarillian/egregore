@@ -69,6 +69,29 @@ esac
     Ok(path)
 }
 
+/// A fake `hc` that lists each agent it ran as a working terminal, with the labels it ran with.
+fn fake_hc_listing_its_agents(dir: &TempRepo) -> Result<PathBuf> {
+    create_executable_script(
+        &dir.path,
+        "fake_hc.sh",
+        r#"#!/usr/bin/env sh
+set -eu
+runs="$(dirname "$0")/hc_runs"
+agent() {
+  labels=$(sed -n 's/^\(egregore\.[a-z_]*\)=\(.*\)$/"\1":"\2"/p' "$runs" 2>/dev/null | paste -sd, -)
+  printf '{"address":"t10","name":"agent","cwd":"/wt","state":"live","status":{"state":"working"},"labels":{%s}}' "$labels"
+}
+case "$1" in
+  ls) if [ -e "$runs" ]; then echo "{\"terminals\":[$(agent)]}"; else echo '{"terminals":[]}'; fi ;;
+  run) printf '%s\n' "$@" >> "$runs" ;;
+  get) agent ;;
+  kill|rm) exit 0 ;;
+esac
+"#,
+    )?;
+    Ok(dir.path.join("fake_hc.sh"))
+}
+
 fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
     let mut raw = String::from(
         "[harnesses.claude]\ndaytime_slots = 4\nnighttime_slots = 4\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
@@ -109,7 +132,7 @@ fn green_ci() -> (u16, String) {
 #[test]
 fn restart_after_failed_claim_retries_claim_without_relaunching() {
     let (_bare, work) = setup_repo("restart-idempotency").expect("setup");
-    let hc_bin = fake_hc(&work).expect("fake hc");
+    let hc_bin = fake_hc_listing_its_agents(&work).expect("fake hc");
     let fail_claim = Arc::new(AtomicBool::new(true));
     let fail_claim_srv = Arc::clone(&fail_claim);
 
@@ -131,7 +154,9 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
                 200,
                 serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
             ),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => {
+                (200, "[]".to_owned())
+            }
             _ => (404, "{}".to_owned()),
         }
     })

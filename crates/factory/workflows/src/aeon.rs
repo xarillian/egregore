@@ -1,6 +1,6 @@
 //! Factory domain prompt section, usage-limit cooldown, and mail delivery for the `aeon` persistent agent.
 
-use egregore_contracts::{Cooldown, PromptSection, board_name};
+use egregore_contracts::{Cooldown, DaemonPollingState, PromptSection, board_name};
 use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, is_aeon_terminal};
 use egregore_factory_rules::aeon_mail::question_letter;
 use egregore_factory_rules::aeon_pause::{AeonPause, aeon_harness};
@@ -102,7 +102,7 @@ pub(crate) fn cool_down_limited_aeon(
 /// Tells the running aeon the questions servitors have put to it and what was said on the threads it started or to
 /// `@aeon`, in one message.
 ///
-/// While polling is paused or stopped, the mail waits. A failed send is logged and retried on the next pass.
+/// While polling is stopped, the mail waits. A failed send is logged and retried on the next pass or observation.
 ///
 /// # Errors
 ///
@@ -123,9 +123,9 @@ pub(crate) fn deliver_aeon_mail(
     if mail.is_empty() {
         return Ok(());
     }
-    // Read the state just before the send, so a Pause or Stop that lands during a pass still holds the mail.
+    // Read the state just before the send, so a Stop that lands during a pass still holds the mail.
     let polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
-    if polling.stands_by() {
+    if polling == DaemonPollingState::Stopped {
         return Ok(());
     }
     if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&mail)))?.is_none() {

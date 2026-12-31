@@ -102,13 +102,14 @@ const running = {
     { address: "a3", state: "live", parent: "a1", labels: { "egregore.stage": "spec", "egregore.issue": "ENG-12" } },
     { address: "a4", state: "live", labels: { "egregore.role": "aeon" } },
     { address: "a5", state: "live", labels: { "egregore.role": "daemon" } },
+    { address: "a6", state: "live", labels: { "egregore.archon": "acme__app___2e-js__docs" } },
   ],
 };
 
 test("search names each running agent as the sidebar does", () => {
   const args = [running.terminals, running.agents, running.panes, running.spaces] as const;
   expect(paletteRows(...args)).toEqual(sidebarRows(...args));
-  expect(sidebarRows(...args).map((r: any) => r.name)).toEqual(["aeon", "impl-528", "fix login"]);
+  expect(sidebarRows(...args).map((r: any) => r.name)).toEqual(["aeon", "docs", "impl-528", "fix login"]);
 });
 
 test("search finds a page, an issue by its number or its title, a space, and an agent by its work or its title, and Enter runs it", () => {
