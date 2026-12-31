@@ -96,6 +96,8 @@ On GitLab and Linear, a move to `Ready` stands only when the maintainer made it.
 
 `issues_passing_pickup` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
 
+`count_passing_pickup` returns how many open issues pass the filter, whatever their stage. Here the filter's `status` counts. `pickup_choices` returns what the open issues offer a filter: how many there are, their labels, who opened them, and the statuses of the tracker, which are empty on GitLab and Forgejo. Both read every page, and both leave out the same closed issues, Linear's duplicates included. The Filter panel of the [[Desktop window#Home page|window]] asks for both, and no pass of the daemon does.
+
 `list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
 
 `pull_request_size` gives the lines a pull request adds and removes, for the Inbox:
