@@ -7,6 +7,7 @@ use std::time::Duration;
 use egregore_contracts::work::{Step, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
+use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{
@@ -796,7 +797,7 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
     let pause = || factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001).expect("pause");
     // A sweep writes its first line once it asked an agent.
-    let log = ActsOnceDue { is_due: &|| true, act: &pause };
+    let log = ActsOnceDue { is_due: &|_| true, act: &pause };
 
     // Execute
     ask_agents_to_stop(&factory.herdr, &factory.ledger, &log, 1_000)?;
@@ -815,7 +816,7 @@ fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_age
     factory.app.file(42, "Load the manifest");
     factory.app.file(43, "Draw the graph");
     let pause = || factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001).expect("pause");
-    let has_launched = || !factory.herdr.launched_issues().is_empty();
+    let has_launched = |_: &DaemonEvent<'_>| !factory.herdr.launched_issues().is_empty();
     let log = ActsOnceDue { is_due: &has_launched, act: &pause };
     let deps = DaemonDeps { log: &log, ..factory.deps() };
 

@@ -332,7 +332,7 @@ fn unheard_while_open(world: &WorldView<'_>, work: &MentionedWork) -> Unheard {
 }
 
 /// Returns whether a spec agent works on the submitted spec of `work`, or has a denied one to revise, in any project
-/// where the work is the same.
+/// where the work is the same. The agent of a paused issue revises nothing until a resume.
 fn has_spec_agent_at_work(world: &WorldView<'_>, work: &MentionedWork) -> bool {
     let MentionedWork::Issue(repo, issue) = work else { return false };
     let mut projects = world.snapshot.projects.iter().map(|project| &project.repo);
@@ -342,7 +342,8 @@ fn has_spec_agent_at_work(world: &WorldView<'_>, work: &MentionedWork) -> bool {
 fn is_spec_agent_at_work(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
     let Some(spec) = world.awaiting_handover(repo, issue) else { return false };
     let is_running = |agent: &TerminalInfo| !agent.status_state.is_empty() && !is_errored(agent);
-    let has_work = |agent: &TerminalInfo| spec.denied_ruling().is_some() || world.is_terminal_busy(agent);
+    let revises = spec.denied_ruling().is_some() && !world.is_paused(repo, issue);
+    let has_work = |agent: &TerminalInfo| revises || world.is_terminal_mid_turn(agent);
     world.agents_on(repo, issue, AgentStage::Spec).any(|agent| is_running(agent) && has_work(agent))
 }
 
@@ -436,8 +437,9 @@ mod tests {
     };
     use crate::config::TrackerKind;
     use crate::daemon::effect::Effect;
+    use crate::daemon::overrule::is_overruled;
     use crate::daemon::reconciler::{BoardMailDelivery, MentionNotices, Reconciler as _};
-    use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
+    use crate::daemon::world::testing::{empty_project, passed_pr, paused_issue, queued_issue};
     use crate::daemon::world::{
         FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MentionedIssue, Observed, PassOverlay,
         REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -628,10 +630,15 @@ mod tests {
         };
         let writer =
             |status: &str| vec![TerminalInfo { status_state: status.to_owned(), ..spec_agent("acme/app", "#12") }];
-        let notice = |terminals: Vec<TerminalInfo>, review: SpecReview| {
+        let texts = |terminals: Vec<TerminalInfo>, review: SpecReview, ledger: LedgerSnapshot| {
             let mut snapshot = world(terminals);
             snapshot.projects[0].issues = Observed::Fresh(vec![listed("acme/app", IssueId::GitHub(12))]);
-            notice_texts(&snapshot, &with_spec(unheard(&["issue-12"]), "acme/app", IssueId::GitHub(12), review))
+            notice_texts(&snapshot, &with_spec(ledger, "acme/app", IssueId::GitHub(12), review))
+        };
+        let notice = |terminals, review| texts(terminals, review, unheard(&["issue-12"]));
+        let paused_notice = |terminals, review| {
+            let issue_choices = paused_issue(repo("acme/app"), IssueId::GitHub(12));
+            texts(terminals, review, LedgerSnapshot { issue_choices, ..unheard(&["issue-12"]) })
         };
 
         // Execute
@@ -639,19 +646,22 @@ mod tests {
             notice(writer("working"), SpecReview::WithAeon),
             notice(writer("working"), denied()),
             notice(writer("idle"), denied()),
+            paused_notice(writer("working"), SpecReview::WithAeon),
         ];
         let without_work = [
             notice(writer("idle"), SpecReview::WithAeon),
             notice(writer("error"), denied()),
             notice(writer(""), denied()),
             notice(Vec::new(), denied()),
+            paused_notice(writer("idle"), denied()),
+            paused_notice(writer("idle"), SpecReview::WithAeon),
         ];
 
         // Assert
         let named = "A spec agent is working on the spec of #12. The implementing agent gets this reply.";
-        assert_eq!(working, [[named], [named], [named]]);
+        assert_eq!(working, [[named]; 4]);
         let unnamed = "No agent is working on #12. The next one gets this reply.";
-        assert_eq!(without_work, [[unnamed], [unnamed], [unnamed], [unnamed]]);
+        assert_eq!(without_work, [[unnamed]; 6]);
     }
 
     #[test]
@@ -716,21 +726,28 @@ mod tests {
         let mut snapshot = world(Vec::new());
         let pr = OpenPullRequest { body: "Closes #12".to_owned(), ..passed_pr(7, "fix/loader") };
         snapshot.projects[0].open_prs = Observed::Fresh(vec![passed_pr(6, "fix/other"), pr]);
+        let fingerprint = Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint");
         let ledger = LedgerSnapshot {
+            fingerprints: BTreeMap::from([((repo("acme/app"), IssueId::GitHub(12)), fingerprint.clone())]),
             archon_worktrees: vec![ArchonWorktree {
                 repo: repo("acme/app"),
                 branch: "fix/loader".to_owned(),
                 archon: "herald".to_owned(),
                 path: PathBuf::from("/archons/herald/worktrees/fix-loader"),
-                fingerprint: Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint"),
+                fingerprint,
             }],
             ..unheard(&["issue-12", "pr-6", "pr-7"])
         };
         let project = "[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\n";
         let allowed = format!("{project}implement_in = [\"acme/app\"]\n");
 
+        let paused = paused_issue(repo("acme/app"), IssueId::GitHub(12));
+
         // Execute
         let intents = seen(&allowed, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
+        let overruled = seen(&allowed, &snapshot, &ledger, |view| {
+            intents.iter().map(|intent| is_overruled(view, &paused, &BTreeMap::new(), intent)).collect::<Vec<_>>()
+        });
         let barred = seen(project, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
         let barred_reception = seen(project, &snapshot, &ledger, |view| described(view, &naming(&[]), "pr-7"));
 
@@ -738,12 +755,13 @@ mod tests {
         let mailed: Vec<_> = intents
             .into_iter()
             .map(|intent| {
-                let Effect::MailLetter { archon, letter } = &intent.effect else { panic!("not a letter: {intent:?}") };
-                (archon.clone(), letter.addressees.clone())
+                let Effect::MailLetter { owned, letter } = &intent.effect else { panic!("not a letter: {intent:?}") };
+                (owned.archon.clone(), letter.addressees.clone())
             })
             .collect();
         let under = |subject: &str| ("herald".to_owned(), BTreeSet::from([subject.to_owned()]));
         assert_eq!(mailed, [under("@issue-12"), under("@pr-7")]);
+        assert_eq!(overruled, [true, true], "a pause during the pass keeps the letters back");
         assert_eq!(barred, []);
         assert_eq!(barred_reception, Some(("acme/app".to_owned(), "waits".to_owned())));
     }

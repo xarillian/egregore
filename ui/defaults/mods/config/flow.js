@@ -27,7 +27,8 @@ function outline(width, height) {
   return PathBuilder.stroke(2).dash_array([4, 4]).move_to(1, 1).line_to(width - 1, 1).line_to(width - 1, height - 1).line_to(1, height - 1).close().build();
 }
 
-// Opens the Filter panel of Home on a project. Home follows each new `at`, so asking for the same project again works too.
+// Opens the Filter panel of Home, which has a draft of its own, on a project that is saved. Home follows each new `at`, so
+// asking for the same project again works too.
 function openFilter(project) {
   setShared("home.filter", { project, at: (shared("home.filter")?.at ?? 0) + 1 });
   run("page.open", { name: "Home" });
@@ -99,10 +100,16 @@ export class Flow {
       .when(Boolean(what), el => el.child(div().mt(6).mb(10).line_height(1.5).child(what)))
       .when(place !== null && step.isOff(v, place), el => el.child(div().mb(10).text_color(t.muted).child(`Off in ${this.page.shortName(place)}.`)))
       .when(warning !== null, el => el.child(controls.alert(warning ?? "")))
-      .when(step.id === "queue" && place !== null, el => el.child(h_flex().child(controls.button("open-filter", "Open the filter", () => openFilter(place)))))
+      .when(step.id === "queue" && place !== null, el => el.child(this.filterLink()))
       .children(this.rows(step).map(row => controls.row(row, { isStacked: true })))
       .when(kind !== null, el => el.child(h_flex().mt(12).child(controls.button("step-rules", `${count} ${one}${count === 1 ? "" : "s"}`, () => this.page.go(place, step.page)))))
       .when(sent.length > 0, el => el.child(div().mt(22).mb(4).text_size(16).font_semibold().child("Prompts")).children(sent.map(prompt => prompts.row(prompt))));
+  }
+
+  filterLink() {
+    const { t, v, place, controls } = this.page;
+    if (!v.live.some(({ project }) => project === place)) return div().id("filter-unsaved").text_color(t.muted).child("Save the project to set its filter.");
+    return h_flex().child(controls.button("open-filter", "Open the filter", () => openFilter(place)));
   }
 
   isWide() {

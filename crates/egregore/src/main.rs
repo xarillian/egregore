@@ -110,7 +110,7 @@ enum Commands {
     /// Draw each project's dependency graph from its tracker.
     Graph(commands::graph::GraphArgs),
     /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
-    /// schema, explain).
+    /// show, schema, explain).
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigAction,

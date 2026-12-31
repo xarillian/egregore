@@ -154,9 +154,14 @@ impl IssueChoiceStore for SqliteLedger {
     fn drop_choices_of_closed_issues(&self, repo: &RepoId) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
         for table in ["issue_choices", "issue_changes"] {
+            // `pull_requests.issue` holds `7` where the other tables hold `#7`.
             let sql = format!(
                 "DELETE FROM {table} WHERE repo = ?1
-                 AND issue IN (SELECT issue FROM issues WHERE repo = ?1 AND state = 'closed')"
+                 AND issue IN (SELECT issue FROM issues WHERE repo = ?1 AND state = 'closed')
+                 AND ltrim(issue, '#') NOT IN (
+                     SELECT CAST(issue AS TEXT) FROM pull_requests
+                     WHERE repo = ?1 AND state = 'open' AND issue IS NOT NULL
+                 )"
             );
             tx.execute(&sql, [repo.to_string()]).db()?;
         }

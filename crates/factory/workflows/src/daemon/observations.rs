@@ -215,8 +215,8 @@ fn observed_agent(
 }
 
 /// Records the issues that each project's tracker updated since the last read, and drops what the operator chose about
-/// those that closed. A tracker that cannot be read is logged
-/// and read again in the next pass, since only the published tables hold these issues.
+/// those that closed and have no open pull request. A tracker that cannot be read is logged and read again in the next
+/// pass, since only the published tables hold these issues.
 pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>]) -> Result<()> {
     for ProjectHandle { repo, tracker, config, .. } in projects {
         let source = issue_source(config);

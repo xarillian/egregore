@@ -128,9 +128,9 @@ export class AnsweringPage {
     });
   }
 
-  errorBar(t, id) {
+  errorBar(t, id, failure = this.failure) {
     return div().id(id).w_full().flex_none().px(this.barPadding).py(10).border_b(1).border_color(t.border)
-      .text_color(t.red_text).child(this.failure);
+      .text_color(t.red_text).child(failure);
   }
 
   // ---------- Acting on the board ----------

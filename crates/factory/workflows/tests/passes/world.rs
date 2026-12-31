@@ -410,6 +410,18 @@ pub(crate) struct Tracker {
 }
 
 impl Tracker {
+    /// Reports GitLab issue `number` as `state` since `updated_at` to each read of the updated issues, and no other.
+    pub(crate) fn update(&self, number: u64, state: IssueState, updated_at: u64) {
+        *lock(&self.updated) = vec![TrackedIssue {
+            id: IssueId::GitLab(number),
+            title: "Load the manifest".to_owned(),
+            state,
+            opened_at: 100,
+            closed_at: (state == IssueState::Closed).then_some(updated_at),
+            updated_at,
+        }];
+    }
+
     /// Closes issue `number`, which leaves the open listing.
     pub(crate) fn close(&self, number: u64) {
         self.remove(number);
@@ -1037,8 +1049,8 @@ pub(crate) struct Herdr {
     resume_failure: Mutex<Option<(NotResumedCause, String)>>,
     /// Why every launch is refused, if it is.
     launch_refusal: Mutex<Option<String>>,
-    /// Why no new agent starts in time, while set.
-    start_timeout: Mutex<Option<String>>,
+    /// The harnesses on which no new agent starts in time.
+    hanging: Mutex<BTreeSet<String>>,
     journal: Journal,
 }
 
@@ -1137,9 +1149,9 @@ impl Herdr {
         *lock(&self.launch_refusal) = Some(reason.to_owned());
     }
 
-    /// Starts no new agent in time, with `reason` as the text of the timeout, or starts them again.
-    pub(crate) fn hang_at_start(&self, reason: Option<&str>) {
-        *lock(&self.start_timeout) = reason.map(str::to_owned);
+    /// Starts no new agent in time on `harnesses`, and starts them again on every other harness.
+    pub(crate) fn hang_at_start(&self, harnesses: &[&str]) {
+        *lock(&self.hanging) = harnesses.iter().map(|&harness| harness.to_owned()).collect();
     }
 
     /// Refuses to resume any session, because of `cause` and with `reason` as its text.
@@ -1210,8 +1222,8 @@ impl HarnessLauncher for Herdr {
         if let Some((cause, reason)) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
             return Ok(LaunchOutcome::NotResumed { reason, cause });
         }
-        if let Some(reason) = lock(&self.start_timeout).clone() {
-            return Ok(LaunchOutcome::NotStarted { reason });
+        if lock(&self.hanging).contains(&spec.harness) {
+            return Ok(LaunchOutcome::NotStarted { reason: "did not enter `working`".to_owned() });
         }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
@@ -1601,15 +1613,15 @@ pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, Stri
     Ok((factory, agent))
 }
 
-/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
+/// Runs `act` at each event for which `is_due`, as the operator may choose at any time.
 pub(crate) struct ActsOnceDue<'a> {
-    pub(crate) is_due: &'a dyn Fn() -> bool,
+    pub(crate) is_due: &'a dyn Fn(&DaemonEvent<'_>) -> bool,
     pub(crate) act: &'a dyn Fn(),
 }
 
 impl DaemonLog for ActsOnceDue<'_> {
-    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
-        if (self.is_due)() {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        if (self.is_due)(event) {
             (self.act)();
         }
         Ok(())

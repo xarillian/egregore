@@ -59,6 +59,7 @@ impl ScopePhase {
     }
 }
 
+#[derive(Clone)]
 struct Frame {
     window: *mut Window,
     app: *mut App,
@@ -257,6 +258,23 @@ fn enter_with_runtime_opt(
     });
 
     (CallScopeGuard { _private: () }, generation)
+}
+
+/// Rebinds the current host call to the view that owns a task, with the authority that the task started under.
+///
+/// The call that settles a promise resumes the task that waited for it, so the running view can be another one. What the
+/// task starts then would end with that other view, and redraw it.
+pub(crate) fn enter_owner(
+    view: Entity<ScriptView>,
+    policy: Rc<Policy>,
+    application: Option<Rc<ApplicationGeneration>>,
+) -> Option<CallScopeGuard> {
+    STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        let frame = stack.last()?.clone();
+        stack.push(Frame { view: Some(view), policy, application, ..frame });
+        Some(CallScopeGuard { _private: () })
+    })
 }
 
 /// Lets the innermost frame answer for an earlier call's `cx` as well as its own.

@@ -149,6 +149,35 @@ fn a_task_redraws_the_copy_that_started_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn work_that_a_resumed_task_starts_redraws_the_copy_of_that_task(cx: &mut TestAppContext) {
+    let starts =
+        ["cx.spawn(async (cx) => { await cx.sleep(1); cx.notify(); })", "cx.timer.after(1, (cx) => cx.notify())"];
+    for (number, start) in starts.into_iter().enumerate() {
+        let source = format!(
+            "import {{ View }} from \"gpui-kit\";\n{SHARED}\n\
+             export default class Copy extends View {{\n\
+               init(_props, cx) {{\n\
+                 this.number = globalThis.copies = (globalThis.copies ?? 0) + 1;\n\
+                 if (this.number === 1) cx.spawn(async (cx) => {{ await globalThis.gate.p; {start}; }});\n\
+                 else cx.timer.after(10, () => globalThis.fire());\n\
+               }}\n\
+               render() {{ return `copy ${{this.number}}`; }}\n\
+             }}\n"
+        );
+        let mut app = App::new(cx, &format!("nested-owner-{number}"), &source);
+        let copies = app.copies(2);
+        let (first, second) = (&copies[0], &copies[1]);
+        app.text(first);
+        app.text(second);
+
+        app.settle();
+
+        assert!(app.dirty(first), "the copy whose task called {start} must redraw");
+        assert!(!app.dirty(second), "the copy that woke the task must not redraw for {start}");
+    }
+}
+
+#[gpui::test]
 fn a_timer_that_stops_itself_still_redraws(cx: &mut TestAppContext) {
     let source = "import { View } from \"gpui-kit\";\n\
          export default class Clock extends View {\n\
