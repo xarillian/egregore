@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::state::{id_to_sql, sql_to_id};
-use super::{DbResult as _, SqliteLedger, StateReader, issue_tracker_kind, write_transaction};
+use super::{DbResult as _, SqliteLedger, StateReader, write_transaction};
 
 /// An issue that the ledger has as open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl IssueChoiceStore for SqliteLedger {
     fn bring_back_removed(&self, repo: &RepoId, undo: UndoTime) -> Result<Vec<IssueChange>> {
         let tx = write_transaction(&self.conn)?;
         let chosen = read_chosen_issues(&tx)?;
-        let removed = chosen.iter().filter(|((owner, _), chosen)| owner == repo && chosen.choice.is_removed());
+        let removed = chosen.iter().filter(|((owner, _), chosen)| owner == repo && chosen.is_left_out());
         let changes = removed
             .map(|((_, issue), _)| record_change(&tx, repo, issue, IssueAction::BringBack, undo))
             .collect::<Result<_>>()?;
@@ -164,7 +164,7 @@ impl IssueChoiceStore for SqliteLedger {
     }
 }
 
-/// Settles the earlier change of `issue`, records `action`, and applies it unless it waits.
+/// Settles or replaces the earlier change of `issue`, records `action`, and applies it unless it waits.
 fn record_change(
     tx: &Transaction<'_>,
     repo: &RepoId,
@@ -172,10 +172,10 @@ fn record_change(
     action: IssueAction,
     undo: UndoTime,
 ) -> Result<IssueChange> {
-    if let Some(earlier) = change_of(tx, repo, issue)?.filter(|change| change.state == IssueChangeState::Waiting) {
+    if let Some(earlier) = change_of(tx, repo, issue)?.filter(|change| change.is_settled_by(action.kind())) {
         apply(tx, earlier)?;
     }
-    let kind = issue_tracker_kind(issue).as_str();
+    let kind = issue.tracker().as_str();
     let key = params![repo.to_string(), kind, issue.to_string()];
     tx.execute("DELETE FROM issue_changes WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3", key).db()?;
     let before = stored_choice(tx, repo, issue)?.unwrap_or_default();
@@ -230,7 +230,7 @@ fn apply(tx: &Transaction<'_>, change: IssueChange) -> Result<IssueChange> {
 fn write_choice(tx: &Transaction<'_>, repo: &RepoId, issue: &IssueId, choice: &IssueChoice) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO issue_choices (repo, tracker_kind, issue, choice_json) VALUES (?1, ?2, ?3, ?4)",
-        params![repo.to_string(), issue_tracker_kind(issue).as_str(), issue.to_string(), to_json(choice)?],
+        params![repo.to_string(), issue.tracker().as_str(), issue.to_string(), to_json(choice)?],
     )
     .map(drop)
     .db()
@@ -240,7 +240,7 @@ fn stored_choice(conn: &Connection, repo: &RepoId, issue: &IssueId) -> Result<Op
     let json: Option<String> = conn
         .query_row(
             "SELECT choice_json FROM issue_choices WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3",
-            params![repo.to_string(), issue_tracker_kind(issue).as_str(), issue.to_string()],
+            params![repo.to_string(), issue.tracker().as_str(), issue.to_string()],
             |row| row.get(0),
         )
         .optional()
@@ -268,7 +268,7 @@ fn change_with(conn: &Connection, id: u64) -> Result<Option<IssueChange>> {
 }
 
 fn change_of(conn: &Connection, repo: &RepoId, issue: &IssueId) -> Result<Option<IssueChange>> {
-    let kind = issue_tracker_kind(issue).as_str().to_owned();
+    let kind = issue.tracker().as_str().to_owned();
     let key = [repo.to_string(), kind, issue.to_string()];
     Ok(changes(conn, "WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3", key)?.into_iter().next())
 }

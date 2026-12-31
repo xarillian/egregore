@@ -295,6 +295,12 @@ impl Executor<'_> {
         if attempt("read daemon polling state", self.paused())? {
             return Ok(Applied::Paused);
         }
+        // The model can take longer than the operator takes to remove the issue or to start it without triage.
+        let chosen_now = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
+        let key = (repo.clone(), issue_id.clone());
+        if chosen_now.get(&key) != self.observed.ledger.issue_choices.get(&key) {
+            return Ok(Applied::Overruled);
+        }
         let published = publish_judgement(project.tracker, &judgement, repo, &project.config, stores);
         let outcome = attempt("triage issue", published)?;
         let applied = match &outcome {

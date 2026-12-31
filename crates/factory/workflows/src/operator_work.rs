@@ -190,7 +190,12 @@ impl OperatorWorkSource<'_> {
         let issue = IssueId::parse_for_tracker(&node.key, self.project.tracker).ok()?;
         let marked = node.status.eq_ignore_ascii_case(self.handle.tracker.under_specified_status())
             || self.project.listed_issue(&issue).is_some_and(|listed| self.project.left_judged_in_place(listed));
-        (marked && !self.is_started(&issue)).then_some(issue)
+        (marked && !self.is_started(&issue) && !self.is_answered(&issue)).then_some(issue)
+    }
+
+    /// Returns whether the operator removed or started `issue`.
+    fn is_answered(&self, issue: &IssueId) -> bool {
+        self.view.chosen(&self.handle.repo, issue).is_some_and(|chosen| chosen.is_left_out() || chosen.has_start())
     }
 
     fn is_started(&self, issue: &IssueId) -> bool {

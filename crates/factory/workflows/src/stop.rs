@@ -10,8 +10,10 @@ use egregore_factory_rules::daemon::world::is_busy_status;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    DaemonPollingState, HarnessLauncher, IssueId, LedgerStore, RepoId, StopRequest, TerminalInfo,
+    ChosenIssue, DaemonPollingState, HarnessLauncher, IssueId, LedgerStore, RepoId, StopRequest, TerminalInfo,
 };
+
+use crate::work_registry::WorkRegistry;
 
 /// Asks each working agent that the daemon launched to stop, once, and only while polling is stopped. It skips an agent
 /// that already has a stop request, open or resumed. A resting agent has no step to finish, and the aeon is not a
@@ -95,6 +97,13 @@ pub struct IssueAgents {
 }
 
 impl IssueAgents {
+    /// Returns `issue` with the agents that `registry` has on it, or with none when nothing is published.
+    #[must_use]
+    pub fn on(repo: RepoId, issue: IssueId, registry: Option<&WorkRegistry>) -> Self {
+        let seen = registry.map(|registry| registry.agents_on(&repo, &issue)).unwrap_or_default();
+        Self { repo, issue, seen }
+    }
+
     /// Returns whether the agent in `terminal` works on the issue.
     #[must_use]
     pub fn work_in(&self, terminal: &TerminalInfo) -> bool {
@@ -133,6 +142,50 @@ pub fn pause_issue(
         // A request that the operator resumed would keep the new one out.
         ledger.clear_stop_request(&terminal.address)?;
         ask_to_stop(launcher, ledger, &log, (terminal, &agent), now_epoch_secs)?;
+    }
+    Ok(())
+}
+
+/// Asks each working agent of every paused issue to stop, unless it has a stop request, open or resumed. Repeated calls
+/// reach an agent that a pass launched as the pause landed, one whose terminal refused the message, and one that woke by
+/// itself.
+///
+/// # Errors
+///
+/// Returns an error if the terminals cannot be listed, or the ledger or the log cannot be read or written.
+pub fn ask_agents_of_paused_issues(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    registry: Option<&WorkRegistry>,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let mut chosen = ledger.chosen_issues()?;
+    chosen.retain(|_, chosen| chosen.is_paused());
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    let paused: Vec<IssueAgents> =
+        chosen.into_keys().map(|(repo, issue)| IssueAgents::on(repo, issue, registry)).collect();
+    let log = LedgerLog::new(ledger, log, now_epoch_secs);
+    let terminals = launcher.list_terminals()?;
+    ledger.drop_closed_stop_requests(&terminals)?;
+    let requests = ledger.stop_requests()?;
+    let is_unasked = |terminal: &&TerminalInfo| !requests.iter().any(|request| request.is_for(terminal));
+    for terminal in terminals.iter().filter(|terminal| is_busy_status(&terminal.status_state)).filter(is_unasked) {
+        let Some(agent) = LabelledAgent::read(terminal) else {
+            continue;
+        };
+        let Some(IssueAgents { repo, issue, .. }) = paused.iter().find(|agents| agents.include(terminal, &agent))
+        else {
+            continue;
+        };
+        // A resume that landed since the choices were read may have told the asked agents to continue already.
+        if ask_to_stop(launcher, ledger, &log, (terminal, &agent), now_epoch_secs)? == Asked::Taken
+            && !ledger.chosen_issues()?.get(&(repo.clone(), issue.clone())).is_some_and(ChosenIssue::is_paused)
+        {
+            tell_to_continue(launcher, ledger, &log, &agent)?;
+        }
     }
     Ok(())
 }

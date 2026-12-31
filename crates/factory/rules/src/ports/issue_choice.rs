@@ -169,6 +169,15 @@ pub struct IssueChange {
     pub state: IssueChangeState,
 }
 
+impl IssueChange {
+    /// Returns whether a new change of kind `next` applies this one, which waits, before its own. One of the same kind takes
+    /// its place without applying it, so that an undo takes back both.
+    #[must_use]
+    pub fn is_settled_by(&self, next: IssueActionKind) -> bool {
+        self.state == IssueChangeState::Waiting && self.action.kind() != next
+    }
+}
+
 /// The time in which a change can be undone, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UndoTime {
@@ -276,14 +285,16 @@ pub trait IssueChoiceStore {
 
     /// Records `action` on `issue` and returns the change. Applies it now unless [`IssueAction::waits`].
     ///
-    /// Settles the issue's earlier change first: applies one that waits, and forgets one that was not applied.
+    /// Settles the issue's earlier change first: applies one that [`IssueChange::is_settled_by`] the action, and forgets
+    /// any other that did not apply.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn change_issue(&self, repo: &RepoId, issue: &IssueId, action: IssueAction, undo: UndoTime) -> Result<IssueChange>;
 
-    /// Records [`IssueAction::BringBack`] on each issue of `repo` that the operator removed, and returns the changes.
+    /// Records [`IssueAction::BringBack`] on each issue of `repo` that the operator removed and has not started since, and
+    /// returns the changes.
     ///
     /// # Errors
     ///

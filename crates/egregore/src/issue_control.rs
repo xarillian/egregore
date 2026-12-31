@@ -92,8 +92,7 @@ impl PausedAgents {
     }
 
     fn agents_of(&self, (repo, issue): (RepoId, IssueId)) -> IssueAgents {
-        let seen = self.registry.agents_on(&repo, &issue);
-        IssueAgents { repo, issue, seen }
+        IssueAgents::on(repo, issue, Some(&self.registry))
     }
 }
 
@@ -146,13 +145,16 @@ impl IssueControl {
     /// Takes `action` on the issue with `id` and returns the change.
     async fn act(&self, id: String, action: IssueAction) -> Result<u64> {
         self.check_open()?;
-        let (sources, undo) = (Rc::clone(&self.sources), self.undo_time());
+        let (sources, undo_ms) = (Rc::clone(&self.sources), self.undo_ms());
         let located = sources.registry.locate(&id).ok_or_else(not_read)?;
         let located = located.ok_or_else(|| Error::Validation(format!("No project of the daemon has `{id}`.")))?;
         let work =
             IssueWork { db_path: sources.db_path.clone(), issue_states: Arc::clone(&sources.issue_states), located };
-        let change = off_thread(move || work.record(action, undo)).await?;
+        let Recorded { change, settled } = off_thread(move || work.record(action, undo_ms)).await?;
         self.follow(&change)?;
+        if let Some(settled) = settled {
+            self.message_agents_of_settled(settled);
+        }
         Ok(change.id)
     }
 
@@ -222,7 +224,8 @@ impl IssueControl {
             if !words.iter().all(|word| text.contains(word)) {
                 continue;
             }
-            let issue_id = IssueId::parse_for_tracker(&issue.issue, *tracker)?;
+            // The ledger keeps the issues of the tracker that a project had before.
+            let Ok(issue_id) = IssueId::parse_for_tracker(&issue.issue, *tracker) else { continue };
             let id = work_id(&issue.repo, &issue_id);
             let chosen = chosen.get(&(issue.repo.clone(), issue_id));
             // The queue lists an issue that was just added from the next pass on.
@@ -260,12 +263,26 @@ impl IssueControl {
 
     /// Applies the change `id` if it still waits.
     async fn settle(&self, id: u64) -> Result<()> {
-        let settled = self.with_ledger(move |ledger| ledger.settle_issue_change(id)).await?;
-        if let Some(change) = settled
-            && matches!(change.action, IssueAction::Resume | IssueAction::Start(_))
-        {
+        match self.with_ledger(move |ledger| ledger.settle_issue_change(id)).await? {
             // Wait for the messages, so that a daemon that ends sends them first.
-            self.follow_choice(change, 0).await?;
+            Some(settled) => self.continue_agents(settled).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Messages the agents of a change that a newer one settled before its undo time ended. Does not wait for it, since a
+    /// terminal can be slow.
+    fn message_agents_of_settled(&self, settled: IssueChange) {
+        let control = self.clone();
+        drop(tokio::task::spawn_local(async move {
+            control.report("message the agents of an issue", control.continue_agents(settled).await);
+        }));
+    }
+
+    /// Tells the agents of the issue to continue after a resume or a start, unless the operator paused it since.
+    async fn continue_agents(&self, settled: IssueChange) -> Result<()> {
+        if matches!(settled.action, IssueAction::Resume | IssueAction::Start(_)) {
+            self.follow_choice(settled, 0).await?;
         }
         Ok(())
     }
@@ -300,7 +317,11 @@ impl IssueControl {
     }
 
     fn undo_time(&self) -> UndoTime {
-        UndoTime { from_ms: now_ms(), length_ms: as_ms((self.sources.swarm.undo_time)()) }
+        UndoTime { from_ms: now_ms(), length_ms: self.undo_ms() }
+    }
+
+    fn undo_ms(&self) -> u64 {
+        as_ms((self.sources.swarm.undo_time)())
     }
 
     fn check_open(&self) -> Result<()> {
@@ -327,8 +348,14 @@ struct IssueWork {
     located: LocatedIssue,
 }
 
+/// A recorded change, with the earlier one that it settled, whose agents nobody has messaged.
+struct Recorded {
+    change: IssueChange,
+    settled: Option<IssueChange>,
+}
+
 impl IssueWork {
-    fn record(&self, action: IssueAction, undo: UndoTime) -> Result<IssueChange> {
+    fn record(&self, action: IssueAction, undo_ms: u64) -> Result<Recorded> {
         let ledger = SqliteLedger::open(&self.db_path)?;
         let LocatedIssue { repo, issue_id, step, .. } = &self.located;
         let chosen = ledger.chosen_issues()?.remove(&(repo.clone(), issue_id.clone()));
@@ -336,7 +363,14 @@ impl IssueWork {
         if step.is_none() && matches!(action, IssueAction::Start(_) | IssueAction::AddToQueue) {
             self.require_open(repo, issue_id)?;
         }
-        ledger.change_issue(repo, issue_id, action, undo)
+        let earlier = chosen.and_then(|chosen| chosen.change);
+        let settled = match earlier.filter(|earlier| earlier.is_settled_by(action.kind())) {
+            Some(earlier) => ledger.settle_issue_change(earlier.id)?,
+            None => None,
+        };
+        // Start the undo time here, since the tracker can answer late.
+        let undo = UndoTime { from_ms: now_ms(), length_ms: undo_ms };
+        Ok(Recorded { change: ledger.change_issue(repo, issue_id, action, undo)?, settled })
     }
 
     /// Asks the tracker, since the ledger is only as fresh as the last pass.

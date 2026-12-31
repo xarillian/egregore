@@ -127,15 +127,6 @@ pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
     i64::try_from(epoch_secs).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
 }
 
-pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
-    match issue {
-        IssueId::GitHub(_) => TrackerKind::GitHub,
-        IssueId::GitLab(_) => TrackerKind::GitLab,
-        IssueId::Forgejo(_) => TrackerKind::Forgejo,
-        IssueId::Linear(_) => TrackerKind::Linear,
-    }
-}
-
 pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
     u64::try_from(at).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
 }

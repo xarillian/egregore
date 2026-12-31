@@ -23,7 +23,7 @@ use super::{
     launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_observation, run_recorded_pass,
     update_sleep_inhibitor, wait_for_next_pass,
 };
-use crate::stop::ask_agents_to_stop;
+use crate::stop::{ask_agents_of_paused_issues, ask_agents_to_stop};
 
 /// Timing, clock, and stderr hooks for [`FactoryController`].
 pub struct ControllerOptions<N, W> {
@@ -63,6 +63,8 @@ pub struct FactoryController<'a, N, W> {
     /// When a stopped controller next asks working agents to stop. Repeated sweeps reach an agent that a pass launched
     /// or messaged as the stop landed, one whose terminal refused the message, and one that woke by itself.
     next_stop_sweep_at: u64,
+    /// When a paused or stopped controller next asks the agents of paused issues to stop.
+    next_pause_sweep_at: u64,
 }
 
 impl<N, W> fmt::Debug for ControllerOptions<N, W> {
@@ -103,6 +105,7 @@ impl<'a, N, W> FactoryController<'a, N, W> {
             held_until: None,
             next_observation_at: 0,
             next_stop_sweep_at: 0,
+            next_pause_sweep_at: 0,
         }
     }
 }
@@ -175,9 +178,24 @@ where
         self.next_stop_sweep_at = now.saturating_add(self.options.poll_step.as_secs());
     }
 
+    /// Asks the working agents of paused issues to stop, when a sweep is due. Sweeps are a poll step apart, since each one
+    /// lists the terminals.
+    fn ask_paused_issues_when_due(&mut self, now: u64) {
+        if now >= self.next_pause_sweep_at {
+            self.ask_paused_issues(now);
+            self.next_pause_sweep_at = now.saturating_add(self.options.poll_step.as_secs());
+        }
+    }
+
+    fn ask_paused_issues(&mut self, now: u64) {
+        let DaemonDeps { launcher, ledger, log, .. } = *self.deps;
+        if let Err(err) = ask_agents_of_paused_issues(launcher, ledger, log, self.context.work_registry, now) {
+            self.log_failure("ask agents of paused issues to stop", &err);
+        }
+    }
+
     /// Observes the projects when an observation is due.
-    fn observe_when_due(&mut self) {
-        let now = (self.options.now_epoch_secs)();
+    fn observe_when_due(&mut self, now: u64) {
         if now < self.next_observation_at {
             return;
         }
@@ -285,6 +303,7 @@ where
         let interval = options.interval(config);
         self.next_observation_at = finished_at.saturating_add(interval.as_secs());
         self.active_runs = active_runs;
+        self.ask_paused_issues(finished_at);
         let stop = self.find_stop(finished_at);
         let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(interval.as_secs()));
         let closing = pass_closing(&outcome, finished_at.saturating_sub(started_at), Some(next_pass_at));
@@ -355,7 +374,9 @@ where
 
     fn stand_by(&mut self) {
         self.ask_to_stop_when_due();
-        self.observe_when_due();
+        let now = (self.options.now_epoch_secs)();
+        self.ask_paused_issues_when_due(now);
+        self.observe_when_due(now);
     }
 }
 

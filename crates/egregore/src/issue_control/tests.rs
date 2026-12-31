@@ -37,7 +37,7 @@ const OUTSIDE: &str = "acme/app#6";
 const AGENT: &str = "address of issue-5";
 
 /// A daemon that read the queued issue `#4` and the issue `#5` that an agent implements. The tracker also has `#6`, which
-/// the pickup filter leaves out.
+/// the pickup filter leaves out, and `#8`, for which it answers only after [`UNDO_TIME`].
 struct Daemon {
     control: IssueControl,
     state: InMemorySwarmState,
@@ -103,8 +103,12 @@ impl Daemon {
             db_path: database.to_path_buf(),
             issue_states: Arc::new(|repo, asked: &BTreeSet<IssueId>| {
                 assert_eq!(*repo, self::repo());
-                let states = [(IssueId::GitHub(6), IssueState::Open), (IssueId::GitHub(7), IssueState::Closed)];
-                Ok(states.into_iter().filter(|(issue, _)| asked.contains(issue)).collect())
+                if asked.contains(&IssueId::GitHub(8)) {
+                    std::thread::sleep(UNDO_TIME);
+                }
+                let open = [6, 8].map(|number| (IssueId::GitHub(number), IssueState::Open));
+                let states = open.into_iter().chain([(IssueId::GitHub(7), IssueState::Closed)]);
+                Ok(states.filter(|(issue, _)| asked.contains(issue)).collect())
             }),
             agents: agents.clone(),
         });
@@ -275,6 +279,47 @@ async fn a_pause_asks_the_agent_to_stop_while_the_daemon_is_paused_and_its_undo_
 }
 
 #[tokio::test]
+async fn a_resume_that_a_later_action_settles_continues_the_agent() {
+    // Setup
+    let daemon = Daemon::new(NEVER);
+    daemon.state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+
+    // Execute
+    let messages = daemon
+        .serve(async |service| {
+            rpc_change_issue(&service, IN_PROGRESS, IssueActionKind::Pause).await.expect("pause");
+            let mut messages = daemon.messages(1).await;
+            rpc_change_issue(&service, IN_PROGRESS, IssueActionKind::Resume).await.expect("resume");
+            rpc_change_issue(&service, IN_PROGRESS, IssueActionKind::Hold).await.expect("hold");
+            messages.extend(daemon.messages(1).await);
+            messages
+        })
+        .await;
+
+    // Assert
+    assert_eq!(messages, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
+    assert!(!daemon.chosen(5).is_paused());
+}
+
+#[tokio::test]
+async fn the_undo_time_of_an_addition_starts_once_the_tracker_answered() {
+    // Setup
+    let daemon = Daemon::new(UNDO_TIME);
+
+    // Execute
+    let undone = daemon
+        .serve(async |service| {
+            let change = rpc_change_issue(&service, "acme/app#8", IssueActionKind::AddToQueue).await.expect("add");
+            rpc_undo_issue_change(&service, change).await
+        })
+        .await;
+
+    // Assert
+    undone.expect("undo");
+    assert_eq!(daemon.chosen(8).choice.queue, None);
+}
+
+#[tokio::test]
 async fn undoing_a_pause_leaves_an_agent_that_was_asked_to_stop_before_it() {
     // Setup
     let daemon = Daemon::new(NEVER);
@@ -397,6 +442,15 @@ async fn nothing_is_taken_or_found_before_the_daemon_has_read_its_projects() {
 async fn the_issues_outside_the_queue_are_the_open_ones_that_match_every_word_with_removed_ones_first() {
     // Setup
     let daemon = Daemon::new(NEVER);
+    let of_an_earlier_tracker = TrackedIssue {
+        id: IssueId::Linear("OPS-7".to_owned()),
+        title: "Store the tags".to_owned(),
+        state: IssueState::Open,
+        opened_at: 1,
+        closed_at: None,
+        updated_at: 1,
+    };
+    daemon.ledger().observe_issues(&repo(), "linear", &[of_an_earlier_tracker]).expect("issues");
 
     // Execute
     let found = daemon

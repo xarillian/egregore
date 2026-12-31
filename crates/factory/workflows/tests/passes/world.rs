@@ -513,6 +513,9 @@ impl IssueTracker for Tracker {
         }
     }
     fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        if let Some(foreign) = issues.iter().find(|issue| issue.tracker() == TrackerKind::Linear) {
+            return Err(Error::Validation(format!("{foreign} is an issue of another tracker")));
+        }
         let open = lock(&self.issues);
         let unstaged = lock(&self.unstaged).intersection(issues).cloned().collect();
         let issues = open.iter().filter(|issue| issues.contains(&issue.issue_id)).cloned().collect();

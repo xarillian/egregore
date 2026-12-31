@@ -11,13 +11,13 @@ The operator can act on one issue without changing the [[Pickup filter]] or the 
 | Action | Taken while | Effect | Applies |
 |---|---|---|---|
 | Start | The issue is `queued` or outside the queue | The issue goes ahead of the others in the queue. An issue outside the queue joins it | When the undo time ends |
-| Pause | An agent works on the issue, or its spec waits for a verdict | Asks each working agent of the issue to stop after its step. No agent is launched or messaged for the issue. Its pull request can still merge | At once |
+| Pause | An agent works on the issue, or its spec waits for a verdict | Asks each working agent of the issue to stop after its step. While the daemon is paused or stopped, it looks every few seconds for an agent that missed the message, and otherwise at the end of each pass. No agent is launched or messaged for the issue. Its pull request can still merge | At once |
 | Resume | The issue is paused | Tells each agent that was asked to stop to continue | When the undo time ends |
 | Hold | The issue is at any step before `merged` | Its pull request does not merge and gets no branch update. It leaves the [[Merge queue]] without blocking those behind it | At once |
 | Release | The operator holds the issue | Takes the hold off | At once, but nothing merges before the undo time ends |
 | Add to the queue | The queue does not list the issue, and it is open in the tracker | The queue lists the issue, whatever the filter says | At once, but nothing triages, moves, or launches it before the undo time ends |
-| Remove from the queue | The issue is `queued` | The queue leaves the issue out, whatever the filter says. A start that no agent took is dropped | At once |
-| Bring back | The operator removed the issue | The filter decides about the issue again. The call covers every removed issue of a project | At once, with the same wait as an added issue |
+| Remove from the queue | The issue is `queued` or outside the queue, such as one that issue triage moved to the backlog | The queue leaves the issue out, whatever the filter says. A start that no agent took is dropped | At once |
+| Bring back | The operator removed the issue and has not started it since | The filter decides about the issue again. The call covers every removed issue of a project | At once, with the same wait as an added issue |
 
 The daemon refuses any other combination and says why, such as "egregore already started this issue. Pause it instead." `WorkIssue.actions` lists what it takes for an issue now.
 
@@ -27,8 +27,8 @@ The rules are in `crates/factory/rules/src/issue_control.rs`, and the choices in
 
 The daemon does nothing irreversible because of a change that can still be undone. The undo time is `undo_secs` in the [[Machine config]].
 
-- **One change for each issue:** only the last change of an issue can be undone. A new action applies a start or a resume that still waits, and takes its place.
-- **While a pass runs:** the executor reads the choices again before each effect. It drops a launch, a message, a merge, or a move that they no longer allow.
+- **One change for each issue:** only the last change of an issue can be undone. A new action applies a start or a resume that still waits, and takes its place. A second start or resume replaces the first without applying it, so an undo takes back both.
+- **While a pass runs:** the executor reads the choices again before each effect. It drops a launch, a message, a merge, or a move that they no longer allow, and a triage verdict when the operator chose something about the issue while the model judged it.
 - **A normal stop:** the daemon applies every change that waits, as it does with [[divining#Held answers|held answers]].
 - **After a crash:** the next daemon marks what waited as not applied. The undo bar shows it with **Send again** and **Discard**. What had applied stays.
 

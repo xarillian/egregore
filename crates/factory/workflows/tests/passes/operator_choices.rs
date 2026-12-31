@@ -1,6 +1,7 @@
 //! What the operator chose about single issues, through whole passes.
 
 use egregore_contracts::DaemonPollingState;
+use egregore_factory_rules::daemon::effect::STOP_REQUEST_MESSAGE;
 use egregore_factory_rules::daemon::world::is_busy_status;
 use egregore_factory_rules::ports::{
     HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
@@ -153,6 +154,52 @@ fn an_added_issue_stays_in_the_queue_after_a_restart_and_a_removed_one_stays_out
     // Assert
     assert_eq!(after_restart, (vec!["#42".to_owned()], Vec::new()));
     assert_eq!(launched(&factory), ["#43"]);
+    Ok(())
+}
+
+#[test]
+fn a_choice_about_an_issue_of_the_tracker_that_a_project_had_before_holds_up_no_other_issue() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let undo = UndoTime { from_ms: 900_000, length_ms: 0 };
+    let earlier = IssueId::Linear("OPS-7".to_owned());
+    factory.ledger.change_issue(&factory.app.repo, &earlier, IssueAction::AddToQueue, undo)?;
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    assert_eq!(launched(&factory), ["#42"]);
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_missed_the_message_of_a_pause_gets_it_once_on_the_next_pass_or_step() -> TestResult {
+    for polling in [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        factory.pass(1_000)?;
+        let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+        factory.herdr.take_sent(&agent);
+        choose(&factory, 42, IssueAction::Pause, 900)?;
+        factory.ledger.set_daemon_polling_state(polling, 1_000)?;
+
+        // Execute
+        driven_with(&factory, &PassContext::default(), |controller| {
+            for _ in 0..2 {
+                if polling == DaemonPollingState::Polling {
+                    controller.tick(&mut Inhibitor::default());
+                } else {
+                    controller.stand_by();
+                }
+            }
+        })?;
+
+        // Assert
+        assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE], "{polling:?}");
+    }
     Ok(())
 }
 

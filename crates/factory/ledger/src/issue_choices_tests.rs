@@ -122,6 +122,40 @@ fn a_new_change_applies_the_one_that_waits_and_the_old_id_undoes_nothing() {
 }
 
 #[test]
+fn a_repeated_start_or_resume_takes_the_place_of_the_one_that_waits_so_an_undo_takes_back_both() {
+    for action in [SKIP_SLOTS, IssueAction::Resume] {
+        // Setup
+        let ledger = ledger();
+        change(&ledger, IssueAction::Pause);
+        let before = choice(&ledger, &issue());
+        change(&ledger, action);
+
+        // Execute
+        let again = change(&ledger, action);
+        ledger.undo_issue_change(again, NOW.from_ms).expect("undo");
+
+        // Assert
+        assert_eq!(choice(&ledger, &issue()), before, "{action:?}");
+    }
+}
+
+#[test]
+fn bringing_back_removed_issues_leaves_one_that_the_operator_started_since() {
+    // Setup
+    let ledger = ledger();
+    change(&ledger, IssueAction::RemoveFromQueue);
+    let start = change(&ledger, SKIP_SLOTS);
+
+    // Execute
+    let changes = ledger.bring_back_removed(&repo(), NOW).expect("bring back");
+    ledger.undo_issue_change(start, NOW.from_ms).expect("the start can still be undone");
+
+    // Assert
+    assert_eq!(changes, []);
+    assert_eq!(choice(&ledger, &issue()).start, None);
+}
+
+#[test]
 fn a_change_cannot_be_undone_once_its_undo_time_ends() {
     // Setup
     let ledger = ledger();

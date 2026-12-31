@@ -832,7 +832,10 @@ fn record_failure<T>(call: &'static str, err: Error, errors: &mut Vec<(&'static 
 fn read_issues(project: &ProjectHandle<'_>, chosen: &BTreeMap<IssueId, ChosenIssue>) -> Result<FoundIssues> {
     let mut issues = project.tracker.list_open_issues()?;
     let listed: BTreeSet<&IssueId> = issues.iter().map(|issue| &issue.issue_id).collect();
-    let added = chosen.iter().filter(|(issue, chosen)| chosen.is_in_queue() && !listed.contains(issue));
+    // A choice outlasts a change of the project's tracker, and an adapter fails for an ID of another tracker.
+    let is_on_tracker = |issue: &IssueId| issue.tracker() == project.config.tracker.kind;
+    let is_missing = |issue: &IssueId| is_on_tracker(issue) && !listed.contains(issue);
+    let added = chosen.iter().filter(|(issue, chosen)| chosen.is_in_queue() && is_missing(issue));
     let missing: BTreeSet<IssueId> = added.map(|(issue, _)| issue.clone()).collect();
     let found = if missing.is_empty() { FoundIssues::default() } else { project.tracker.find_issues(&missing)? };
     issues.extend(found.issues);

@@ -50,9 +50,8 @@ impl IssueStanding<'_> {
             IssueActionKind::RemoveFromQueue if has_begun => {
                 Some("egregore already started this issue. Pause it instead.")
             }
-            IssueActionKind::RemoveFromQueue => {
-                (self.step.is_none() || is_removed).then_some("The queue does not list this issue.")
-            }
+            // Issue triage can move an issue out of the tracker's listing and still ask the operator about it.
+            IssueActionKind::RemoveFromQueue => is_removed.then_some("You removed this issue already."),
             IssueActionKind::BringBack => (!is_removed).then_some("You did not remove this issue."),
         }
     }
@@ -111,7 +110,7 @@ mod tests {
 
         // Assert
         let expected: [&[IssueActionKind]; 8] = [
-            &[Start, AddToQueue],
+            &[Start, AddToQueue, RemoveFromQueue],
             &[Start, Hold, RemoveFromQueue],
             &[Pause, Hold],
             &[Pause, Hold],
