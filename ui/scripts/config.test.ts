@@ -294,6 +294,37 @@ test("a drafted text is refused once someone else changes its file", () => {
   expect(v.refusal(DOCUMENT)).toContain("changed since you began to edit it");
 });
 
+test("a drafted value is refused once someone else changes it, and not when they change another one", () => {
+  const read = (settings: object) => ({ places: values(settings).live, error: null });
+  const v = values({ "pickup.labels": file(["agent"]), "pickup.creator": file("bob") });
+  v.setTable(APP, PICKUP, { labels: ["agent", "later"], creator: "bob" });
+
+  v.load(read({ "pickup.labels": file(["agent"]), "pickup.creator": file("carol") }));
+  const afterOther = v.refusals();
+  v.load(read({ "pickup.labels": file(["agent", "urgent"]), "pickup.creator": file("carol") }));
+  // A further change of the same list still replaces the old one.
+  v.setTable(APP, PICKUP, { labels: ["agent", "later", "soon"], creator: "carol" });
+
+  expect(afterOther).toEqual([]);
+  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("pickup.labels in");
+  expect(v.refusals()).toHaveLength(1);
+});
+
+test("a draft that the undo of a save brings back can be saved again", () => {
+  const before = { "pickup.labels": file(["agent"]) };
+  const v = values(before);
+  v.setTable(APP, PICKUP, { labels: ["later"] });
+  const sent = new Map(v.draft);
+  v.load({ places: values({ "pickup.labels": file(["later"]) }).live, error: null });
+  v.settle(sent);
+
+  v.load({ places: values(before).live, error: null });
+  v.restore(sent);
+
+  expect(v.table(APP, PICKUP)).toEqual({ labels: ["later"] });
+  expect(v.refusals()).toEqual([]);
+});
+
 test("what a person changes while a save runs stays in the draft", () => {
   const v = withFiles();
   v.setText(DOCUMENT, "First");

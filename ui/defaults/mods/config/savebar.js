@@ -103,7 +103,7 @@ export class SaveBar {
     const changes = files.map(({ path, before }) => ({ path, text: before }));
     this.write(changes, Object.fromEntries(files.map(({ path, after }) => [path, after])), () => {
       this.saved = null;
-      v.draft = new Map([...draft, ...v.draft]);
+      v.restore(draft);
     }, cx);
   }
 

@@ -44,7 +44,7 @@ export class Values {
     this.live = [];
     this.error = null;
     this.draft = new Map();
-    // What each drafted text replaces: the text of its file when the person began to change it.
+    // What each change replaces: the value on disk when the person began to make it.
     this.bases = new Map();
     // The projects that a change adds, as the first preview after it reads them.
     this.added = [];
@@ -142,7 +142,7 @@ export class Values {
     const id = idOf(change);
     if (same(changed(change), this.onDisk(change)) && !this.isNewRule(change.path)) this.draft.delete(id);
     else {
-      if (isText(change) && !this.draft.has(id)) this.bases.set(id, this.onDisk(change));
+      if (!this.draft.has(id)) this.bases.set(id, this.onDisk(change));
       this.draft.set(id, change);
     }
     this.touch();
@@ -172,11 +172,20 @@ export class Values {
 
   // Takes the changes of a save out of the draft. What the person changed while it ran stays.
   settle(sent) {
-    for (const [id, change] of sent) {
-      if (this.draft.get(id) === change) this.draft.delete(id);
-      else if (isText(change) && this.draft.has(id)) this.bases.set(id, change.text);
-    }
+    for (const [id, change] of sent) if (this.draft.get(id) === change) this.draft.delete(id);
+    this.rebase();
     this.touch();
+  }
+
+  // Drafts again what a save wrote, once its undo has put the files back. What the person changed since then stays.
+  restore(sent) {
+    this.draft = new Map([...sent, ...this.draft]);
+    this.rebase();
+  }
+
+  // Takes the files as they are now as what the draft replaces, because egregore wrote them itself.
+  rebase() {
+    for (const [id, change] of this.draft) this.bases.set(id, this.onDisk(change));
   }
 
   changes() {
@@ -207,9 +216,11 @@ export class Values {
   }
 
   refusals() {
-    // A drafted text replaces its whole file, so it would undo what someone else wrote there meanwhile.
-    const overtaken = [...this.draft].filter(([id, change]) => isText(change) && this.bases.get(id) !== this.onDisk(change))
-      .map(([id, { path }]) => ({ id, path, reason: `${path} changed since you began to edit it. Copy what you need, and discard your changes to see the new text.` }));
+    // A change replaces the whole text or value, so it would undo what someone else wrote there meanwhile.
+    const overtaken = [...this.draft].filter(([id, change]) => !same(this.bases.get(id), this.onDisk(change))).map(([id, change]) => {
+      const [what, shown] = isText(change) ? [change.path, "text"] : [`${dotted(change.key)} in ${change.path}`, "value"];
+      return { id, path: change.path, reason: `${what} changed since you began to edit it. Copy what you need, and discard your changes to see the new ${shown}.` };
+    });
     return [...overtaken, ...(this.preview?.refusals ?? []).map(refusal => ({ ...refusal, id: this.preview.ids[refusal.change] ?? null }))];
   }
 
@@ -306,10 +317,13 @@ export class Values {
   setTable(project, key, table) {
     if (!Object.keys(table).length) return this.removeTable(project, key);
     const target = this.target(project, key);
+    const bases = new Map([...this.draft.keys()].map(id => [id, this.bases.get(id)]));
     for (const [id, change] of this.draft) if (isUnder(change, target)) this.drop(id);
     // The new keys go first, so that the table is never empty on the way.
     for (const [name, value] of Object.entries(table)) this.put({ path: target.path, key: [...target.key, name], value });
     for (const name of Object.keys(this.tableInFile(project, target.key))) if (!(name in table)) this.put({ path: target.path, key: [...target.key, name], value: null });
+    // A key that is drafted again still replaces what it did before.
+    for (const [id, base] of bases) if (this.draft.has(id)) this.bases.set(id, base);
   }
 
   // Role slots ----------------------------------------------------------------
