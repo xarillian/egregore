@@ -22,6 +22,7 @@ pub mod log;
 pub mod metrics;
 pub mod model_attribution;
 pub mod pickup;
+pub mod pull_request_control;
 pub mod session;
 pub mod sigil;
 pub mod spec_review;

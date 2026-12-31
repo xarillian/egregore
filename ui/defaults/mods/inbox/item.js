@@ -4,7 +4,7 @@ import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { pages, work } from "egregore";
 import { run, setShared, settings, shared } from "herdr";
 import { 
-  ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, openText, reasonList, sizeText,
+  ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, reasonList, sizeText,
   workText,
 } from "./items.js";
 import { markMentions } from "./mentions.js";
@@ -126,13 +126,13 @@ export const copy = ({ textSize }, ...children) => v_flex().w_full().max_w(COPY_
 // The text as a paragraph, or nothing when there is none.
 const prose = (id, text, item) => (text ? [copy(item, markdown(id, text, item.pages))] : []);
 
-// Who an item is from and what it is about, with its buttons. `url` is the page of its subject. An item without
-// `dismiss` has that button elsewhere.
-export function header(t, { id, role, subject, url, age, pinned, pin, remind = [], dismiss }, page) {
+// Who an item is from and what it is about, with its buttons. `links` are to what it is about. An item without `dismiss`
+// has that button elsewhere.
+export function header(t, { id, role, project, links, age, pinned, pin, remind = [], dismiss }, page) {
   return h_flex().items_center().gap(6)
     .child(h_flex().flex_1().min_w(0).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
       .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, role)).child(nameOf(role)))
-      .when(Boolean(subject), (el) => el.child(issueLink(`from-${id}`, subject.issue, url, page)).child(subject.project.split("/").at(-1)))
+      .when(Boolean(links), (el) => el.child(links).child(project.split("/").at(-1)))
       .when(Boolean(age), (el) => el.child(age)))
     .child(iconButton(t, `pin-${id}`, { icon: "pin", label: pinned ? "Unpin" : "Pin", on: pinned, state: page.state }, pin))
     .children(remind)
@@ -142,7 +142,8 @@ export function header(t, { id, role, subject, url, age, pinned, pin, remind = [
 
 function threadHeader(t, { thread, subject, pages, asks }, page) {
   return header(t, {
-    id: thread.id, role: thread.author_role, subject, url: pages.get(subject?.issue), pinned: thread.pinned,
+    id: thread.id, role: thread.author_role, pinned: thread.pinned, project: subject?.project,
+    links: subject && issueLink(`from-${thread.id}`, subject.issue, pages.get(subject.issue), page),
     age: ageOf(thread.last_activity_at, page.now), pin: (cx) => page.pin(thread, cx),
     remind: [page.remindButton(t, thread)], dismiss: asks ? (cx) => page.dismiss(thread, cx) : null,
   }, page);
@@ -207,16 +208,18 @@ export function dismissButton(t, place, page, thread, fill) {
 }
 
 const APPROVE = { id: "approve", label: "Approve", press: (page, work, cx) => page.approveWork(work, cx) };
+const SEND_BACK = { id: "send-back", label: "Send back", press: (page, work, cx) => page.sendBackWork(work, cx) };
 const START_ANYWAY = { id: "start", label: "Start anyway", press: (page, work, cx) => page.startWork(work, cx) };
 const REMOVE = { id: "remove", label: "Remove", press: (page, work, cx) => page.removeWork(work, cx) };
 
-// The answers to a pull request or an issue that is no thread, the main one first. The web page takes the one that the
-// daemon does not, so that one works without the daemon.
+const OPEN = { id: "open", label: "Open issue", press: (page, work, cx) => page.openWork(work, cx), needsNoDaemon: true };
+
+// The answers to a pull request or an issue that is no thread, the main one first. An issue without its id is from a
+// daemon that starts none here, so its web page takes the answer.
 export function answersOf(work) {
-  if (work.issue && work.hold === "operator") return [APPROVE];
-  if (work.issue && work.kind === "under_specified_issue") return [START_ANYWAY, REMOVE];
-  const open = { id: "open", label: openText(work), press: (page, work, cx) => page.openWork(work, cx), needsNoDaemon: true };
-  return work.url ? [open] : [];
+  if (work.kind === "held_pull_request") return [APPROVE, SEND_BACK];
+  if (work.issue) return [START_ANYWAY, REMOVE];
+  return work.url ? [OPEN] : [];
 }
 
 export function workButtons(t, place, work, page, fill) {
@@ -244,7 +247,15 @@ export function workBody(t, item) {
 
 const tail = (t) => h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap();
 
-export const workTail = (t, { id, key, url }, page) => tail(t).child(issueLink(`row-issue-${id}`, key, url, page));
+// The key of a pull request or an issue that is no thread, and that of the issue that a pull request is for. `place` starts
+// the ids of the links.
+export function workLinks(t, place, { id, kind, key, url, issue }, page) {
+  const closes = kind === "held_pull_request" ? page.issuesById.get(issue) : null;
+  return h_flex().flex_none().gap(4).child(issueLink(`${place}-${id}`, key, url, page))
+    .when(Boolean(closes), (el) => el.child("for").child(issueLink(`${place}-closes-${id}`, closes.issue, closes.url, page)));
+}
+
+export const workTail = (t, work, page) => tail(t).child(workLinks(t, "row-issue", work, page));
 
 // The issue and the age of a thread, at the end of its row.
 export function threadTail(t, { thread, subject, pages }, page) {

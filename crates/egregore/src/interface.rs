@@ -68,7 +68,9 @@ use crate::live_machine::Live;
 use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
+use crate::operator_login::OperatorLogins;
 use crate::pickup_viewer::{PickupSources, pickup_viewer_client};
+use crate::pull_request_control::{PullRequestControl, PullRequestControlSources};
 use crate::rpc::{call, call_if_live};
 use crate::snag_desk::SnagDesks;
 use crate::usage_viewer::{UsageSources, usage_viewer_client};
@@ -129,10 +131,12 @@ pub(crate) struct FactoryReadings {
     pub(crate) output: Live<Vec<RoleOutput>>,
 }
 
-/// What `IssueControl` reaches outside the daemon: the trackers of the projects, and the agents of paused issues.
-pub(crate) struct IssueReach {
+/// What the operator's actions reach outside the daemon: the trackers of the projects, the agents of paused issues, and
+/// the forges as the operator.
+pub(crate) struct OperatorReach {
     pub(crate) issue_states: IssueStates,
     pub(crate) agents: PausedAgents,
+    pub(crate) logins: OperatorLogins,
 }
 
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
@@ -157,7 +161,7 @@ impl DaemonRpcHost {
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         readings: FactoryReadings,
-        IssueReach { issue_states, agents }: IssueReach,
+        OperatorReach { issue_states, agents, logins }: OperatorReach,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -184,6 +188,12 @@ impl DaemonRpcHost {
             db_path: db_path.to_path_buf(),
             issue_states,
             agents,
+        };
+        let pull_requests = PullRequestControlSources {
+            registry: work.clone(),
+            swarm: swarm.clone(),
+            db_path: db_path.to_path_buf(),
+            logins,
         };
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let home = SandboxHost::for_machine()?.home;
@@ -217,6 +227,7 @@ impl DaemonRpcHost {
             usage,
             metrics,
             issues,
+            pull_requests,
             pickup,
             mint_requests,
             log: Arc::clone(log),
@@ -271,6 +282,7 @@ struct RpcThread {
     usage: UsageSources,
     metrics: MetricsSources,
     issues: IssueControlSources,
+    pull_requests: PullRequestControlSources,
     pickup: PickupSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
@@ -290,6 +302,7 @@ impl RpcThread {
         LocalSet::new().block_on(&rt, async move {
             let held = held_answers(self.divining.clone(), self.config.clone(), Arc::clone(&self.log));
             let issues = IssueControl::new(self.issues);
+            let pull_requests = PullRequestControl::new(self.pull_requests);
             let services = AgentServices {
                 store: self.divining.clone(),
                 desks: self.desks,
@@ -305,6 +318,7 @@ impl RpcThread {
                 usage: usage_viewer_client(self.usage),
                 metrics: metrics_viewer_client(self.metrics),
                 issues: issues.client(),
+                pull_requests: pull_requests.client(),
                 pickup: pickup_viewer_client(self.pickup),
             };
             let factory = (self.graphs, viewers);
@@ -313,11 +327,13 @@ impl RpcThread {
                 // The bound `divining.sock` shows that no other daemon runs, so what waits is left by one that is gone.
                 held.open().await;
                 issues.open().await;
+                pull_requests.open().await;
                 drop(ready.send(Ok(())));
                 drop(stop.await);
                 // Apply the answers before the workers stop, so that a slow one does not delay them.
                 held.finish().await;
                 issues.finish().await;
+                pull_requests.finish().await;
             }
             workers.stop().await;
             servers.shutdown().await;

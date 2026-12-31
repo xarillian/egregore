@@ -4,10 +4,10 @@ use egregore_client::{
     AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold, GraphNode,
     GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, IssueActionKind, IssueChangeState,
     IssueOutsideQueue, LinesChanged, MentionName, MergedPullRequest, Message, MetricsAnswer, MetricsValue,
-    NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PickupChoices, PollingUndo, PullRequestHold,
-    RankedThread, RecentIssueChange, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn,
-    WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo,
-    WorkSpec, WorkStepChange,
+    NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PickupChoices, PollingUndo, PullRequestAction,
+    PullRequestChangeState, PullRequestHold, RankedThread, RecentIssueChange, RecentPullRequestChange, RequestedFile,
+    Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition,
+    WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -132,6 +132,52 @@ pub(super) fn issue_change_id(id: u64) -> String {
 /// Returns the number in an id from [`issue_change_id`], or `None` for any other id.
 pub(super) fn read_issue_change_id(id: &str) -> Option<u64> {
     id.strip_prefix(ISSUE_CHANGE)?.parse().ok()
+}
+
+const PULL_REQUEST_CHANGE: &str = "pull-request-";
+
+/// Returns the id by which mods undo the change `id` of a held pull request. No other change or held answer has it.
+pub(super) fn pull_request_change_id(id: u64) -> String {
+    format!("{PULL_REQUEST_CHANGE}{id}")
+}
+
+/// Returns the number in an id from [`pull_request_change_id`], or `None` for any other id.
+pub(super) fn read_pull_request_change_id(id: &str) -> Option<u64> {
+    id.strip_prefix(PULL_REQUEST_CHANGE)?.parse().ok()
+}
+
+/// Returns the changes in the daemon's order. `undo_until` is already in milliseconds.
+pub(super) fn pull_request_changes(changes: &[RecentPullRequestChange]) -> Value {
+    changes.iter().map(pull_request_change).collect()
+}
+
+fn pull_request_change(change: &RecentPullRequestChange) -> Value {
+    let (state, reason) = match &change.state {
+        PullRequestChangeState::Waiting => ("waiting", None),
+        PullRequestChangeState::Applying => ("applying", None),
+        PullRequestChangeState::Applied => ("applied", None),
+        PullRequestChangeState::NotApplied { reason } => ("not_applied", Some(reason)),
+    };
+    json!({
+        "id": pull_request_change_id(change.id),
+        "work": change.work,
+        "project": change.project,
+        "pull_request": change.pull_request,
+        "issue": change.issue,
+        "action": pull_request_function(change.action),
+        "state": state,
+        "reason": reason,
+        "undo_until": change.undo_until_ms,
+        "undo_ms": change.undo_ms,
+    })
+}
+
+/// Returns the function by which mods take the action.
+fn pull_request_function(action: PullRequestAction) -> &'static str {
+    match action {
+        PullRequestAction::Approve => "approvePullRequest",
+        PullRequestAction::SendBack => "sendBackPullRequest",
+    }
 }
 
 /// Returns the changes in the daemon's order. `undo_until` is already in milliseconds.

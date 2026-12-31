@@ -186,6 +186,21 @@ CREATE TABLE IF NOT EXISTS issue_changes (
     UNIQUE (repo, tracker_kind, issue)
 );
 
+CREATE TABLE IF NOT EXISTS pull_request_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    tracker_kind TEXT,
+    issue TEXT,
+    action_json TEXT NOT NULL,
+    undo_until_ms INTEGER NOT NULL,
+    undo_ms INTEGER NOT NULL,
+    applied_at INTEGER,
+    state_json TEXT NOT NULL,
+    UNIQUE (repo, pr_number)
+);
+
 CREATE TABLE IF NOT EXISTS daemon_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     polling INTEGER NOT NULL DEFAULT 1,
@@ -409,7 +424,7 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
          VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
-                 ('ledger', 8, 0), ('ledger', 9, 0), ('ledger', 10, 0), ('ledger', 11, 0)",
+                 ('ledger', 8, 0), ('ledger', 9, 0), ('ledger', 10, 0), ('ledger', 11, 0), ('ledger', 12, 0)",
         [],
     )
     .db()?;

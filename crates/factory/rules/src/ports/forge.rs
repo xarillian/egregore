@@ -750,6 +750,17 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>>;
 
+    /// Posts an approving review of `head_sha` on pull request `number`, in the name of the account that the adapter
+    /// authenticates as.
+    ///
+    /// GitHub and Forgejo record the review on `head_sha` even when the head has moved, where it approves nothing. Only
+    /// GitLab answers [`HeadGuarded::HeadMoved`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, such as a refused review.
+    fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded>;
+
     /// Lists timeline label events on pull request `number`.
     ///
     /// # Errors

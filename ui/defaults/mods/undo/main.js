@@ -1,11 +1,11 @@
 // The undo bar: one for each reply, answer, reminder, or dismissal that can be undone, one for the last change of the
-// daemon itself, and one for each change of an archon or of an issue, with the time left to undo it. An answer or a change
+// daemon itself, and one for each change of an archon, an issue, or a held pull request, with the time left to undo it. An answer or a change
 // that was not applied stays until it is sent again or discarded. A layout floats it with "frame": "none".
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { notify, setShared, settings, theme } from "herdr";
-import { archons, daemon, issueChanges, sendAgain, undo, waitingAnswers, workForOperator } from "egregore";
+import { archons, daemon, issueChanges, pullRequestChanges, sendAgain, undo, waitingAnswers, workForOperator } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
 const REMINDERS = {
@@ -76,6 +76,21 @@ function issueBar({ id, action, issue, state, undo_until, undo_ms }) {
   return { id, text: lost ? `Not applied. ${text}` : text, reason, until: undo_until, time: undo_ms };
 }
 
+const PULL_REQUEST_TEXTS = {
+  approvePullRequest: (key) => `Approving ${key}`,
+  sendBackPullRequest: (key) => `Sending back ${key}`,
+};
+
+// The reason stands in the text, since it says why nothing was approved.
+function pullRequestBar({ id, action, issue, pull_request, reason, undo_until, undo_ms }) {
+  const text = PULL_REQUEST_TEXTS[action](issue ?? pull_request);
+  return {
+    id, text: reason === null ? text : `Not applied. ${text}: ${reason}`, wraps: true, reason, until: undo_until, time: undo_ms,
+  };
+}
+
+const canUndoOrSend = ({ state }) => state === "waiting" || state === "not_applied";
+
 // Sending an answer again starts a new undo time, and so a new bar.
 function barKey({ id, until }) {
   return `undo-${id}-${until}`;
@@ -140,7 +155,7 @@ export default class Undo extends View {
     const bar = barKey(entry);
     const { id, reason } = entry;
     const lost = reason !== null;
-    const text = div().min_w(0).truncate().child(entry.text);
+    const text = div().min_w(0).when(!entry.wraps, (el) => el.truncate()).child(entry.text);
     return h_flex()
       .id(bar)
       .relative()
@@ -162,7 +177,7 @@ export default class Undo extends View {
         this.widths[bar] = logical;
         cx.notify();
       })
-      .child(lost ? text.id(`${bar}-text`).tooltip(reason) : text)
+      .child(lost && !entry.wraps ? text.id(`${bar}-text`).tooltip(reason) : text)
       .when(!lost, (el) =>
         el
           .child(yellow(t, `${bar}-undo`, "Undo").on_click(() => takeBack(entry)))
@@ -190,6 +205,7 @@ export default class Undo extends View {
     const state = daemon();
     const ofArchons = archons();
     const ofIssues = issueChanges();
+    const ofPullRequests = pullRequestChanges();
     const factory = workForOperator();
     // A pin has no bar, as on a thread.
     const dismissed = factory.work.filter(({ undo }) => undo?.action === "dismiss" && undo.undo_until > Date.now());
@@ -199,6 +215,7 @@ export default class Undo extends View {
       ...(state.running && state.change ? [daemonBar(state)] : []),
       ...(ofArchons.running ? ofArchons.changes.map(archonBar) : []),
       ...(ofIssues.running ? ofIssues.changes.map(issueBar) : []),
+      ...(ofPullRequests.running ? ofPullRequests.changes.filter(canUndoOrSend).map(pullRequestBar) : []),
     ];
     const drawn = new Set(bars.map(barKey));
     for (const kept of [this.widths, this.drains])

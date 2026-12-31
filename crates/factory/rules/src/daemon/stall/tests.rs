@@ -317,7 +317,8 @@ fn a_pause_during_a_pass_overrules_the_stop_of_its_own_stalled_agent_and_of_no_o
     let paused = |number| paused_issue(repo(), IssueId::GitHub(number));
 
     // Execute
-    let overruled = [21, 22].map(|number| scene.view_with(|view| is_overruled(view, &paused(number), &intents[0])));
+    let overruled = [21, 22]
+        .map(|number| scene.view_with(|view| is_overruled(view, &paused(number), &BTreeMap::new(), &intents[0])));
 
     // Assert
     assert!(stop(&intents).is_some(), "{intents:?}");

@@ -11,7 +11,7 @@ use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targ
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
     AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, failed_judgement_key, handover_key,
-    issue_subject, pr_subject, reapproval_new_head,
+    issue_subject, operator_send_back_key, pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
@@ -33,9 +33,9 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ChosenIssue, ChosenIssues, ClosedPullRequest, CodeForge,
     CommitStatus, ForgeComment, FoundIssues, HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr,
-    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RecordedPullRequest, RepoId, ReviewVerdicts,
-    SpecOnBoard, StackedBase, Stage, StallAnswer, StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict,
-    TerminalInfo, WorktreeManager,
+    OpenPullRequest, ProjectMirrorState, PullRequestAction, PullRequestBranchState, PullRequestChanges,
+    RecordedPullRequest, RepoId, ReviewVerdicts, ShownPullRequest, SpecOnBoard, StackedBase, Stage, StallAnswer,
+    StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -960,6 +960,9 @@ fn load_ledger_snapshot(
         memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         sent_back_heads: pull_requests.sent_back_heads,
+        pull_request_changes: pull_requests.changes,
+        taken_send_backs: pull_requests.taken_send_backs,
+        standing_send_backs: None,
         issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
         specs_on_board,
         claim_episodes: issues.claim_episodes,
@@ -1135,6 +1138,8 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     sent_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
+    changes: PullRequestChanges,
+    taken_send_backs: BTreeSet<u64>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     returns: BTreeMap<(RepoId, u64), u64>,
@@ -1145,7 +1150,8 @@ struct PullRequestLedger {
 
 impl PullRequestLedger {
     fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Self> {
-        let mut ledger = Self::default();
+        let changes = deps.check(None, "read changes of pull requests", deps.ledger.pull_request_changes())?;
+        let mut ledger = Self { taken_send_backs: taken_send_backs(deps, &changes)?, changes, ..Self::default() };
         for project in &snapshot.projects {
             let Some(open_prs) = project.open_prs.as_ref() else {
                 continue;
@@ -1201,6 +1207,19 @@ impl PullRequestLedger {
         }
         Ok(())
     }
+}
+
+/// Returns the IDs of the operator's send-backs among `changes` that an agent took.
+fn taken_send_backs(deps: &DaemonDeps<'_>, changes: &PullRequestChanges) -> Result<BTreeSet<u64>> {
+    let mut taken = BTreeSet::new();
+    for change in changes.values().filter(|change| change.action == PullRequestAction::SendBack) {
+        let ShownPullRequest { repo, number, .. } = &change.pull_request;
+        let key = operator_send_back_key(repo, *number, change.id);
+        if deps.check(Some(repo), "read the operator's send-backs", deps.ledger.is_effect_applied(&key))? {
+            taken.insert(change.id);
+        }
+    }
+    Ok(taken)
 }
 
 /// What the ledger holds on the issues the projects list: claim episodes, launches without a claim, and where specs stand.

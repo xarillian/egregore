@@ -293,6 +293,9 @@ mod rpc_tests {
     impl fc::metrics_viewer::Server for NoViewer {}
 
     impl fc::issue_control::Server for NoViewer {}
+
+    impl fc::pull_request_control::Server for NoViewer {}
+
     impl fc::pickup_viewer::Server for NoViewer {}
 
     fn no_viewers() -> CallerViewers {
@@ -301,6 +304,7 @@ mod rpc_tests {
             usage: capnp_rpc::new_client(NoViewer),
             metrics: capnp_rpc::new_client(NoViewer),
             issues: capnp_rpc::new_client(NoViewer),
+            pull_requests: capnp_rpc::new_client(NoViewer),
             pickup: capnp_rpc::new_client(NoViewer),
         }
     }

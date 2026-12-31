@@ -943,6 +943,9 @@ impl CodeForge for Forge {
     fn merge_pull_request(&self, _: u64, _: &str, _: MergeMethod) -> Result<HeadGuarded> {
         unused_write(&self.writes, "merge_pull_request")
     }
+    fn approve_pull_request(&self, _: u64, _: &str) -> Result<HeadGuarded> {
+        unused_write(&self.writes, "approve_pull_request")
+    }
     fn update_pull_request_branch(&self, _: u64, _: &str) -> Result<HeadGuarded> {
         unused_write(&self.writes, "update_pull_request_branch")
     }

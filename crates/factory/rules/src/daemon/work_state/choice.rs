@@ -4,9 +4,9 @@ use egregore_contracts::DaemonPollingState;
 use egregore_contracts::issue_control::SlotGate;
 
 use super::wait::{Wait, resolved};
-use super::{Condition, Step, WaitsOn, WorkState, ordered};
+use super::{Condition, Step, WaitsOn, WorkState, operator_hold, ordered};
 use crate::daemon::slots::SkippedEntry;
-use crate::ports::{ChosenIssue, StartChoice};
+use crate::ports::{ChosenIssue, PullRequestAction, PullRequestChange, PullRequestChangeState, StartChoice};
 
 /// Where one issue is and what it waits for, before what the operator chose about it. A choice therefore shows at the
 /// next read, without a pass.
@@ -14,25 +14,66 @@ use crate::ports::{ChosenIssue, StartChoice};
 pub struct UnchosenState {
     pub step: Step,
     pub(super) waits: Vec<Wait>,
-    /// The open pull request of an issue at [`Step::PullRequest`].
-    pub pull_request: Option<u64>,
+    /// The open pull request of an issue at [`Step::PullRequest`], or of one at [`Step::Implementation`] that the operator
+    /// sent back.
+    pub pull_request: Option<PullRequestHead>,
+}
+
+/// The version of a pull request that a state was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestHead {
+    pub number: u64,
+    pub sha: String,
 }
 
 impl UnchosenState {
-    /// Returns the state under what the operator chose about the issue, at `now` (Unix epoch seconds). `None` for a
-    /// queued issue that they removed from the queue.
+    /// Returns the state under what the operator chose about the issue, at `now` (Unix epoch seconds), and under
+    /// `change`, which they made to its pull request since the state was read. `None` for a queued issue that they removed
+    /// from the queue. A change of another head changes nothing.
     #[must_use]
-    pub fn under(&self, chosen: Option<&ChosenIssue>, now: u64) -> Option<WorkState> {
+    pub fn under(
+        &self,
+        chosen: Option<&ChosenIssue>,
+        change: Option<&PullRequestChange>,
+        now: u64,
+    ) -> Option<WorkState> {
         if self.step == Step::Queued && chosen.is_some_and(ChosenIssue::is_left_out) {
             return None;
         }
-        let waits = chosen.map_or_else(|| self.waits.clone(), |chosen| under_choice(self, chosen, now));
+        let is_own_hold = |condition: &Condition| {
+            *condition == Condition::Merge && chosen.is_some_and(|chosen| chosen.choice.held_at.is_some())
+        };
+        let is_held = |condition: &Condition| operator_hold(condition).is_some() || is_own_hold(condition);
+        let changed = change.and_then(|change| self.changed_by(change, is_held));
+        let state = changed.as_ref().unwrap_or(self);
+        let waits = chosen.map_or_else(|| state.waits.clone(), |chosen| under_choice(state, chosen, now));
         Some(WorkState {
-            step: self.step,
+            step: state.step,
             conditions: ordered(resolved(waits.clone(), DaemonPollingState::Polling)),
             standby_conditions: ordered(resolved(waits, DaemonPollingState::Paused)),
-            pull_request: self.pull_request,
+            pull_request: state.pull_request.as_ref().map(|head| head.number),
         })
+    }
+
+    /// Returns the state once `change` takes its pull request from the operator, or `None` when the change is about another
+    /// head or no condition `is_held` picks waits for the operator.
+    fn changed_by(&self, change: &PullRequestChange, is_held: impl Fn(&Condition) -> bool) -> Option<Self> {
+        self.pull_request.as_ref().filter(|head| head.sha == change.pull_request.head_sha)?;
+        let (held, mut waits): (Vec<_>, Vec<_>) =
+            self.waits.iter().cloned().partition(|wait| wait.condition().is_some_and(&is_held));
+        if held.is_empty() {
+            return None;
+        }
+        let (step, wait) = match change.action {
+            PullRequestAction::Approve => {
+                let is_waiting = change.state == PullRequestChangeState::Waiting;
+                let until = is_waiting.then(|| change.undo_until_ms.div_ceil(1000));
+                (self.step, Wait::Now(Condition::Approving { until }))
+            }
+            PullRequestAction::SendBack => (Step::Implementation, Wait::Due(Some(Condition::Implementing))),
+        };
+        waits.push(wait);
+        Some(Self { step, waits, pull_request: self.pull_request.clone() })
     }
 }
 
@@ -131,13 +172,17 @@ mod tests {
     #[test]
     fn only_a_hold_keeps_a_mergeable_pull_request_from_merging() {
         // Setup
-        let mergeable =
-            UnchosenState { step: Step::PullRequest, waits: vec![Wait::Now(Condition::Merge)], pull_request: Some(8) };
+        let mergeable = UnchosenState {
+            step: Step::PullRequest,
+            waits: vec![Wait::Now(Condition::Merge)],
+            pull_request: Some(PullRequestHead { number: 8, sha: "sha-8".to_owned() }),
+        };
         let choices = [IssueAction::AddToQueue, IssueAction::Hold]
             .map(|action| ChosenIssue { choice: IssueChoice::default().after(action, 900), change: None });
 
         // Execute
-        let conditions = choices.map(|chosen| mergeable.under(Some(&chosen), 1_000).map(|state| state.conditions));
+        let conditions =
+            choices.map(|chosen| mergeable.under(Some(&chosen), None, 1_000).map(|state| state.conditions));
 
         // Assert
         let expected = [Condition::Merge, Condition::HeldByOperator { until: None }];

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -19,10 +19,11 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChosenIssues, ClassifierBackend,
     ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction, IssueChange,
-    IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, PullRequestOrigin,
-    RecordedPullRequest, RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase,
-    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo,
-    TriageVerdict, TriageVerdictRecord, UndoTime, UsageLimitObservation, WaitObservation,
+    IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestAction, PullRequestChange,
+    PullRequestChangeStore, PullRequestChanges, PullRequestObservation, PullRequestOrigin, RecordedPullRequest, RepoId,
+    Resolution, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput, SnagRecord, StackedBase, StallOutcome,
+    StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict,
+    TriageVerdictRecord, UndoTime, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1176,6 +1177,41 @@ impl IssueChoiceStore for VerdictLedger {
         Err(unused_ledger_method())
     }
     fn drop_choices_of_closed_issues(&self, _: &RepoId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+}
+
+impl PullRequestChangeStore for VerdictLedger {
+    fn pull_request_changes(&self) -> Result<PullRequestChanges, Error> {
+        Err(unused_ledger_method())
+    }
+    fn change_pull_request(
+        &self,
+        _: &ShownPullRequest,
+        _: PullRequestAction,
+        _: UndoTime,
+    ) -> Result<PullRequestChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn undo_pull_request_change(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn take_up_pull_request_change(&self, _: u64) -> Result<Option<PullRequestChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn conclude_pull_request_change(&self, _: u64, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn refuse_pull_request_change(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn send_pull_request_change_again(&self, _: u64, _: UndoTime) -> Result<PullRequestChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn refuse_unfinished_pull_request_changes(&self, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn drop_changes_of_closed_pull_requests(&self, _: &RepoId, _: &BTreeSet<u64>) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

@@ -15,7 +15,7 @@ The first rule that matches an issue gives its step.
 | Order | Rule | Step |
 |---|---|---|
 | 1 | The tracker lists the issue, the operator did not [[Issue control\|remove it from the queue]], no one has claimed it, it has no open factory pull request, and issue triage did not find it outside the triage stage in this pass | `queued` |
-| 2 | An open pull request belongs to the issue | `pull request` |
+| 2 | An open pull request belongs to the issue | `implementation` while the operator [[Pull request control\|sent it back]] and it is with its agent, otherwise `pull request` |
 | 3 | The issue's pull request merged, no agent with its fingerprint is busy, and its claim waits for no spec | `merged` |
 | 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
 | 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
@@ -68,8 +68,9 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
 | `writing_spec` | Agent | An agent writes its spec |
-| `implementing` | Agent | An agent implements it |
+| `implementing` | Agent | An agent implements it, or the operator [[Pull request control\|sent its pull request back]] |
 | `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
+| `approving` | egregore | The operator [[Pull request control\|approved]] its pull request, and the undo time runs or egregore posts the review |
 | `answering_review` | Agent | It has an unresolved thread, a new comment, a busy agent on a held pull request, or a change that review triage sent back |
 | `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |
 | `fingerprint_live` | Agent | An agent that has not errored already carries its fingerprint |
@@ -91,7 +92,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 
 The aeon takes `agent_errored` and `no_agent` while it is live, and the operator takes them otherwise. When an errored agent and a live one carry the fingerprint that a launch or a spec hand-over needs, the issue has `agent_errored` and not `fingerprint_live`.
 
-Some conditions carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `starting`, `just_added`, and `held_by_operator` give the end of the undo time while it runs. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
+Some conditions carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `starting`, `just_added`, `approving`, and `held_by_operator` give the end of the undo time while it runs. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
 
 ## What the operator chose
 
@@ -100,6 +101,10 @@ Some conditions carry the time at which the wait ends. `ci_repair_delay` gives t
 - A start takes away the conditions that it skips. A blocker or a cooldown still shows.
 - A pause leaves only the conditions that end without an agent, and adds `paused_by_operator`.
 - A hold replaces `merge` with `held_by_operator`. The conditions that come before the merge stay.
+- An approval of a held pull request replaces what waits for the operator with `approving`.
+- A send-back moves the issue to `implementation` with `implementing`.
+
+The last two are [[Pull request control|changes of the pull request]]. They show only while the pull request is held at the head that the operator saw. A change that was not applied, or was undone, changes nothing.
 
 ## While the daemon stands by
 
@@ -125,7 +130,7 @@ On Play, the daemon tells each agent with an open stop request to continue (see 
 
 ## Where states appear
 
-- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row, and none for `starting` or `just_added`, which end within a pass or two.
+- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row, and none for `starting`, `just_added`, or `approving`, which end within a pass or two.
 - **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
 - **Mods:** each pass, and each observation of a paused or stopped daemon, publishes both lists of conditions to `WorkViewer` on `factory.sock`, which serves the list for the current polling state. A pause, a stop, or a resume therefore shows at the next read. `WorkViewer.item` also serves the `step_changes` of an issue, which head its history on [[Desktop window#The page of one issue]].
 - **Inbox:** `WorkViewer.forOperator` serves the pull requests and issues in [[#What waits for the operator]].
@@ -146,6 +151,7 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 - An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it. So is an issue that triage passed after it had sent it back.
 - An issue that the operator sent back in answer to triage's question is left out until triage judges it again and sends it back.
 - An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
+- A pull request that the operator approves or sends back leaves the list at once. See [[Pull request control]].
 - The daemon asks the forge for the size of a pull request once for each head.
 - Where issue triage runs in CI, the daemon asks the tracker for the comment on a marked issue once an hour, and shows the newer of the comment and the verdict in `egregore.db`. New reasons can therefore take an hour to show.
 - The operator's pins and dismissals are in `egregore.db`. See [[divining#Reactions to work]].
@@ -161,6 +167,7 @@ A pull request from an outside contributor that is behind the default branch sho
 - [[Daemon pass]]
 - [[Daemon reconcilers]]
 - [[Issue control]]
+- [[Pull request control]]
 - [[Harness slots]]
 - [[state]]
 - [[status]]

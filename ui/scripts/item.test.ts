@@ -78,14 +78,23 @@ test("the More menu starts an issue in four ways, and removes it", () => {
   expect(offered(["pause", "hold"])).toEqual([]);
 });
 
-test("the page answers the work of its issue when the daemon takes the answer", () => {
+test("the More menu takes the own hold off while the hold has no button", () => {
+  const offered = (...held: string[]) => moreActs(acting(["release"], ...held)).map(({ name, action }: any) => [name, action]);
+  const release = [["Remove the hold", "release"]];
+
+  expect([offered(), offered("held_by_operator"), offered("held_by_review_triage")]).toEqual([[], release, release]);
+});
+
+test("the page answers the work of its issue, whatever holds the pull request", () => {
   // Setup
   const under = { id: "issue:4", kind: "under_specified_issue", hold: null, issue: "acme/app#4" };
   const own = { id: "pr:9", kind: "held_pull_request", hold: "operator", issue: "acme/app#4" };
   const triaged = { ...own, hold: "review_triage" };
+  const updated = { ...own, hold: "awaits_reapproval" };
 
   // Execute and assert
-  expect([[under], [own], [triaged], [{ ...under, issue: "acme/app#5" }]].map((work) => answerableWork(work, "acme/app#4"))).toEqual([under, own, null, null]);
+  expect([[under], [own], [triaged], [updated], [{ ...under, issue: "acme/app#5" }]].map((work) => answerableWork(work, "acme/app#4")))
+    .toEqual([under, own, triaged, updated, null]);
   expect(names(viewsOf(item(), none, under))).toEqual(["Question!"]);
   expect(names(viewsOf(item({ step: "pull_request" }), none, own))).toEqual(["Review!", "Session"]);
   expect(names(viewsOf(item(), waits, under))).toEqual(["Question!"]);

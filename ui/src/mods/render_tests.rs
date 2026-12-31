@@ -238,6 +238,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .unwrap_or_else(|| json!({ "running": true, "error": null, "archons": [], "changes": [] }));
     let issue_changes =
         json!({ "running": true, "error": null, "changes": values.get("issue_changes").unwrap_or(&json!([])) });
+    let pull_request_changes =
+        json!({ "running": true, "error": null, "changes": values.get("pull_request_changes").unwrap_or(&json!([])) });
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
     let issue = json!({
@@ -261,6 +263,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         })
         .function("workForOperator", |_| Ok(to_host(&json!({ "running": true, "error": null, "work": [] }))))
         .function("issueChanges", move |_| Ok(to_host(&issue_changes)))
+        .function("pullRequestChanges", move |_| Ok(to_host(&pull_request_changes)))
         .function("mentionNames", |_| Ok(to_host(&json!({ "running": true, "error": null, "names": [] }))))
         .function("setPageCount", |_| Ok(HostValue::Null))
         .function("setFloatClearance", |_| Ok(HostValue::Null))
@@ -315,6 +318,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("addToQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeFromQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("bringBackRemoved", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("approvePullRequest", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("sendBackPullRequest", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("issuesOutsideQueue", |_| {
             let found = json!([{ "id": "acme/app#9", "project": "acme/app", "issue": "#9", "title": "Drop the cache", "is_removed": false }]);
             Ok(std::future::ready(Ok(to_host(&found))))
@@ -332,6 +337,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     values.remove("inbox_threads");
     values.remove("archon_activity");
     values.remove("issue_changes");
+    values.remove("pull_request_changes");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -1511,6 +1517,36 @@ fn the_undo_bar_names_each_change_of_an_issue(cx: &mut TestAppContext) {
     ] {
         assert!(tree.contains(&format!("text {label:?}")), "no {label}: {tree}");
     }
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_change_of_a_pull_request_and_why_the_forge_refused_it(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let change = |id: u32, action: &str, issue: Option<&str>, state: &str, reason: Option<&str>| {
+        json!({ "id": format!("pull-request-{id}"), "work": "pr-12", "project": "acme/app", "pull_request": "#12", "issue": issue,
+            "action": action, "state": state, "reason": reason, "undo_until": 0, "undo_ms": 8000 })
+    };
+    let mut values = fixture(false, props(), updates());
+    values.insert(
+        "pull_request_changes".into(),
+        json!([
+            change(1, "approvePullRequest", Some("#7"), "waiting", None),
+            change(2, "sendBackPullRequest", None, "waiting", None),
+            change(3, "approvePullRequest", None, "applying", None),
+            change(4, "approvePullRequest", Some("#8"), "not_applied", Some("The pull request has new commits.")),
+        ]),
+    );
+
+    // Execute
+    let tree = describe_with_values(cx, &staged, "mods/undo", values, None).unwrap();
+
+    // Assert
+    for label in ["Approving #7", "Sending back #12", "Not applied. Approving #8: The pull request has new commits."] {
+        assert!(tree.contains(&format!("text {label:?}")), "no {label}: {tree}");
+    }
+    assert!(!tree.contains("Approving #12"), "an approval that the daemon applies now can no longer be undone: {tree}");
 }
 
 #[gpui::test]

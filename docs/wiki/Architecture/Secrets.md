@@ -25,11 +25,12 @@ The file accepts these names:
 
 | Name | Read by |
 |---|---|
-| `GH_TOKEN`, or its alias `GITHUB_TOKEN` | GitHub, when agents act as the operator |
+| `GH_TOKEN`, or its alias `GITHUB_TOKEN` | GitHub, when agents act as the operator. When they act as the servitor, only the daemon reads it, to [[Pull request control\|approve pull requests]] in the operator's name |
 | `LINEAR_API_KEY` | Linear, when agents act as the operator |
 | `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` | Linear, when agents act as the servitor |
 | `GITLAB_TOKEN`, or its alias `GL_TOKEN` | GitLab |
 | `FORGEJO_TOKEN` | Forgejo |
+| `GITLAB_OPERATOR_TOKEN` and `FORGEJO_OPERATOR_TOKEN` | The daemon, to [[Pull request control\|approve pull requests]] in the operator's name. The token is the operator's own, and agents never get it |
 | `TYPESAFE_API_KEY` | [[Jev]] |
 
 A line with an unknown name, a repeated name, or an empty value fails with its line number. No error message holds a secret's value.
@@ -52,6 +53,8 @@ For the operator's GitHub token, `gh auth token` comes last.
 | A project on GitHub, when agents act as the operator | `GH_TOKEN` | Egregore uses the `gh` login, and the project waits if there is none |
 | A project on GitLab | `GITLAB_TOKEN` | The project waits |
 | A project on Forgejo | `FORGEJO_TOKEN` | The project waits |
+| A project on GitHub, when agents act as the servitor | `GH_TOKEN` | You cannot approve its pull requests in the window unless `gh` is logged in |
+| A project on GitLab or Forgejo | `GITLAB_OPERATOR_TOKEN` or `FORGEJO_OPERATOR_TOKEN` | You cannot approve its pull requests in the window |
 | A project that tracks issues in Linear | The identity's Linear secrets | The project waits |
 | `[snags]` that names a GitHub repository, when agents act as the operator | `GH_TOKEN` | The project's snags are not filed unless `gh` is logged in |
 | `[snags]` that names a Linear team | The identity's Linear secrets | The project's snags are not filed |

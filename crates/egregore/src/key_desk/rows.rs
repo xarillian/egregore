@@ -10,7 +10,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_swarm_runtime::secrets::WhyUnread;
 
 use super::KeyDesk;
-use crate::credentials::{github_secrets, linear_secrets};
+use crate::credentials::linear_secrets;
 use crate::held_secrets::Kept;
 use crate::needed_secrets::SecretNeed;
 
@@ -129,10 +129,13 @@ impl SeenRows {
 
 /// Returns the keys that `identity` can use, in the order the window lists them.
 fn listed(identity: Identity) -> Vec<Secret> {
-    let everyones = [Secret::TypesafeApiKey, Secret::ForgejoToken, Secret::GitLabToken];
-    everyones
-        .into_iter()
-        .chain(linear_secrets(identity).iter().copied())
-        .chain(github_secrets(identity).iter().copied())
-        .collect()
+    let everyones = [
+        Secret::TypesafeApiKey,
+        Secret::ForgejoToken,
+        Secret::ForgejoOperatorToken,
+        Secret::GitLabToken,
+        Secret::GitLabOperatorToken,
+    ];
+    // The servitor does not act with the GitHub token, and egregore approves with it in the name of the operator.
+    everyones.into_iter().chain(linear_secrets(identity).iter().copied()).chain([Secret::GitHubToken]).collect()
 }

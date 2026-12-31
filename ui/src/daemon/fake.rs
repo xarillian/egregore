@@ -35,6 +35,7 @@ use std::{
 use tokio::{sync::oneshot, task::LocalSet};
 
 mod issues;
+mod pull_requests;
 
 #[derive(Clone)]
 pub(crate) struct FakeThread {
@@ -130,9 +131,11 @@ pub(crate) struct FakeHeld {
 }
 
 impl FakeHeld {
+    const UNDO_MS: u64 = 3_600_000;
+
     /// Holds `action` with an hour left to undo it.
     pub(crate) fn waiting(id: u64, action: HeldAction) -> Self {
-        let undo_until_ms = crate::model::now_ms() + 3_600_000;
+        let undo_until_ms = crate::model::now_ms() + Self::UNDO_MS;
         Self { id, action, state: HeldState::Waiting, reason: String::new(), undo_until_ms }
     }
 }
@@ -239,6 +242,7 @@ pub(crate) struct Answers {
     /// What waits for the operator, or `None` while the factory has not read its projects.
     pub(crate) for_operator: Option<Vec<WorkForOperator>>,
     pub(crate) issue_control: issues::FakeIssueControl,
+    pub(crate) pull_request_control: pull_requests::FakePullRequestControl,
     /// The address of the terminal that opens for each archon.
     pub(crate) terminals: HashMap<String, String>,
     /// The text of each spec by id. Any other spec reads `# Spec`.
@@ -250,7 +254,8 @@ pub(crate) struct Answers {
     /// `item acme/app#4`, `graph acme/app`, `merged 14`, `for_operator`, `mention_names`, `react_to_work issue:acme/app#4 1 Pin`,
     /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, `start_issue acme/app#4 triage slots`,
     /// `change_issue Pause acme/app#4`, `bring_back_removed acme/app`, `undo_issue_change 1`, `send_issue_change_again 1`,
-    /// `issue_changes`, `outside_queue the store`, `metrics SELECT 1 since None project None`, `pickup_choices acme/app`, or
+    /// `issue_changes`, `approve_pull_request pr-12 1`, `send_back_pull_request pr-12 1`, `undo_pull_request_change 1`,
+    /// `send_pull_request_change_again 1`, `pull_request_changes`, `outside_queue the store`, `metrics SELECT 1 since None project None`, `pickup_choices acme/app`, or
     /// `count_passing acme/app {"labels":["agent"]}`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
@@ -1098,7 +1103,7 @@ fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads
     });
     answer.set_reason(held.reason.as_str());
     answer.set_undo_until_ms(held.undo_until_ms);
-    answer.set_undo_ms(8000);
+    answer.set_undo_ms(FakeHeld::UNDO_MS);
     Ok(())
 }
 
@@ -1143,6 +1148,15 @@ impl fc::factory_service::Server for Server {
         self: Rc<Self>,
         _params: fc::factory_service::IssueControlParams,
         mut results: fc::factory_service::IssueControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.client());
+        Ok(())
+    }
+
+    async fn pull_request_control(
+        self: Rc<Self>,
+        _params: fc::factory_service::PullRequestControlParams,
+        mut results: fc::factory_service::PullRequestControlResults,
     ) -> capnp::Result<()> {
         results.get().set_control(self.client());
         Ok(())

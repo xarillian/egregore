@@ -446,6 +446,45 @@ interface IssueControl {
   outsideQueue @11 (query :Text) -> (issues :List(IssueOutsideQueue));
 }
 
+enum PullRequestAction {
+  approve @0;
+  sendBack @1;
+}
+
+enum PullRequestChangeState {
+  waiting @0; # applies when its undo time ends
+  applying @1; # the daemon posts the review, so it can no longer be undone
+  applied @2;
+  notApplied @3; # nothing was approved or sent back, and `reason` says why
+}
+
+struct RecentPullRequestChange {
+  id @0 :UInt64;
+  work @1 :Text;
+  project @2 :Text;
+  pullRequest @3 :Text;
+  hasIssue @4 :Bool;
+  issue @5 :Text;
+  action @6 :PullRequestAction;
+  undoUntilMs @7 :UInt64;
+  undoMs @8 :UInt64;
+  state @9 :PullRequestChangeState;
+  reason @10 :Text;
+}
+
+# What the operator does to a held pull request. `work` is the id of a held `WorkForOperator`, and `revision` its
+# revision, which is the head the caller showed. Each action applies when its undo time ends. It returns the change that
+# `undo` takes, or fails and says why the daemon does not take the action now.
+interface PullRequestControl {
+  approve @0 (work :Text, revision :Text) -> (change :UInt64);
+  sendBack @1 (work :Text, revision :Text) -> (change :UInt64);
+  undo @2 (change :UInt64) -> ();
+  # Makes a change that was not applied wait for a new undo time.
+  sendAgain @3 (change :UInt64) -> ();
+  # The changes that wait or that the daemon applies now, and those not applied.
+  changes @4 () -> (changes :List(RecentPullRequestChange));
+}
+
 # What the open issues of a project offer its pickup filter. `open` is how many there are.
 struct PickupChoices {
   open @0 :UInt32;
@@ -468,4 +507,5 @@ interface FactoryService {
   metricsViewer @3 () -> (viewer :MetricsViewer);
   pickupViewer @4 () -> (viewer :PickupViewer);
   issueControl @5 () -> (control :IssueControl);
+  pullRequestControl @6 () -> (control :PullRequestControl);
 }

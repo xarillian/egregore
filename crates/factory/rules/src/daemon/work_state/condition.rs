@@ -181,6 +181,11 @@ pub enum Condition {
     HeldByOperator {
         until: Option<u64>,
     },
+    /// The operator approved the pull request, and can undo that until `until` (Unix epoch seconds). Without a time,
+    /// egregore posts the review, or posted it since the last pass.
+    Approving {
+        until: Option<u64>,
+    },
 }
 
 /// Returns who handles an agent that stopped or went missing: the aeon while one is live, else the operator.
@@ -286,6 +291,7 @@ impl Condition {
             | Self::AgentWithoutSlot { .. }
             | Self::Starting { .. }
             | Self::JustAdded { .. }
+            | Self::Approving { .. }
             | Self::HeldByOperator { until: Some(_) } => WaitsOn::Egregore,
         }
     }
@@ -299,7 +305,7 @@ impl Condition {
         match self {
             Self::CiRepairDelay { starts_at } => Some(*starts_at),
             Self::JustAdded { until } => Some(*until),
-            Self::Starting { until } | Self::HeldByOperator { until } => *until,
+            Self::Starting { until } | Self::HeldByOperator { until } | Self::Approving { until } => *until,
             Self::NoFreeSlot { skipped, .. } => {
                 let ends: Option<Vec<u64>> = skipped.iter().map(|entry| entry.reason.until()).collect();
                 ends?.into_iter().min()
@@ -407,14 +413,15 @@ impl Condition {
             Self::JustAdded { .. } => "just_added",
             Self::PausedByOperator => "paused_by_operator",
             Self::HeldByOperator { .. } => "held_by_operator",
+            Self::Approving { .. } => "approving",
         }
     }
 
     /// Returns whether the `waits` table keeps a row for the condition.
     ///
     /// The `runs` table already says what agents do, `pull_requests` holds CI and review triage, which every change
-    /// passes through, and a message that waits for a slot has a row of its own. Starts and additions are over within a pass
-    /// or two of their undo time. Only reads of a daemon that is not
+    /// passes through, and a message that waits for a slot has a row of its own. Starts, additions, and approvals are over
+    /// within a pass or two of their undo time. Only reads of a daemon that is not
     /// polling see [`Condition::PollingPaused`], and they write no rows.
     #[must_use]
     pub fn is_recorded(&self) -> bool {
@@ -427,7 +434,8 @@ impl Condition {
             | Self::PollingPaused
             | Self::Starting { .. }
             | Self::StartsOnPlay
-            | Self::JustAdded { .. } => false,
+            | Self::JustAdded { .. }
+            | Self::Approving { .. } => false,
             Self::StartWithOperator { .. }
             | Self::SpecWithOperator
             | Self::Question { .. }
@@ -554,6 +562,9 @@ impl fmt::Display for Condition {
             Self::HeldByOperator { until: None } => f.write_str("the operator holds its pull request for review"),
             Self::HeldByOperator { until: Some(_) } => {
                 f.write_str("the operator released its pull request, and it merges once the undo time ends")
+            }
+            Self::Approving { .. } => {
+                f.write_str("the operator approved its pull request, and egregore posts the review on the forge")
             }
         }
     }

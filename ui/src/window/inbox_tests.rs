@@ -1648,7 +1648,7 @@ fn inbox_lists_work(cx: &mut gpui::TestAppContext) {
     once_current(cx, "thr-1");
     cx.simulate_keystrokes("j");
     once_current(cx, PULL_REQUEST);
-    let held = ["work", "reasons", "size", "from", "bar-open", "row-open", "row-issue", "dismiss", "current"]
+    let held = ["work", "reasons", "size", "from", "bar-approve", "bar-send-back", "row-approve", "row-send-back", "row-issue", "dismiss", "current"]
         .map(|part| once_drawn(cx, &format!("{part}-{PULL_REQUEST}")));
     cx.simulate_keystrokes("j");
     once_current(cx, ISSUE);
@@ -1665,7 +1665,7 @@ fn inbox_lists_work(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn each_link_and_button_of_work_opens_its_page_on_the_forge() {
+fn each_link_of_work_opens_its_page_on_the_forge() {
     with_a_runtime_dir("inbox_opens_work");
 }
 
@@ -1679,11 +1679,11 @@ fn inbox_opens_work(cx: &mut gpui::TestAppContext) {
     once_current(cx, PULL_REQUEST);
     let [pull_request, issue] = ["12", "7"].map(|number| Some(format!("https://forge.example/acme/app/{number}")));
 
-    // Execute and Assert: the buttons work without the daemon too.
+    // Execute and Assert: the links work without the daemon too.
     for (opener, page) in [
         (format!("from-{PULL_REQUEST}"), &pull_request),
         (format!("row-issue-{ISSUE}"), &issue),
-        (format!("bar-open-{PULL_REQUEST}"), &pull_request),
+        (format!("row-issue-{PULL_REQUEST}"), &pull_request),
     ] {
         click(cx, &opener);
         assert_eq!(cx.opened_url(), *page, "{opener}");
@@ -1692,15 +1692,12 @@ fn inbox_opens_work(cx: &mut gpui::TestAppContext) {
     once_drawn(cx, "inbox-error");
     click(cx, &format!("row-issue-{ISSUE}"));
     assert_eq!(cx.opened_url(), issue);
-    click(cx, &format!("row-open-{PULL_REQUEST}"));
-    assert_eq!(cx.opened_url(), pull_request);
-    click(cx, &format!("row-issue-{ISSUE}"));
-    cx.simulate_keystrokes("y");
+    click(cx, &format!("row-issue-{PULL_REQUEST}"));
     assert_eq!(cx.opened_url(), pull_request);
 }
 
 #[test]
-fn an_under_specified_issue_is_started_or_removed_and_an_own_hold_is_approved_from_the_inbox() {
+fn an_under_specified_issue_is_started_or_removed_and_a_held_pull_request_is_approved_from_the_inbox() {
     with_a_runtime_dir("inbox_answers_work");
 }
 
@@ -1711,27 +1708,27 @@ fn inbox_answers_work(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
-    let hold = OperatorAsk::HeldPullRequest { hold: PullRequestHold::Operator, size: None };
     let vague = || work_for_operator("issue-8", "#8", OperatorAsk::UnderSpecifiedIssue);
-    daemon.answers().for_operator = Some(vec![work_for_operator(PULL_REQUEST, "#12", hold), under_specified_issue(), vague()]);
-    serve_queue(&daemon, vec![listed_issue("acme/app#7"), listed_issue("acme/app#8"), listed_issue("acme/app#12")]);
-    once_drawn(cx, "row-approve-pr-12");
+    daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue(), vague()]);
+    serve_queue(&daemon, vec![listed_issue("acme/app#7"), listed_issue("acme/app#8")]);
+    once_drawn(cx, "row-remove-issue-8");
     wait_out_the_pause(cx);
 
     // Execute: the bar of the first item with its key, and the buttons of the two issues in the list.
     cx.simulate_keystrokes("y");
-    once_changed(cx, &daemon, 1);
+    once_gone(cx, "row-pr-12");
+    wait_out_the_pause(cx);
     click(cx, "row-start-issue-7");
     once_changed(cx, &daemon, 2);
     click(cx, "row-remove-issue-8");
 
     // Assert
-    let expected = ["change_issue Release acme/app#12", "start_issue acme/app#7 triage", "change_issue RemoveFromQueue acme/app#8"];
+    let expected = ["approve_pull_request pr-12 1", "start_issue acme/app#7 triage", "change_issue RemoveFromQueue acme/app#8"];
     assert_eq!(once_changed(cx, &daemon, 3), expected);
 }
 
 #[test]
-fn a_second_press_that_answered_a_thread_does_not_open_the_next_item() {
+fn a_second_press_that_answered_a_thread_does_not_approve_the_next_item() {
     with_a_runtime_dir("inbox_second_press_opens_nothing");
 }
 
@@ -1741,19 +1738,125 @@ fn inbox_second_press_opens_nothing(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let (_view, _daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
     once_current(cx, "thr-1");
 
     // Execute
     cx.simulate_keystrokes("y");
     once_current(cx, PULL_REQUEST);
     cx.simulate_keystrokes("y");
-    let at_once = cx.opened_url();
+    after_reads(cx, &daemon, 1);
+    let at_once = board_changes(&daemon).len();
     wait_out_the_pause(cx);
     cx.simulate_keystrokes("y");
 
     // Assert
-    assert_eq!((at_once, cx.opened_url()), (None, held_pull_request().url));
+    assert_eq!((at_once, &once_changed(cx, &daemon, 2)[1]), (1, &serde_json::json!("approve_pull_request pr-12 1")));
+}
+
+#[test]
+fn a_held_pull_request_that_is_sent_back_leaves_and_comes_back_with_an_undo() {
+    with_a_runtime_dir("inbox_sends_back");
+}
+
+#[gpui::test]
+fn inbox_sends_back(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_sends_back") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    once_current(cx, PULL_REQUEST);
+    wait_out_the_pause(cx);
+
+    // Execute
+    click(cx, &format!("bar-send-back-{PULL_REQUEST}"));
+    once_gone(cx, &format!("row-{PULL_REQUEST}"));
+    daemon.undo_newest_pull_request_change();
+
+    // Assert
+    once_drawn(cx, &format!("row-{PULL_REQUEST}"));
+    assert_eq!(board_changes(&daemon), ["send_back_pull_request pr-12 1"]);
+}
+
+#[test]
+fn the_undo_key_takes_back_an_approval_that_came_after_an_answer() {
+    with_a_runtime_dir("inbox_undo_key_approval");
+}
+
+#[gpui::test]
+fn inbox_undo_key_approval(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_undo_key_approval") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    click(cx, "bar-att-thr-1-0");
+    once_current(cx, PULL_REQUEST);
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("y");
+    once_gone(cx, &format!("row-{PULL_REQUEST}"));
+
+    // Execute
+    cx.simulate_keystrokes("z");
+
+    // Assert
+    once_drawn(cx, &format!("row-{PULL_REQUEST}"));
+    let changes = board_changes(&daemon);
+    assert_eq!(changes[1..], ["approve_pull_request pr-12 1", "undo_pull_request_change 1"]);
+}
+
+#[test]
+fn a_held_pull_request_links_to_the_page_of_its_issue_in_the_window() {
+    with_a_runtime_dir("inbox_links_issue");
+}
+
+#[gpui::test]
+fn inbox_links_issue(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_links_issue") {
+        return;
+    }
+    // Setup: the pull request #12 is for the issue #4.
+    let (view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    let held = WorkForOperator { issue: Some("acme/app#4".into()), ..held_pull_request() };
+    let mut listed = listed_issue("acme/app#4");
+    listed.issue.url = Some("https://forge.example/acme/app/4".into());
+    serve_queue(&daemon, vec![listed]);
+    daemon.answers().for_operator = Some(vec![held]);
+
+    // Execute
+    once_drawn(cx, &format!("from-closes-{PULL_REQUEST}"));
+    click(cx, &format!("row-issue-closes-{PULL_REQUEST}"));
+
+    // Assert
+    once_tab_named(&view, cx, "#4");
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[test]
+fn an_approval_that_the_daemon_does_not_take_says_why_and_leaves_the_pull_request() {
+    with_a_runtime_dir("inbox_approval_refused");
+}
+
+#[gpui::test]
+fn inbox_approval_refused(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_approval_refused") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    once_current(cx, PULL_REQUEST);
+    wait_out_the_pause(cx);
+    daemon.answers().refusal = Some("egregore has no login of yours.".into());
+
+    // Execute
+    click(cx, &format!("bar-approve-{PULL_REQUEST}"));
+
+    // Assert
+    let notice = until(cx, "notice", "/title", serde_json::json!("Could not approve"));
+    assert_eq!(notice["body"], "`egregore.approvePullRequest`: egregore has no login of yours.");
+    frame_after(cx, 260);
+    assert!(drawn(cx, &format!("row-{PULL_REQUEST}")).is_some());
 }
 
 #[test]
@@ -2291,6 +2394,7 @@ fn serve_the_items_of_the_prototype() {
         (held.key, held.title) = ("#595".into(), "Fix the low-severity bugs the audit confirmed".into());
         let size = Some(LinesChanged { added: 1791, removed: 616 });
         held.ask = OperatorAsk::HeldPullRequest { hold: PullRequestHold::ReviewTriage, size };
+        held.issue = Some("acme/egregore#594".into());
         held.reasons = vec!["The diff has 2,407 changed lines, over `max_diff_lines` of 1,000.".into()];
         let mut vague = under_specified_issue();
         (vague.key, vague.title) = ("#544".into(), "Have agents run the mutation tests once before opening a pull request".into());

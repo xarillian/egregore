@@ -288,7 +288,7 @@ fn a_choice_overrules_only_what_the_pass_planned_for_its_own_issue() {
     let intents = [5, 7].map(|number| Intent::offer_issue(repo(), IssueId::GitHub(number), ADDED_AT));
     let removed = World::new(Vec::new()).choose(5, IssueAction::Hold).choose(7, IssueAction::RemoveFromQueue);
     let overruled = |chosen_now: &ChosenIssues| {
-        planned.see(|view| intents.each_ref().map(|intent| is_overruled(view, chosen_now, intent)))
+        planned.see(|view| intents.each_ref().map(|intent| is_overruled(view, chosen_now, &BTreeMap::new(), intent)))
     };
 
     // Execute
@@ -327,7 +327,8 @@ fn a_pause_during_a_pass_overrules_the_message_to_its_own_agent_and_to_no_other(
     let paused = World::new(Vec::new()).choose(7, IssueAction::Pause).ledger.issue_choices;
 
     // Execute
-    let overruled = planned.see(|view| messages.each_ref().map(|message| is_overruled(view, &paused, message)));
+    let overruled =
+        planned.see(|view| messages.each_ref().map(|message| is_overruled(view, &paused, &BTreeMap::new(), message)));
 
     // Assert
     assert_eq!(overruled, [false, true]);

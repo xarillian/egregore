@@ -14,7 +14,7 @@ use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::world::HoldRelease;
-use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
+use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, OperatorSendBack, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     AgentWork, Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment,
@@ -60,6 +60,8 @@ pub enum EffectKind {
     Nudge,
     /// The daemon moved an issue that the operator added or started to the triage stage.
     OfferIssue,
+    /// An agent took a pull request's head that the operator sent back, keyed by the operator's change.
+    OperatorSendBack,
     /// A red default branch paused dispatch.
     Pause,
     /// The daemon told the maintainer that a branch update needs a fresh approval.
@@ -413,6 +415,9 @@ impl MessagePurpose {
             Self::CiRepair { candidate, .. } => match candidate.cause {
                 RepairCause::Check(_) => format!("CI repair for pull request #{}", candidate.pr_number),
                 RepairCause::SentBack(_) => format!("review triage sending back pull request #{}", candidate.pr_number),
+                RepairCause::SentBackByOperator(_) => {
+                    format!("the operator sending back pull request #{}", candidate.pr_number)
+                }
             },
             Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
             Self::Comments { batch, .. } => {
@@ -1111,8 +1116,8 @@ pub fn pr_subject(repo: &RepoId, number: u64) -> String {
     format!("{repo} pull request {number}")
 }
 
-/// Formats the message sent to an implementing agent when its pull request's CI fails or review triage sends the change
-/// back. Only the second asks for a comment, so only that one shows `signature`.
+/// Formats the message sent to an implementing agent when its pull request's CI fails, or when review triage or the
+/// operator sends the change back. Only a send-back asks for a comment, so only that one shows `signature`.
 #[must_use]
 pub fn format_ci_repair_message(candidate: &CiRepairCandidate, signature: &CommentSignature) -> String {
     let (repo, pr_number) = (candidate.repo.to_string(), candidate.pr_number.to_string());
@@ -1141,12 +1146,17 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate, signature: &Comme
             let signature = signature.in_code_block();
             filled(SENT_BACK_MESSAGE, &[("findings", sent_back_findings(verdict)), ("agent_marker", &signature)])
         }
+        RepairCause::SentBackByOperator(sent) => {
+            let signature = signature.in_code_block();
+            filled(OPERATOR_SENT_BACK_MESSAGE, &[("findings", sent.findings()), ("agent_marker", &signature)])
+        }
     }
 }
 
 const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
 const LINT_REPAIR_MESSAGE: &str = include_str!("prompts/lint_repair_message.md").trim_ascii_end();
 const SENT_BACK_MESSAGE: &str = include_str!("prompts/sent_back_message.md").trim_ascii_end();
+const OPERATOR_SENT_BACK_MESSAGE: &str = include_str!("prompts/operator_sent_back_message.md").trim_ascii_end();
 const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
 
 /// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
@@ -1214,7 +1224,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     let subject = pr_subject(&candidate.repo, candidate.pr_number);
-    match candidate.cause {
+    match &candidate.cause {
         RepairCause::Check(_) => EffectKey {
             kind: EffectKind::Repair,
             subject,
@@ -1224,7 +1234,16 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
         RepairCause::SentBack(_) => {
             EffectKey { kind: EffectKind::SendBack, subject, event: candidate.head_sha.clone() }
         }
+        RepairCause::SentBackByOperator(OperatorSendBack { change, .. }) => {
+            operator_send_back_key(&candidate.repo, candidate.pr_number, *change)
+        }
     }
+}
+
+/// Returns the key recording that an agent took the operator's send-back `change` of pull request `number`.
+#[must_use]
+pub fn operator_send_back_key(repo: &RepoId, number: u64, change: u64) -> EffectKey {
+    EffectKey { kind: EffectKind::OperatorSendBack, subject: pr_subject(repo, number), event: change.to_string() }
 }
 
 fn conflict_key(conflict: &ConflictRepair) -> EffectKey {

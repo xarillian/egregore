@@ -12,9 +12,9 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, ChosenIssues,
-    IssueId, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard,
-    SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    IssueId, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestChanges, PullRequestOrigin,
+    RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -132,6 +132,13 @@ pub struct LedgerSnapshot {
     pub reapproval_heads: BTreeSet<(RepoId, u64, String)>,
     /// What the operator chose about single issues, with the last change of each.
     pub issue_choices: ChosenIssues,
+    /// The operator's last change of each held pull request.
+    pub pull_request_changes: PullRequestChanges,
+    /// The IDs of the operator's send-backs that an agent took.
+    pub taken_send_backs: BTreeSet<u64>,
+    /// The pull requests that the operator sent back and that are with an agent, in a ledger without `issue_choices`,
+    /// whose holds and pauses decide it. `None` in a ledger that has them.
+    pub standing_send_backs: Option<BTreeSet<(RepoId, u64)>>,
 }
 
 impl LedgerSnapshot {
@@ -490,6 +497,16 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn project(&self, repo: &RepoId) -> Option<&'a ProjectWorld> {
         self.snapshot.project(repo)
+    }
+
+    /// Returns the open pull request `number` of `repo`, with its project.
+    pub(crate) fn open_pull_request(
+        &self,
+        repo: &RepoId,
+        number: u64,
+    ) -> Option<(&'a ProjectWorld, &'a OpenPullRequest)> {
+        let project = self.project(repo)?;
+        Some((project, project.open_pull_request(number)?))
     }
 
     /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.

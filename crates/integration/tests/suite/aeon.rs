@@ -1069,7 +1069,7 @@ fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_hel
         "Answer each one on its thread with `egregore divine reply <thread> <text>`, not in this session",
         "**No self-restart or self-removal.**",
         "**No unapproved external messages.**",
-        "**No approving pull requests.**",
+        "**No approving pull requests, and no sending them back.**",
         "**No merging or pushing to factory branches.**",
         "**No editing servitor worktrees.**",
         "Egregore CLI help text",

@@ -1,20 +1,35 @@
 //! Whether the operator's choices since a pass read them forbid an effect that the pass planned.
 
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReplacedWork};
+use crate::daemon::operator_send_back::operator_sent_back;
 use crate::daemon::world::{LedgerSnapshot, WorldView};
-use crate::ports::{ChosenIssues, IssueId};
+use crate::daemon::{CiRepairCandidate, RepairCause};
+use crate::ports::{ChosenIssues, IssueId, PullRequestChanges};
 
-/// Returns whether `chosen_now` forbids `intent`, which a reconciler planned from the choices in `world`.
+/// Returns whether what the operator chose by now forbids `intent`, which a reconciler planned from the choices in `world`.
 ///
 /// Forbids the triage, the offer and the first launch of an issue about which the operator chose anything since, work of
-/// an agent on a paused issue and the end of that agent, and the merge or the branch update of a held pull request.
+/// an agent on a paused issue and the end of that agent, the merge or the branch update of a held pull request, and the
+/// hand-over of a send-back that no longer stands.
 #[must_use]
-pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &Intent) -> bool {
-    if *chosen_now == world.ledger.issue_choices {
+pub fn is_overruled(
+    world: &WorldView<'_>,
+    chosen_now: &ChosenIssues,
+    changes_now: &PullRequestChanges,
+    intent: &Intent,
+) -> bool {
+    if *chosen_now == world.ledger.issue_choices && *changes_now == world.ledger.pull_request_changes {
         return false;
     }
-    let ledger = LedgerSnapshot { issue_choices: chosen_now.clone(), ..world.ledger.clone() };
+    let ledger = LedgerSnapshot {
+        issue_choices: chosen_now.clone(),
+        pull_request_changes: changes_now.clone(),
+        ..world.ledger.clone()
+    };
     let now = WorldView { ledger: &ledger, ..*world };
+    if repair_of(&intent.effect).is_some_and(|candidate| is_send_back_over(&now, candidate)) {
+        return true;
+    }
     let repo = &intent.repo;
     let is_paused = |issue: &IssueId| now.is_paused(repo, issue);
     let has_changed = |issue: &IssueId| world.chosen(repo, issue) != now.chosen(repo, issue);
@@ -43,9 +58,7 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         }
         Effect::MailLetter { owned, .. } | Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
-            let project = world.project(repo);
-            let open = project.and_then(|project| Some((project, project.open_pull_request(*pr_number)?)));
-            open.is_some_and(|(project, pr)| now.is_held(project, pr))
+            world.open_pull_request(repo, *pr_number).is_some_and(|(project, pr)| now.is_held(project, pr))
         }
         Effect::RemoveWorktree { .. }
         | Effect::ClaimIssue { .. }
@@ -72,4 +85,23 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         | Effect::SendBackStalled { .. }
         | Effect::RecordUsageLimit(_) => false,
     }
+}
+
+/// Returns the pull request that `effect` hands to an agent for a repair.
+fn repair_of(effect: &Effect) -> Option<&CiRepairCandidate> {
+    if let Effect::LaunchAgent(launch) = effect {
+        let LaunchIntent::CiRepair { candidate, .. } = launch.as_ref() else { return None };
+        return Some(candidate);
+    }
+    let (Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. }) = effect else { return None };
+    let MessagePurpose::CiRepair { candidate, .. } = purpose else { return None };
+    Some(candidate)
+}
+
+/// Returns whether `candidate` is a send-back of the operator that they since replaced, or that nothing calls for now.
+fn is_send_back_over(now: &WorldView<'_>, candidate: &CiRepairCandidate) -> bool {
+    let RepairCause::SentBackByOperator(sent) = &candidate.cause else { return false };
+    let open = now.open_pull_request(&candidate.repo, candidate.pr_number);
+    let standing = open.and_then(|(project, pr)| operator_sent_back(now, project, pr));
+    standing.is_none_or(|change| change.id != sent.change)
 }

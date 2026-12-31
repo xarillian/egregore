@@ -66,6 +66,16 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 | GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100`, then what failed each failed pipeline (see [[CI repair#A held head on GitLab]]) | All, since a pipeline counts as the one workflow `CI` |
 | Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the run that the head's CI state names: the newest failed run among each workflow's newest finished run, or else the newest cancelled one. A run has no start or end time, so its creation time stands for both |
 
+## Approvals in the operator's name
+
+`approve_pull_request` approves one head of a pull request with the login that the adapter holds. The daemon calls it with the operator's login, for a [[Pull request control|held pull request]] that they approve in the window. A head that moved gives `HeadMoved`, and nothing is approved.
+
+| Forge | Request |
+|---|---|
+| GitHub | `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `commit_id` and the event `APPROVE` |
+| GitLab | `POST /projects/{id}/merge_requests/{iid}/approve` with `sha`. Status 409 means that the head moved. GitLab refuses a second approval, so an approval of an earlier head is first taken back with `POST .../unapprove` |
+| Forgejo | `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `commit_id` and the event `APPROVED` |
+
 ## GitHub's hourly GraphQL allowance
 
 GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages of issues and pull requests, and follows their cursor to the end. It reads a list inside one of them, such as the comments of an issue, only up to the size that the query asks for.

@@ -9,6 +9,7 @@ pub mod issue_control;
 pub mod keys;
 pub mod metrics;
 pub mod pickup;
+pub mod pull_request_control;
 pub mod usage;
 pub mod work;
 

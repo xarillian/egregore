@@ -14,6 +14,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
+use crate::daemon::operator_send_back::{operator_sent_back, send_back_refusal};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project, queued_issue};
 use crate::daemon::world::{
@@ -28,9 +29,9 @@ use crate::ports::{
     AgentObservation, AgentSession, AgentStage, AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout,
     ChosenIssue, CiFailure, CommentKind, CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi,
     IssueAction, IssueChange, IssueChoice, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, PullRequestOrigin, QueueChoice, RepoId, RequestKind, RunWork, SessionStall, SpecReview,
-    SpecRuling, SpecVerdict, StallAnswer, StallRecord, StalledRun, StartChoice, StopRequest, TerminalActivity,
-    TerminalInfo,
+    PullRequestAction, PullRequestBranchState, PullRequestChange, PullRequestChangeState, PullRequestOrigin,
+    QueueChoice, RepoId, RequestKind, RunWork, SessionStall, ShownPullRequest, SpecReview, SpecRuling, SpecVerdict,
+    StallAnswer, StallRecord, StalledRun, StartChoice, StopRequest, TerminalActivity, TerminalInfo,
 };
 use crate::triage::review_rules::is_sent_back;
 
@@ -50,6 +51,8 @@ enum Action {
     PutLintHoldOnBoard,
     RepairCi,
     AnswerSendBack,
+    /// Hands an agent the pull request that the operator sent back.
+    AnswerOperator,
     ResolveConflict,
     Merge,
     DispatchTriage,
@@ -65,6 +68,7 @@ impl Action {
         match candidate.cause {
             RepairCause::Check(_) => Self::RepairCi,
             RepairCause::SentBack(_) => Self::AnswerSendBack,
+            RepairCause::SentBackByOperator(_) => Self::AnswerOperator,
         }
     }
 
@@ -78,12 +82,16 @@ impl Action {
                 Condition::Question { .. } | Condition::FileRequest { .. } | Condition::Starting { .. }
             )
         });
+        // An issue is at implementation while its agent changes the pull request that the operator sent back.
+        let is_sent_back = state.step == Step::Implementation && state.pull_request.is_some();
+        let has_pull_request = state.step == Step::PullRequest || is_sent_back;
         match self {
             Self::Claim => state.step == Step::Queued && held.next().is_none(),
             Self::HandOver => match state.step {
                 Step::SpecReview => held.next().is_none(),
+                Step::Implementation if !is_sent_back => false,
                 // The pull request can have `AgentErrored` or `NoFingerprint` of its own while the hand-over goes ahead.
-                Step::PullRequest => !held.any(|condition| {
+                Step::PullRequest | Step::Implementation => !held.any(|condition| {
                     matches!(
                         condition,
                         Condition::SpecWithAeon
@@ -94,26 +102,28 @@ impl Action {
                             | Condition::NoFreeSlot { .. }
                     )
                 }),
-                Step::Queued | Step::Spec | Step::Implementation | Step::Merged => false,
+                Step::Queued | Step::Spec | Step::Merged => false,
             },
             Self::ReturnDenied => match state.step {
                 Step::Spec => held.all(|condition| condition.waits_on() != WaitsOn::Operator),
-                Step::PullRequest => !held.any(|condition| matches!(condition, Condition::FingerprintLive { .. })),
-                Step::Queued | Step::SpecReview | Step::Implementation | Step::Merged => false,
+                Step::Implementation if !is_sent_back => false,
+                Step::PullRequest | Step::Implementation => {
+                    !held.any(|condition| matches!(condition, Condition::FingerprintLive { .. }))
+                }
+                Step::Queued | Step::SpecReview | Step::Merged => false,
             },
             Self::AskReview => {
-                matches!(state.step, Step::SpecReview | Step::PullRequest)
+                (state.step == Step::SpecReview || has_pull_request)
                     && (holds(&Condition::SpecWithAeon)
                         || holds(&Condition::SpecWithOperator)
                         // The agent that a pause keeps from its next turn hides who rules on its spec.
                         || holds(&Condition::PausedByOperator))
             }
             Self::PutLintHoldOnBoard => {
-                state.step == Step::PullRequest
-                    && held.any(|condition| matches!(condition, Condition::HeldByLints { .. }))
+                has_pull_request && held.any(|condition| matches!(condition, Condition::HeldByLints { .. }))
             }
             Self::RepairCi => {
-                state.step == Step::PullRequest
+                has_pull_request
                     && holds(&Condition::FixingCi)
                     && !held.any(|condition| {
                         matches!(
@@ -135,16 +145,22 @@ impl Action {
                         )
                     })
             }
-            Self::ResolveConflict => state.step == Step::PullRequest && holds(&Condition::ResolvingConflict),
-            Self::Merge => state.step == Step::PullRequest && holds(&Condition::Merge),
-            Self::DispatchTriage => state.step == Step::PullRequest && !holds(&Condition::Ci),
+            Self::AnswerOperator => {
+                is_sent_back
+                    && holds(&Condition::Implementing)
+                    && !held.any(|condition| {
+                        matches!(condition, Condition::HeldByReviewTriage { .. } | Condition::AwaitsReapproval)
+                    })
+            }
+            Self::ResolveConflict => has_pull_request && holds(&Condition::ResolvingConflict),
+            Self::Merge => has_pull_request && holds(&Condition::Merge),
+            Self::DispatchTriage => has_pull_request && !holds(&Condition::Ci),
             Self::JudgeReview => {
-                state.step == Step::PullRequest
-                    && !held.any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }))
+                has_pull_request && !held.any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }))
             }
             // Reverting the marker on an issue whose pull request is open changes no step.
             Self::RevertReady => {
-                state.step == Step::PullRequest
+                has_pull_request
                     || (state.step == Step::Queued
                         && held.any(|condition| matches!(condition, Condition::UntrustedReady { .. })))
             }
@@ -277,6 +293,54 @@ struct Pull {
     release: Option<HoldRelease>,
     body: Body,
     origin: PullRequestOrigin,
+    operator: Option<OperatorChange>,
+}
+
+/// The version that a change of a pull request is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head {
+    Current,
+    Earlier,
+}
+
+/// Whether an agent got the change of the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandOver {
+    Due,
+    Taken,
+}
+
+/// The operator's last change of a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OperatorChange {
+    action: PullRequestAction,
+    /// When the daemon applied it, or `None` while it waits.
+    applied_at: Option<u64>,
+    head: Head,
+    hand_over: HandOver,
+}
+
+impl OperatorChange {
+    fn of_issue(self, number: u64) -> PullRequestChange {
+        let head = if self.head == Head::Current { "sha" } else { "old" };
+        PullRequestChange {
+            id: number,
+            pull_request: ShownPullRequest {
+                repo: repo(),
+                number: PULL_REQUEST + number,
+                head_sha: format!("{head}-{number}"),
+                issue: None,
+            },
+            action: self.action,
+            undo_until_ms: (NOW + 5) * 1_000,
+            undo_ms: 10_000,
+            applied_at: self.applied_at,
+            state: match self.applied_at {
+                Some(_) => PullRequestChangeState::Applied,
+                None => PullRequestChangeState::Waiting,
+            },
+        }
+    }
 }
 
 impl Default for Pull {
@@ -296,6 +360,7 @@ impl Default for Pull {
             release: None,
             body: Body::Own,
             origin: PullRequestOrigin::SameRepository,
+            operator: None,
         }
     }
 }
@@ -837,6 +902,7 @@ impl Setting {
                 reports.insert(PULL_REQUEST + number, None);
                 failing_since.extend(pull.failing_since.map(|since| (PULL_REQUEST + number, since)));
                 record_attempts(&mut ledger, pull.attempts, number);
+                record_operator_change(&mut ledger, pull.operator, number);
                 if pull.tip == Tip::Contained {
                     current.insert(PULL_REQUEST + number);
                 }
@@ -1124,6 +1190,7 @@ fn pull() -> impl Strategy<Value = Pull> {
             select(vec![Body::Own, Body::Missing, Body::Unknown]),
             select(vec![PullRequestOrigin::SameRepository, PullRequestOrigin::Fork]),
             select(vec![None, Some(HoldRelease::Approved), Some(HoldRelease::Labelled)]),
+            proptest::option::of(operator_change()),
         ),
     )
         .prop_map(
@@ -1138,7 +1205,7 @@ fn pull() -> impl Strategy<Value = Pull> {
                 tip,
                 attempts,
                 lints,
-                (body, origin, release),
+                (body, origin, release, operator),
             )| Pull {
                 ci,
                 failed_at,
@@ -1154,8 +1221,19 @@ fn pull() -> impl Strategy<Value = Pull> {
                 body,
                 origin,
                 release,
+                operator,
             },
         )
+}
+
+fn operator_change() -> impl Strategy<Value = OperatorChange> {
+    (
+        select(PullRequestAction::ALL.to_vec()),
+        select(vec![None, Some(NOW - 100), Some(NOW)]),
+        select(vec![Head::Current, Head::Earlier]),
+        select(vec![HandOver::Due, HandOver::Taken]),
+    )
+        .prop_map(|(action, applied_at, head, hand_over)| OperatorChange { action, applied_at, head, hand_over })
 }
 
 fn open_stall() -> impl Strategy<Value = OpenStall> {
@@ -1381,7 +1459,45 @@ proptest! {
                 matches!(condition, Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. })
             });
             prop_assert!(listed || !says_held, "#{number} is not listed: {state:?}");
-            prop_assert!(!listed || says_held || out_of_send_backs, "#{number} is listed: {state:?}");
+            // `WorkRegistry` leaves out what the operator changed since the pass, as the state does.
+            let is_changed = says(|condition| matches!(condition, Condition::Approving { .. }))
+                || state.step == Step::Implementation;
+            prop_assert!(!listed || says_held || out_of_send_backs || is_changed, "#{number} is listed: {state:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_pull_request_that_an_agent_can_take_leaves_the_operator_once_they_send_it_back(setting in setting()) {
+        let mut built = setting.build();
+        built.ledger.pull_request_changes.clear();
+        built.ledger.taken_send_backs.clear();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let project = view.project(&repo()).expect("project");
+        let offered: Vec<_> = pull_requests_held_for_operator(&view, project)
+            .into_iter()
+            .map(|held| held.pull_request.clone())
+            .filter(|pr| send_back_refusal(&view, project, pr).is_none())
+            .collect();
+        for pr in offered {
+            let change = PullRequestChange {
+                id: pr.number,
+                pull_request: ShownPullRequest {
+                    repo: repo(),
+                    number: pr.number,
+                    head_sha: pr.head_sha.clone(),
+                    issue: None,
+                },
+                action: PullRequestAction::SendBack,
+                undo_until_ms: 0,
+                undo_ms: 0,
+                applied_at: Some(NOW - 1),
+                state: PullRequestChangeState::Applied,
+            };
+            let changes = BTreeMap::from([((repo(), pr.number), change)]);
+            let ledger = LedgerSnapshot { pull_request_changes: changes, ..built.ledger.clone() };
+            let sent = WorldView { ledger: &ledger, ..view };
+            prop_assert!(operator_sent_back(&sent, project, &pr).is_some(), "still with the operator: {pr:?}");
         }
     }
 
@@ -1526,6 +1642,14 @@ fn record_attempts(ledger: &mut LedgerSnapshot, attempts: Attempts, number: u64)
     ledger.sent_back_heads.insert((repo(), PULL_REQUEST + number), sent_back);
 }
 
+fn record_operator_change(ledger: &mut LedgerSnapshot, change: Option<OperatorChange>, number: u64) {
+    let Some(change) = change else { return };
+    if change.hand_over == HandOver::Taken {
+        ledger.taken_send_backs.insert(number);
+    }
+    ledger.pull_request_changes.insert((repo(), PULL_REQUEST + number), change.of_issue(number));
+}
+
 fn push_fresh<T>(observed: &mut Observed<Vec<T>>, item: T) {
     if let Observed::Fresh(items) = observed {
         items.push(item);
@@ -1575,6 +1699,7 @@ impl Built {
             self.snapshot.terminals.extend(case.terminal(issue));
         }
         record_attempts(&mut self.ledger, pull.attempts, issue);
+        record_operator_change(&mut self.ledger, pull.operator, issue);
         let opened = open_pull_request(pull, issue, branch);
         let project = &mut self.snapshot.projects[0];
         if let Some(verdict) = opened.review_triage.clone() {
@@ -1713,6 +1838,13 @@ fn one(case: Case) -> Setting {
     Setting { cases: vec![case], ..Setting::default() }
 }
 
+/// Returns a pull request that review triage holds, and that the operator sent back before the pass.
+fn sent_back_by_operator() -> Pull {
+    let action = PullRequestAction::SendBack;
+    let change = OperatorChange { action, applied_at: Some(NOW - 100), head: Head::Current, hand_over: HandOver::Due };
+    Pull { verdict: Some("failure"), operator: Some(change), ..Pull::default() }
+}
+
 /// Returns a world whose claimed issue #1 has a pull request like `pull`, with a resting agent.
 fn pulled(pull: Pull) -> Setting {
     one(Case { agent: Agent::Implement("idle"), pull: Some(pull), ..Case::default() })
@@ -1771,6 +1903,9 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
             Action::AnswerSendBack,
             one(Case { pull: Some(Pull { verdict: Some(SENT_BACK), ..Pull::default() }), ..Case::default() }),
         ),
+        (Action::AnswerOperator, pulled(sent_back_by_operator())),
+        (Action::AnswerOperator, one(Case { pull: Some(sent_back_by_operator()), ..Case::default() })),
+        (Action::AnswerOperator, by_hand(sent_back_by_operator())),
         (Action::ResolveConflict, by_hand(conflicting)),
         (Action::PutLintHoldOnBoard, pulled(Pull { lints: Lints::Held, ..Pull::default() })),
         (Action::RepairCi, one(Case { pull: Some(failed), ..Case::default() })),
