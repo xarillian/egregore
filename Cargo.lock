@@ -694,6 +694,7 @@ dependencies = [
  "egregore-test-support",
  "proptest",
  "rusqlite",
+ "serde",
  "serde_json",
 ]
 

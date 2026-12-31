@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::WorkIssue;
 use egregore_factory_graph::GraphRegistry;
+use egregore_factory_rules::ports::ChosenIssues;
 use egregore_factory_workflows::daemon::PassContext;
-use egregore_factory_workflows::work_registry::WorkRegistry;
+use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 use egregore_test_support::temp_socket_dir;
 
 use crate::world::TestResult;
@@ -32,9 +33,15 @@ impl Published {
         }
     }
 
+    /// Returns `polling` with no choice of the operator.
+    pub(crate) fn reading(polling: DaemonPollingState) -> Reading<'static> {
+        static NOTHING: ChosenIssues = ChosenIssues::new();
+        Reading { polling, chosen: &NOTHING, now_epoch_secs: 0 }
+    }
+
     /// Returns each published issue with its title and the names of its conditions.
     pub(crate) fn issues(&self, polling: DaemonPollingState) -> TestResult<Vec<(String, String, Vec<String>)>> {
-        let issues = self.work.issues(polling).ok_or("nothing was published")?;
+        let issues = self.work.issues(&Self::reading(polling)).ok_or("nothing was published")?;
         let read = |issue: WorkIssue| {
             let names = issue.conditions.into_iter().map(|condition| condition.name).collect();
             (issue.id, issue.title.unwrap_or_default(), names)

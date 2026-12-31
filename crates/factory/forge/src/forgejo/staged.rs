@@ -11,8 +11,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
-    ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueState, IssueTracker, IssueTransition,
-    RelatedIssue, SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
+    ClosedIssue, FinishedIssues, FoundIssues, IssueDraft, IssueId, IssueReadinessState, IssueState, IssueTracker,
+    IssueTransition, RelatedIssue, SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::ForgejoAdapter;
@@ -103,6 +103,28 @@ impl IssueTracker for StagedForgejoTracker {
             queued.push(queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
         }
         Ok(queued)
+    }
+
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        let mut found = FoundIssues::default();
+        if issues.is_empty() {
+            return Ok(found);
+        }
+        let stages = self.recorded()?;
+        for id in issues {
+            let number = ForgejoAdapter::require_number(id)?;
+            let Some(issue) = self.inner.known_issue(number)? else {
+                continue;
+            };
+            if issue.is_closed() || issue.pull_request.is_some() {
+                continue;
+            }
+            let open_blockers = self.inner.open_blockers(number)?;
+            // An issue that the ledger knows no stage of waits for triage already.
+            let stage = self.stage_of(&stages, number);
+            found.push(Some(stage), queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
+        }
+        Ok(found)
     }
 
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {

@@ -2,17 +2,18 @@
 import { View, div } from "gpui-kit";
 import { h_flex, Input, InputState, ScrollHandle, v_flex } from "gpui-base";
 import { graph, inbox, setFloatClearance, Terminal, thread, work, workForOperator, workItem } from "egregore";
-import { checking, nextCommand, terminals, theme } from "herdr";
+import { checking, nextCommand, run, terminals, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { banner } from "./banner.js";
 import { queueGraph } from "./blockers.js";
 import { FilterPanel } from "./filter.js";
 import { graphPage } from "./graph.js";
-import { answerButtons, authorMark, markdown, openButton, openThread, pressable, threadTail, workTail } from "./item.js";
+import { answerButtons, authorMark, markdown, openThread, pressable, threadTail, workButtons, workTail } from "./item.js";
 import { bodyOf, listedThreads, listedWork, openCount, placeWork, workText } from "./items.js";
+import { keyWriter, projectNames } from "./keys.js";
 import { choice, iconButton, Menu, viewPanel } from "./menus.js";
 import {
-  emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
+  emptyText, firstParagraph, inQueue, listedIssues, needsOperator, SORTS, TABS, viewFrom,
 } from "./queue.js";
 import { queueRow } from "./rows.js";
 import { needsOf } from "./work.js";
@@ -219,6 +220,7 @@ class HomePage extends AnsweringPage {
   head(t) {
     return h_flex().w_full().px(14).pb(10).items_center().gap(8)
       .child(div().flex_1().text_size(18).font_semibold().child("Queue"))
+      .child(iconButton(t, "queue-add", { icon: "plus", label: "Add to queue" }, () => run("mod.open", { name: "add-issue" })))
       .child(iconButton(t, "queue-graph", { icon: "graph", label: "Graph" }, (cx) => this.showGraph(cx)));
   }
 
@@ -289,7 +291,7 @@ class HomePage extends AnsweringPage {
             .text_size(size).line_height(line).opacity(MUTED).child(markdown(`first-body-${id}`, text, item.pages))))
           .child(h_flex().w_full().mt(10).flex_wrap().items_center().gap(6)
             .when(Boolean(attachment), (el) => el.children(answerButtons(t, "first", attachment, this, thread)))
-            .when(Boolean(work), (el) => el.children(openButton(t, "first", work, this)))
+            .when(Boolean(work), (el) => el.children(workButtons(t, "first", work, this)))
             .child(work ? workTail(t, work, this) : threadTail(t, item, this)))))];
   }
 

@@ -5,16 +5,18 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use egregore_contracts::graph::{GraphNode, NodeMembership};
 use egregore_contracts::work::{
-    MentionKind, MentionName, WorkAgent, WorkCondition, WorkForOperator, WorkIssue, WorkPullRequest,
+    MentionKind, MentionName, Step, WorkAgent, WorkCondition, WorkForOperator, WorkIssue, WorkPullRequest,
 };
 use egregore_factory_graph::GraphRegistry;
+use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::daemon::mentions::{MentionedWork, mentionable_work};
-use egregore_factory_rules::daemon::work_state::{WorkState, issue_of_agent};
+use egregore_factory_rules::daemon::work_state::{UnchosenState, WorkState, WorkStates, issue_of_agent};
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectWorld, STAGE_LABEL, WorldView};
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::issue_control::{AgentPresence, IssueStanding};
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{DaemonPollingState, IssueId, RepoId, TerminalInfo};
+use egregore_factory_rules::ports::{ChosenIssues, DaemonPollingState, IssueId, RepoId, TerminalInfo};
 
 use crate::daemon::{ProjectHandle, is_read_in_full};
 use crate::operator_work::{OperatorWork, OperatorWorkSource, VerdictSource};
@@ -30,24 +32,37 @@ pub struct WorkRegistry {
 type Published = BTreeMap<RepoId, PublishedProject>;
 
 /// What one project last published.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct PublishedProject {
+    tracker: TrackerKind,
     issues: Vec<PublishedIssue>,
     for_operator: OperatorWork,
     /// The names of the agents that work on a pull request of no issue.
     pull_request_agents: Vec<MentionName>,
 }
 
-/// One issue, with the conditions it has in each polling state. A pause or a resume therefore shows at the next read,
-/// without reading the forge.
+impl PublishedProject {
+    fn unread(tracker: TrackerKind) -> Self {
+        Self { tracker, issues: Vec::new(), for_operator: OperatorWork::default(), pull_request_agents: Vec::new() }
+    }
+}
+
+/// What the state of an issue depends on beside what the daemon last read of the forge. A change of it therefore shows at
+/// the next read, without a pass.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading<'a> {
+    pub polling: DaemonPollingState,
+    pub chosen: &'a ChosenIssues,
+    pub now_epoch_secs: u64,
+}
+
+/// One issue as the daemon last read it.
 #[derive(Debug, Clone)]
 struct PublishedIssue {
     issue_id: IssueId,
-    /// The issue without its conditions, which depend on the polling state.
+    /// The issue without its conditions and its actions, which depend on the [`Reading`].
     summary: WorkIssue,
-    polling: Vec<WorkCondition>,
-    /// The conditions while the daemon stands by, paused or stopped.
-    standby: Vec<WorkCondition>,
+    state: UnchosenState,
     pull_request: Option<WorkPullRequest>,
     agents: Vec<WorkAgent>,
     /// The name that reaches the agent on the issue, while one works on it.
@@ -65,10 +80,31 @@ enum Listing {
 }
 
 impl PublishedIssue {
-    fn issue(&self, polling: DaemonPollingState) -> WorkIssue {
-        let conditions = if polling.stands_by() { &self.standby } else { &self.polling };
-        WorkIssue { conditions: conditions.clone(), ..self.summary.clone() }
+    /// Returns the issue under `reading`, or `None` when the operator removed it from the queue.
+    fn issue(&self, repo: &RepoId, reading: &Reading<'_>) -> Option<WorkIssue> {
+        let chosen = reading.chosen.get(&(repo.clone(), self.issue_id.clone()));
+        let state = self.state.under(chosen, reading.now_epoch_secs)?;
+        let standing = IssueStanding { step: Some(state.step), agent: self.agent_presence(), chosen };
+        Some(WorkIssue {
+            conditions: conditions(&state, reading.polling),
+            actions: standing.allowed_actions(),
+            ..self.summary.clone()
+        })
     }
+
+    fn agent_presence(&self) -> AgentPresence {
+        if self.agents.is_empty() { AgentPresence::Absent } else { AgentPresence::Live }
+    }
+}
+
+/// An issue of a published project, whatever the operator chose about it since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedIssue {
+    pub repo: RepoId,
+    pub issue_id: IssueId,
+    /// The step the daemon last read it at, or `None` for an issue that is neither in the queue nor in progress.
+    pub step: Option<Step>,
+    pub agent: AgentPresence,
 }
 
 /// One published issue, and where to read the rest about it.
@@ -88,11 +124,53 @@ impl WorkRegistry {
         Self::default()
     }
 
-    /// Returns every published issue with the conditions it has while the daemon is in `polling`, in dispatch order, or
-    /// `None` before the first publication.
+    /// Returns every published issue under `reading`, in dispatch order, or `None` before the first publication. Leaves
+    /// out a queued issue that the operator removed.
     #[must_use]
-    pub fn issues(&self, polling: DaemonPollingState) -> Option<Vec<WorkIssue>> {
-        self.read(|published| in_dispatch_order(published).into_iter().map(|issue| issue.issue(polling)).collect())
+    pub fn issues(&self, reading: &Reading<'_>) -> Option<Vec<WorkIssue>> {
+        self.read(|published| {
+            in_dispatch_order(published).into_iter().filter_map(|(repo, issue)| issue.issue(repo, reading)).collect()
+        })
+    }
+
+    /// Returns where the issue with `id` stands, `Some(None)` when `id` names no issue of a published project, and `None`
+    /// before the first publication. The issue may be one that the daemon has never read.
+    #[must_use]
+    pub fn locate(&self, id: &str) -> Option<Option<LocatedIssue>> {
+        self.read(|published| {
+            if let Some((repo, found)) = find_published(published, id) {
+                return Some(LocatedIssue {
+                    repo: repo.clone(),
+                    issue_id: found.issue_id.clone(),
+                    step: Some(found.state.step),
+                    agent: found.agent_presence(),
+                });
+            }
+            let named =
+                published.iter().find_map(|(repo, project)| Some((repo, issue_named(id, repo, project.tracker)?)));
+            named.map(|(repo, issue_id)| LocatedIssue {
+                repo: repo.clone(),
+                issue_id,
+                step: None,
+                agent: AgentPresence::Absent,
+            })
+        })
+    }
+
+    /// Returns the tracker of each published project, or `None` before the first publication.
+    #[must_use]
+    pub fn trackers(&self) -> Option<BTreeMap<RepoId, TrackerKind>> {
+        self.read(|published| published.iter().map(|(repo, project)| (repo.clone(), project.tracker)).collect())
+    }
+
+    /// Returns the agents that the daemon last saw on `issue`.
+    #[must_use]
+    pub fn agents_on(&self, repo: &RepoId, issue: &IssueId) -> Vec<WorkAgent> {
+        let agents = self.read(|published| {
+            let mut issues = published.get(repo)?.issues.iter();
+            Some(issues.find(|published| published.issue_id == *issue)?.agents.clone())
+        });
+        agents.flatten().unwrap_or_default()
     }
 
     /// Returns the name of each agent that a mention reaches: those on issues in dispatch order, then those on pull
@@ -100,24 +178,23 @@ impl WorkRegistry {
     #[must_use]
     pub fn mentionable_agents(&self) -> Vec<MentionName> {
         let names = self.read(|published| {
-            let on_issues = in_dispatch_order(published).into_iter().filter_map(|issue| issue.mention.clone());
+            let on_issues = in_dispatch_order(published).into_iter().filter_map(|(_, issue)| issue.mention.clone());
             let on_pull_requests = published.values().flat_map(|project| project.pull_request_agents.iter().cloned());
             on_issues.chain(on_pull_requests).collect()
         });
         names.unwrap_or_default()
     }
 
-    /// Returns the issue published under `id`, `Some(None)` when none is, and `None` before the first publication.
+    /// Returns the issue published under `id` as `reading` shows it, `Some(None)` when none is, and `None` before the first
+    /// publication.
     #[must_use]
-    pub fn find(&self, id: &str, polling: DaemonPollingState) -> Option<Option<FoundWork>> {
+    pub fn find(&self, id: &str, reading: &Reading<'_>) -> Option<Option<FoundWork>> {
         self.read(|published| {
-            let mut issues =
-                published.iter().flat_map(|(repo, project)| project.issues.iter().map(move |issue| (repo, issue)));
-            let (repo, found) = issues.find(|(_, issue)| issue.summary.id == id)?;
+            let (repo, found) = find_published(published, id)?;
             Some(FoundWork {
                 repo: repo.clone(),
                 issue_id: found.issue_id.clone(),
-                issue: found.issue(polling),
+                issue: found.issue(repo, reading)?,
                 pull_request: found.pull_request.clone(),
                 agents: found.agents.clone(),
             })
@@ -140,7 +217,7 @@ impl WorkRegistry {
         self.published.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(read)
     }
 
-    /// Publishes `states`, the work `view` shows of `projects`, taking titles and links from `graphs`.
+    /// Publishes the work `view` shows of `projects`, taking titles and links from `graphs`.
     ///
     /// A project that `view` could not read in full keeps what it last published, since a missing read can show an
     /// issue at the wrong step. A project not in `projects` is dropped.
@@ -150,7 +227,7 @@ impl WorkRegistry {
     /// Returns an error, and publishes nothing, when the ledger of `verdicts` cannot be read or its log cannot be written.
     pub fn publish(
         &self,
-        (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
+        (view, work): (&WorldView<'_>, &WorkStates),
         projects: &[ProjectHandle<'_>],
         graphs: Option<&GraphRegistry>,
         verdicts: VerdictSource<'_>,
@@ -162,7 +239,8 @@ impl WorkRegistry {
         let mentionable = mentionable_work(view);
         let mut next = Published::new();
         for handle in projects {
-            let kept = previous.remove(&handle.repo).unwrap_or_default();
+            let tracker = handle.config.tracker.kind;
+            let kept = previous.remove(&handle.repo).unwrap_or_else(|| PublishedProject::unread(tracker));
             let Some(project) = view.project(&handle.repo).filter(|project| is_read_in_full(project)) else {
                 next.insert(handle.repo.clone(), kept);
                 continue;
@@ -173,7 +251,7 @@ impl WorkRegistry {
                 view,
                 handle,
                 project,
-                states,
+                states: &work.chosen,
                 nodes,
                 agents: &agents,
                 verdicts,
@@ -187,14 +265,15 @@ impl WorkRegistry {
                 kept: &kept.issues,
                 mentionable: &mentionable,
             };
-            let issues = states
+            let issues = work
+                .unchosen
                 .iter()
                 .filter(|((repo, _), _)| *repo == handle.repo)
                 .map(|(key, state)| source.issue(&key.1, state, agents.remove(key).unwrap_or_default()))
                 .collect();
             next.insert(
                 handle.repo.clone(),
-                PublishedProject { issues, for_operator, pull_request_agents: source.pull_request_agents() },
+                PublishedProject { tracker, issues, for_operator, pull_request_agents: source.pull_request_agents() },
             );
         }
         *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
@@ -215,20 +294,19 @@ struct ProjectSource<'a> {
 }
 
 impl ProjectSource<'_> {
-    fn issue(&self, issue_id: &IssueId, state: &WorkState, agents: Vec<WorkAgent>) -> PublishedIssue {
+    fn issue(&self, issue_id: &IssueId, state: &UnchosenState, agents: Vec<WorkAgent>) -> PublishedIssue {
         let listed = self.project.listed_issue(issue_id);
         let pull_request = state
             .pull_request
             .map(|number| WorkPullRequest { number, url: self.handle.forge.pull_request_url(number) });
-        let summary = self.summary(issue_id, listed, state);
+        let summary = self.summary(issue_id, listed, state.step);
         let work = MentionedWork::Issue(self.handle.repo.clone(), issue_id.clone());
         let title = summary.title.clone().unwrap_or_else(|| summary.issue.clone());
         PublishedIssue {
             issue_id: issue_id.clone(),
             mention: self.mentionable.contains(&work).then(|| agent_name(&work, title)),
             summary,
-            polling: conditions(state, DaemonPollingState::Polling),
-            standby: conditions(state, DaemonPollingState::Paused),
+            state: state.clone(),
             pull_request,
             agents,
             rank: rank(listed),
@@ -245,9 +323,9 @@ impl ProjectSource<'_> {
         named.collect()
     }
 
-    /// Returns the issue without its conditions. A tracker stops listing a merged issue, so its title and link also come
-    /// from the graph and from the last publication.
-    fn summary(&self, issue_id: &IssueId, listed: Option<&QueuedIssue>, state: &WorkState) -> WorkIssue {
+    /// Returns the issue without its conditions and its actions. A tracker stops listing a merged issue, so its title and
+    /// link also come from the graph and from the last publication.
+    fn summary(&self, issue_id: &IssueId, listed: Option<&QueuedIssue>, step: Step) -> WorkIssue {
         let repo = &self.handle.repo;
         let key = issue_id.to_string();
         let id = work_id(repo, issue_id);
@@ -266,8 +344,9 @@ impl ProjectSource<'_> {
             unique_key: self.handle.config.has_unique_issue_keys(),
             title,
             priority,
-            step: state.step,
+            step,
             conditions: Vec::new(),
+            actions: Vec::new(),
             url,
             labels: listed.map_or_else(Vec::new, |listed| listed.labels.clone()),
         }
@@ -278,9 +357,17 @@ fn agent_name(work: &MentionedWork, about: String) -> MentionName {
     MentionName { name: work.name(), kind: MentionKind::Agent, about, project: Some(work.repo().to_string()) }
 }
 
-fn in_dispatch_order(published: &Published) -> Vec<&PublishedIssue> {
-    let mut issues: Vec<&PublishedIssue> = published.values().flat_map(|project| &project.issues).collect();
-    issues.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.summary.id.cmp(&b.summary.id)));
+fn published_issues(published: &Published) -> impl Iterator<Item = (&RepoId, &PublishedIssue)> {
+    published.iter().flat_map(|(repo, project)| project.issues.iter().map(move |issue| (repo, issue)))
+}
+
+fn find_published<'p>(published: &'p Published, id: &str) -> Option<(&'p RepoId, &'p PublishedIssue)> {
+    published_issues(published).find(|(_, issue)| issue.summary.id == id)
+}
+
+fn in_dispatch_order(published: &Published) -> Vec<(&RepoId, &PublishedIssue)> {
+    let mut issues: Vec<_> = published_issues(published).collect();
+    issues.sort_by(|(_, a), (_, b)| a.rank.cmp(&b.rank).then_with(|| a.summary.id.cmp(&b.summary.id)));
     issues
 }
 
@@ -308,11 +395,19 @@ fn work_agent(terminal: &TerminalInfo) -> Option<WorkAgent> {
 }
 
 /// Returns what identifies `issue` among the issues of every project, such as `acme/app#12` or `acme/app/OPS-7`.
-pub(crate) fn work_id(repo: &RepoId, issue: &IssueId) -> String {
+#[must_use]
+pub fn work_id(repo: &RepoId, issue: &IssueId) -> String {
     match issue.number() {
         Some(_) => format!("{repo}{issue}"),
         None => format!("{repo}/{issue}"),
     }
+}
+
+/// Returns the issue of `repo` that [`work_id`] writes as `id`, or `None` when `id` is not one of that project.
+fn issue_named(id: &str, repo: &RepoId, tracker: TrackerKind) -> Option<IssueId> {
+    let key = id.strip_prefix(&repo.to_string())?;
+    let issue = IssueId::parse_for_tracker(key.trim_start_matches('/'), tracker).ok()?;
+    (work_id(repo, &issue) == id).then_some(issue)
 }
 
 fn rank(listed: Option<&QueuedIssue>) -> Rank {

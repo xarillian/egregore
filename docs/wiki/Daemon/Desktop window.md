@@ -112,7 +112,7 @@ The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the C
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, thirteen functions that read egregore's daemon, ten that change the board, four that act on an archon, nine for [[Issue control|single issues]], `recordEngagement`, `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `setDaemon`, which plays, pauses, or stops the daemon. These thirteen read the daemon:
 
 | Function | Value |
 |---|---|
@@ -120,16 +120,17 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `archons()` | `archons`: what each archon does now, its next wake, its pending mail, and its last wakes. `changes`: the wakes, messages, and dismissals that `undo` can take back |
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned`, `dismissed_at`, and `reminder` say what the operator did with each. A thread with a reminder is in it too, so a page leaves it out itself |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
-| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step, its [[Work state|conditions]], and the labels of its tracker |
+| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step, its [[Work state|conditions]], the labels of its tracker, and the `actions` that the daemon takes for it now |
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
 | `workForOperator()` | `work`: each pull request held for the operator, then each issue that triage marked under-specified and no agent started, with the operator's pin or dismissal. See [[Work state#What waits for the operator]] |
+| `issueChanges()` | `changes`: the last change of each issue that `undo` can take back, and each one that was not applied |
 | `mentionNames()` | `names`: who a reply can reach with `@`: the aeon, the agents that run, and the archons, each with what it is about and an agent's project |
 | `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
 | `waitingAnswers()` | `answers`: the replies, answers, reactions, and reminders that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all twelve while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, `workForOperator()`, `mentionNames()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()`, `workItem()`, and `workForOperator()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all thirteen while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, `workForOperator()`, `issueChanges()`, `mentionNames()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()`, `workItem()`, and `workForOperator()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
@@ -139,13 +140,15 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 
 `wakeArchon(name)`, `messageArchon(name, text)`, and `dismissMail(name, item)` act on an archon as the operator, and reject for the same reasons. The daemon holds a wake and a message for the undo time, and dismisses an item at once. `undo` takes each back. See [[Archons#Wake, message, and dismiss]].
 
+`start(id, { skip })`, `pause(id)`, `resume(id)`, `hold(id)`, `release(id)`, `addToQueue(id)`, `removeFromQueue(id)`, and `bringBackRemoved(project)` act on single issues as the operator, and reject for the same reasons. Each resolves with what `undo` takes, and `sendAgain` sends a start or a resume that was not applied. `issuesOutsideQueue(query)` finds open issues to add. See [[Issue control]].
+
 `openArchonTerminal(name)` starts the archon's terminal when none is open, and resolves with its address once it is there, which can take minutes. It rejects for the same reasons, and `undo` does not take it back.
 
 `queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 
 `pickupChoices(project)` resolves once with what the open issues of a project offer a [[Pickup filter]], and `countPassingPickup(project, pickup)` with how many of them pass a table that need not be saved. Both ask the tracker. They reject for the same reasons, when egregore's parser refuses the table, and after 30 seconds.
 
-The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, one for each wake, message, and dismissal of an archon, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
+The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, one for each wake, message, and dismissal of an archon, one for the last change of each issue, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
 
@@ -156,8 +159,10 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 - **Aeon.** The page draws the live terminal of this computer that is labelled `egregore.role=aeon`. Without one, it says how to start an aeon.
 - **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
 - **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
-- **Filter.** The panel edits the [[Pickup filter]] of one project, which is what egregore takes and not what the queue shows. It says how many open issues match, or that egregore does not start until the project has a filter. A red square marks each project without one. Changes are a draft with **Save**, **Discard**, **Undo**, and **Commit**, as on [[#The Config page]], and the draft stays while the panel is closed. When the tracker gives no answer, the panel shows the reason in place of the count, and labels, statuses, and authors are typed.
+- **Filter.** The panel edits the [[Pickup filter]] of one project, which is what egregore takes and not what the queue shows. It says how many open issues match, or that egregore does not start until the project has a filter. A red square marks each project without one. Changes are a draft with **Save**, **Discard**, **Undo**, and **Commit**, as on [[#The Config page]], and the draft stays while the panel is closed. When the tracker gives no answer, the panel shows the reason in place of the count, and labels, statuses, and authors are typed. **Bring back removed** shows at the end while the project has an issue that the operator removed from the queue ([[Issue control]]).
 - **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
+- **Buttons of a row.** At the right end of a row are **Start now**, **Pause**, or **Resume**, then **Hold for review**, which is filled while the operator holds the issue, and then **More** with the ways to start and **Remove from the queue**. Each shows only while the daemon takes the action. An open row also has **Approve** for a change that the operator held, **Start anyway** for an under-specified issue, and **Remove**. See [[Issue control]].
+- **Add an issue.** The plus button opens the `add-issue` mod, a dialog that finds an open issue by its title or number and adds it. The dialog stays open after an addition. The search has it as **Add an issue to the queue**.
 - **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
 - **Inbox item.** It is the first item in the order of the Inbox that needs the operator: a thread with an open attachment, a held pull request, or an under-specified issue. It is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason. The answer buttons do nothing for 500 ms after they appear or change, because they take the place of queue rows.
 - **What stays.** The tab, the order, the text in **Find**, and the **View** panel's choices are kept over a restart.
@@ -173,13 +178,13 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 - **Movement.** The wheel, a touchpad, `j`, `k`, the arrow keys, and a press on a title in the list slide the page to another item, with its answer bar. The page always comes to rest on one whole item. A wheel notch moves one item, and the notches during that slide add nothing. A notch or a gesture that reaches the end of a long item stays there, and the next one goes on. A step back into a long item shows its end. An item that leaves is replaced without a slide. When the system asks for reduced motion, nothing slides. The page uses `SnapScroll`.
 - **Answers during a slide.** Until the page comes to rest, no press or key answers an item, and typed text stays in its field.
 - **Answers.** A file request and a spec have **Approve** and **Refuse**, a poll has a button for each option, and a note has **Acknowledge**. Refusing a spec asks for the reason. Each works in the feed and in the list.
-- **Pull requests and issues.** Each shows why it waits, what triage said, and the size of a pull request. Its one button, **Open pull request** or **Open issue**, opens it on the forge, where the operator reviews it. The button works without the daemon.
+- **Pull requests and issues.** Each shows why it waits, what triage said, and the size of a pull request. A pull request that the operator held has **Approve**, which takes the hold off. An under-specified issue has **Start anyway**, which skips triage, and **Remove**. Any other pull request has **Open pull request**, which opens it on the forge, where the operator reviews it, and works without the daemon.
 - **Order.** Pinned items come first. Among items of equal pins, a pull request or an issue stands below the threads that ask or are urgent, and above the threads that are only to be read. Pull requests come before issues.
 - **What leaves.** A thread leaves once each of its open attachments has an answer that waits. Undo brings it back, and so does an answer that was not applied. A dismissed thread stays out until it has new activity. A pull request or an issue leaves when it no longer waits. A dismissed one stays out until the pull request has a new head, or until triage judges the issue again.
 - **Reminders.** The clock button beside the pin of a thread opens a menu with **In an hour**, **Tomorrow morning**, and **When something changes**. The item leaves the list and the count until then. **Reminders**, under the list, names each such thread and when it returns, and **Show now** brings one back at once. After Undo or **Show now**, the thread is the current item. See [[divining#Reminders]].
 - **A second press.** After an item leaves, answer buttons and keys do nothing for 500 ms, and each press in that time starts the 500 ms again. The second click of a double click never answers.
 - **Count.** The red number in the sidebar counts the threads with an open attachment, and the pull requests and issues. A thread that is only to be read is listed and not counted.
-- **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits, or a newer pin or dismissal of a pull request or an issue. On a pull request or an issue, `y` opens it, and `n`, `t`, and the digits do nothing.
+- **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits, or a newer pin or dismissal of a pull request or an issue. On a pull request or an issue, `y` presses its first button, and `n`, `t`, and the digits do nothing.
 - **Mentions.** `@` at the start of a word in the reply field opens a list of the aeon (when the [[Machine config]] turns it on), the agents that run, and the archons. More letters narrow it by name or by what the agent works on. The arrow keys move through it, **Enter** and **Tab** write the picked name, and **Escape** closes it. The page marks each mention in the operator's replies. When the typed name is work that no agent in the list does, no row is picked, so **Enter** sends the reply as typed. The field for the reason of a refusal has no list. See [[Divining bridges#Mentions]].
 - **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
@@ -192,7 +197,8 @@ A pull request that the lints hold, an issue that triage asks about, and work wh
 
 The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers on Home and in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
 
-- **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
+- **Tabs.** **Question** has the threads about the issue, one at a time. **Question** is also the tab of an under-specified issue, with **Start anyway** and **Remove**. **Review** has why review triage, the lints, or the operator hold the pull request, with a link to the forge and no diff, and **Approve** takes off the operator's own hold. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
+- **Buttons.** The head has the same buttons as a row on [[#Home page|Home]].
 - **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
 - **Typing.** A thread stays on screen while the operator types in its field, even when another one ranks above it. Another thread that takes the place of the shown one ignores answers for 500 ms.
 - **Mentions.** The reply field lists the agents after an `@`, as the one of the Inbox does, and the page marks each mention.
@@ -205,10 +211,13 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 | Source | Copied to | Files |
 |---|---|---|
 | `inbox/` | `item/`, `home/` | `answering.js`, `item.js`, `items.js`, `mentions.js`, `picker.js` |
-| `item/` | `home/` | `drawing.js`, `work.js` |
+| `item/` | `home/` | `acts.js`, `drawing.js`, `work.js` |
+| `home/` | `item/` | `menus.js` |
+| `home/` | `add-issue/` | `keys.js` |
 | `sheet-pane/` | `home/` | `banner.js` |
 | `config/` | `archons/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
-| `config/` | `home/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
+| `config/` | `home/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js`, `waiting.js` |
+| `config/` | `item/` | `waiting.js` |
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 

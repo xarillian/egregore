@@ -2,6 +2,7 @@
 // and saves as the Config page does.
 import { div } from "gpui-kit";
 import { h_flex, Input, v_flex } from "gpui-base";
+import { bringBackRemoved } from "egregore";
 import { icon, mark } from "./controls.js";
 import { drafting } from "./drafting.js";
 import { pressable } from "./item.js";
@@ -10,6 +11,7 @@ import { flag, iconButton } from "./menus.js";
 import {
   assignees, everything, flipped, hasFilter, labelsLeft, leftToAdd, people, shownRows, withAssignee, withKey,
 } from "./pickup.js";
+import { Removed } from "./removed.js";
 import { issuePriorities, tracker } from "./settings.js";
 
 const PICKUP = ["pickup"];
@@ -27,6 +29,7 @@ export class FilterPanel extends drafting(Object) {
     // The condition that was added last. Its row shows before it has a value.
     this.added = null;
     this.matches = new Matches();
+    this.removed = new Removed();
     this.startDrafting(cx);
   }
 
@@ -96,6 +99,8 @@ export class FilterPanel extends drafting(Object) {
     super.finishDraw(cx);
     if (this.isOpen && this.project !== null && !this.error) this.matches.ask(this.project, this.pickup, this.page.isRunning, cx);
     else this.matches.forget();
+    if (this.isOpen) this.removed.read(this.page.isRunning, cx);
+    else this.removed.forget();
   }
 
   // Why the manifest cannot be read. A draft that is refused leaves the rows, so that it can be corrected.
@@ -237,10 +242,18 @@ export class FilterPanel extends drafting(Object) {
       .when(left.length > 0, (el) => el.child(this.page.menu.under(t, add, adding, "top_right")));
   }
 
+  bringBack() {
+    const { page, project, t } = this;
+    const press = (cx) => page.changeIssue(() => bringBackRemoved(project), "Could not bring back the removed issues", cx);
+    return h_flex().w_full().child(pressable(t, "filter-bring-back", "enabled", press).px(6).py(1).text_size(14)
+      .bg(t.background).hover((s) => s.bg(t.hover)).child("Bring back removed"));
+  }
+
   content() {
     if (this.error) return [div().id("filter-error").w_full().text_color(this.t.red_text).child(this.error)];
     const { pickup } = this;
-    return [this.bar(pickup), ...shownRows(pickup, tracker(this.v, this.project), this.added).map((condition) => this.row(condition))];
+    return [this.bar(pickup), ...shownRows(pickup, tracker(this.v, this.project), this.added).map((condition) => this.row(condition)),
+      ...(this.removed.has(this.project) ? [this.bringBack()] : [])];
   }
 
   panel() {

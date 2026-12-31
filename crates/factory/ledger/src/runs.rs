@@ -7,7 +7,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{ArchonWorktree, IssueId, RepoId, Resolution};
 
-use super::{DbResult as _, SqliteLedger, epoch_to_sql, issue_tracker_kind, pr_number_from_sql, pr_number_param};
+use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param};
 
 impl SqliteLedger {
     pub(crate) fn do_record_fingerprint(
@@ -16,7 +16,7 @@ impl SqliteLedger {
         issue: &IssueId,
         fingerprint: &Fingerprint,
     ) -> Result<Fingerprint> {
-        let (repo, tracker, issue) = (repo.to_string(), issue_tracker_kind(issue).as_str(), issue.to_string());
+        let (repo, tracker, issue) = (repo.to_string(), issue.tracker().as_str(), issue.to_string());
         self.conn
             .execute(
                 "INSERT INTO fingerprints (repo, tracker_kind, issue, fingerprint) VALUES (?1, ?2, ?3, ?4)

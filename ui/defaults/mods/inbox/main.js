@@ -12,14 +12,14 @@ import { checking, focused, nextCommand, panes, props, shared, theme, window } f
 import { AnsweringPage, LISTED_WITHIN, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
-import { answerBar, itemPage } from "./item.js";
+import { answerBar, answersOf, itemPage, workBar } from "./item.js";
 import {
   choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, placeWork,
   remindedThreads, replacementOf,
 } from "./items.js";
 import { listRows } from "./list.js";
 import { RemindMenu, remindButton, reminderSection } from "./remind.js";
-import { workBar, workPage } from "./work.js";
+import { workPage } from "./work.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
@@ -485,7 +485,7 @@ class InboxPage extends AnsweringPage {
 
   workActOf(key, work, cx) {
     return {
-      y: () => this.openWork(work, cx),
+      y: () => answersOf(work)[0]?.press(this, work, cx),
       p: () => this.pinWork(work, cx),
       d: () => this.dismissWork(work, cx),
     }[key];

@@ -3,8 +3,9 @@
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::{LinesChanged, OperatorAsk, PullRequestHold, WorkForOperator};
 use egregore_factory_rules::ports::{
-    FeedbackVerdict, HeadCi, IssueReadiness, LedgerStore as _, RepoId, SentBackBy, Stage, StatusSource, StatusVerdict,
-    TriageFeedback, TriageVerdict, TriageVerdictRecord,
+    FeedbackVerdict, HeadCi, IssueAction, IssueChoiceStore as _, IssueId, IssueReadiness, IssueTriageGate,
+    LedgerStore as _, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource, StatusVerdict, TriageFeedback,
+    TriageVerdict, TriageVerdictRecord, UndoTime,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -115,6 +116,27 @@ fn an_issue_that_triage_sent_back_leaves_once_it_is_ready_started_or_closed() ->
 
         // Assert
         assert_eq!((before.len(), listed_ids(&published)?), (1, Vec::new()), "{stage:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_triage_sent_back_leaves_once_the_operator_removes_or_starts_it() -> TestResult {
+    let start = StartChoice { triage: IssueTriageGate::Respected, slots: SlotGate::Respected, at: 1_010 };
+    for action in [IssueAction::RemoveFromQueue, IssueAction::Start(start)] {
+        // Setup
+        let factory = sent_back()?;
+        let published = Published::new("ask-answered");
+        factory.pass_with(1_000, &published.context())?;
+        let before = listed_ids(&published)?;
+        let undo = UndoTime { from_ms: 1_010_000, length_ms: 1_000_000 };
+        factory.ledger.change_issue(&factory.app.repo, &IssueId::GitHub(42), action, undo)?;
+
+        // Execute
+        factory.pass_with(1_060, &published.context())?;
+
+        // Assert
+        assert_eq!((before.len(), listed_ids(&published)?), (1, Vec::new()), "{action:?}");
     }
     Ok(())
 }

@@ -5,9 +5,9 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::work_state::{Condition, issues_with_factory_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{DispatchForecast, QueuedIssue, Stage, WaitingIssue, select_next_dispatch, waiting_issues};
+use crate::daemon::{DispatchForecast, DispatchRules, QueuedIssue, Stage, WaitingIssue};
 use crate::fingerprint::Fingerprint;
-use crate::ports::RepoId;
+use crate::ports::{RepoId, StartChoice};
 
 use super::Reconciler;
 
@@ -35,6 +35,7 @@ impl Reconciler for Dispatch {
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
             !project.tracker.triages_at_pickup()
                 || issue.stage == Stage::Ready
+                || skips_triage(world, project, issue)
                 || world.passed_triage(&project.repo, &issue.issue_id)
         };
         for plan in forecast(world, triaged).dispatched {
@@ -70,8 +71,24 @@ pub(super) fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld,
 
 /// Returns why `issue` in `project` is not ready for pickup: marked ready by an untrusted actor, not at the stage its
 /// tracker picks issues up at, reverted in this pass, waiting for the operator to say whether to start it, or sent back
-/// by issue triage.
+/// by issue triage. An issue that the operator added waits first for the undo time, and one that they started without
+/// issue triage for nothing.
 pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
+    if let Some(until) = world.just_added(&project.repo, &issue.issue_id) {
+        return Some(Condition::JustAdded { until });
+    }
+    if skips_triage(world, project, issue) { None } else { unchosen_pickup_hold(world, project, issue) }
+}
+
+/// Returns why `issue` in `project` is not ready for pickup, whatever the operator chose about it.
+pub(crate) fn unchosen_pickup_hold(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    issue: &QueuedIssue,
+) -> Option<Condition> {
+    if project.unstaged.contains(&issue.issue_id) {
+        return Some(Condition::NotReady { stage: issue.stage });
+    }
     if let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) {
         return Some(Condition::UntrustedReady { actor: actor.to_owned() });
     }
@@ -87,6 +104,11 @@ pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: 
     }
     let sent_back = world.was_sent_back(&project.repo, &issue.issue_id) || project.left_judged_in_place(issue);
     sent_back.then_some(Condition::NotReady { stage: Stage::UnderSpecified })
+}
+
+/// Returns whether the operator started `issue` in `project` without issue triage, and no agent has begun it.
+fn skips_triage(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+    !issue.stage.is_claimed() && world.start_of(&project.repo, &issue.issue_id).is_some_and(StartChoice::skips_triage)
 }
 
 /// Computes the forecast over the pickup candidates that `admit` lets through.
@@ -108,6 +130,7 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             let admit = &admit;
             Some(issues.iter().filter(move |issue| {
                 !underway.contains(&issue.issue_id)
+                    && !world.is_paused(&issue.repo, &issue.issue_id)
                     && is_pickup_candidate(world, project, issue)
                     && admit(project, issue)
             }))
@@ -146,18 +169,27 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
     let (mut queued, unread): (Vec<QueuedIssue>, Vec<QueuedIssue>) = queued
         .into_iter()
         .partition(|issue| world.project(&issue.repo).is_some_and(|project| project.open_prs.as_ref().is_some()));
-    let hour = world.snapshot.current_hour;
+    let starts = queued.iter().filter_map(|issue| {
+        let start = world.start_of(&issue.repo, &issue.issue_id)?;
+        Some(((issue.repo.clone(), issue.issue_id.clone()), start))
+    });
+    let starts: BTreeMap<_, _> = starts.collect();
+    let rules = DispatchRules {
+        config: world.config,
+        green_repos: &green_repos,
+        spec_repos: &spec_repos,
+        current_hour: world.snapshot.current_hour,
+        starts: &starts,
+    };
     let mut slots = Slots::from_world(world);
     let mut dispatched = Vec::new();
-    while let Some(plan) =
-        select_next_dispatch(world.config, &slots, &green_repos, &spec_repos, &queued, hour, fingerprint)
-    {
+    while let Some(plan) = rules.select_next(&slots, &queued, fingerprint) {
         slots.occupy(&plan.entry, &plan.issue.repo);
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
     queued.extend(unread);
-    let mut waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
+    let mut waiting = rules.waiting_issues(&slots, &queued);
     waiting.extend(carried);
     DispatchForecast { dispatched, waiting }
 }

@@ -183,6 +183,7 @@ pub fn mention_letters(world: &WorldView<'_>) -> Vec<(String, Letter)> {
 /// Returns the letter of each mention of work that an archon owns, with the archon's worktree.
 pub(crate) fn archon_letters<'a>(world: &WorldView<'a>) -> Vec<(&'a ArchonWorktree, Letter)> {
     let owned = named_mentions(world).filter_map(|(mention, name)| match resolve(world, mention, name)? {
+        (_, Reception::Archon(owned)) if world.is_paused_work(&owned.fingerprint) => None,
         (work, Reception::Archon(owned)) => Some((owned, addressed(mention, work.subject()))),
         (_, Reception::Agent(_) | Reception::Unheard(_) | Reception::Unread) => None,
     });

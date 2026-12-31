@@ -1,5 +1,5 @@
 /// Makes the calls its `calls` prop names, one after another, and shares what each one gave as `acted`. Shares what the
-/// daemon holds as `waiting`, its state as `daemon`, and its archons as `archons`. As the `toast` of a layout, it shares the notice as `notice`.
+/// daemon holds as `waiting`, its state as `daemon`, its archons as `archons`, and its changes of issues as `issues`. As the `toast` of a layout, it shares the notice as `notice`.
 const ACTION_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
     import * as egregore from "egregore";
@@ -18,6 +18,7 @@ const ACTION_PROBE: &str = r#"
         setShared("waiting", egregore.waitingAnswers());
         setShared("daemon", egregore.daemon());
         setShared("archons", egregore.archons());
+        setShared("issues", egregore.issueChanges());
         return div();
       }
       async ask() {
@@ -57,6 +58,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
             (
                 "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage"
                 | "wake_archon" | "open_terminal" | "message_archon"
+                | "start_issue" | "change_issue" | "bring_back_removed" | "undo_issue_change" | "send_issue_change_again"
                 | "dismiss_mail" | "undo_archon_change" | "react_to_work" | "undo_work_reaction" | "remove_work_reaction",
                 _,
             ) => Some(serde_json::json!(asked)),
@@ -269,11 +271,13 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
             ["undo", "daemon-9"],
             ["undo", "work-9"],
             ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "upvote"],
+            ["pause", "acme/app#4"],
+            ["start", "acme/app#4", { "skip": ["review"] }],
         ]),
     );
 
     let errors: Vec<String> =
-        acted(cx, 8).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
+        acted(cx, 10).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
 
     assert!(errors[0].ends_with("no thread thr-9") && !errors[0].contains("Validation"), "{errors:?}");
     assert!(errors[1].ends_with("This can no longer be undone."), "{errors:?}");
@@ -283,8 +287,95 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
     assert!(errors[5].ends_with("This can no longer be undone."), "{errors:?}");
     assert!(errors[6].ends_with("This can no longer be undone."), "{errors:?}");
     assert!(errors[7].contains("give `pin` or `dismiss`, not `upvote`"), "{errors:?}");
+    assert!(errors[8].ends_with("no thread thr-9"), "{errors:?}");
+    assert!(errors[9].contains("options: unknown variant `review`"), "{errors:?}");
     // Only what was well formed reached the daemon.
-    assert_eq!(changes(&daemon).len(), 4);
+    assert_eq!(changes(&daemon).len(), 5);
+}
+
+/// Returns a queued issue of `acme/app` that the daemon takes every first action on.
+fn listed_issue(id: &str) -> egregore_client::WorkItem {
+    use egregore_client::IssueActionKind::{Hold, Pause, RemoveFromQueue, Start};
+    let (_, issue_key) = id.split_at(id.find('#').unwrap());
+    let actions = vec![Start, Pause, Hold, RemoveFromQueue];
+    crate::daemon::fake::bare_item(egregore_client::WorkIssue {
+        id: id.into(),
+        issue: issue_key.into(),
+        step: egregore_client::Step::Queued,
+        conditions: Vec::new(),
+        actions,
+        ..issue(&format!("Issue {issue_key}"))
+    })
+}
+
+#[test]
+fn a_mod_starts_pauses_holds_and_queues_issues_and_reads_what_it_can_undo() {
+    with_a_runtime_dir("mod_changes_issues");
+}
+
+#[gpui::test]
+fn mod_changes_issues(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_changes_issues") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    serve_queue(&daemon, vec![listed_issue("acme/app#4"), listed_issue("acme/app#5")]);
+    let outside = |id: &str, is_removed| egregore_client::IssueOutsideQueue {
+        id: format!("acme/app#{id}"),
+        project: "acme/app".into(),
+        issue: format!("#{id}"),
+        title: format!("Issue {id}"),
+        is_removed,
+    };
+    daemon.answers().issue_control.outside = vec![outside("7", false), outside("8", true)];
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["issuesOutsideQueue", "issue 7"],
+            ["start", "acme/app#4", { "skip": ["slots", "triage"] }],
+            ["pause", "acme/app#4"],
+            ["resume", "acme/app#4"],
+            ["hold", "acme/app#4"],
+            ["release", "acme/app#4"],
+            ["addToQueue", "acme/app#7"],
+            ["bringBackRemoved", "acme/app"],
+            ["removeFromQueue", "acme/app#5"],
+            ["undo", "issue-8"],
+            ["start", "acme/app#4"],
+        ]),
+    );
+    let acted = acted(cx, 11);
+    let read = until(cx, "issues", "/changes/2/id", json!("issue-9"));
+
+    // Assert
+    let found = json!([{ "id": "acme/app#7", "project": "acme/app", "issue": "#7", "title": "Issue 7", "is_removed": false }]);
+    let id = |id: u32| json!({ "value": format!("issue-{id}") });
+    let expected = [json!({ "value": found }), id(1), id(2), id(3), id(4), id(5), id(6), json!({ "value": ["issue-7"] }), id(8), json!({ "value": null }), id(9)];
+    assert_eq!(acted, expected);
+    assert_eq!(
+        changes(&daemon),
+        [
+            "start_issue acme/app#4 triage slots",
+            "change_issue Pause acme/app#4",
+            "change_issue Resume acme/app#4",
+            "change_issue Hold acme/app#4",
+            "change_issue Release acme/app#4",
+            "change_issue AddToQueue acme/app#7",
+            "bring_back_removed acme/app",
+            "change_issue RemoveFromQueue acme/app#5",
+            "undo_issue_change 8",
+            "start_issue acme/app#4",
+        ]
+    );
+    let changes = read["changes"].as_array().unwrap();
+    let shown: Vec<_> = changes.iter().map(|change| (change["work"].clone(), change["action"].clone(), change["state"].clone())).collect();
+    let expected = [("#7", "addToQueue", "applied"), ("#8", "bringBackRemoved", "applied"), ("#4", "start", "waiting")]
+        .map(|(issue, action, state)| (json!(format!("acme/app{issue}")), json!(action), json!(state)));
+    assert_eq!(shown, expected);
 }
 
 #[test]
@@ -365,10 +456,21 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
             ["removeWorkReaction", "issue:acme/app#4", "pin"],
             ["undo", "work-1"],
+            ["start", "acme/app#4"],
+            ["pause", "acme/app#4"],
+            ["resume", "acme/app#4"],
+            ["hold", "acme/app#4"],
+            ["release", "acme/app#4"],
+            ["addToQueue", "acme/app#4"],
+            ["removeFromQueue", "acme/app#4"],
+            ["bringBackRemoved", "acme/app"],
+            ["undo", "issue-1"],
+            ["sendAgain", "issue-1"],
+            ["issuesOutsideQueue", ""],
         ]),
     );
 
-    let acted = acted(cx, 18);
+    let acted = acted(cx, 29);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -405,10 +507,19 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
         ["removeWorkReaction", "issue:acme/app#4", "pin"],
         ["queryMetrics", "SELECT 1"],
+        ["start", "acme/app#4"],
+        ["pause", "acme/app#4"],
+        ["resume", "acme/app#4"],
+        ["hold", "acme/app#4"],
+        ["release", "acme/app#4"],
+        ["addToQueue", "acme/app#4"],
+        ["removeFromQueue", "acme/app#4"],
+        ["bringBackRemoved", "acme/app"],
+        ["issuesOutsideQueue", ""],
         ["pickupChoices", "acme/app"],
         ["countPassingPickup", "acme/app", { "labels": ["agent"] }],
     ] }));
-    let acted = acted(cx, 14);
+    let acted = acted(cx, 23);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -779,9 +890,17 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
             ["removeWorkReaction", "issue:acme/app#4", "pin"],
             ["undo", "work-1"],
+            ["start", "acme/app#4"],
+            ["pause", "acme/app#4"],
+            ["resume", "acme/app#4"],
+            ["hold", "acme/app#4"],
+            ["release", "acme/app#4"],
+            ["addToQueue", "acme/app#4"],
+            ["removeFromQueue", "acme/app#4"],
+            ["bringBackRemoved", "acme/app"],
         ]),
     );
-    let acted = acted(cx, 14);
+    let acted = acted(cx, 22);
 
     // Assert
     for acted in &acted {
@@ -1005,6 +1124,86 @@ fn undo_bar_undoes_stop(cx: &mut gpui::TestAppContext) {
 }
 
 /// Returns the metrics queries that reached the daemon.
+/// Opens the undo bar beside the action probe, which makes `calls`, and waits until the bar is `height` px high.
+fn open_undo_bar<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    calls: serde_json::Value,
+    height: f32,
+) -> (gpui::Entity<super::AppWindow>, gpui::Bounds<gpui::Pixels>, &'a mut gpui::VisualTestContext) {
+    let probe = serde_json::json!({ "mod": "action-probe", "props": { "calls": calls } });
+    let layout = serde_json::json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [ { "id": "main", "type": "block", "content": probe } ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(500.)));
+    let bar = once_undo_height(&view, cx, height);
+    (view, bar, cx)
+}
+
+fn once_undo_height(
+    view: &gpui::Entity<super::AppWindow>,
+    cx: &mut gpui::VisualTestContext,
+    height: f32,
+) -> gpui::Bounds<gpui::Pixels> {
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    wait_for(cx, &format!("an undo bar of {height} px"), || {
+        drawn.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(height))
+    })
+}
+
+#[test]
+fn each_issue_that_changed_has_an_undo_bar_of_its_own() {
+    with_a_runtime_dir("undo_bars_of_issues");
+}
+
+#[gpui::test]
+fn undo_bars_of_issues(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("undo_bars_of_issues") {
+        return;
+    }
+    // Setup: two bars of 52 px, 6 px apart.
+    let daemon = daemon_with(&[]);
+    serve_queue(&daemon, vec![listed_issue("acme/app#4"), listed_issue("acme/app#5")]);
+    let calls = json!([["hold", "acme/app#4"], ["pause", "acme/app#5"]]);
+    let (view, bars, cx) = open_undo_bar(cx, calls, 120.);
+
+    // Execute
+    cx.simulate_click(point(bars.right() - px(34.), bars.top() + px(24.)), gpui::Modifiers::default());
+    once_undo_height(&view, cx, 62.);
+
+    // Assert
+    assert_eq!(changes(&daemon)[2..], ["undo_issue_change 1"]);
+}
+
+#[test]
+fn a_start_that_the_daemon_did_not_apply_is_sent_again_from_the_undo_bar() {
+    with_a_runtime_dir("undo_bar_sends_start");
+}
+
+#[gpui::test]
+fn undo_bar_sends_start(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("undo_bar_sends_start") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let started = listed_issue("acme/app#4");
+    serve_queue(&daemon, vec![started.clone()]);
+    daemon.leave_unapplied(&started.issue, egregore_client::IssueActionKind::Start);
+    let (_view, bar, cx) = open_undo_bar(cx, json!([]), 62.);
+
+    // Execute: Discard is at the right end, and Send again beside it.
+    cx.simulate_click(point(bar.right() - px(130.), bar.top() + px(24.)), gpui::Modifiers::default());
+
+    // Assert
+    until(cx, "issues", "/changes/0/state", json!("waiting"));
+    assert_eq!(changes(&daemon), ["send_issue_change_again 1"]);
+}
+
 fn metrics_queries(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
     daemon.answers().asked.iter().filter(|asked| asked.starts_with("metrics ")).cloned().collect()
 }
@@ -1070,11 +1269,13 @@ fn check_query_rejected(cx: &mut gpui::TestAppContext) {
     crate::mods::install_check_policy();
 
     // Execute
-    let (_view, cx) = open_action_probe(cx, json!([["queryMetrics", "SELECT 1"]]));
-    let acted = acted(cx, 1);
+    let (_view, cx) = open_action_probe(cx, json!([["queryMetrics", "SELECT 1"], ["issuesOutsideQueue", ""]]));
+    let acted = acted(cx, 2);
 
     // Assert
-    assert!(acted[0]["error"].as_str().unwrap().ends_with("A check reads nothing from the daemon."), "{acted:?}");
+    for acted in &acted {
+        assert!(acted["error"].as_str().unwrap().ends_with("A check reads nothing from the daemon."), "{acted}");
+    }
     assert_eq!(metrics_queries(&daemon), Vec::<String>::new());
 }
 

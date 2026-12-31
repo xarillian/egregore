@@ -21,11 +21,13 @@ use egregore_factory_ledger::StateReader;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
-use egregore_factory_workflows::work_registry::{FoundWork, WorkRegistry};
+use egregore_factory_workflows::work_registry::{FoundWork, Reading, WorkRegistry};
 use egregore_swarm_core::InMemorySwarmState;
 
 use crate::archon_session::expand_tilde_path;
 use crate::live_machine::Live;
+use crate::off_thread::read_state;
+use crate::wiring::now_epoch_secs;
 
 /// How many changes [`WorkItem::history`] holds at most.
 const HISTORY_LIMIT: u32 = 500;
@@ -62,7 +64,9 @@ impl fc::work_viewer::Server for WorkViewerServer {
         mut results: fc::work_viewer::WorkResults,
     ) -> capnp::Result<()> {
         let polling = self.sources.state.polling_state()?;
-        let issues = self.sources.registry.issues(polling).ok_or_else(not_read)?;
+        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
+        let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
+        let issues = self.sources.registry.issues(&reading).ok_or_else(not_read)?;
         write_list(results.get().init_issues(list_len(issues.len())), &issues, write_issue);
         Ok(())
     }
@@ -74,7 +78,9 @@ impl fc::work_viewer::Server for WorkViewerServer {
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id()?.to_str()?;
         let polling = self.sources.state.polling_state()?;
-        match self.sources.registry.find(id, polling).ok_or_else(not_read)? {
+        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
+        let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
+        match self.sources.registry.find(id, &reading).ok_or_else(not_read)? {
             Some(found) => {
                 let item = self.sources.complete(found).await?;
                 let mut result = results.get();
@@ -126,7 +132,7 @@ impl fc::work_viewer::Server for WorkViewerServer {
     }
 }
 
-fn not_read() -> capnp::Error {
+pub(crate) fn not_read() -> capnp::Error {
     capnp::Error::failed("the daemon has not read its projects yet".to_owned())
 }
 
@@ -172,7 +178,7 @@ impl WorkSources {
 
     /// Returns the newest changes to the issue and every step it moved to.
     async fn history(&self, repo: RepoId, issue: IssueId) -> Result<(Vec<WorkChange>, Vec<WorkStepChange>)> {
-        self.read_state(move |state| {
+        read_state(&self.db_path, move |state| {
             let changes = state.changes_about(&repo, &issue, HISTORY_LIMIT)?;
             Ok((changes.into_iter().map(work_change).collect(), state.step_changes_about(&repo, &issue)?))
         })
@@ -180,7 +186,7 @@ impl WorkSources {
     }
 
     async fn merged(&self, limit: u32) -> Result<Vec<MergedPullRequest>> {
-        self.read_state(move |state| state.merged_pull_requests(limit)).await
+        read_state(&self.db_path, move |state| state.merged_pull_requests(limit)).await
     }
 
     /// Returns the aeon when the machine config has one, then the agents that run, then the archons in config order.
@@ -197,16 +203,6 @@ impl WorkSources {
         });
         let archons = archons.await.map_err(|err| Error::Config(err.to_string()))?;
         Ok([Vec::from_iter(aeon), self.registry.mentionable_agents(), archons].concat())
-    }
-
-    /// Runs `read` on the database, on a thread that may block.
-    async fn read_state<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&StateReader) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let db_path = self.db_path.clone();
-        let read = move || read(&StateReader::open(&db_path)?);
-        tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))?
     }
 }
 
@@ -248,8 +244,7 @@ fn work_change(Change { id, at, entry }: Change) -> WorkChange {
 
 #[cfg(test)]
 mod tests {
-    use egregore_factory_rules::config::ReviewRuns;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
     use egregore_client::{
@@ -264,26 +259,15 @@ mod tests {
     use egregore_divining_domain::{NewQuestion, NewSpec};
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
-    use egregore_factory_forge::github::GitHubAdapter;
     use egregore_factory_graph::{CallerViewers, GraphRegistry, spawn_factory_uds_server};
     use egregore_factory_ledger::SqliteLedger;
-    use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_factory_rules::daemon::QueuedIssue;
-    use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
-    use egregore_factory_rules::daemon::work_state::work_states;
-    use egregore_factory_rules::daemon::world::{
-        LedgerSnapshot, LintRequirement, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
-    };
-    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
-    use egregore_factory_rules::labels::Priority;
+    use egregore_factory_rules::daemon::world::{Observed, ProjectWorld};
     use egregore_factory_rules::ports::{
-        Approval, ChangeEntry, ClosedObservation, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestEnding,
+        Approval, ChangeEntry, ClosedObservation, HeadCi, Mergeability, OpenPullRequest, PullRequestEnding,
         PullRequestObservation, PullRequestOrigin, RepoId, Stage, StateStore as _, StatusSource, StatusVerdict,
         StepObservation,
     };
-    use egregore_factory_workflows::daemon::ProjectHandle;
-    use egregore_factory_workflows::operator_work::VerdictSource;
     use egregore_factory_workflows::work_registry::WorkRegistry;
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
@@ -292,51 +276,22 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{WorkSources, work_viewer_client};
+    use crate::fake_work;
     use crate::live_machine::Live;
     use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
     use crate::pickup_viewer::{PickupSources, pickup_viewer_client};
     use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
-    struct Unlogged;
+    /// An `IssueControl` that answers no call.
+    struct NoIssueControl;
 
-    impl DaemonLog for Unlogged {
-        fn record(&self, _: &DaemonEvent<'_>) -> egregore_factory_rules::error::Result<()> {
-            Ok(())
-        }
-
-        fn local_time(&self, epoch_secs: u64) -> String {
-            epoch_secs.to_string()
-        }
-    }
+    impl fc::issue_control::Server for NoIssueControl {}
 
     /// Publishes `acme/app` with the one queued issue `#4` and pull request `#9`, which review triage held at `head_sha`.
     fn publish(registry: &WorkRegistry, repo: &RepoId, head_sha: &str) {
-        let forge = GitHubAdapter::new(repo.clone(), "token");
-        let project = ProjectHandle {
-            repo: repo.clone(),
-            path: PathBuf::from("/app"),
-            config: ProjectConfig::parse("").expect("project config"),
-            tracker: &forge,
-            forge: &forge,
-        };
-        let snapshot = WorldSnapshot {
-            projects: vec![ProjectWorld { open_prs: Observed::Fresh(vec![held(head_sha)]), ..listing(repo) }],
-            terminals: Vec::new(),
-            current_hour: 14,
-            now_epoch_secs: 100,
-        };
-        let machine = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
-        let view = WorldView {
-            config: &DaemonConfig::parse(machine).expect("machine config"),
-            snapshot: &snapshot,
-            diff: &WorldDiff::default(),
-            ledger: &LedgerSnapshot::default(),
-            overlay: &PassOverlay::default(),
-        };
-        let states = work_states(&view, &forecast_dispatch(&view));
-        let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        let verdicts = VerdictSource { ledger: &ledger, log: &Unlogged };
-        registry.publish((&view, &states), &[project], None, verdicts).expect("published");
+        let listing = fake_work::listing(repo, vec![fake_work::issue(repo, 4, Stage::Triage)]);
+        let project = ProjectWorld { open_prs: Observed::Fresh(vec![held(head_sha)]), ..listing };
+        fake_work::publish(registry, project, Vec::new());
     }
 
     fn held(head_sha: &str) -> OpenPullRequest {
@@ -361,56 +316,6 @@ mod tests {
             approval: Approval::None,
             origin: PullRequestOrigin::SameRepository,
             unresolved_threads: false,
-        }
-    }
-
-    fn listing(repo: &RepoId) -> ProjectWorld {
-        let issue = QueuedIssue {
-            repo: repo.clone(),
-            issue_id: IssueId::GitHub(4),
-            stage: Stage::Triage,
-            title: "Load the manifest".to_owned(),
-            priority: Priority::Position(1),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
-        };
-        ProjectWorld {
-            comment_signature: String::new(),
-            repo: repo.clone(),
-            spec_enabled: false,
-            spec_approval: Default::default(),
-            ci: Default::default(),
-            auto_merge: Default::default(),
-            default_branch: "main".to_owned(),
-            forge: Default::default(),
-            tracker: Default::default(),
-            triage_on_fail: Default::default(),
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(vec![issue]),
-            pickup_issues: Observed::Skipped,
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
-            checkouts: Observed::Fresh(Vec::new()),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            review_runs: ReviewRuns::Ci,
-            head_reviews: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            failing_since: Observed::Skipped,
-            mentioned_issues: Observed::Skipped,
-            lints: LintRequirement::NotRequired,
-            lint_reports: Observed::Skipped,
         }
     }
 
@@ -534,7 +439,13 @@ mod tests {
                     output: Live::new(Vec::new()),
                 });
                 let (metrics, pickup) = (metrics_beside(&sources), pickup_beside(&sources));
-                let viewers = CallerViewers { work: work_viewer_client(sources), usage, metrics, pickup };
+                let viewers = CallerViewers {
+                    work: work_viewer_client(sources),
+                    usage,
+                    metrics,
+                    pickup,
+                    issues: capnp_rpc::new_client(NoIssueControl),
+                };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work(&service).await;
@@ -617,7 +528,13 @@ mod tests {
                     output: Live::new(Vec::new()),
                 });
                 let (metrics, pickup) = (metrics_beside(&sources), pickup_beside(&sources));
-                let viewers = CallerViewers { work: work_viewer_client(sources), usage, metrics, pickup };
+                let viewers = CallerViewers {
+                    work: work_viewer_client(sources),
+                    usage,
+                    metrics,
+                    pickup,
+                    issues: capnp_rpc::new_client(NoIssueControl),
+                };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work_for_operator(&service).await;

@@ -579,6 +579,7 @@ mod tests {
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
+            | Effect::OfferIssue { .. }
             | Effect::TriageIssue { .. }
             | Effect::RecheckIssueQuestion { .. }
             | Effect::WithdrawIssueQuestion { .. }

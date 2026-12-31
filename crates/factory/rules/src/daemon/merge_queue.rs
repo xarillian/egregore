@@ -162,7 +162,7 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let method = project.auto_merge.merge_method()?;
     let merge_state = project.merge_state.as_ref()?;
     let in_flight = world.pending_branch_updates(&project.repo);
-    let next = oldest_actionable(project, merge_state, in_flight)?;
+    let next = oldest_actionable(world, project, merge_state, in_flight)?;
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
     let triage = next.review_triage.as_ref();
@@ -187,8 +187,10 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
 ///
 /// A conflicting candidate goes to conflict hand-over, one whose mergeability is unknown or blocked waits, an external
 /// one that fell behind waits for its contributor, and one whose update to this tip the forge has yet to apply waits for
-/// it, so none of them holds back the rest. An update that never lands is retried once the tip moves.
+/// it, so none of them holds back the rest. Neither does one that the operator holds. An update that never lands is
+/// retried once the tip moves.
 fn oldest_actionable<'a>(
+    world: &WorldView<'_>,
     project: &'a ProjectWorld,
     merge_state: &MergeState,
     in_flight: &[BranchUpdate],
@@ -202,6 +204,7 @@ fn oldest_actionable<'a>(
         .iter()
         .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer, project.lints))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
+        .filter(|pr| !world.is_held(project, pr))
         .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)
 }

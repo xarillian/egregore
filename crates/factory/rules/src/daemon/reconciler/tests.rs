@@ -19,7 +19,7 @@ use crate::daemon::world::{
     WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::world::{HeadReview, HoldRelease};
-use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage, select_next_dispatch};
+use crate::daemon::{DaemonConfig, DispatchRules, FailedLints, QueuedIssue, Stage};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, LabelNames, Priority};
 use crate::ports::Mergeability;
@@ -2510,13 +2510,18 @@ fn issues_of_projects_with_different_priority_lists_dispatch_by_position_and_the
     ];
     let world = SlotWorld::new(claude_slots(1), plain_project(&short, Vec::new()), Vec::new());
     let slots = Slots::from_world(&world.view());
-    let green = BTreeSet::from([short, long]);
+    let (green_repos, none) = (BTreeSet::from([short, long]), BTreeSet::new());
+    let rules = DispatchRules {
+        config: &world.config,
+        green_repos: &green_repos,
+        spec_repos: &none,
+        current_hour: 14,
+        starts: &BTreeMap::new(),
+    };
 
     // Execute
     let mut dispatched = Vec::new();
-    while let Some(plan) = select_next_dispatch(&world.config, &slots, &green, &BTreeSet::new(), &queued, 14, |_| {
-        fingerprint("fxbg-aaaaaa")
-    }) {
+    while let Some(plan) = rules.select_next(&slots, &queued, |_| fingerprint("fxbg-aaaaaa")) {
         queued.retain(|issue| issue.issue_id != plan.issue.issue_id);
         dispatched.push(plan.issue.issue_id);
     }

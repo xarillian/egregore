@@ -12,7 +12,7 @@ use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::daemon::effect::EffectKey;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_factory_rules::daemon::work_state::{WorkState, blocking_requests, work_states};
+use egregore_factory_rules::daemon::work_state::{WorkState, WorkStates, blocking_requests};
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
@@ -331,14 +331,8 @@ fn run_recorded_pass(
     let aeon = active_aeon(config, &observed, &initial_overlay);
     cool_down_limited_aeon(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
-    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
-        context.reconcilers,
-        &observed.snapshot,
-        &observed.diff,
-        &observed.ledger,
-        initial_overlay,
-        &mut summary,
-    )?;
+    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, observed: &observed, now_epoch_secs }
+        .run(context.reconcilers, initial_overlay, &mut summary)?;
     keep_held_messages(deps, &observed.snapshot.projects, &summary.held_messages, now_epoch_secs)?;
     let view = WorldView {
         config,
@@ -353,7 +347,8 @@ fn run_recorded_pass(
     log_untrusted_ready_markers(deps.log, &view)?;
     waiting_repairs::log_waiting_repairs(deps, &view)?;
     let forecast = forecast_dispatch(&view);
-    let states = work_states(&view, &forecast);
+    let work = WorkStates::read(&view, &forecast);
+    let states = &work.chosen;
     summary.outlook = observed
         .snapshot
         .projects
@@ -363,16 +358,16 @@ fn run_recorded_pass(
                 project,
                 view.active_terminals(),
                 &view,
-                (&forecast, &states, DaemonPollingState::Polling),
+                (&forecast, states, DaemonPollingState::Polling),
             )
             .summary()
         })
         .collect();
-    observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
-    observations::record_steps(deps, &observed.snapshot, &states)?;
-    record_blocking_requests(deps, &view, &states)?;
+    observations::record_waits(deps, &observed.snapshot, states, &summary)?;
+    observations::record_steps(deps, &observed.snapshot, states)?;
+    record_blocking_requests(deps, &view, states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    publish_graphs_and_work(projects, (&view, &states), context, deps)?;
+    publish_graphs_and_work(projects, (&view, &work), context, deps)?;
     observations::record_issues(deps, projects)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
@@ -413,9 +408,9 @@ fn run_observation(
     deliver_aeon_mail(config, deps, &observed, &mut overlay)?;
     let ObservedPass { snapshot, diff, ledger, .. } = &observed;
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
-    let states = work_states(&view, &forecast_dispatch(&view));
-    record_blocking_requests(deps, &view, &states)?;
-    publish_graphs_and_work(projects, (&view, &states), context, deps)?;
+    let work = WorkStates::read(&view, &forecast_dispatch(&view));
+    record_blocking_requests(deps, &view, &work.chosen)?;
+    publish_graphs_and_work(projects, (&view, &work), context, deps)?;
     observations::record_issues(deps, projects)
 }
 
@@ -435,19 +430,19 @@ fn record_blocking_requests(
     deps.check(None, "record blocking requests", recorded)
 }
 
-/// Rebuilds the dependency graphs, and then publishes `states` and what waits for the operator, which read them.
+/// Rebuilds the dependency graphs, and then publishes `work` and what waits for the operator, which read them.
 fn publish_graphs_and_work(
     projects: &[ProjectHandle<'_>],
-    (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
+    (view, work): (&WorldView<'_>, &WorkStates),
     context: &PassContext<'_>,
     deps: &DaemonDeps<'_>,
 ) -> Result<()> {
     if let Some(dir) = context.graph_dir {
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
     }
-    if let Some(work) = context.work_registry {
+    if let Some(registry) = context.work_registry {
         let verdicts = VerdictSource { ledger: deps.ledger, log: deps.log };
-        work.publish((view, states), projects, context.graph_registry, verdicts)?;
+        registry.publish((view, work), projects, context.graph_registry, verdicts)?;
     }
     Ok(())
 }

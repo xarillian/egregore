@@ -20,9 +20,9 @@ use types::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use egregore_factory_rules::daemon::QueuedIssue;
+use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::issue_status::IssueStatus;
+
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{Assignee, AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
@@ -247,17 +247,13 @@ impl GitHubAdapter {
         crate::http::require_success("DELETE", path, response).map(|_| true)
     }
 
-    /// Returns the issue `node` describes, or `None` when its status holds no stage the daemon tracks.
-    fn queued_issue(&self, node: GraphQlOpenIssue) -> Result<Option<QueuedIssue>> {
-        let status = node.status.as_ref().and_then(|status| IssueStatus::from_name(&status.name));
-        let Some(stage) = status.and_then(IssueStatus::stage) else {
-            return Ok(None);
-        };
+    /// Returns the issue `node` describes at `stage`.
+    fn queued_issue(&self, node: GraphQlOpenIssue, stage: Stage) -> Result<QueuedIssue> {
         let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
         let priority = self.labels.from_labels(labels.iter().map(String::as_str));
         let open_blockers = self.open_blocker_names(node.blocked_by);
         let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
-        Ok(Some(QueuedIssue {
+        Ok(QueuedIssue {
             repo: self.repo.clone(),
             issue_id: IssueId::GitHub(node.number),
             stage,
@@ -271,7 +267,7 @@ impl GitHubAdapter {
             stage_actor: None,
             previous_stage: None,
             label_actors,
-        }))
+        })
     }
 
     fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {

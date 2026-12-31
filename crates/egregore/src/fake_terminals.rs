@@ -41,6 +41,10 @@ impl FakeTerminals {
                 activity: TerminalActivity::default(),
             })
             .collect();
+        Self::with(terminals)
+    }
+
+    pub(crate) fn with(terminals: Vec<TerminalInfo>) -> Self {
         Self { terminals, ..Self::default() }
     }
 

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::issue_control::SlotGate;
+
 use crate::aeon::is_aeon_terminal;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
@@ -203,7 +205,7 @@ impl Slots {
             Reach::Mail(owned) => Some(BranchHandover::Mail(owned)),
             Reach::Launch(None) if missing == MissingCheckout::Waits => None,
             Reach::Launch(checkout) => {
-                let entry = self.take(world, Role::Implementation, repo).ok()?;
+                let entry = self.take(world, &Role::Implementation, repo, SlotGate::Respected).ok()?;
                 Some(BranchHandover::Launch(checkout.map(Path::to_path_buf), entry))
             }
         }
@@ -228,7 +230,7 @@ impl Slots {
             Ok(None) => return HandOverState::Underway,
             Ok(Some(Reach::Mail(_))) => None,
             Ok(Some(Reach::Deliver(terminal))) => self.delivery_hold(world, terminal),
-            Ok(Some(Reach::Launch(_))) => self.launch_hold(world, Role::Implementation, repo),
+            Ok(Some(Reach::Launch(_))) => self.launch_hold(world, &Role::Implementation, repo),
         };
         hold.map_or(HandOverState::Due, HandOverState::Held)
     }
@@ -244,9 +246,15 @@ impl Slots {
     /// # Errors
     ///
     /// Returns why the work waits: agents are at their shared memory limit, the project already runs its
-    /// `max_concurrent`, or every entry was skipped.
-    pub(crate) fn take(&mut self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<PoolEntry, Condition> {
-        let index = self.launch_entry(world, role, repo)?;
+    /// `max_concurrent`, or every entry was skipped. A full project and full pools hold nothing where `gate` skips them.
+    pub(crate) fn take(
+        &mut self,
+        world: &WorldView<'_>,
+        role: &Role,
+        repo: &RepoId,
+        gate: SlotGate,
+    ) -> Result<PoolEntry, Condition> {
+        let index = self.launch_entry(world, role, repo, gate)?;
         let entry = self.entries[index].entry.clone();
         self.hold(SlotClaim::Held, &entry.harness, Some(index), Some(repo));
         Ok(entry)
@@ -276,7 +284,7 @@ impl Slots {
         let on_harness = |entry: &PoolEntry| entry.harness == run.harness;
         let on_model = |entry: &PoolEntry| on_harness(entry) && run.model.as_ref() == Some(&entry.model);
         let has_model = self.entries.iter().any(|used| used.entry.role == role && on_model(&used.entry));
-        self.pick_among(world.config, role, world.snapshot.current_hour, |entry| {
+        self.pick_among(world.config, &role, world.snapshot.current_hour, |entry| {
             if has_model { on_model(entry) } else { on_harness(entry) }
         })
     }
@@ -287,7 +295,7 @@ impl Slots {
             StallFollowUp::Resume(..) => self.session_entry(world, stalled).err(),
             StallFollowUp::Replace(work, _) => {
                 let checkout = replacement_checkout(world, stalled, work).err();
-                checkout.or_else(|| self.launch_hold(world, Role::of_stage(stalled.run.stage), &stalled.run.repo))
+                checkout.or_else(|| self.launch_hold(world, &Role::of_stage(stalled.run.stage), &stalled.run.repo))
             }
             StallFollowUp::End
             | StallFollowUp::WaitForOperator
@@ -297,13 +305,22 @@ impl Slots {
     }
 
     /// Returns why [`Slots::take`] would refuse work in `repo` for `role`, taking nothing.
-    pub(crate) fn launch_hold(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Option<Condition> {
-        self.launch_entry(world, role, repo).err()
+    pub(crate) fn launch_hold(&self, world: &WorldView<'_>, role: &Role, repo: &RepoId) -> Option<Condition> {
+        self.launch_entry(world, role, repo, SlotGate::Respected).err()
     }
 
-    fn launch_entry(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<usize, Condition> {
-        self.check_launch(world, repo)?;
-        self.pick_index(world.config, role, world.snapshot.current_hour)
+    fn launch_entry(
+        &self,
+        world: &WorldView<'_>,
+        role: &Role,
+        repo: &RepoId,
+        gate: SlotGate,
+    ) -> Result<usize, Condition> {
+        match gate {
+            SlotGate::Respected => self.check_launch(world, repo)?,
+            SlotGate::Skipped => self.check_memory_limit()?,
+        }
+        self.pick_index(world.config, role, world.snapshot.current_hour, gate)
     }
 
     /// Returns why no agent may start in `repo`, whatever slots are free.
@@ -319,9 +336,15 @@ impl Slots {
     ///
     /// Returns [`Condition::AtMemoryLimit`] while agents are at their shared memory limit, and otherwise
     /// [`Condition::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
-    pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, Condition> {
+    pub(crate) fn pick(
+        &self,
+        config: &DaemonConfig,
+        role: &Role,
+        hour: u8,
+        gate: SlotGate,
+    ) -> Result<PoolEntry, Condition> {
         self.check_memory_limit()?;
-        self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
+        self.pick_index(config, role, hour, gate).map(|index| self.entries[index].entry.clone())
     }
 
     const fn check_memory_limit(&self) -> Result<(), Condition> {
@@ -334,32 +357,48 @@ impl Slots {
         self.hold(SlotClaim::Planned, &entry.harness, index, Some(repo));
     }
 
-    fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, Condition> {
-        self.pick_among(config, role, hour, |_| true)
+    /// Returns the first entry with a free slot, or else, where `gate` skips full pools, the first that is only full.
+    fn pick_index(&self, config: &DaemonConfig, role: &Role, hour: u8, gate: SlotGate) -> Result<usize, Condition> {
+        let free = self.pick_among(config, role, hour, |_| true);
+        match gate {
+            SlotGate::Respected => free,
+            SlotGate::Skipped => free.or_else(|hold| self.full_entry(config, role, hour).ok_or(hold)),
+        }
+    }
+
+    /// Returns the first entry in `role`'s pool that nothing but a full pool holds.
+    fn full_entry(&self, config: &DaemonConfig, role: &Role, hour: u8) -> Option<usize> {
+        self.entries.iter().position(|used| {
+            let holds = [self.pool_hold(config, used, hour), used.hold(config, hour)];
+            used.entry.role == *role && holds.iter().flatten().all(HoldReason::is_full_pool)
+        })
     }
 
     fn pick_among(
         &self,
         config: &DaemonConfig,
-        role: Role,
+        role: &Role,
         hour: u8,
         takes: impl Fn(&PoolEntry) -> bool,
     ) -> Result<usize, Condition> {
         let mut skipped = Vec::new();
-        let of_role = |(_, used): &(usize, &EntryUse)| used.entry.role == role && takes(&used.entry);
+        let of_role = |(_, used): &(usize, &EntryUse)| used.entry.role == *role && takes(&used.entry);
         for (index, used) in self.entries.iter().enumerate().filter(of_role) {
             match self.entry_hold(config, used, hour) {
                 None => return Ok(index),
                 Some(reason) => skipped.push(SkippedEntry { entry: used.entry.label(), reason }),
             }
         }
-        Err(Condition::NoFreeSlot { role, skipped })
+        Err(Condition::NoFreeSlot { role: role.clone(), skipped })
     }
 
     fn entry_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
-        let pool = config.harness(&used.entry.harness);
-        let harness = pool.and_then(|pool| harness_hold(config, &self.harnesses, pool, hour));
-        later_hold(harness, used.hold(config, hour))
+        later_hold(self.pool_hold(config, used, hour), used.hold(config, hour))
+    }
+
+    /// Returns why the harness of `used` takes no more work at `hour`.
+    fn pool_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
+        harness_hold(config, &self.harnesses, config.harness(&used.entry.harness)?, hour)
     }
 
     /// Counts one more slot under `claim` on `harness` and on the entry at `entry`, and one more run in `repo`.
@@ -529,6 +568,17 @@ impl HoldReason {
             Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } | Self::AtMemoryLimit => None,
         }
     }
+
+    /// Returns whether agents hold every slot, and no cooldown or limit holds the work.
+    pub(crate) const fn is_full_pool(&self) -> bool {
+        match self {
+            Self::HarnessFull { .. } | Self::RoleFull { .. } => true,
+            Self::HarnessCooling { .. }
+            | Self::ModelCooling { .. }
+            | Self::ProjectFull { .. }
+            | Self::AtMemoryLimit => false,
+        }
+    }
 }
 
 impl fmt::Display for HoldReason {
@@ -645,6 +695,7 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::issue_control::SlotGate;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -839,7 +890,8 @@ mod tests {
 
         // Execute
         let held = [free, cooling, full_project].map(|world| {
-            let launch = Slots::from_world(&world.view()).take(&world.view(), Role::Implementation, &green());
+            let view = world.view();
+            let launch = Slots::from_world(&view).take(&view, &Role::Implementation, &green(), SlotGate::Respected);
             (world.grant("t2"), launch.map(drop))
         });
 

@@ -17,12 +17,12 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend,
-    ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore,
-    OverrideRecord, PullRequestObservation, PullRequestOrigin, RecordedPullRequest, RepoId, Resolution, ReviewVerdicts,
-    SentBackIssue, SnagInput, SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore,
-    StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
-    UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChosenIssues, ClassifierBackend,
+    ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction, IssueChange,
+    IssueChoiceStore, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, PullRequestOrigin,
+    RecordedPullRequest, RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase,
+    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo,
+    TriageVerdict, TriageVerdictRecord, UndoTime, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1146,6 +1146,36 @@ impl StateStore for VerdictLedger {
         Err(unused_ledger_method())
     }
     fn changes_after(&self, _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+}
+
+impl IssueChoiceStore for VerdictLedger {
+    fn chosen_issues(&self) -> Result<ChosenIssues, Error> {
+        Err(unused_ledger_method())
+    }
+    fn change_issue(&self, _: &RepoId, _: &IssueId, _: IssueAction, _: UndoTime) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn bring_back_removed(&self, _: &RepoId, _: UndoTime) -> Result<Vec<IssueChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn settle_issue_change(&self, _: u64) -> Result<Option<IssueChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn undo_issue_change(&self, _: u64, _: u64) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn send_issue_change_again(&self, _: u64, _: UndoTime) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn mark_issue_changes_not_applied(&self) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn take_start(&self, _: &RepoId, _: &IssueId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn drop_choices_of_closed_issues(&self, _: &RepoId) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

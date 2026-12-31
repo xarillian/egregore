@@ -2,17 +2,20 @@
 // The prop `item` is the issue's id in `work()`. `page.open` shows another issue in the same tab.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { inbox, setFloatClearance, Terminal, thread, workItem } from "egregore";
+import { inbox, setFloatClearance, Terminal, thread, workForOperator, workItem } from "egregore";
 import { checking, nextCommand, props, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
-import { conditionList, markOf, stepBar } from "./drawing.js";
+import { issueActs } from "./acts.js";
+import { conditionList, conditionMark, markOf, stepBar } from "./drawing.js";
 import { historyOf } from "./history.js";
-import { answerBar, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
+import { answerBar, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable, workBar, workBody } from "./item.js";
 import { ageOf } from "./items.js";
+import { Menu } from "./menus.js";
 import {
-  agentOf, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
-  specAndQuestions, viewShown, viewsOf,
+  agentOf, answerableWork, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf,
+  needsOf, pickMark, placeOf, specAndQuestions, viewShown, viewsOf,
 } from "./work.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 const TICK = 250;
 const NARROW = 900;
@@ -39,6 +42,8 @@ class IssuePage extends AnsweringPage {
     this.width = 0;
     this.height = 0;
     this.barHeight = 0;
+    this.work = null;
+    this.menu = new Menu(cx, () => this.handle.focus());
     if (checking()) return;
     cx.timer.every(TICK, (cx) => {
       this.afterDraw(cx);
@@ -75,7 +80,7 @@ class IssuePage extends AnsweringPage {
       const merged = item.step === "merged" ? this.item?.pull_request : null;
       this.item = { ...item, pull_request: item.pull_request ?? merged ?? null };
     } else if (this.item && running && !error) {
-      this.item = { ...this.item, conditions: [], agents: [] };
+      this.item = { ...this.item, conditions: [], agents: [], actions: [] };
     }
   }
 
@@ -90,7 +95,8 @@ class IssuePage extends AnsweringPage {
     this.followQuestions(this.now);
     this.needs = specAndQuestions(this.items, this.typedIn);
     this.mark = pickMark(this.item, needs);
-    this.views = viewsOf(this.item, this.needs);
+    this.work = answerableWork(workForOperator().work, this.id);
+    this.views = viewsOf(this.item, this.needs, this.work);
     if (!this.typedIn || this.asked?.thread.id !== this.typedIn) this.shown = viewShown(this.views, this.item.step, this.picked, this.mark);
     this.followAsked();
   }
@@ -128,7 +134,7 @@ class IssuePage extends AnsweringPage {
 
   clearFloats(asked) {
     if (this.narrow) return setFloatClearance(null);
-    setFloatClearance({ right: this.historyWidth, bottom: asked ? Math.max(0, this.barHeight - EXTRA_FLOAT_GAP) : 0 });
+    setFloatClearance({ right: this.historyWidth, bottom: asked || this.shown === "work" ? Math.max(0, this.barHeight - EXTRA_FLOAT_GAP) : 0 });
   }
 
   // ---------- Drawing ----------
@@ -151,11 +157,12 @@ class IssuePage extends AnsweringPage {
     const name = project.split("/").at(-1);
     return h_flex().w_full().min_h(28).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
       .when(Boolean(first), (el) => el.child(h_flex().id("item-condition").min_w(0).items_center().gap(7)
-        .child(markOf(t, first.waits_on))
-        .child(div().min_w(0).when(first.waits_on === "operator", (el) => el.text_color(t.red_text)).child(conditionText(first)))))
+        .children(conditionMark(t, first))
+        .child(div().min_w(0).when(isWaitingForOperator(first), (el) => el.text_color(t.red_text)).child(conditionText(first)))))
       .child(url ? forgeLink("item-issue", url, `Issue ${issue}`) : div().child(`Issue ${issue}`))
       .when(Boolean(pull_request), (el) => el.child(pullRequestLink("item-pull-request", pull_request)))
-      .when(name !== "egregore", (el) => el.child(name));
+      .when(name !== "egregore", (el) => el.child(name))
+      .child(issueActs(t, "item", this.item, this).text_color(t.foreground));
   }
 
   tabs(t) {
@@ -206,6 +213,10 @@ class IssuePage extends AnsweringPage {
       .when(Boolean(pull_request), (el) => el.child(pullRequestLink("item-review-link", pull_request)))]);
   }
 
+  workView(t) {
+    return this.text("work", [div().w_full().mt(-14).child(workBody(t, this.workItemOf(this.work)))]);
+  }
+
   approval(t) {
     const approver = approverOf(this.item);
     return approver ? [markOf(t, approver), APPROVED_BY[approver]] : [];
@@ -239,10 +250,20 @@ class IssuePage extends AnsweringPage {
     switch (this.shown) {
       case "question": return this.question(t);
       case "review": return this.review();
+      case "work": return this.workView(t);
       case "spec": return this.spec(t);
       case "session": return this.session(t);
       default: return this.quiet(t, "No agent has started on this issue.");
     }
+  }
+
+  // The bar with the answers to what the shown view asks, if it asks anything.
+  bar(t) {
+    const bar = this.asked ? answerBar(t, this.asked, this) : this.shown === "work" ? workBar(t, { work: this.work }, this) : null;
+    if (!bar) return [];
+    return [div().id("item-answer").w_full().flex_none()
+      .on_size_change(({ height }) => { this.barHeight = zoomed(height); })
+      .child(bar)];
   }
 
   section(t) {
@@ -252,9 +273,7 @@ class IssuePage extends AnsweringPage {
       .when(this.narrow, (el) => (this.shown === "session" ? el.h(height) : el.min_h(height)).w_full().flex_none())
       .child(this.head(t))
       .child(this.view(t))
-      .when(Boolean(this.asked), (el) => el.child(div().id("item-answer").w_full().flex_none()
-        .on_size_change(({ height }) => { this.barHeight = zoomed(height); })
-        .child(answerBar(t, this.asked, this))));
+      .children(this.bar(t));
   }
 
   entry(t, { who, sentence, at }) {

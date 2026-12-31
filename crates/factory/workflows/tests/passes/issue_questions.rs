@@ -124,6 +124,30 @@ fn an_issue_waits_for_the_operator_without_a_slot_and_is_asked_about_once_across
 }
 
 #[test]
+fn a_verdict_on_an_issue_that_the_operator_removed_meanwhile_is_dropped() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-removed")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    let Factory { app, ledger, .. } = &bench.factory;
+    // The pass takes the model once it decided to judge the issue.
+    let model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> {
+        let undo = UndoTime { from_ms: 1_000_000, length_ms: 0 };
+        ledger.change_issue(&app.repo, &IssueId::GitHub(42), IssueAction::RemoveFromQueue, undo)?;
+        Ok(Some(Box::new(Judge { asked: Arc::clone(&bench.asked) })))
+    };
+    let deps = DaemonDeps { decision_model: &model, ..bench.factory.deps() };
+
+    // Execute
+    run_pass(&bench.factory.config, &bench.factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(bench.judged(), 1);
+    assert_eq!((bench.open_questions()?, bench.sent_back()), (Vec::new(), Vec::new()));
+    assert_eq!(bench.launched(), []);
+    Ok(())
+}
+
+#[test]
 fn an_answer_to_start_launches_the_issue_without_judging_it_again() -> TestResult {
     // Setup
     let bench = Bench::new("ask-start")?;

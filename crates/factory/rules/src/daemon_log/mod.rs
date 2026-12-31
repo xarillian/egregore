@@ -229,6 +229,12 @@ pub enum DaemonEvent<'a> {
         cause: PullRequestEvent,
         transition: &'a IssueTransition,
     },
+    /// The daemon moved an issue that the operator added or started to the triage stage.
+    IssueOffered {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        transition: &'a IssueTransition,
+    },
     IssueTriaged {
         repo: &'a RepoId,
         issue_id: &'a IssueId,

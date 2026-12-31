@@ -78,6 +78,7 @@ fn work_issue() -> WorkIssue {
         conditions: Vec::new(),
         url: None,
         labels: Vec::new(),
+        actions: Vec::new(),
     }
 }
 
@@ -156,6 +157,7 @@ fn under_specified_issue() -> WorkForOperator {
         reasons: vec!["No criteria".to_owned()],
         revision: "900".to_owned(),
         reactions: WorkReactions::default(),
+        issue: Some(WORK.to_owned()),
     }
 }
 

@@ -7,7 +7,6 @@ use std::time::Duration;
 use egregore_contracts::work::{Step, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{
@@ -19,7 +18,7 @@ use egregore_factory_workflows::daemon::{
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 
 use crate::published::Published;
-use crate::world::{Factory, Inhibitor, TestResult, question, red};
+use crate::world::{ActsOnceDue, Factory, Inhibitor, TestResult, question, red};
 
 /// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
 /// wrote to stderr.
@@ -595,6 +594,30 @@ fn a_paused_factory_observes_again_only_once_a_whole_interval_has_passed() -> Te
 }
 
 #[test]
+fn a_paused_factory_observes_at_its_next_step_once_it_is_asked_to() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+
+    // Execute
+    driven_by(
+        &factory,
+        &PassContext::default(),
+        || 1_000,
+        |controller| {
+            controller.stand_by();
+            factory.app.open_pull_request(7, 42);
+            controller.observe_next();
+            controller.stand_by();
+        },
+    )?;
+
+    // Assert
+    let changes = factory.changes()?;
+    assert!(changes.contains(&"PR 7 state open".to_owned()), "{changes:?}");
+    Ok(())
+}
+
+#[test]
 fn a_pull_request_observed_while_paused_stays_on_its_branch_when_the_forge_fails() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
@@ -765,33 +788,15 @@ fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResu
     Ok(())
 }
 
-/// A log that pauses the daemon at each line it records while `is_due` holds.
-struct PausesOnceDue<'a> {
-    ledger: &'a dyn LedgerStore,
-    is_due: &'a dyn Fn() -> bool,
-}
-
-impl DaemonLog for PausesOnceDue<'_> {
-    fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-        if (self.is_due)() {
-            self.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)?;
-        }
-        Ok(())
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        epoch_secs.to_string()
-    }
-}
-
 #[test]
 fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_further_agent() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
     let agents = implementing(&factory, &[42, 43])?;
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
+    let pause = || factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001).expect("pause");
     // A sweep writes its first line once it asked an agent.
-    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &|| true };
+    let log = ActsOnceDue { is_due: &|| true, act: &pause };
 
     // Execute
     ask_agents_to_stop(&factory.herdr, &factory.ledger, &log, 1_000)?;
@@ -809,8 +814,9 @@ fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_age
     let factory = Factory::new("", "")?;
     factory.app.file(42, "Load the manifest");
     factory.app.file(43, "Draw the graph");
+    let pause = || factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001).expect("pause");
     let has_launched = || !factory.herdr.launched_issues().is_empty();
-    let log = PausesOnceDue { ledger: &factory.ledger, is_due: &has_launched };
+    let log = ActsOnceDue { is_due: &has_launched, act: &pause };
     let deps = DaemonDeps { log: &log, ..factory.deps() };
 
     // Execute
@@ -1084,7 +1090,8 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     factory.pass_with(1_060, &published.context())?;
 
     // Assert
-    let find = |id| published.work.find(id, DaemonPollingState::Polling).flatten().ok_or("not published");
+    let find =
+        |id| published.work.find(id, &Published::reading(DaemonPollingState::Polling)).flatten().ok_or("not published");
     let (reviewed, implemented) = (find("acme/app#41")?, find("acme/app#42")?);
     assert_eq!(reviewed.issue.step, Step::PullRequest);
     assert_eq!(reviewed.issue.url.as_deref(), Some("https://tracker.example/acme/app/#41"));
@@ -1104,7 +1111,8 @@ fn a_published_issue_has_a_unique_key_only_where_one_system_numbers_issues_and_p
     let mut factory = Factory::new("", "")?;
     factory.app.file(41, "Name the store");
     let published = Published::new("work-unique-keys");
-    let unique = || published.work.issues(DaemonPollingState::Polling).map(|issues| issues[0].unique_key);
+    let unique =
+        || published.work.issues(&Published::reading(DaemonPollingState::Polling)).map(|issues| issues[0].unique_key);
 
     // Execute
     factory.pass_with(1_000, &published.context())?;
@@ -1130,7 +1138,8 @@ fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
     factory.pass_with(1_000, &published.context())?;
 
     // Assert
-    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let issues =
+        published.work.issues(&Published::reading(DaemonPollingState::Polling)).ok_or("nothing was published")?;
     let priorities: Vec<_> = issues.into_iter().map(|issue| (issue.id, issue.priority)).collect();
     assert_eq!(priorities, [("acme/app#41".to_owned(), Some("soon".to_owned())), ("acme/app#42".to_owned(), None)]);
     Ok(())
@@ -1148,7 +1157,11 @@ fn a_published_issue_has_the_labels_of_its_tracker() -> TestResult {
     factory.pass_with(1_000, &published.context())?;
 
     // Assert
-    let item = published.work.find("acme/app#42", DaemonPollingState::Polling).flatten().ok_or("not published")?;
+    let item = published
+        .work
+        .find("acme/app#42", &Published::reading(DaemonPollingState::Polling))
+        .flatten()
+        .ok_or("not published")?;
     assert_eq!(item.issue.labels, ["bug", "ui"]);
     Ok(())
 }
@@ -1279,7 +1292,8 @@ fn an_issue_the_tracker_stops_listing_keeps_the_title_and_link_it_last_published
     factory.pass_with(1_060, &published.context())?;
 
     // Assert
-    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let issues =
+        published.work.issues(&Published::reading(DaemonPollingState::Polling)).ok_or("nothing was published")?;
     let kept: Vec<_> = issues.iter().map(|issue| (issue.title.as_deref(), issue.url.as_deref())).collect();
     assert_eq!(kept, [(Some("Name the store"), Some("https://tracker.example/acme/app/#41"))]);
     Ok(())

@@ -1,7 +1,9 @@
 // Answers threads of the board from a page: the answers, the reply field, and the pause after an item leaves.
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
-import { answer, mentionNames, react, reply, thread, undo, waitingAnswers, work } from "egregore";
+import {
+  answer, mentionNames, react, release, removeFromQueue, reply, start, thread, undo, waitingAnswers, work,
+} from "egregore";
 import { checking, notify, settings } from "herdr";
 import { knownIssues } from "./item.js";
 import { holdAnswers, issuePages, openAttachments, pagesFor, subjectOf } from "./items.js";
@@ -148,6 +150,27 @@ export class AnsweringPage {
   openWork(work, cx) {
     // Not a `press`, which does nothing without the daemon.
     if (work.url && !this.dropsPress()) cx.open_url(work.url);
+  }
+
+  approveWork(work, cx) {
+    this.takeOut(work.id, () => release(work.issue), "Could not approve", cx);
+  }
+
+  startWork(work, cx) {
+    this.takeOut(work.id, () => start(work.issue, { skip: ["triage"] }), "Could not start", cx);
+  }
+
+  removeWork(work, cx) {
+    this.takeOut(work.id, () => removeFromQueue(work.issue), "Could not remove", cx);
+  }
+
+  // Sends a change of an issue from a button that no other one takes the place of. A rejected one shows its reason under
+  // `title`.
+  changeIssue(change, title, cx) {
+    if (this.state === "disabled") return;
+    this.handle.focus();
+    this.track(change(), title, cx);
+    cx.notify();
   }
 
   // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item

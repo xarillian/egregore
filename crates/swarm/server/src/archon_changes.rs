@@ -5,11 +5,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use egregore_contracts::error::{Error, Result};
+use egregore_contracts::error::{Error, Result, too_late_to_undo};
 use egregore_contracts::time::{as_ms, now_ms};
-use egregore_swarm_core::{
-    ArchonAct, MailboxPriority, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource, too_late_to_undo,
-};
+use egregore_swarm_core::{ArchonAct, MailboxPriority, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource};
 
 use crate::handle::SwarmHandle;
 use crate::persistent::ArchonSwarmBackend;

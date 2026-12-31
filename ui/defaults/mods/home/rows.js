@@ -1,10 +1,12 @@
 // Draws one issue of the queue: a short row, and what a click on its title opens under it.
 import { div } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
-import { conditionList, markOf, stepBar } from "./drawing.js";
+import { act, issueActs } from "./acts.js";
+import { conditionList, conditionMark, stepBar } from "./drawing.js";
 import { issueLink, openLink, openThread, pressable, textButton } from "./item.js";
 import { inQueue } from "./queue.js";
-import { conditionText, firstCondition } from "./work.js";
+import { can, conditionText, firstCondition, has } from "./work.js";
+import { isWaitingForOperator } from "./waiting.js";
 
 const STEP_BAR = { line: 5, gap: 3, padding: 3, textSize: 13 };
 
@@ -13,25 +15,43 @@ function condition(t, issue, page) {
   const first = firstCondition(issue.conditions);
   if (!first) return [];
   const text = conditionText(first);
-  const waits = first.waits_on === "operator";
+  const waits = isWaitingForOperator(first);
   const thread = waits ? page.threadOf(issue) : null;
   const shown = thread
     ? Button.new(`queue-thread-${issue.id}`).tooltip(thread.title).cursor_pointer().underline().on_click(() => openThread(thread.id))
     : div().id(`queue-condition-${issue.id}`);
   return [
-    div().flex_none().child(markOf(t, first.waits_on)),
+    ...conditionMark(t, first),
     shown.min_w(0).line_height(1.7).truncate().when(waits, (el) => el.text_color(t.red_text)).child(text),
   ];
 }
 
-function opened(t, issue) {
+// The buttons under an open row that act on the issue: `before` and after the one that opens its page.
+function answers(issue) {
+  const approves = can(issue, "release") && has(issue, "held_by_operator");
+  const starts = can(issue, "start") && has(issue, "under_specified");
+  return {
+    before: [
+      ...(approves ? [{ id: "approve", label: "Approve", main: true, action: "release" }] : []),
+      ...(starts ? [{ id: "start", label: "Start anyway", main: true, action: "start", options: { skip: ["triage"] } }] : []),
+    ],
+    after: can(issue, "removeFromQueue") ? [{ id: "remove", label: "Remove", action: "removeFromQueue" }] : [],
+  };
+}
+
+function opened(t, issue, page) {
   const { id, step, conditions, url } = issue;
+  const button = (name, { label, main, state }, press) =>
+    textButton(t, `queue-${name}-${id}`, { label, main, state, fill: t.background }, press).px(7).py(2).text_size(14);
+  const answer = (one) => button(one.id, { ...one, state: page.state }, (cx) => act(page, issue, one, cx));
+  const { before, after } = answers(issue);
   return v_flex().id(`queue-more-${id}`).w_full()
     .child(stepBar(t, `queue-${id}`, step, STEP_BAR).mt(12).mb(8))
     .when(conditions.length > 1, (el) => el.child(conditionList(t, `queue-${id}`, conditions, { textSize: 14 }).mb(10)))
-    .child(h_flex().child(textButton(t, `queue-open-${id}`, {
-      label: "Open", state: url ? "enabled" : "disabled", fill: t.background,
-    }, (cx) => openLink(url, cx)).px(7).py(2).text_size(14)));
+    .child(h_flex().w_full().flex_wrap().gap(6)
+      .children(before.map(answer))
+      .child(button("open", { label: "Open", state: url ? "enabled" : "disabled" }, (cx) => openLink(url, cx)))
+      .children(after.map(answer)));
 }
 
 export function queueRow(t, issue, page) {
@@ -48,6 +68,7 @@ export function queueRow(t, issue, page) {
     .when(showsLabels && labels.length > 0, (el) => el.child(div().id(`queue-labels-${id}`).w_full().text_size(13).text_color(t.muted).child(labels.join(", "))))
     .child(h_flex().w_full().min_h(28).mt(5).items_center().gap(7).text_size(14)
       .children(condition(t, issue, page))
-      .when(showsNumber, (el) => el.child(div().flex_none().text_color(t.muted).child(issueLink(`queue-number-${id}`, page.keyOf(issue), url, page)))))
-    .when(isOpen, (el) => el.child(opened(t, issue)));
+      .when(showsNumber, (el) => el.child(div().flex_none().text_color(t.muted).child(issueLink(`queue-number-${id}`, page.keyOf(issue), url, page))))
+      .child(issueActs(t, "queue", issue, page)))
+    .when(isOpen, (el) => el.child(opened(t, issue, page)));
 }

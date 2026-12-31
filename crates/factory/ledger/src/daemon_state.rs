@@ -281,6 +281,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::MentionNotice => "mention-notice",
         EffectKind::Merge => "merge",
         EffectKind::Nudge => "nudge",
+        EffectKind::OfferIssue => "offer-issue",
         EffectKind::Pause => "pause",
         EffectKind::ReapprovalNotice => "reapproval-notice",
         EffectKind::Release => "release",

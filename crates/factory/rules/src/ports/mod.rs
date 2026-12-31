@@ -5,6 +5,7 @@ mod board;
 mod classifier;
 mod forge;
 mod ids;
+mod issue_choice;
 mod ledger;
 mod spec_store;
 mod stage;
@@ -26,6 +27,7 @@ pub use egregore_contracts::{
 };
 pub use forge::*;
 pub use ids::*;
+pub use issue_choice::*;
 pub use ledger::*;
 pub use spec_store::*;
 pub use stage::*;

@@ -399,6 +399,8 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The open issues that are at no stage, until something moves them to one.
+    unstaged: Mutex<BTreeSet<IssueId>>,
     /// The error every claim answers with, while set.
     refusal: Mutex<Option<String>>,
     /// The error that every move to another stage answers with, while set.
@@ -424,6 +426,11 @@ impl Tracker {
 
     pub(crate) fn lookups(&self) -> usize {
         *lock(&self.lookups)
+    }
+
+    /// Leaves open issue `number` at no stage, and out of every listing until something moves it to one.
+    pub(crate) fn unstage(&self, number: u64) {
+        lock(&self.unstaged).insert(IssueId::GitLab(number));
     }
 
     /// Leaves open issue `number` out of every listing.
@@ -488,9 +495,11 @@ impl IssueTracker for Tracker {
             Some(error) => Err(Error::Tracker(error.clone())),
             None => {
                 let unlisted = lock(&self.unlisted).clone();
+                let unstaged = lock(&self.unstaged).clone();
                 Ok(lock(&self.issues)
                     .iter()
                     .filter(|issue| Some(&issue.issue_id) != unlisted.as_ref())
+                    .filter(|issue| !unstaged.contains(&issue.issue_id))
                     .cloned()
                     .collect())
             }
@@ -502,6 +511,15 @@ impl IssueTracker for Tracker {
             Some(error) => Err(Error::Tracker(error.clone())),
             None => Ok(lock(&self.updated).clone()),
         }
+    }
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        if let Some(foreign) = issues.iter().find(|issue| issue.tracker() == TrackerKind::Linear) {
+            return Err(Error::Validation(format!("{foreign} is an issue of another tracker")));
+        }
+        let open = lock(&self.issues);
+        let unstaged = lock(&self.unstaged).intersection(issues).cloned().collect();
+        let issues = open.iter().filter(|issue| issues.contains(&issue.issue_id)).cloned().collect();
+        Ok(FoundIssues { issues, unstaged })
     }
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
@@ -571,6 +589,7 @@ impl IssueTracker for Tracker {
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
         }
+        lock(&self.unstaged).remove(id);
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {
@@ -1577,4 +1596,23 @@ pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, Stri
     factory.app.mark_all(&fingerprint.marker());
     factory.app.forge.finish_ci(&HeadCi::Passed);
     Ok((factory, agent))
+}
+
+/// Runs `act` at each line that a pass logs while `is_due`, as the operator may choose at any time.
+pub(crate) struct ActsOnceDue<'a> {
+    pub(crate) is_due: &'a dyn Fn() -> bool,
+    pub(crate) act: &'a dyn Fn(),
+}
+
+impl DaemonLog for ActsOnceDue<'_> {
+    fn record(&self, _: &DaemonEvent<'_>) -> Result<()> {
+        if (self.is_due)() {
+            (self.act)();
+        }
+        Ok(())
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
 }

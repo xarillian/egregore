@@ -1,6 +1,6 @@
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{Observed, WorldView};
-use crate::ports::Stage;
+use crate::ports::{Stage, StartChoice};
 use crate::triage::label_gate::{StageGate, gate_ready_transition};
 
 use super::Reconciler;
@@ -8,7 +8,8 @@ use super::Reconciler;
 /// Reverts any open issue moved to `Ready` by an unauthorized actor back to its prior stage.
 ///
 /// Acts only on issues the tracker lists, so the `[tracker]` project and assignee filters bound what it may revert,
-/// comment on, or claim.
+/// comment on, or claim. Leaves an issue alone that the operator started without issue triage, or whose addition to the
+/// queue they can still undo.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StageGuard;
 
@@ -24,7 +25,10 @@ impl Reconciler for StageGuard {
                 continue;
             };
             for issue in issues.iter().filter(|issue| issue.stage == Stage::Ready) {
-                if world.is_issue_reverted(&project.repo, &issue.issue_id) {
+                let chosen = world.chosen(&project.repo, &issue.issue_id);
+                let skips_triage = chosen.is_some_and(|chosen| chosen.has_start_that(StartChoice::skips_triage));
+                let is_undoable = world.just_added(&project.repo, &issue.issue_id).is_some();
+                if skips_triage || is_undoable || world.is_issue_reverted(&project.repo, &issue.issue_id) {
                     continue;
                 }
                 let Some(actor) = issue.stage_actor.as_deref() else {

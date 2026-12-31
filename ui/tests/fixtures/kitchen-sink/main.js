@@ -138,7 +138,8 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
-  setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
+  setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, issueChanges, issuesOutsideQueue, start, pause, resume, hold,
+  release, addToQueue, removeFromQueue, bringBackRemoved, reply, answer, react, removeReaction, remind, removeReminder,
   reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, pickupChoices, countPassingPickup,
   configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
@@ -458,6 +459,7 @@ export default class KitchenSink extends View {
     void graph("acme/app");
     void mergedPullRequests(1);
     void workForOperator();
+    void issueChanges();
     void mentionNames();
     void usage();
     void terminalRows("t1", 0, 5);
@@ -524,6 +526,15 @@ export default class KitchenSink extends View {
       await openArchonTerminal("triage");
       await messageArchon("triage", "Look at #7");
       await dismissMail("triage", "item-1");
+      await start("acme/app#4", { skip: ["triage", "slots"] });
+      await pause("acme/app#4");
+      await resume("acme/app#4");
+      await hold("acme/app#4");
+      await release("acme/app#4");
+      await addToQueue("acme/app#4");
+      await removeFromQueue("acme/app#4");
+      await bringBackRemoved("acme/app");
+      await issuesOutsideQueue("store");
       await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
       await pickupChoices("acme/app");
       await countPassingPickup("acme/app", { labels: ["agent"] });

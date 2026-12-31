@@ -30,6 +30,10 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
         builder.set_url(url);
     }
     write_texts(builder.reborrow().init_labels(list_len(issue.labels.len())), &issue.labels);
+    let mut actions = builder.reborrow().init_actions(list_len(issue.actions.len()));
+    for (index, action) in (0..).zip(&issue.actions) {
+        actions.set(index, (*action).into());
+    }
     let conditions = builder.init_conditions(list_len(issue.conditions.len()));
     write_list(conditions, &issue.conditions, write_condition);
 }
@@ -199,6 +203,7 @@ pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
         conditions: reader.get_conditions()?.iter().map(read_condition).collect::<Result<_>>()?,
         url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
         labels: read_texts(reader.get_labels()?)?,
+        actions: reader.get_actions()?.iter().map(|action| Ok(action?.into())).collect::<Result<_>>()?,
     })
 }
 
@@ -389,6 +394,10 @@ pub fn write_work_for_operator(mut builder: fc::work_for_operator::Builder<'_>, 
     builder.set_revision(&work.revision);
     builder.set_pinned(work.reactions.pinned);
     builder.set_dismissed(work.reactions.dismissal == Dismissal::Standing);
+    if let Some(issue) = &work.issue {
+        builder.set_has_issue(true);
+        builder.set_issue(issue);
+    }
     if let Some(undo) = work.reactions.undo {
         builder.set_has_undo(true);
         let mut written = builder.init_undo();
@@ -403,6 +412,7 @@ const fn hold_to_wire(hold: PullRequestHold) -> fc::PullRequestHold {
     match hold {
         PullRequestHold::ReviewTriage => fc::PullRequestHold::ReviewTriage,
         PullRequestHold::AwaitsReapproval => fc::PullRequestHold::AwaitsReapproval,
+        PullRequestHold::Operator => fc::PullRequestHold::Operator,
     }
 }
 
@@ -410,6 +420,7 @@ const fn hold_from_wire(hold: fc::PullRequestHold) -> PullRequestHold {
     match hold {
         fc::PullRequestHold::ReviewTriage => PullRequestHold::ReviewTriage,
         fc::PullRequestHold::AwaitsReapproval => PullRequestHold::AwaitsReapproval,
+        fc::PullRequestHold::Operator => PullRequestHold::Operator,
     }
 }
 
@@ -451,6 +462,7 @@ pub fn read_work_for_operator(reader: fc::work_for_operator::Reader<'_>) -> Resu
             dismissal: if reader.get_dismissed() { Dismissal::Standing } else { Dismissal::None },
             undo: reader.get_has_undo().then(|| read_undo(reader.get_undo()?)).transpose()?,
         },
+        issue: read_optional(reader.get_has_issue().then(|| reader.get_issue()))?,
     })
 }
 
@@ -485,6 +497,7 @@ mod properties {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::issue_control::IssueActionKind;
 
     fn text() -> impl Strategy<Value = String> {
         any::<String>()
@@ -525,19 +538,23 @@ mod properties {
             step(),
             prop::collection::vec(condition(), 0..3),
             prop::collection::vec(text(), 0..3),
+            prop::collection::vec(prop::sample::select(IssueActionKind::ALL.to_vec()), 0..3),
         )
             .prop_map(
-                |((id, project, issue, unique_key), (title, priority, url), step, conditions, labels)| WorkIssue {
-                    id,
-                    project,
-                    issue,
-                    unique_key,
-                    title,
-                    priority,
-                    step,
-                    conditions,
-                    url,
-                    labels,
+                |((id, project, issue, unique_key), (title, priority, url), step, conditions, labels, actions)| {
+                    WorkIssue {
+                        id,
+                        project,
+                        issue,
+                        unique_key,
+                        title,
+                        priority,
+                        step,
+                        conditions,
+                        url,
+                        labels,
+                        actions,
+                    }
                 },
             )
     }
@@ -636,7 +653,11 @@ mod properties {
     }
 
     fn ask() -> impl Strategy<Value = OperatorAsk> {
-        let hold = prop::sample::select(vec![PullRequestHold::ReviewTriage, PullRequestHold::AwaitsReapproval]);
+        let hold = prop::sample::select(vec![
+            PullRequestHold::ReviewTriage,
+            PullRequestHold::AwaitsReapproval,
+            PullRequestHold::Operator,
+        ]);
         let size = any::<(u64, u64)>().prop_map(|(added, removed)| LinesChanged { added, removed });
         let held = (hold, prop::option::of(size)).prop_map(|(hold, size)| OperatorAsk::HeldPullRequest { hold, size });
         prop_oneof![held, Just(OperatorAsk::UnderSpecifiedIssue)]
@@ -659,8 +680,8 @@ mod properties {
     }
 
     fn work_for_operator() -> impl Strategy<Value = WorkForOperator> {
-        (any::<[String; 5]>(), optional(), ask(), prop::collection::vec(text(), 0..3), reactions()).prop_map(
-            |([id, project, key, title, revision], url, ask, reasons, reactions)| WorkForOperator {
+        (any::<[String; 5]>(), (optional(), optional()), ask(), prop::collection::vec(text(), 0..3), reactions())
+            .prop_map(|([id, project, key, title, revision], (url, issue), ask, reasons, reactions)| WorkForOperator {
                 id,
                 project,
                 key,
@@ -670,8 +691,8 @@ mod properties {
                 reasons,
                 revision,
                 reactions,
-            },
-        )
+                issue,
+            })
     }
 
     proptest! {

@@ -111,17 +111,17 @@ test("a command keeps the words that quotes hold together", () => {
 
 test("each issue is counted at one step, by the first rule that matches", () => {
   const work = [
-    issue("queued"), issue("queued", [{ name: "not_ready", waits_on: "operator" }]), issue("queued", [{ name: "start_with_operator", waits_on: "operator" }]), issue("spec"), issue("spec_review"), issue("implementation"),
+    issue("queued"), issue("queued", [{ name: "not_ready", waits_on: "operator" }]), issue("queued", [{ name: "under_specified", waits_on: "operator" }]), issue("queued", [{ name: "start_with_operator", waits_on: "operator" }]), issue("spec"), issue("spec_review"), issue("implementation"),
     issue("pull_request", [{ name: "fixing_ci", waits_on: "agent" }]), issue("pull_request", [{ name: "ci_repair_delay" }]),
     issue("pull_request", [{ name: "resolving_conflict", waits_on: "agent" }]), issue("pull_request", [{ name: "answering_review", waits_on: "agent" }]),
     issue("pull_request", [{ name: "held_by_review_triage", waits_on: "operator" }]), issue("pull_request", [{ name: "review_triage" }]),
-    issue("pull_request", [{ name: "merge" }]), issue("pull_request", [{ name: "ci" }]), issue("pull_request", [{ name: "of_a_later_egregore" }]),
+    issue("pull_request", [{ name: "merge" }]), issue("pull_request", [{ name: "paused_by_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "ci" }]), issue("pull_request", [{ name: "of_a_later_egregore" }]),
     issue("spec", [{ name: "stalled_with_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "stalled_with_operator", waits_on: "operator" }]),
     issue("merged"), issue("queued", [], "acme/other"),
   ];
 
   expect(counts(work, APP)).toEqual({
-    queue: 1, backlog: 1, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 2, merged: 1,
+    queue: 1, backlog: 2, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 3, merged: 1,
   });
 });
 

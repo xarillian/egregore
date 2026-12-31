@@ -5,6 +5,7 @@
 //! stands by, paused or stopped, work that nothing holds waits for the operator to resume instead.
 
 mod blocking;
+mod choice;
 mod condition;
 mod resume;
 mod wait;
@@ -15,9 +16,11 @@ mod agreement;
 mod tests;
 
 pub use blocking::blocking_requests;
+pub use choice::UnchosenState;
 pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, branch_issue, sort_comments};
@@ -32,7 +35,9 @@ use crate::daemon::reconciler::{
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HandOverState, Reach, Slots, reach};
-use crate::daemon::world::{ISSUE_LABEL, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of};
+use crate::daemon::world::{
+    ISSUE_LABEL, LedgerSnapshot, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of,
+};
 use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
@@ -43,7 +48,7 @@ use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
 
 use resume::ResumeWork;
-use wait::{Wait, resolved};
+use wait::Wait;
 
 /// Where one issue is, and everything it waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,18 +71,61 @@ impl WorkState {
     }
 }
 
-/// Returns the state of `issue` in `repo`, or `None` when `world` shows nothing of it.
+/// Returns the state of `issue` in `repo`, or `None` when `world` shows nothing of it or the operator removed it from the
+/// queue.
 #[must_use]
 pub fn state_of(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> Option<WorkState> {
+    let ledger = ledger_without_choices(world);
+    let unchosen = WorldView { ledger: &ledger, ..*world };
     let forecast = forecast_dispatch(world);
-    let pass = Pass::new(world, &forecast);
-    pass.state_of(&ProjectIssues::read(world, world.project(repo)?), issue)
+    let pass = Pass::new(&unchosen, &forecast, ResumeWork::planned(world));
+    let state = pass.state_of(&ProjectIssues::read(&unchosen, unchosen.project(repo)?), issue)?;
+    state.under(world.chosen(repo, issue), world.snapshot.now_epoch_secs)
 }
 
-/// Returns the state of every issue `world` shows. `forecast` divides the free slots between the queued ones.
+/// Returns the state of every issue `world` shows, except those that the operator removed from the queue. `forecast`
+/// divides the free slots between the queued ones.
 #[must_use]
 pub fn work_states(world: &WorldView<'_>, forecast: &DispatchForecast) -> BTreeMap<(RepoId, IssueId), WorkState> {
-    let pass = Pass::new(world, forecast);
+    WorkStates::read(world, forecast).chosen
+}
+
+/// The state of every issue that a pass read, before and under what the operator chose.
+#[derive(Debug, Clone)]
+pub struct WorkStates {
+    pub unchosen: BTreeMap<(RepoId, IssueId), UnchosenState>,
+    pub chosen: BTreeMap<(RepoId, IssueId), WorkState>,
+}
+
+impl WorkStates {
+    /// Reads the states in `world`. `forecast` divides the free slots between the queued issues.
+    #[must_use]
+    pub fn read(world: &WorldView<'_>, forecast: &DispatchForecast) -> Self {
+        let unchosen = unchosen_states(world, forecast);
+        Self { chosen: under_choices(world, &unchosen), unchosen }
+    }
+}
+
+/// Returns `states` under what the operator chose about each issue.
+fn under_choices(
+    world: &WorldView<'_>,
+    states: &BTreeMap<(RepoId, IssueId), UnchosenState>,
+) -> BTreeMap<(RepoId, IssueId), WorkState> {
+    let now = world.snapshot.now_epoch_secs;
+    states
+        .iter()
+        .filter_map(|(key, state)| Some((key.clone(), state.under(world.chosen(&key.0, &key.1), now)?)))
+        .collect()
+}
+
+/// Returns the state of every issue `world` shows, before what the operator chose about it. `forecast` divides the free
+/// slots between the queued ones, by the operator's starts too.
+fn unchosen_states(world: &WorldView<'_>, forecast: &DispatchForecast) -> BTreeMap<(RepoId, IssueId), UnchosenState> {
+    // A paused issue leaves its slot to the work of another, so read what a resume starts with the choices.
+    let resume_work = ResumeWork::planned(world);
+    let ledger = ledger_without_choices(world);
+    let world = &WorldView { ledger: &ledger, ..*world };
+    let pass = Pass::new(world, forecast, resume_work);
     let mut states = BTreeMap::new();
     for project in &world.snapshot.projects {
         let issues = ProjectIssues::read(world, project);
@@ -88,6 +136,13 @@ pub fn work_states(world: &WorldView<'_>, forecast: &DispatchForecast) -> BTreeM
         }
     }
     states
+}
+
+fn ledger_without_choices<'a>(world: &WorldView<'a>) -> Cow<'a, LedgerSnapshot> {
+    if world.ledger.issue_choices.is_empty() {
+        return Cow::Borrowed(world.ledger);
+    }
+    Cow::Owned(LedgerSnapshot { issue_choices: BTreeMap::new(), ..world.ledger.clone() })
 }
 
 /// Returns the issue of the agent in `terminal`: the one its fingerprint is stored for, else the one of the open pull
@@ -106,7 +161,7 @@ pub fn issue_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<
 
 /// Returns the issue in `repo` that `fingerprint` is stored for, else the issue of the open pull request that it is
 /// stored for.
-fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fingerprint) -> Option<IssueId> {
+pub(crate) fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fingerprint) -> Option<IssueId> {
     if let Some((issue, _)) = world.fingerprint_owner(repo, fingerprint) {
         return Some(issue.clone());
     }
@@ -220,12 +275,12 @@ impl<'w> ProjectIssues<'w> {
 }
 
 impl<'p, 'w> Pass<'p, 'w> {
-    fn new(world: &'p WorldView<'w>, forecast: &'p DispatchForecast) -> Self {
+    fn new(world: &'p WorldView<'w>, forecast: &'p DispatchForecast, resume_work: ResumeWork) -> Self {
         let (slots, busy_branches) = (Slots::from_world(world), world.busy_branches());
-        Self { world, forecast, slots, busy_branches, resume_work: ResumeWork::planned(world) }
+        Self { world, forecast, slots, busy_branches, resume_work }
     }
 
-    fn state_of(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> Option<WorkState> {
+    fn state_of(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> Option<UnchosenState> {
         let (world, project) = (self.world, issues.project);
         let repo = &project.repo;
         let listed = project.listed_issue(issue);
@@ -260,9 +315,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         }
         let resumed = self.resume_work.includes(repo, issue, issues.pull_requests.get(issue).copied());
         waits.extend(resumed.then_some(Wait::Due(None)));
-        let conditions = ordered(resolved(waits.clone(), DaemonPollingState::Polling));
-        let standby_conditions = ordered(resolved(waits, DaemonPollingState::Paused));
-        Some(WorkState { step, conditions, standby_conditions, pull_request })
+        Some(UnchosenState { step, waits, pull_request })
     }
 
     fn queued_waits(&self, project: &ProjectWorld, issue: &QueuedIssue) -> Vec<Wait> {
@@ -270,7 +323,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         if let Some(waiting) = self.forecast.waiting.iter().find(|waiting| same(&waiting.issue)) {
             return waiting.conditions.iter().cloned().map(Wait::Now).collect();
         }
-        vec![Wait::unless_held(pickup_hold(self.world, project, issue), None)]
+        vec![pickup_hold(self.world, project, issue).map_or(Wait::Launch, Wait::Now)]
     }
 
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
@@ -354,13 +407,13 @@ impl<'p, 'w> Pass<'p, 'w> {
         let batch = issues.comments_on(|batch| is_about(batch, issue))?;
         match reach(self.world, repo, &batch.fingerprint, &batch.branch) {
             Err(hold) => Some(Wait::Now(hold)),
-            Ok(Some(Reach::Launch(Some(_)))) => Some(self.launch_wait(Role::Implementation, repo, working)),
+            Ok(Some(Reach::Launch(Some(_)))) => Some(self.launch_wait(&Role::Implementation, repo, working)),
             Ok(_) => None,
         }
     }
 
     /// Returns the wait of work that `working` names and a new agent for `role` starts.
-    fn launch_wait(&self, role: Role, repo: &RepoId, working: Condition) -> Wait {
+    fn launch_wait(&self, role: &Role, repo: &RepoId, working: Condition) -> Wait {
         Wait::unless_held(self.slots.launch_hold(self.world, role, repo), Some(working))
     }
 
@@ -382,7 +435,7 @@ impl<'p, 'w> Pass<'p, 'w> {
                     self.denial_wait(spec, &denial(repo, issue, spec, ruling), fingerprint).into_iter().collect()
                 }
                 SpecReview::Ruled(_) => {
-                    vec![Wait::unless_held(self.slots.launch_hold(world, Role::Implementation, repo), None)]
+                    vec![Wait::HandOver(self.slots.launch_hold(world, &Role::Implementation, repo))]
                 }
                 SpecReview::WithAeon | SpecReview::WithOperator => {
                     self.review_wait(repo, issue, spec).into_iter().collect()
@@ -426,7 +479,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             DenialRoute::Told(agent) if world.open_request(agent).is_some() => return None,
             DenialRoute::Message(agent) => self.delivery_wait(agent, Condition::WritingSpec),
             DenialRoute::Told(_) | DenialRoute::Busy => Wait::Now(Condition::WritingSpec),
-            DenialRoute::Launch => self.launch_wait(Role::Spec, &denial.repo, Condition::WritingSpec),
+            DenialRoute::Launch => self.launch_wait(&Role::Spec, &denial.repo, Condition::WritingSpec),
             DenialRoute::Gone => Wait::Now(Condition::no_agent(world)),
             DenialRoute::Errored(agent) => Wait::Now(Condition::agent_errored(world, agent)),
         })
@@ -533,7 +586,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             Wait::Now(working) if working.waits_on() == WaitsOn::Agent => {
                 self.work_wait(issue_agents(world, repo, issue), working)
             }
-            other @ (Wait::Now(_) | Wait::Due(_)) => other,
+            other @ (Wait::Now(_) | Wait::Due(_) | Wait::Launch | Wait::HandOver(_) | Wait::Start(_)) => other,
         };
         waits.into_iter().map(agent_work).chain(spec_waits).collect()
     }
@@ -740,18 +793,29 @@ pub fn pull_requests_held_for_operator<'a>(
     world: &WorldView<'_>,
     project: &'a ProjectWorld,
 ) -> Vec<HeldPullRequest<'a>> {
-    let busy_branches = world.busy_branches();
+    // The state of an issue shows a hold of its pull request before what the operator chose, so list the hold by it too.
+    let ledger = ledger_without_choices(world);
+    let unchosen = &WorldView { ledger: &ledger, ..*world };
+    let busy_branches = unchosen.busy_branches();
     let open_prs = project.open_prs.as_slice();
     open_prs
         .iter()
         .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
         .filter_map(|pr| {
-            let waits = passed_waits(world, project, pr);
-            let unrepaired = ci_repair(world, project, pr, &busy_branches).and_then(Result::err);
-            let hold = waits.iter().filter_map(Wait::condition).chain(&unrepaired).find_map(operator_hold)?;
+            let waits = passed_waits(unchosen, project, pr);
+            let unrepaired = ci_repair(unchosen, project, pr, &busy_branches).and_then(Result::err);
+            let of_operator = waits.iter().filter_map(Wait::condition).any(|condition| *condition == Condition::Merge)
+                && is_held_by_operator(world, project, pr);
+            let hold = waits.iter().filter_map(Wait::condition).chain(&unrepaired).find_map(operator_hold);
+            let hold = hold.or(of_operator.then_some(PullRequestHold::Operator))?;
             Some(HeldPullRequest { pull_request: pr, hold })
         })
         .collect()
+}
+
+/// Returns whether the operator keeps `pr` from merging. One that they released waits only for the undo time.
+fn is_held_by_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    world.chosen_for_pull_request(project, pr).is_some_and(|chosen| chosen.choice.held_at.is_some())
 }
 
 const fn operator_hold(condition: &Condition) -> Option<PullRequestHold> {

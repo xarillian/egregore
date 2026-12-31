@@ -5,8 +5,9 @@ use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueState,
-    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, FoundIssues, IssueComment, IssueDraft, IssueId,
+    IssueReadinessState, IssueState, IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackedIssue,
+    TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -209,68 +210,28 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        let team_key = self.listed_team()?;
-        let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) {
-                nodes {
-                  identifier
-                  title
-                  priority
-                  createdAt
-                  branchName
-                  state { name }
-                  labels { nodes { name } }
-                  inverseRelations { nodes { type issue { identifier state { type } } } }
-                  history(last: 25) {
-                    nodes {
-                      createdAt
-                      fromState { name }
-                      toState { name }
-                      actor { id name displayName email app }
-                      botActor { name type subType }
-                    }
-                  }
-                }
-              }
+        let filter = self.open_issues_filter(self.listed_team()?)?;
+        let staged = |node: OpenLinearIssueNode| {
+            let stage = self.stage_for_state(&node.state.name)?;
+            Some(self.queued_issue(node, stage))
+        };
+        self.issues_matching(&filter)?.into_iter().filter_map(staged).collect()
+    }
+
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        let numbers = issues.iter().map(issue_number).collect::<Result<Vec<u64>>>()?;
+        let mut found = FoundIssues::default();
+        if numbers.is_empty() {
+            return Ok(found);
+        }
+        for node in self.issues_matching(&pickup::open_numbered_issues_filter(self.listed_team()?, &numbers))? {
+            // Another team's issue may share a number with one of this team's.
+            if issues.contains(&IssueId::Linear(node.identifier.clone())) {
+                let stage = self.stage_for_state(&node.state.name);
+                found.push(stage, self.queued_issue(node, stage.unwrap_or(Stage::Triage))?);
             }
-        ";
-        let filter = self.open_issues_filter(team_key)?;
-        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
-        let placeholder_repo = RepoId::parse("linear/workspace")?;
-        Ok(data
-            .issues
-            .nodes
-            .into_iter()
-            .filter_map(|node| {
-                let stage = self.stage_for_state(&node.state.name)?;
-                let (stage_actor, previous_stage) =
-                    self.stage_transition_from_history(&node.state.name, &node.history.nodes);
-                let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-                let open_blockers = node
-                    .inverse_relations
-                    .nodes
-                    .into_iter()
-                    .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
-                    .map(|rel| rel.issue.identifier)
-                    .collect();
-                Some(QueuedIssue {
-                    repo: placeholder_repo.clone(),
-                    issue_id: IssueId::Linear(node.identifier),
-                    stage,
-                    title: node.title,
-                    priority: pickup::priority_from_linear(node.priority),
-                    issue_type: None,
-                    labels,
-                    created_at: node.created_at,
-                    branch_hint: Some(node.branch_name),
-                    open_blockers,
-                    stage_actor,
-                    previous_stage,
-                    label_actors: Vec::new(),
-                })
-            })
-            .collect())
+        }
+        Ok(found)
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -383,6 +344,58 @@ impl LinearAdapter {
         self.team_key
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))
+    }
+
+    fn issues_matching(&self, filter: &serde_json::Value) -> Result<Vec<OpenLinearIssueNode>> {
+        let query = r"
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) {
+                nodes {
+                  identifier
+                  title
+                  priority
+                  createdAt
+                  branchName
+                  state { name }
+                  labels { nodes { name } }
+                  inverseRelations { nodes { type issue { identifier state { type } } } }
+                  history(last: 25) {
+                    nodes {
+                      createdAt
+                      fromState { name }
+                      toState { name }
+                      actor { id name displayName email app }
+                      botActor { name type subType }
+                    }
+                  }
+                }
+              }
+            }
+        ";
+        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        Ok(data.issues.nodes)
+    }
+
+    /// Returns the issue `node` describes at `stage`.
+    fn queued_issue(&self, node: OpenLinearIssueNode, stage: Stage) -> Result<QueuedIssue> {
+        let (stage_actor, previous_stage) = self.stage_transition_from_history(&node.state.name, &node.history.nodes);
+        let blocking = |rel: &RawInverseRelation| rel.kind == "blocks" && rel.issue.state.kind != "completed";
+        let blockers = node.inverse_relations.nodes.into_iter().filter(blocking);
+        Ok(QueuedIssue {
+            repo: RepoId::parse("linear/workspace")?,
+            issue_id: IssueId::Linear(node.identifier),
+            stage,
+            title: node.title,
+            priority: pickup::priority_from_linear(node.priority),
+            issue_type: None,
+            labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
+            created_at: node.created_at,
+            branch_hint: Some(node.branch_name),
+            open_blockers: blockers.map(|rel| rel.issue.identifier).collect(),
+            stage_actor,
+            previous_stage,
+            label_actors: Vec::new(),
+        })
     }
 
     /// Returns those of `issues` that match `filter`.

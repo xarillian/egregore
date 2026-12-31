@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
+import { isWaitingForOperator } from "../defaults/mods/config/waiting.js";
 import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
-const { placeOf, STEPS } = await load("item", "work.js", "({ placeOf, STEPS })", { listedThreads, subjectOf });
+const { placeOf, STEPS } = await load("item", "work.js", "({ placeOf, STEPS })", { isWaitingForOperator, listedThreads, subjectOf });
 const {
-  emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
+  emptyText, firstParagraph, inQueue, listedIssues, needsOperator, SORTS, TABS, viewFrom,
 } = await load("home", "queue.js",
-  "({ emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom })", { placeOf });
+  "({ emptyText, firstParagraph, inQueue, listedIssues, needsOperator, SORTS, TABS, viewFrom })", { isWaitingForOperator, placeOf });
+const { keyWriter, projectNames } = await load("home", "keys.js", "({ keyWriter, projectNames })");
 const { pathOf, placed, queueGraph, titleLines } =
   await load("home", "blockers.js", "({ pathOf, placed, queueGraph, titleLines })", { inQueue });
 
@@ -33,6 +35,15 @@ test("each tab lists the issues of its steps, and Needs you lists those that wai
   const listed = Object.fromEntries(TABS.map(({ id }: any) => [id, numbers(QUEUE, { tab: id })]));
 
   expect(listed).toEqual({ all: [4, 9, 2, 7], operator: [2, 7], queued: [9], running: [4, 7], review: [2], merged: [5] });
+});
+
+test("an issue that the operator paused does not need them", () => {
+  // Setup
+  const paused = issue(4, { conditions: [{ name: "paused_by_operator", reason: "you paused it", waits_on: "operator" }] });
+  const asking = issue(5, { conditions: [...paused.conditions, ...operator] });
+
+  // Execute and assert
+  expect([paused, asking].map(needsOperator)).toEqual([false, true]);
 });
 
 test("an issue at any step is under exactly one of Queued, Running, In review, and Merged", () => {
@@ -71,7 +82,7 @@ test("Find matches a title, a key, a project, and a label, whatever their case",
 
 test("an empty list says what is empty", () => {
   expect(emptyText({ tab: "all", find: " x " })).toBe('Nothing in the queue matches "x".');
-  expect(emptyText({ tab: "all", find: "" })).toBe("The queue is empty.");
+  expect(emptyText({ tab: "all", find: "" })).toBe("The queue is empty here. Add an issue or widen the filter.");
   expect(emptyText({ tab: "merged", find: " " })).toBe("Nothing here.");
 });
 

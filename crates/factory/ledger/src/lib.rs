@@ -3,6 +3,7 @@
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
 mod daemon_state;
+mod issue_choices;
 mod metrics;
 mod query;
 mod runs;
@@ -13,6 +14,8 @@ mod stalls;
 mod state;
 mod triage;
 
+#[cfg(test)]
+mod issue_choices_tests;
 #[cfg(test)]
 mod stalls_tests;
 #[cfg(test)]
@@ -38,6 +41,7 @@ use egregore_factory_rules::ports::{
     TerminalInfo, TriageVerdictRecord,
 };
 
+pub use issue_choices::OpenIssue;
 pub use metrics::{
     RecordedIssue, RecordedPullRequest, RecordedRun, RecordedSnag, RecordedStay, RecordedUsageLimit, RecordedVerdict,
     TriageTarget,
@@ -121,15 +125,6 @@ pub(crate) fn pr_number_from_sql(pr_number: i64) -> Result<u64> {
 
 pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
     i64::try_from(epoch_secs).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
-}
-
-pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
-    match issue {
-        IssueId::GitHub(_) => TrackerKind::GitHub,
-        IssueId::GitLab(_) => TrackerKind::GitLab,
-        IssueId::Forgejo(_) => TrackerKind::Forgejo,
-        IssueId::Linear(_) => TrackerKind::Linear,
-    }
 }
 
 pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {

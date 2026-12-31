@@ -1,11 +1,11 @@
 // The undo bar: one for each reply, answer, reminder, or dismissal that can be undone, one for the last change of the
-// daemon itself, and one for each change of an archon, with the time left to undo it. An answer that was not applied
-// stays until it is sent again or discarded. A layout floats it with "frame": "none".
+// daemon itself, and one for each change of an archon or of an issue, with the time left to undo it. An answer or a change
+// that was not applied stays until it is sent again or discarded. A layout floats it with "frame": "none".
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { notify, setShared, settings, theme } from "herdr";
-import { archons, daemon, sendAgain, undo, waitingAnswers, workForOperator } from "egregore";
+import { archons, daemon, issueChanges, sendAgain, undo, waitingAnswers, workForOperator } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
 const REMINDERS = {
@@ -56,6 +56,24 @@ function shortArchonName(name) {
 function daemonBar(read) {
   const { id, undo_until, undo_ms } = read.change;
   return { id, text: daemonLabel(read), reason: null, until: undo_until, time: undo_ms };
+}
+
+const ISSUE_TEXTS = {
+  start: (key) => `Starting ${key}`,
+  pause: (key) => `Paused ${key}`,
+  resume: (key) => `Resuming ${key}`,
+  hold: (key) => `Holding ${key} for review`,
+  release: (key) => `Hold removed from ${key}`,
+  addToQueue: (key) => `Added ${key}`,
+  removeFromQueue: (key) => `Removed ${key}`,
+  bringBackRemoved: (key) => `Brought back ${key}`,
+};
+
+function issueBar({ id, action, issue, state, undo_until, undo_ms }) {
+  const lost = state === "not_applied";
+  const text = ISSUE_TEXTS[action](issue);
+  const reason = lost ? "The daemon stopped before the undo time ended." : null;
+  return { id, text: lost ? `Not applied. ${text}` : text, reason, until: undo_until, time: undo_ms };
 }
 
 // Sending an answer again starts a new undo time, and so a new bar.
@@ -171,6 +189,7 @@ export default class Undo extends View {
     const read = waitingAnswers();
     const state = daemon();
     const ofArchons = archons();
+    const ofIssues = issueChanges();
     const factory = workForOperator();
     // A pin has no bar, as on a thread.
     const dismissed = factory.work.filter(({ undo }) => undo?.action === "dismiss" && undo.undo_until > Date.now());
@@ -179,6 +198,7 @@ export default class Undo extends View {
       ...(factory.running ? dismissed.map(({ title, undo }) => answerBar({ ...undo, title })) : []),
       ...(state.running && state.change ? [daemonBar(state)] : []),
       ...(ofArchons.running ? ofArchons.changes.map(archonBar) : []),
+      ...(ofIssues.running ? ofIssues.changes.map(issueBar) : []),
     ];
     const drawn = new Set(bars.map(barKey));
     for (const kept of [this.widths, this.drains])

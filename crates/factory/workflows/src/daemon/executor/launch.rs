@@ -20,8 +20,9 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
-    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RepoId, RunWork, StallOutcome,
+    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree,
+    ChosenIssue, Cooldown, GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RepoId, RunWork,
+    StallOutcome,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -286,8 +287,7 @@ impl Executor<'_> {
                 "The issue was claimed again after this spec, so its new claim gets a spec of its own."
             }
             WithdrawalCause::Unlisted(issue_id) => {
-                let open = self.project(repo)?.tracker.issues_passing_pickup(&BTreeSet::from([issue_id.clone()]));
-                if !attempt("read issue", open)?.is_empty() {
+                if self.offers_issue(repo, issue_id)? {
                     return Ok(Applied::Done);
                 }
                 self.forget_review_requests(repo, issue_id)?;
@@ -296,6 +296,17 @@ impl Executor<'_> {
         };
         attempt("withdraw spec", self.deps.board.withdraw_spec(thread, why, self.now_epoch_secs))?;
         Ok(Applied::Done)
+    }
+
+    /// Returns whether `issue_id` is open and either passes `[pickup]` or was added by the operator.
+    fn offers_issue(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<bool> {
+        let tracker = self.project(repo)?.tracker;
+        let asked = BTreeSet::from([issue_id.clone()]);
+        let chosen = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
+        if chosen.get(&(repo.clone(), issue_id.clone())).is_some_and(ChosenIssue::is_in_queue) {
+            return Ok(!attempt("read issue", tracker.find_issues(&asked))?.issues.is_empty());
+        }
+        Ok(!attempt("read issue", tracker.issues_passing_pickup(&asked))?.is_empty())
     }
 
     /// Forgets that an aeon was asked about the specs of `issue_id`, so the live one is asked again if the issue reopens

@@ -9,6 +9,7 @@ pub mod attribution;
 pub mod daemon;
 pub mod daemon_log;
 pub mod hooks;
+pub mod issue_control;
 pub mod issue_status;
 pub mod ports;
 pub mod spec;

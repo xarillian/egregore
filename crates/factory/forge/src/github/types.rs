@@ -6,11 +6,14 @@ use crate::offered_issue::OfferedIssue;
 use crate::updated_issue::UpdatedIssue;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::issue_status::IssueStatus;
+use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     BranchRuleset, Bypasser, CheckSource, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus,
     FailedTriageRun, FinishedRun, ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin,
     RepoId, RequiredCheck, RunOutcome, StatusSource, StatusVerdict,
 };
+use egregore_factory_rules::stage::Stage;
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
 
@@ -295,6 +298,7 @@ pub(super) struct RestSecretName {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct RestIssueState {
+    pub(super) number: u64,
     pub(super) state: String,
     /// Set when the number names a pull request, which GitHub serves under the same path.
     #[serde(default)]
@@ -784,6 +788,31 @@ pub(super) struct GraphQlOpenIssue {
     pub(super) labeled: Nodes<GraphQlLabelEvent>,
     #[serde(default)]
     pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
+}
+
+impl GraphQlOpenIssue {
+    /// Returns the stage that the issue's status holds, or `None` when the daemon tracks no such status.
+    pub(super) fn status_stage(&self) -> Option<Stage> {
+        self.status.as_ref().and_then(|status| IssueStatus::from_name(&status.name)).and_then(IssueStatus::stage)
+    }
+
+    /// Returns the stage the issue is at. Triage leaves its label on an issue that it moves to Backlog.
+    pub(super) fn stage(&self) -> Option<Stage> {
+        let mut labels = self.labels.nodes.iter();
+        let is_sent_back = labels.any(|label| label.name == EgregoreLabel::UnderSpecified.name());
+        self.status_stage().or(is_sent_back.then_some(Stage::UnderSpecified))
+    }
+}
+
+/// The issue one number names.
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlNumberedIssueData {
+    pub(super) repository: Option<GraphQlNumberedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlNumberedIssue {
+    pub(super) issue: Option<GraphQlOpenIssue>,
 }
 
 /// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the

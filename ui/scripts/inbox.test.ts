@@ -300,6 +300,7 @@ test("each kind of work says why it waits and what its button opens", () => {
   expect(workText(work("pr"))).toBe("Review triage held this change for you. CI passes.");
   expect(workText(work("pr", { hold: "awaits_reapproval" })))
     .toBe("egregore updated this change after you approved it, so it needs your approval again. CI passes.");
+  expect(workText(work("pr", { hold: "operator" }))).toBe("You held this change for review. CI passes.");
   expect(workText(issue)).toBe("Issue triage marked this issue under-specified, so no agent started on it.");
   expect([openText(work("pr")), openText(issue)]).toEqual(["Open pull request", "Open issue"]);
 });

@@ -35,6 +35,17 @@ impl IssueId {
         Self::from_number(tracker, number)
     }
 
+    /// Returns the kind of tracker that the issue is on.
+    #[must_use]
+    pub const fn tracker(&self) -> TrackerKind {
+        match self {
+            Self::GitHub(_) => TrackerKind::GitHub,
+            Self::GitLab(_) => TrackerKind::GitLab,
+            Self::Forgejo(_) => TrackerKind::Forgejo,
+            Self::Linear(_) => TrackerKind::Linear,
+        }
+    }
+
     /// Returns the bare number of a GitHub, GitLab, or Forgejo issue, or `None` for a Linear identifier.
     #[must_use]
     pub const fn number(&self) -> Option<u64> {

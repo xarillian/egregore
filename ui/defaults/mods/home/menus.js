@@ -26,6 +26,7 @@ export class Menu {
     this.closed = { id: null, at: 0 };
   }
 
+  // `choose` gets the id of the picked option.
   open(menu, cx) {
     const at = menu.options.findIndex(({ id }) => id === menu.picked);
     this.shown = { ...menu, at: Math.max(0, at) };
@@ -72,7 +73,8 @@ export class Menu {
     cx.notify();
   }
 
-  // Draws `trigger` with the menu under it. `menu` has its `id`, its `options`, the `picked` one, and `choose`.
+  // Draws `trigger` with the menu under it. `menu` has its `id`, its `options`, the `picked` one, and `choose`. The options
+  // of a menu without `picked` are actions, and no choice stands.
   under(t, trigger, menu, anchor) {
     const isOpen = this.shown?.id === menu.id;
     const open = (cx) => {
@@ -92,9 +94,10 @@ export class Menu {
 
   list(t) {
     const { id, options, picked, at } = this.shown;
+    const role = picked === undefined ? "menu_item" : "menu_item_radio";
     const row = (option, index) => {
       const isPicked = option.id === picked;
-      return div().id(`${id}-${option.id}`).role("menu_item_radio").aria_selected(isPicked).flex_none().px(12).py(8).cursor_pointer()
+      return div().id(`${id}-${option.id}`).role(role).when(picked !== undefined, (el) => el.aria_selected(isPicked)).flex_none().px(12).py(8).cursor_pointer()
         .when(isPicked, (el) => el.bg(t.solid).text_color(t.solid_foreground))
         .when(!isPicked, (el) => el.hover((s) => s.bg(t.raised)).when(index === at, (el) => el.bg(t.raised)))
         .when(isPicked && index === at, (el) => el.underline())

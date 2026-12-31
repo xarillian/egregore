@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
+import { isWaitingForOperator } from "../defaults/mods/config/waiting.js";
 import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
 const {
-  actorOf, agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf,
-  specAndQuestions, STEPS, viewShown, viewsOf,
+  actorOf, agentOf, answerableWork, approverOf, conditionText, firstCondition, holdShown, lastAgentOf, mainAct, moreActs,
+  nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf,
 } = await load("item", "work.js",
-  "({ actorOf, agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
-  { listedThreads, subjectOf });
+  "({ actorOf, agentOf, answerableWork, approverOf, conditionText, firstCondition, holdShown, lastAgentOf, mainAct, moreActs, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
+  { isWaitingForOperator, listedThreads, subjectOf });
 const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
 const HOUR = 3_600_000;
@@ -48,6 +49,46 @@ test("the tabs follow the step and what waits, and the page shows what waits fir
     expect(names(views), step).toEqual(tabs);
     expect(viewShown(views, step, null, ""), step).toBe(shown);
   }
+});
+
+const acting = (actions: string[], ...conditions: string[]) => item({ actions, conditions: conditions.map((name) => ({ name })) });
+
+test("the first button resumes, starts, or pauses, whichever the daemon takes", () => {
+  const labels = [["resume", "hold"], ["start", "hold"], ["pause", "hold"], ["hold"]].map((actions) => mainAct(acting(actions))?.label);
+
+  expect(labels).toEqual(["Resume", "Start now", "Pause", undefined]);
+});
+
+test("the hold has no button while the issue asks the operator for another answer", () => {
+  expect(holdShown(acting(["hold"]))).toEqual({ action: "hold", isOn: false });
+  expect(holdShown(acting(["release"]))).toEqual({ action: "release", isOn: true });
+  expect(holdShown(acting(["pause"]))).toBeNull();
+  for (const name of ["under_specified", "held_by_review_triage", "held_by_operator"]) expect(holdShown(acting(["release"], name)), name).toBeNull();
+});
+
+test("the More menu starts an issue in four ways, and removes it", () => {
+  const offered = (actions: string[]) => moreActs(acting(actions)).map(({ name, options }: any) => [name, options?.skip]);
+  const remove = ["Remove from the queue", undefined];
+
+  expect(offered(["start", "removeFromQueue"])).toEqual([
+    ["Start now", undefined], ["Start, skip triage", ["triage"]], ["Start, skip slots", ["slots"]],
+    ["Start, skip both", ["triage", "slots"]], remove,
+  ]);
+  expect(offered(["hold", "removeFromQueue"])).toEqual([remove]);
+  expect(offered(["pause", "hold"])).toEqual([]);
+});
+
+test("the page answers the work of its issue when the daemon takes the answer", () => {
+  // Setup
+  const under = { id: "issue:4", kind: "under_specified_issue", hold: null, issue: "acme/app#4" };
+  const own = { id: "pr:9", kind: "held_pull_request", hold: "operator", issue: "acme/app#4" };
+  const triaged = { ...own, hold: "review_triage" };
+
+  // Execute and assert
+  expect([[under], [own], [triaged], [{ ...under, issue: "acme/app#5" }]].map((work) => answerableWork(work, "acme/app#4"))).toEqual([under, own, null, null]);
+  expect(names(viewsOf(item(), none, under))).toEqual(["Question!"]);
+  expect(names(viewsOf(item({ step: "pull_request" }), none, own))).toEqual(["Review!", "Session"]);
+  expect(names(viewsOf(item(), waits, under))).toEqual(["Question!"]);
 });
 
 test("a picked tab stays until the issue moves on or another thread waits first", () => {
@@ -144,6 +185,8 @@ test("the head names what waits for the operator, else the first condition", () 
   const conditions = [{ waits_on: "agent", name: "a" }, { waits_on: "operator", name: "b" }];
 
   expect(firstCondition(conditions).name).toBe("b");
+  const paused = { waits_on: "operator", name: "paused_by_operator" };
+  expect([firstCondition([paused]).name, firstCondition([paused, conditions[1]]).name]).toEqual(["paused_by_operator", "b"]);
   expect(firstCondition(conditions.slice(0, 1)).name).toBe("a");
   expect(firstCondition([])).toBe(null);
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "operator" })).toBe("Waiting for you");
@@ -154,6 +197,14 @@ test("the head names what waits for the operator, else the first condition", () 
   // The page cannot show the thread of a file request, so its condition names it.
   expect(conditionText({ name: "file_request", reason: "file request thr-9: Pin an action", waits_on: "operator" })).toBe("File request thr-9: Pin an action");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #3", waits_on: "egregore" })).toBe("Blocked by #3");
+});
+
+test("what the operator chose about an issue reads in a word or two", () => {
+  const chosen = ["starting", "starts_on_play", "just_added", "paused_by_operator", "held_by_operator", "under_specified"];
+
+  expect(chosen.map((name) => conditionText({ name, reason: "why", waits_on: "operator" })))
+    .toEqual(["Starting", "Starts on Play", "Added", "Paused", "Held for you", "Under-specified"]);
+  expect(conditionText({ name: "open_blockers", reason: "blocked by #77", waits_on: "egregore" })).toBe("Blocked by #77");
 });
 
 test("only an approval names an approver, whatever step the issue is at", () => {

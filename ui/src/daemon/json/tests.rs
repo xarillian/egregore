@@ -1,14 +1,15 @@
 use super::{
-    for_operator, graph, inbox, read_daemon_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
+    for_operator, graph, inbox, issue_change_id, issue_changes, issues_outside_queue, read_archon_change_id,
+    read_daemon_change_id, read_issue_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
 };
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, Dismissal,
-    EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, LinesChanged,
-    Message, MessageId, NodeMembership, NodePlacement, OperatorAsk, ParentKind, ParentRef, PullRequestHold,
-    RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus,
-    ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator,
-    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec,
-    WorkStepChange,
+    EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, IssueActionKind,
+    IssueChangeState, IssueOutsideQueue, LinesChanged, Message, MessageId, NodeMembership, NodePlacement, OperatorAsk,
+    ParentKind, ParentRef, PullRequestHold, RankedThread, RecentIssueChange, Reminder, RequestedFile, Seq, SpecRuling,
+    SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent,
+    WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion,
+    WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -310,6 +311,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             }],
             url: Some("https://example.com/4".into()),
             labels: vec!["bug".into(), "p1".into()],
+            actions: vec![IssueActionKind::Pause, IssueActionKind::Hold],
         },
         pull_request: Some(WorkPullRequest { number: 7, url: "https://example.com/pull/7".into() }),
         agents: vec![WorkAgent {
@@ -363,7 +365,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
         shown,
         json!({
             "id": "acme/app#4", "project": "acme/app", "issue": "#4", "unique_key": true, "title": null, "priority": "p1",
-            "step": "spec_review", "url": "https://example.com/4", "labels": ["bug", "p1"],
+            "step": "spec_review", "url": "https://example.com/4", "labels": ["bug", "p1"], "actions": ["pause", "hold"],
             "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
             "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
             "agents": [{ "name": "scribe", "terminal": "t5", "stage": "spec", "harness": "claude", "model": null }],
@@ -437,14 +439,17 @@ fn work_for_the_operator_names_its_hold_size_and_reactions_and_leaves_out_what_a
         reasons: vec!["Too large".into()],
         revision: "abc".into(),
         reactions: WorkReactions { pinned: true, dismissal: Dismissal::None, undo: Some(undo) },
+        issue: Some("acme/app#7".into()),
     };
     let unsized_hold = OperatorAsk::HeldPullRequest { hold: PullRequestHold::AwaitsReapproval, size: None };
     let reapproval = WorkForOperator { ask: unsized_hold, ..held.clone() };
     let reactions = WorkReactions { pinned: false, dismissal: Dismissal::Standing, undo: None };
     let issue = WorkForOperator { ask: OperatorAsk::UnderSpecifiedIssue, url: None, reactions, ..held.clone() };
+    let by_operator = OperatorAsk::HeldPullRequest { hold: PullRequestHold::Operator, size: None };
+    let own_hold = WorkForOperator { ask: by_operator, issue: None, ..held.clone() };
 
     // Execute
-    let read = for_operator(&[held, reapproval, issue]);
+    let read = for_operator(&[held, reapproval, issue, own_hold]);
 
     // Assert
     assert_eq!(
@@ -455,12 +460,63 @@ fn work_for_the_operator_names_its_hold_size_and_reactions_and_leaves_out_what_a
             "reasons": ["Too large"], "size": { "added": 1204, "removed": 86 }, "revision": "abc", "pinned": true,
             "dismissed": false,
             "undo": { "id": "work-7", "action": "pin", "undo_until": 9_000, "undo_ms": 8_000 },
+            "issue": "acme/app#7",
         })
     );
     assert_eq!((&read[1]["hold"], &read[1]["size"]), (&json!("awaits_reapproval"), &Value::Null));
+    assert_eq!((&read[3]["hold"], &read[3]["issue"]), (&json!("operator"), &Value::Null));
     assert_eq!(read[2]["kind"], "under_specified_issue");
     assert_eq!(["hold", "size", "url", "undo"].map(|field| &read[2][field]), [&Value::Null; 4]);
     assert_eq!((&read[2]["pinned"], &read[2]["dismissed"]), (&json!(false), &json!(true)));
+}
+
+#[test]
+fn a_change_of_an_issue_names_the_function_that_made_it_and_where_it_stands() {
+    // Setup
+    let change = RecentIssueChange {
+        id: 3,
+        work: "acme/app#4".into(),
+        project: "acme/app".into(),
+        issue: "#4".into(),
+        action: IssueActionKind::AddToQueue,
+        undo_until_ms: 9_000,
+        undo_ms: 8_000,
+        state: IssueChangeState::Applied,
+    };
+    let started =
+        RecentIssueChange { action: IssueActionKind::Start, state: IssueChangeState::NotApplied, ..change.clone() };
+
+    // Execute
+    let read = issue_changes(&[change, started]);
+
+    // Assert
+    assert_eq!(
+        read[0],
+        json!({
+            "id": "issue-3", "work": "acme/app#4", "project": "acme/app", "issue": "#4", "action": "addToQueue",
+            "state": "applied", "undo_until": 9_000, "undo_ms": 8_000,
+        })
+    );
+    assert_eq!((&read[1]["action"], &read[1]["state"]), (&json!("start"), &json!("not_applied")));
+}
+
+#[test]
+fn an_issue_outside_the_queue_says_whether_the_operator_removed_it() {
+    // Setup
+    let outside = IssueOutsideQueue {
+        id: "acme/app#4".into(),
+        project: "acme/app".into(),
+        issue: "#4".into(),
+        title: "Split the store".into(),
+        is_removed: true,
+    };
+
+    // Execute
+    let read = issues_outside_queue(&[outside]);
+
+    // Assert
+    let expected = json!({ "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": "Split the store", "is_removed": true });
+    assert_eq!(read, json!([expected]));
 }
 
 proptest! {
@@ -471,5 +527,15 @@ proptest! {
         prop_assert_eq!(read_work_reaction_id(&written), Some(id));
         prop_assert_eq!(read_daemon_change_id(&written), None);
         prop_assert_eq!(read_work_reaction_id(&id.to_string()), None);
+    }
+
+    #[test]
+    fn the_undo_id_of_a_change_of_an_issue_reads_back_and_is_no_other_kind_of_id(id: u64) {
+        let written = issue_change_id(id);
+
+        prop_assert_eq!(read_issue_change_id(&written), Some(id));
+        prop_assert_eq!((read_daemon_change_id(&written), read_archon_change_id(&written)), (None, None));
+        prop_assert_eq!((read_work_reaction_id(&written), written.parse::<u64>().ok()), (None, None));
+        prop_assert_eq!(read_issue_change_id(&work_reaction_id(id)), None);
     }
 }

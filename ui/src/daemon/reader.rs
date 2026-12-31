@@ -3,8 +3,8 @@
 use super::{
     Failure, Key, Update,
     actions::{
-        Action, Answered, BoardAction, DaemonAction, PickupQuestion, Queued, ask_about_pickup, change_board,
-        change_daemon, open_terminal, perform_actions, query_metrics,
+        Action, Answered, BoardAction, DaemonAction, IssueRequest, PickupQuestion, Queued, ask_about_pickup,
+        change_board, change_daemon, change_issue, open_terminal, perform_actions, query_metrics,
     },
     json,
 };
@@ -14,16 +14,17 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, MetricsQuery,
-    Result, ThreadDetail, ThreadFilter, ThreadId, WorkForOperator, divining_capnp as dc, factory_capnp as fc,
-    rpc_archon_activity, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests,
-    rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work,
-    rpc_work_for_operator, rpc_work_item, swarm_capnp as sc,
+    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, IssueChangeState,
+    MergedPullRequest, MetricsQuery, RecentIssueChange, Result, ThreadDetail, ThreadFilter, ThreadId, WorkForOperator,
+    divining_capnp as dc, factory_capnp as fc, rpc_archon_activity, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot,
+    rpc_issue_changes, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
+    rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_for_operator, rpc_work_item,
+    swarm_capnp as sc,
 };
-use egregore_contracts::OPEN_TERMINAL_TIMEOUT;
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
 use egregore_contracts::pickup::PICKUP_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::{FORGE_REQUEST_TIMEOUT, OPEN_TERMINAL_TIMEOUT};
 use egregore_ipc::rpc::{RpcTask, connect_uds};
 use serde_json::Value;
 use std::{
@@ -45,6 +46,8 @@ pub(super) struct Reader {
     daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
     terminal_opens: mpsc::UnboundedSender<Queued<String>>,
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
+    issue_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
+    tracker_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
     pickup_questions: mpsc::UnboundedSender<Queued<PickupQuestion>>,
 }
 
@@ -55,6 +58,10 @@ impl Reader {
             Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
             Action::OpenTerminal(archon) => self.terminal_opens.send((archon, answer)).is_ok(),
             Action::Metrics(query) => self.metrics_queries.send((query, answer)).is_ok(),
+            Action::Issue(request) => {
+                let queue = if request.may_ask_tracker() { &self.tracker_requests } else { &self.issue_requests };
+                queue.send((request, answer)).is_ok()
+            }
             Action::Pickup(question) => self.pickup_questions.send((question, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
@@ -64,6 +71,8 @@ impl Reader {
 
 #[cfg(test)]
 pub(crate) mod rounds;
+#[cfg(test)]
+mod tests;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.
@@ -76,6 +85,9 @@ const PICKUP_ANSWER_WITHIN: Duration = PICKUP_TIME_LIMIT.saturating_add(ANSWER_W
 /// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
 const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
+/// The daemon gives up on a tracker at [`FORGE_REQUEST_TIMEOUT`] and says so.
+const TRACKER_ANSWER_WITHIN: Duration = FORGE_REQUEST_TIMEOUT.saturating_add(ANSWER_WITHIN);
+
 /// Starts the thread, which runs until the returned senders are dropped.
 pub(super) fn start() -> std::result::Result<Reader, String> {
     let cannot = |error: std::io::Error| format!("The daemon cannot be read: {error}");
@@ -85,6 +97,8 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (daemon_actions, for_daemon) = mpsc::unbounded_channel();
     let (terminal_opens, for_terminals) = mpsc::unbounded_channel();
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
+    let (issue_requests, for_issues) = mpsc::unbounded_channel();
+    let (tracker_requests, for_tracker) = mpsc::unbounded_channel();
     let (pickup_questions, for_pickup) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
@@ -104,6 +118,12 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                 let metrics = Socket::answering_within("factory", METRICS_ANSWER_WITHIN);
                 // A query changes nothing that the window reads again.
                 let on_metrics_action = |_: &MetricsQuery| {};
+                let tracker = Socket::answering_within("factory", TRACKER_ANSWER_WITHIN);
+                let on_issue_request = |request: &IssueRequest| {
+                    if request.changes_issues() {
+                        factory_changed.notify_one();
+                    }
+                };
                 let pickup = Socket::answering_within("factory", PICKUP_ANSWER_WITHIN);
                 let on_pickup_question = |_: &PickupQuestion| {};
                 tokio::select! {
@@ -114,12 +134,23 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, on_daemon_action) => {}
                     () = perform_actions(terminals, open_terminal, for_terminals, on_open_terminal) => {}
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
+                    () = perform_actions(Socket::new("factory"), change_issue, for_issues, on_issue_request) => {}
+                    () = perform_actions(tracker, change_issue, for_tracker, on_issue_request) => {}
                     () = perform_actions(pickup, ask_about_pickup, for_pickup, on_pickup_question) => {}
                 }
             });
         })
         .map_err(cannot)?;
-    Ok(Reader { wanted, board_actions, daemon_actions, terminal_opens, metrics_queries, pickup_questions })
+    Ok(Reader {
+        wanted,
+        board_actions,
+        daemon_actions,
+        terminal_opens,
+        metrics_queries,
+        pickup_questions,
+        issue_requests,
+        tracker_requests,
+    })
 }
 
 /// Reads the daemon's state and its archons, each while a mod wants to know. It reads again after [`READ_EVERY`], when an
@@ -226,6 +257,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                     | Key::Graph(_)
                     | Key::Merged(_)
                     | Key::ForOperator
+                    | Key::IssueChanges
                     | Key::MentionNames
                     | Key::Usage,
                 ) => {
@@ -257,15 +289,15 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
     }
 }
 
-/// Reads what is wanted of the factory. It reads again after [`READ_EVERY`], when the undo time of a reaction to work
-/// ends, when more is wanted, or after an action on the board. It has a socket of its own, so a slow factory does not
+/// Reads what is wanted of the factory. It reads again after [`READ_EVERY`], when the undo time of a reaction to work or
+/// of a change of an issue ends, when more is wanted, or after an action on either. It has a socket of its own, so a slow factory does not
 /// delay the Inbox, and it connects only once something is wanted.
 async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<Notify>) {
     let mut factory = Socket::<fc::factory_service::Client>::new("factory");
     let mut sent = Sent::default();
     loop {
         let keys = wanted.borrow_and_update().clone();
-        let mut next_round = READ_EVERY;
+        let mut undo_ends = Vec::new();
         let mut silent = None;
         let most_merged = keys.iter().filter_map(Key::merged_count).max().unwrap_or(0);
         let mut newest_merged = None;
@@ -279,9 +311,13 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<
                 (Key::Merged(count), None) => read_merged(&mut factory, &mut newest_merged, most_merged, *count).await,
                 (Key::ForOperator, None) => {
                     let work = factory.call(async |client| rpc_work_for_operator(&client).await).await;
-                    next_round =
-                        work.as_ref().map_or(READ_EVERY, |work| until_next_round(reaction_ends(work), now_ms()));
+                    undo_ends.extend(work.iter().flat_map(|work| reaction_ends(work)));
                     work.map(|work| json::for_operator(&work))
+                }
+                (Key::IssueChanges, None) => {
+                    let changes = factory.call(async |client| rpc_issue_changes(&client).await).await;
+                    undo_ends.extend(changes.iter().flat_map(|changes| change_ends(changes)));
+                    changes.map(|changes| json::issue_changes(&changes))
                 }
                 (Key::MentionNames, None) => factory.call(async |client| mention_names(&client).await).await,
                 (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
@@ -294,7 +330,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<
                 return;
             },
             () = performed.notified() => {}
-            () = rest("factory", next_round) => {}
+            () = rest("factory", until_next_round(undo_ends, now_ms())) => {}
         }
     }
 }
@@ -342,6 +378,11 @@ fn undo_ends(held: &[HeldAnswer]) -> impl Iterator<Item = u64> {
 /// Returns when the undo time of each reaction to `work` ends, in milliseconds since the epoch.
 fn reaction_ends(work: &[WorkForOperator]) -> impl Iterator<Item = u64> {
     work.iter().filter_map(|work| work.reactions.undo.map(|undo| undo.undo_until_ms))
+}
+
+/// Returns when the undo time of each of `changes` that has one ends, in milliseconds since the epoch.
+fn change_ends(changes: &[RecentIssueChange]) -> impl Iterator<Item = u64> {
+    changes.iter().filter(|change| change.state != IssueChangeState::NotApplied).map(|change| change.undo_until_ms)
 }
 
 /// Waits between two rounds of the reader of `_service`. A test can end the wait.

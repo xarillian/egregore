@@ -50,6 +50,17 @@ interface GraphViewer {
   allSnapshots @2 () -> (snapshots :List(GraphSnapshot));
 }
 
+enum IssueActionKind {
+  start @0;
+  pause @1;
+  resume @2;
+  hold @3;
+  release @4;
+  addToQueue @5;
+  removeFromQueue @6;
+  bringBack @7;
+}
+
 enum WorkStep {
   queued @0;
   spec @1;
@@ -88,6 +99,7 @@ struct WorkIssue {
   url @10 :Text;
   uniqueKey @11 :Bool; # whether no pull request of the project can have the key `issue`
   labels @12 :List(Text);
+  actions @13 :List(IssueActionKind); # what the operator can do to the issue now
 }
 
 struct WorkPullRequest {
@@ -183,6 +195,7 @@ struct MergedPullRequest {
 enum PullRequestHold {
   reviewTriage @0;
   awaitsReapproval @1;
+  operator @2;
 }
 
 struct LinesChanged {
@@ -225,6 +238,8 @@ struct WorkForOperator {
   dismissed @11 :Bool;
   hasUndo @12 :Bool;
   undo @13 :WorkReactionUndo;
+  hasIssue @14 :Bool;
+  issue @15 :Text; # what `IssueControl` takes for the issue, or for the issue of the pull request
 }
 
 enum MentionKind {
@@ -384,6 +399,53 @@ interface MetricsViewer {
   query @0 (query :MetricsQuery) -> (answer :MetricsAnswer);
 }
 
+enum IssueChangeState {
+  waiting @0; # applies when its undo time ends
+  applied @1;
+  notApplied @2; # the daemon stopped before its undo time ended
+}
+
+struct RecentIssueChange {
+  id @0 :UInt64;
+  work @1 :Text;
+  project @2 :Text;
+  issue @3 :Text;
+  action @4 :IssueActionKind;
+  undoUntilMs @5 :UInt64;
+  undoMs @6 :UInt64;
+  state @7 :IssueChangeState;
+}
+
+struct IssueOutsideQueue {
+  id @0 :Text;
+  project @1 :Text;
+  issue @2 :Text;
+  title @3 :Text;
+  isRemoved @4 :Bool;
+}
+
+# What the operator does to single issues. Every `id` is that of a `WorkIssue` or an `IssueOutsideQueue`. `start` and
+# `resume` apply when their undo time ends, and the others apply before they return. Each returns the change that `undo`
+# takes, or fails and says why the daemon does not take the action now.
+interface IssueControl {
+  start @0 (id :Text, skipTriage :Bool, skipSlots :Bool) -> (change :UInt64);
+  pause @1 (id :Text) -> (change :UInt64);
+  resume @2 (id :Text) -> (change :UInt64);
+  hold @3 (id :Text) -> (change :UInt64);
+  release @4 (id :Text) -> (change :UInt64);
+  addToQueue @5 (id :Text) -> (change :UInt64);
+  removeFromQueue @6 (id :Text) -> (change :UInt64);
+  # Takes back the removal of every issue of `project`.
+  bringBackRemoved @7 (project :Text) -> (changes :List(UInt64));
+  undo @8 (change :UInt64) -> ();
+  # Makes a change that was not applied wait for a new undo time.
+  sendAgain @9 (change :UInt64) -> ();
+  # The changes that can still be undone, and those not applied.
+  changes @10 () -> (changes :List(RecentIssueChange));
+  # At most 40 open issues whose key and title contain every word of `query`, those the operator removed first.
+  outsideQueue @11 (query :Text) -> (issues :List(IssueOutsideQueue));
+}
+
 # What the open issues of a project offer its pickup filter. `open` is how many there are.
 struct PickupChoices {
   open @0 :UInt32;
@@ -405,4 +467,5 @@ interface FactoryService {
   usageViewer @2 () -> (viewer :UsageViewer);
   metricsViewer @3 () -> (viewer :MetricsViewer);
   pickupViewer @4 () -> (viewer :PickupViewer);
+  issueControl @5 () -> (control :IssueControl);
 }

@@ -46,6 +46,7 @@ Stop is a request, not a kill. The daemon sends each working servitor one messag
 - A resting servitor has no step to finish, so it gets no message.
 - The aeon gets no request. It stays open for the operator, and the daemon sends it nothing.
 - Archons get no request. A working archon finishes its turn, and the daemon wakes none until Play.
+- A pause of one issue sends the same request to the agents of that issue ([[Issue control]]). Play does not continue them, and Resume on the issue does.
 - A servitor that was asked to stop ends its turn without the [[hook|stop hook]]'s checks.
 - The [[Stall watch]] neither nudges nor stops an agent that was asked to stop.
 

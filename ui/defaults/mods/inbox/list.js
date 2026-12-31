@@ -1,11 +1,11 @@
 // Draws the list beside the feed: one row for each item, which can be answered there too.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { answerButtons, authorMark, dismissButton, openButton, pressable, threadTail, workTail } from "./item.js";
+import { answerButtons, authorMark, dismissButton, pressable, threadTail, workButtons, workTail } from "./item.js";
 
 function buttons(t, item, page, fill) {
   const { thread, work, open, asks } = item;
-  if (work) return openButton(t, "row", work, page);
+  if (work) return workButtons(t, "row", work, page, fill);
   if (open.length) return answerButtons(t, "row", open[0], page, thread, fill);
   if (asks) return [];
   return [dismissButton(t, "row", page, thread, fill)];

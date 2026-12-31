@@ -1,11 +1,13 @@
 //! What mods read of the daemon, with `daemon()`, `archons()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`,
-//! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `mentionNames()`, and `usage()`,
-//! and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
+//! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `issueChanges()`, `mentionNames()`,
+//! and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
-//! `openArchonTerminal`, `messageArchon`, and `dismissMail`.
-//! `queryMetrics`, `pickupChoices`, and `countPassingPickup` read too, but resolve once like an action, because no mod
-//! reads the same question again and again.
+//! `openArchonTerminal`, `messageArchon`, `dismissMail`, `start`, `pause`, `resume`, `hold`, `release`, `addToQueue`,
+//! `removeFromQueue`, and `bringBackRemoved`.
+//! `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `issuesOutsideQueue` read too, but resolve once like an
+//! action, because no mod reads the same question again and again.
 use crate::mods::to_host;
+use egregore_contracts::issue_control::IssueActionKind;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
 
@@ -50,6 +52,10 @@ pub(crate) enum Act {
     MessageArchon { name: String, text: String },
     DismissMail { name: String, item: String },
     QueryMetrics { sql: String, since: Option<String>, project: Option<String> },
+    StartIssue { id: String, options: Value },
+    ChangeIssue { id: String, action: IssueActionKind },
+    BringBackRemoved { project: String },
+    IssuesOutsideQueue { query: String },
     PickupChoices { project: String },
     CountPassingPickup { project: String, pickup: Value },
 }
@@ -58,9 +64,10 @@ impl Act {
     /// Returns why `egregore-ui check` rejects the act.
     pub(crate) fn refused_in_check(&self) -> &'static str {
         match self {
-            Self::QueryMetrics { .. } | Self::PickupChoices { .. } | Self::CountPassingPickup { .. } => {
-                "A check reads nothing from the daemon."
-            }
+            Self::QueryMetrics { .. }
+            | Self::PickupChoices { .. }
+            | Self::CountPassingPickup { .. }
+            | Self::IssuesOutsideQueue { .. } => "A check reads nothing from the daemon.",
             _ => "A check changes nothing in the daemon or on the board.",
         }
     }
@@ -94,6 +101,7 @@ pub(crate) enum Key {
     /// This many of the newest merged pull requests.
     Merged(u32),
     ForOperator,
+    IssueChanges,
     MentionNames,
     Usage,
 }
@@ -120,6 +128,7 @@ impl Key {
             Self::Graph(_) => "graph",
             Self::Merged(_) => "mergedPullRequests",
             Self::ForOperator => "workForOperator",
+            Self::IssueChanges => "issueChanges",
             Self::MentionNames => "mentionNames",
             Self::Usage => "usage",
         }
@@ -138,6 +147,7 @@ impl Key {
             Self::Graph(_) => Some("graph"),
             Self::Merged(_) => Some("pull_requests"),
             Self::ForOperator => Some("work"),
+            Self::IssueChanges => Some("changes"),
             Self::MentionNames => Some("names"),
             Self::Usage => Some("harnesses"),
         }
@@ -153,6 +163,7 @@ impl Key {
             | Self::Work
             | Self::Merged(_)
             | Self::ForOperator
+            | Self::IssueChanges
             | Self::MentionNames
             | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,

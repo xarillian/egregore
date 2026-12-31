@@ -27,7 +27,7 @@ pub use rpc::{
     ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSummary, ArchonWake, MuteAction,
     RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
-pub use state::{ArchonAct, InMemorySwarmState, PollingMark, ReportedSession, too_late_to_undo};
+pub use state::{ArchonAct, InMemorySwarmState, PollingMark, ReportedSession};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
     ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,

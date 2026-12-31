@@ -308,6 +308,10 @@ impl DaemonEvent<'_> {
                 let why = format!("PR {pr_number} {why}");
                 change(repo, issue_id.to_string(), "stage", stage(transition), Some(why))
             }
+            Self::IssueOffered { repo, issue_id, transition } => {
+                let why = "the operator added it".to_owned();
+                change(repo, issue_id.to_string(), "stage", stage(transition), Some(why))
+            }
             Self::IssueStageReverted { repo, issue_id, actor, target } => {
                 let why = format!("{actor} is not the maintainer");
                 change(repo, issue_id.to_string(), "stage", target.as_str().to_owned(), Some(why))

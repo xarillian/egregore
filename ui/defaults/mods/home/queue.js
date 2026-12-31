@@ -1,11 +1,12 @@
 // What the queue lists, and in which order. Every function here is pure.
+import { isWaitingForOperator } from "./waiting.js";
 import { placeOf } from "./work.js";
 
 const RUNNING = ["spec", "spec_review", "implementation"];
 
 export const inQueue = ({ step }) => step !== "merged";
 
-export const needsOperator = (issue) => inQueue(issue) && issue.conditions.some(({ waits_on }) => waits_on === "operator");
+export const needsOperator = (issue) => inQueue(issue) && issue.conditions.some(isWaitingForOperator);
 
 export const TABS = [
   { id: "all", name: "All", lists: inQueue },
@@ -66,25 +67,7 @@ export function listedIssues(issues, { tab, sort, find }) {
 
 export function emptyText({ tab, find }) {
   if (find.trim()) return `Nothing in the queue matches "${find.trim()}".`;
-  return tab === "all" ? "The queue is empty." : "Nothing here.";
-}
-
-const lastPart = (project) => project.split("/").at(-1);
-
-// The projects of the issues, each with its short name, or with its owner too when two share one.
-export function projectNames(issues) {
-  const projects = [...new Set(issues.map(({ project }) => project))];
-  const isShared = (name) => projects.filter((project) => lastPart(project) === name).length > 1;
-  return new Map(projects.map((project) => [project, isShared(lastPart(project)) ? project : lastPart(project)]));
-}
-
-// Returns how to write the key of an issue: after its project when the issues are of several.
-export function keyWriter(names) {
-  return ({ project, issue }) => {
-    if (names.size <= 1) return issue;
-    const name = names.get(project) ?? lastPart(project);
-    return issue.startsWith("#") ? `${name}${issue}` : `${name} ${issue}`;
-  };
+  return tab === "all" ? "The queue is empty here. Add an issue or widen the filter." : "Nothing here.";
 }
 
 // What the first item of the Inbox says in one paragraph: of its text, or else of what it asks.

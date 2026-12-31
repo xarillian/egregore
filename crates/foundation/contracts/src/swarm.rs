@@ -63,6 +63,8 @@ pub const ARCHON_HARNESS_LABEL: &str = "egregore.archon-harness";
 pub const ARCHON_LAUNCH_LABEL: &str = "egregore.archon-launch";
 /// How long the daemon takes at most to open the terminal of an archon. The server of a local model starts the slowest.
 pub const OPEN_TERMINAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the daemon waits at most for one answer of a tracker or a forge.
+pub const FORGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -850,6 +852,9 @@ pub trait Controller {
     /// stopped it asks working agents to stop. It changes nothing else outside egregore's own records. The loop calls
     /// it at each standby step while polling is paused or stopped.
     fn stand_by(&mut self);
+
+    /// Makes the next [`Controller::stand_by`] read what the work sees, whenever that would be due.
+    fn observe_next(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).

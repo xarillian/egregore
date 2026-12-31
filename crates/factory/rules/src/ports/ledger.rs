@@ -10,8 +10,8 @@ use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
 use super::{
-    BranchUpdate, CommitStatus, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore,
-    StatusVerdict, StopRequest, TerminalInfo,
+    BranchUpdate, CommitStatus, DaemonPollingState, IssueChoiceStore, IssueId, ObservedPr, RepoId, StackedBase,
+    StateStore, StatusVerdict, StopRequest, TerminalInfo,
 };
 
 /// A worktree the daemon made for an archon. The archon owns `branch` in `repo`, and does the work on its pull request.
@@ -183,7 +183,7 @@ pub struct Resolution {
 }
 
 /// Persistence port for operational telemetry and override statistics.
-pub trait LedgerStore: StateStore {
+pub trait LedgerStore: StateStore + IssueChoiceStore {
     /// Records an issue or review triage verdict.
     ///
     /// # Errors

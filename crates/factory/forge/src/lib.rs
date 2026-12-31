@@ -13,6 +13,8 @@ mod offered_issue;
 mod updated_issue;
 
 #[cfg(test)]
+mod find_issue_tests;
+#[cfg(test)]
 mod issue_state_tests;
 #[cfg(test)]
 mod pickup_tests;

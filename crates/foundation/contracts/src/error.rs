@@ -50,6 +50,12 @@ impl Error {
     }
 }
 
+/// Returns the error of an undo after the undo time.
+#[must_use]
+pub fn too_late_to_undo() -> Error {
+    Error::Validation("This can no longer be undone.".to_owned())
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

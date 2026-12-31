@@ -10,7 +10,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{IssueId, RepoId, Stage, StageStore};
 
-use crate::{DbResult as _, SqliteLedger, issue_tracker_kind};
+use crate::{DbResult as _, SqliteLedger};
 
 /// Ledger-backed stage store for a tracker whose forge cannot hold an issue's stage.
 ///
@@ -80,7 +80,7 @@ impl StageStore for SqliteStageStore {
     }
 
     fn set_stage(&self, repo: &RepoId, issue: &IssueId, stage: Stage) -> Result<()> {
-        let kind = issue_tracker_kind(issue);
+        let kind = issue.tracker();
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO issue_stages (repo, tracker_kind, issue, stage) VALUES (?1, ?2, ?3, ?4)
@@ -95,7 +95,7 @@ impl StageStore for SqliteStageStore {
     }
 
     fn clear_stage(&self, repo: &RepoId, issue: &IssueId) -> Result<()> {
-        let kind = issue_tracker_kind(issue);
+        let kind = issue.tracker();
         self.with(|conn| {
             conn.execute(
                 "DELETE FROM issue_stages WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3",

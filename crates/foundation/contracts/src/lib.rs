@@ -16,6 +16,7 @@ pub mod guardrails;
 pub mod hooks;
 pub mod identity;
 pub mod ids;
+pub mod issue_control;
 pub mod keys;
 pub mod log;
 pub mod metrics;
@@ -35,7 +36,7 @@ pub mod xdg;
 
 pub use context_limit::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
 pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, keys_capnp, swarm_capnp};
-pub use error::{Error, Result};
+pub use error::{Error, Result, too_late_to_undo};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
 pub use ids::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
@@ -46,13 +47,13 @@ pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ARCHON_HARNESS_LABEL, ARCHON_LABEL,
     ARCHON_LAUNCH_LABEL, ActivityMark, AeonLaunchSpec, AgentCounts, AgentLaunchSpec, AgentReadings, AgentSession,
     Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle,
-    FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher, HeldMessage, HookProfile,
-    KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome,
-    MODEL_LABEL, NamedTab, NotResumedCause, OPEN_TERMINAL_TIMEOUT, PaneManager, PollingUndo, PressureSpan,
-    PromptSection, REPO_LABEL, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess,
-    SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager,
-    advance_activity, archon_in, board_name, is_aeon_name, is_aeon_terminal, is_busy_status, is_daemon_terminal,
-    is_known_status,
+    FINGERPRINT_LABEL, FORGE_REQUEST_TIMEOUT, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher,
+    HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE,
+    LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, NotResumedCause, OPEN_TERMINAL_TIMEOUT,
+    PaneManager, PollingUndo, PressureSpan, PromptSection, REPO_LABEL, Rested, STAGE_LABEL, SleepInhibitor, Slept,
+    StopProgress, StopRequest, SubagentAccess, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
+    WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, archon_in, board_name, is_aeon_name, is_aeon_terminal,
+    is_busy_status, is_daemon_terminal, is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

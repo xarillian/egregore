@@ -42,8 +42,8 @@ fn pending(handle: &SwarmHandle, id: u64) -> Result<Option<PollingUndo>> {
     Ok(undo.filter(|undo| undo.id == id))
 }
 
-/// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool. It logs
-/// each failure, since the undo is done and its caller does not wait for the messages.
+/// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool, unless the
+/// operator paused its issue. It logs each failure, since the undo is done and its caller does not wait for the messages.
 pub(crate) fn start_resuming(handle: SwarmHandle, asked_since: u64) {
     drop(tokio::task::spawn_blocking(move || {
         if let Err(error) = resume_agents_asked_since(&handle, asked_since) {
@@ -63,6 +63,7 @@ fn resume_agents_asked_since(handle: &SwarmHandle, asked_since: u64) -> Result<(
         }
         if request.is_open()
             && request.asked_at >= asked_since
+            && !(handle.is_paused_agent)(&request)?
             && let Err(error) = resume(&request.terminal)
         {
             (handle.log_failure)("resume agent", &error);
@@ -321,6 +322,30 @@ mod tests {
         assert_eq!(paused.resumed, ["t-deaf", "t-asked"]);
         assert_eq!(paused.failures, ["resume agent: Configuration error: takes no input"]);
         assert_eq!(played_heard.lock().expect("heard").resumed, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn undoing_a_stop_leaves_the_agents_of_a_paused_issue_stopped() {
+        // Setup
+        let request = |terminal: &str| StopRequest {
+            terminal: terminal.to_owned(),
+            agent: terminal.to_owned(),
+            asked_at: now_ms() / 1_000 + 60,
+            resumed_at: None,
+        };
+        let (handle, heard) = daemon(PAUSED, NEVER, vec![request("t-paused"), request("t-asked")]);
+        let handle = SwarmHandle { is_paused_agent: Arc::new(|request| Ok(request.terminal == "t-paused")), ..handle };
+
+        // Execute
+        served(handle, async |service| {
+            let id = rpc_change_polling(&service, STOPPED).await.expect("stop").expect("changed");
+            rpc_undo_polling(&service, id).await.expect("undo");
+        })
+        .await;
+        after(Duration::ZERO).await;
+
+        // Assert
+        assert_eq!(heard.lock().expect("heard").resumed, ["t-asked"]);
     }
 
     #[tokio::test]
