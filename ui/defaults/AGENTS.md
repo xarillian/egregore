@@ -851,7 +851,7 @@ The main ones:
   behind it. Without a page of that name, the window shows its last tab.
 - egregore's daemon: `daemon.start {argv, folder}` runs `argv` in `folder`, in a terminal that no pane shows, and
   returns `{terminal}`. While a daemon runs, it returns that daemon's terminal and starts nothing. A bare `egregore`
-  calls it.
+  calls it. The Daemon page (`page.open {"name": "Daemon"}`) draws that terminal, which prints the daemon's log.
 - New spaces and tabs are shown at once. `focus: false` on `space.new`
   or `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
@@ -1147,7 +1147,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `"page": { "name": "Inbox", "icon": "mods/inbox/inbox.svg", "order": 20, "count": true }`.
   `name` and `icon` (an svg path) are needed, and so is `main.js`. Pages sort
   by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
-  Inbox, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
+  Inbox, 25 for Daemon, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
   removes the page. Selecting it runs `page.open {name}`, which shows the mod
   in a tab. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
   for as long as the window is open, drawn at no size with

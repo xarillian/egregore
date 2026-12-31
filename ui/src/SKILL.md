@@ -203,6 +203,9 @@ those files or the generated guide. The app rewrites them on start.
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
   `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
   native, and no command or mod reads or types a key there.
+- The Daemon page is the mod `daemon`. `page.open {"name": "Daemon"}` shows the
+  terminal that runs egregore's daemon, which has the label `egregore.role=daemon`
+  and prints its log. `ctrl-c` typed there stops the daemon.
 - The Archons page is the mod `archons`. `page.open {"name": "Archons"}` shows the
   aeon and every archon, with their settings, mail and wakes. Its functions are
   `archons`, `wakeArchon`, `messageArchon`, `dismissMail` and `openArchonTerminal`,
