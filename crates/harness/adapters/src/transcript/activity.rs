@@ -462,7 +462,7 @@ mod tests {
         };
         let result = record(HarnessKind::Claude, Entry::ToolResult, 210);
         let lines =
-            [request("m1", 199, 5), request("m2", 200, 1), request("m2", 201, 7), result, request("m3", 220, 9)];
+            [request("m1", 199, 5), request("m2", 200, 7), request("m2", 200, 7), result, request("m3", 220, 9)];
         project.write(TRANSCRIPT, &lines);
 
         // Execute

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -24,6 +25,7 @@ use egregore_swarm_core::{
     WakeStart,
 };
 use egregore_swarm_daemon::{RouteOutcome, spec_from_config};
+use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
@@ -37,7 +39,9 @@ use super::{
     ingest_factory_events, item_of_letter, reconcile_board_replies, running_wake, select_persistent_candidate,
 };
 use crate::archon_session::WakeClaims;
+use crate::archon_watch::ArchonWatch;
 use crate::divining_adapter::DiviningSpecStore;
+use crate::interface::FaceLog;
 use crate::live_machine::{Live, Machine};
 use crate::local_models::LocalModels;
 use crate::logged_lines::Lines;
@@ -121,6 +125,23 @@ impl Terminals {
             manual_wakes,
             dir,
         }
+    }
+
+    /// Returns the archons `herald` on Claude and `smith` on a local model, whose server runs the shell commands `serve`
+    /// in the directory of the terminals.
+    fn with_a_local_model(serve: &str) -> Self {
+        let mut herdr = Self::of(
+            "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"local/tiny\"\n\
+             [archons.herald]\n[archons.smith]\nharness = \"pi\"\nmodel = \"local/tiny\"\n",
+        );
+        let server = herdr.dir.path.join("serve");
+        write_executable(&server, &format!("#!/bin/sh\ncd '{}'\n{serve}\n", herdr.dir.path.display())).expect("serve");
+        let table = format!(
+            "[strata.\"local/tiny\"]\nserve = [\"{}\"]\nbase_url = \"http://127.0.0.1:9\"\nmin_free_ram_gib = 1\n",
+            server.display()
+        );
+        herdr.config.strata = DaemonConfig::parse(&table).expect("strata").strata;
+        herdr
     }
 
     /// Asks for a wake of `archon` with `reason`, and lets the runner look at `now`.
@@ -371,18 +392,8 @@ fn a_wake_waits_while_the_operator_has_a_draft_in_the_terminal_and_no_turn_fails
 #[test]
 fn a_wake_waits_for_the_server_of_a_local_model_while_other_archons_wake_and_fails_when_the_server_does() {
     // Setup
-    let mut herdr = Terminals::of(
-        "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"local/tiny\"\n\
-         [archons.herald]\n[archons.smith]\nharness = \"pi\"\nmodel = \"local/tiny\"\n",
-    );
-    let (up, serve) = (herdr.dir.path.join("up"), herdr.dir.path.join("serve"));
-    write_executable(&serve, &format!("#!/bin/sh\nuntil [ -e '{}' ]; do sleep 0.05; done\nexit 3\n", up.display()))
-        .expect("serve");
-    let table = format!(
-        "[strata.\"local/tiny\"]\nserve = [\"{}\"]\nbase_url = \"http://127.0.0.1:9\"\nmin_free_ram_gib = 1\n",
-        serve.display()
-    );
-    herdr.config.strata = DaemonConfig::parse(&table).expect("strata").strata;
+    let mut herdr = Terminals::with_a_local_model("until [ -e up ]; do sleep 0.05; done; exit 3");
+    let up = herdr.dir.path.join("up");
     let (requests, _received) = mpsc::channel();
     herdr.manual_wakes.hook(requests)("smith", "errand", WakeSource::Exempt).expect("ask for a wake");
 
@@ -408,6 +419,84 @@ fn a_wake_waits_for_the_server_of_a_local_model_while_other_archons_wake_and_fai
         panic!("{ended:?}");
     };
     assert!(why.contains("serve"), "{why}");
+}
+
+#[test]
+fn a_daemon_that_ends_after_one_pass_stays_until_the_server_of_a_local_model_answers_and_logs_the_wake() {
+    // Setup
+    let herdr = Terminals::with_a_local_model("sleep 1.5; exit 3");
+    let (requests, received) = mpsc::channel();
+    herdr.manual_wakes.hook(requests)("smith", "errand", WakeSource::Exempt).expect("ask for a wake");
+    let hub = Arc::new(LogHub::new(16));
+    let log = FaceLog::Interface(StructuredLogWriter::console_only(io::sink()).with_hub(Arc::clone(&hub)));
+    let mut watch = ArchonWatch {
+        runner: herdr.runner,
+        requests: received,
+        config: Live::new(herdr.config),
+        store: herdr.store,
+        divining: herdr.divining,
+        ledger: herdr.ledger,
+        runtime_state: &herdr.runtime_state,
+        log: &log,
+    };
+
+    // Execute
+    watch.tick_once(&ShutdownSignal::detached()).expect("tick");
+
+    // Assert
+    let wakes: Vec<String> = hub.recent_after(0, 16).into_iter().map(|record| record.text).collect();
+    assert!(
+        matches!(wakes.as_slice(), [wake] if wake.contains("archon `smith`") && wake.contains("failed")),
+        "{wakes:?}"
+    );
+}
+
+#[test]
+fn a_reply_on_the_board_wakes_the_archon_that_started_the_thread() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    let thread = NewThread {
+        id: None,
+        board_id: BoardId::parse("general").expect("board"),
+        author_id: "herald".to_owned(),
+        author_role: AuthorRole::Archon,
+        title: "Status".to_owned(),
+        body: "Opening thread".to_owned(),
+        urgency: Urgency::Normal,
+        tags: Vec::new(),
+        parent_ref: None,
+        attachments: Vec::new(),
+        created_at: NOW - 200,
+    };
+    let thread = herdr.divining.with_store(|board| board.post_thread(&thread)).expect("post").summary.id;
+    let reply = NewReply::by_operator(thread, "Paint the bikeshed.".to_owned(), NOW - 100);
+    drop(herdr.divining.with_store(|board| board.add_reply(&reply)).expect("reply"));
+
+    // Execute
+    for now in [NOW, NOW + 600] {
+        herdr.with_services(|runner, services| runner.tick(services, now)).expect("tick");
+    }
+
+    // Assert
+    let start = herdr.take_start("herald").expect("a terminal");
+    assert!(start.contains("Paint the bikeshed."), "{start}");
+}
+
+#[test]
+fn a_hold_is_reported_once_for_as_long_as_it_stays_the_same() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.runtime_state.set_harness_cooldown("claude", NOW + 600).expect("cooldown");
+
+    // Execute
+    let first = herdr.wake("herald", "errand", NOW);
+    let second = herdr.with_services(|runner, services| runner.tick(services, NOW + 10)).expect("tick");
+
+    // Assert
+    let [(_, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. })] = first[..] else {
+        panic!("{first:?}");
+    };
+    assert_eq!(second, []);
 }
 
 #[test]
@@ -462,11 +551,11 @@ fn an_archon_whose_prompt_changed_gets_a_new_terminal_that_resumes_its_session()
 
 #[test]
 fn a_turn_fails_and_its_terminal_closes_after_twice_the_stall_time_unless_the_operator_types_there() {
-    for (typed, is_settled) in [("", true), ("look at", false)] {
+    for (typed, turns, is_settled) in [("", 0, true), ("", 1, true), ("look at", 0, false)] {
         // Setup
         let mut herdr = Terminals::of("[archons.herald]\n");
         herdr.wake("herald", "first errand", NOW);
-        herdr.show("herald", ("working", 0, NOW), &prompt_box(typed));
+        herdr.show("herald", ("working", turns, NOW), &prompt_box(typed));
 
         // Execute
         let in_time = herdr.settle(NOW + 20 * 60 - 1);
@@ -616,6 +705,7 @@ fn a_wake_counts_as_sent_from_before_it_is_typed_until_the_daemon_gives_up_on_it
     assert_eq!(while_it_is_typed, Some(WakeStart { turns: 1, cost_microusd: 0 }));
     let batch = herdr.batch("herald");
     assert_eq!((batch.outcome, batch.start), (BatchOutcome::Running, None));
+    assert!(!herdr.runner.waits_for_a_model(), "the wake waits for the terminal");
 }
 
 #[test]

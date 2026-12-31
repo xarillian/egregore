@@ -351,7 +351,7 @@ mod tests {
     use egregore_swarm_core::NetworkPolicy;
     use serde_json::{Value, json};
 
-    use super::{ArchonFolder, ArchonRoom};
+    use super::{ArchonFolder, ArchonRoom, launch_hash};
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -377,6 +377,25 @@ mod tests {
             masked: vec![home.join(".local/bin/herdr-core")],
             home,
         }
+    }
+
+    #[test]
+    fn the_hash_of_a_launch_changes_with_its_words_and_not_with_a_variable_of_the_daemons_shell() {
+        // Setup
+        let hash = |key: &str, value: &str, model: &str| {
+            let sandbox = ["bwrap", "--setenv", key, value].map(str::to_owned);
+            launch_hash(&sandbox, &["claude", "--model", model].map(str::to_owned))
+        };
+
+        // Execute
+        let [first, other_shell] = ["C.UTF-8", "en_CA.UTF-8"].map(|lang| hash("LANG", lang, "opus"));
+        let other_model = hash("LANG", "C.UTF-8", "sonnet");
+        let [one_archon, other_archon] = ["herald", "scribe"].map(|name| hash("EGREGORE_ARCHON", name, "opus"));
+
+        // Assert
+        assert_eq!(first, other_shell);
+        assert_ne!(first, other_model);
+        assert_ne!(one_archon, other_archon);
     }
 
     #[test]
