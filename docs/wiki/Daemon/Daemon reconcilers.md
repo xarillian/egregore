@@ -29,7 +29,7 @@ A message to an agent goes out only once the agent has a [[Harness slots|slot]].
 12. Review judgement judges, for each project whose review triage runs in the daemon, the lowest-numbered pull request whose head is due, and posts each stored verdict that the forge does not show. A head that it failed to judge goes behind the others. A head is due when its CI passed and it has no verdict, or when the maintainer released its hold. See [[triage review#In the daemon]].
 13. Merge queue merges the oldest passing pull request built on the default branch tip, or brings the tip into the oldest factory pull request behind it, and tells the agent once the updated head shows. See [[Merge queue|Merging, branch updates, and conflicts]].
 14. Triage dispatch starts review triage once for each head whose CI concluded with no verdict, on a forge that cannot start it itself. It starts nothing for a project whose review triage runs in the daemon.
-15. CI repair resumes or launches an agent for each open pull request in the filter whose CI or `Lints` failure has settled, and for each one that review triage sent back. See [[CI repair|Closed-loop CI repair]].
+15. CI repair resumes or launches an agent for each open pull request in the filter whose CI or `Lints` failure has settled, and for each one that review triage or the operator sent back. See [[CI repair|Closed-loop CI repair]].
 16. Lint holds puts each change that [[Decision-model lints|lints]] hold on the operator's board, once per head.
 17. Conflict hand-over gives each pull request in the filter that conflicts with the default branch to its agent, or launches one. See [[Merge queue|Merging, branch updates, and conflicts]].
 18. Comment hand-over gives each new comment on a pull request or issue to the agent working on it. See [[Comment hand-over]]. It runs before spec handover so pull request work takes free slots first. It holds back comments on an issue whose spec has no verdict or awaits handover, so they reach the implementing agent that spec handover starts instead of waking the finished spec agent.
@@ -46,6 +46,7 @@ A message to an agent goes out only once the agent has a [[Harness slots|slot]].
 
 - [[Daemon pass]]
 - [[Issue control]]
+- [[Pull request control]]
 - [[Harness slots]]
 - [[Stall watch]]
 - [[Merge queue]]

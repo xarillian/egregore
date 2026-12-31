@@ -23,6 +23,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
 | Why an issue waits, and on whom | [[Work state]] |
 | How the operator starts, pauses, holds, or queues one issue | [[Issue control]] |
+| How the operator approves a held pull request or sends it back | [[Pull request control]] |
 | Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
@@ -130,6 +131,7 @@ The `egregore daemon run` loop, its slots, and its logs.
 - [[Daemon reconcilers]]: The reconcilers a pass runs in order, and what each decides.
 - [[Work state]]: The step each issue is at, the conditions it waits on, and who each one waits on.
 - [[Issue control]]: How the operator starts, pauses, holds, and queues a single issue, and how each action is undone.
+- [[Pull request control]]: How the operator approves or sends back a held pull request in the window, and which login posts the approval.
 - [[Daemon log and console]]: What `daemon.log` records, how each line reads, and which lines are about the daemon itself.
 - [[Desktop window]]: egregore's own window, what bare `egregore` does with it, and how the daemon's lifetime follows it.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.

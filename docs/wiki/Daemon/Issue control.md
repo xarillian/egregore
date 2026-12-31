@@ -45,7 +45,7 @@ A start counts once, for the claim that takes it. When the issue later comes bac
 
 ## Trackers
 
-Every action works on all four trackers. No action works on a pull request without an issue.
+Every action works on all four trackers. None of them works on a pull request without an issue. [[Pull request control]] has the two actions on a held pull request, which need no issue.
 
 An issue that the operator adds or starts can be at no stage, or under-specified. Once the undo time ends, a pass moves it to the triage stage, once for each time that the operator adds it. Triage then judges it as usual, and what triage sends back stays back.
 
@@ -68,6 +68,7 @@ The daemon forgets its choices about an issue once the ledger has the issue as c
 
 ## See also
 
+- [[Pull request control]]
 - [[Work state]]
 - [[Harness slots]]
 - [[Merge queue]]
