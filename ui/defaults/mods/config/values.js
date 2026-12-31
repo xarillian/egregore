@@ -286,6 +286,32 @@ export class Values {
     this.put({ path: target.path, key: target.key, value: null });
   }
 
+  // The keys of a table that this place's own file sets, with the draft on top. A table drafted for removal has none.
+  table(project, key) {
+    const target = this.target(project, key);
+    const drafted = this.changes().filter(change => isUnder(change, target));
+    const isRemoved = drafted.some(change => change.key.length === target.key.length);
+    const table = isRemoved ? {} : this.tableInFile(project, target.key);
+    for (const change of drafted) if (change.key.length > target.key.length) table[change.key[target.key.length]] = changed(change);
+    return withoutNulls(table);
+  }
+
+  tableInFile(project, key) {
+    const start = dotted(key).length + 1;
+    return Object.fromEntries(writtenUnder(this.livePlace(project), key).map(([name, { value }]) => [steps(name.slice(start))[0], value]));
+  }
+
+  // Drafts what turns the table in the file into `table`: one change for each key that differs, or the removal of the
+  // table when `table` is empty, because egregore's parser refuses some empty tables.
+  setTable(project, key, table) {
+    if (!Object.keys(table).length) return this.removeTable(project, key);
+    const target = this.target(project, key);
+    for (const [id, change] of this.draft) if (isUnder(change, target)) this.drop(id);
+    // The new keys go first, so that the table is never empty on the way.
+    for (const [name, value] of Object.entries(table)) this.put({ path: target.path, key: [...target.key, name], value });
+    for (const name of Object.keys(this.tableInFile(project, target.key))) if (!(name in table)) this.put({ path: target.path, key: [...target.key, name], value: null });
+  }
+
   // Role slots ----------------------------------------------------------------
 
   // The entries of `[[role_slots]]`: those of the file with their changes, without the removed ones, then the new ones.
@@ -634,13 +660,17 @@ function escapedPart(part) {
   return [...part].map((character, at, all) => isLiteral(character, at, all) ? character : `___${character.codePointAt(0).toString(16)}-`).join("");
 }
 
+// The settings under the table at `key` that a place's own file sets.
+const writtenUnder = (place, key) =>
+  Object.entries(place?.settings ?? {}).filter(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`));
+
 // The keys that a place's own file sets in the table at `key`, or null for a table that it does not have. An MCP server
 // is known by its name alone.
 function tableOnDisk(place, key) {
   if (key.at(-2) === "mcp_servers") return place.settings[dotted(key.slice(0, -1))]?.value?.includes(key.at(-1)) ? [] : null;
   const byDefault = same(key.slice(-2), ["watch", "factory"]) ? `${dotted(key)}.events` : SET_WHEN_EMPTY[dotted(key)];
   if (byDefault) return (place.settings[byDefault]?.value ?? null) === null ? null : [];
-  const names = Object.entries(place.settings).filter(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`)).map(([name]) => name);
+  const names = writtenUnder(place, key).map(([name]) => name);
   return names.length ? names : null;
 }
 

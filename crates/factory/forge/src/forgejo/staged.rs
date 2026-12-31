@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use egregore_contracts::pickup::PickupChoices;
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
@@ -16,6 +17,7 @@ use egregore_factory_rules::ports::{
 
 use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
+use crate::offered_issue::{OfferedIssue, choices, issue_count};
 use crate::updated_issue::issue_state;
 
 /// Wraps a [`ForgejoAdapter`] with the ledger's stage store, so its issues carry the stage Forgejo cannot hold.
@@ -137,6 +139,22 @@ impl IssueTracker for StagedForgejoTracker {
             .filter(|issue| wanted.contains(&issue.number) && admits(issue, pickup, &daemon, maintainer, labels))
             .map(|issue| IssueId::Forgejo(issue.number))
             .collect())
+    }
+
+    fn count_passing_pickup(&self) -> Result<u32> {
+        let ForgejoAdapter { pickup, maintainer, labels, .. } = &self.inner;
+        let daemon = self.inner.current_user()?;
+        let open = self.inner.open_issues(pickup.raw())?;
+        issue_count(open.iter().filter(|issue| admits(issue, pickup, &daemon, maintainer, labels)).count())
+    }
+
+    fn pickup_choices(&self) -> Result<PickupChoices> {
+        let offered = self
+            .inner
+            .open_issues(None)?
+            .into_iter()
+            .map(|issue| OfferedIssue { labels: issue.label_names(), creator: issue.user.map(|user| user.login) });
+        choices(offered, Vec::new())
     }
 
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {

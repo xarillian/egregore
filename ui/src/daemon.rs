@@ -4,8 +4,8 @@
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
 //! `openArchonTerminal`, `messageArchon`, `dismissMail`, `start`, `pause`, `resume`, `hold`, `release`, `addToQueue`,
 //! `removeFromQueue`, and `bringBackRemoved`.
-//! `queryMetrics` and `issuesOutsideQueue` read too, but resolve once like an action, because no mod reads a query again
-//! and again.
+//! `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `issuesOutsideQueue` read too, but resolve once like an
+//! action, because no mod reads the same question again and again.
 use crate::mods::to_host;
 use egregore_contracts::issue_control::IssueActionKind;
 use herdr_shell::HostValue;
@@ -56,13 +56,18 @@ pub(crate) enum Act {
     ChangeIssue { id: String, action: IssueActionKind },
     BringBackRemoved { project: String },
     IssuesOutsideQueue { query: String },
+    PickupChoices { project: String },
+    CountPassingPickup { project: String, pickup: Value },
 }
 
 impl Act {
     /// Returns why `egregore-ui check` rejects the act.
     pub(crate) fn refused_in_check(&self) -> &'static str {
         match self {
-            Self::QueryMetrics { .. } | Self::IssuesOutsideQueue { .. } => "A check reads nothing from the daemon.",
+            Self::QueryMetrics { .. }
+            | Self::PickupChoices { .. }
+            | Self::CountPassingPickup { .. }
+            | Self::IssuesOutsideQueue { .. } => "A check reads nothing from the daemon.",
             _ => "A check changes nothing in the daemon or on the board.",
         }
     }

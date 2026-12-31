@@ -34,6 +34,18 @@ Every key is optional, but the section must set at least one. An issue must pass
 
 The manifest refuses `status` and `project` on GitLab and Forgejo: their REST issues APIs cannot filter on status, and each tracker is already one project. Use `labels` or `raw` there, for example `milestone=v2` on GitLab and `milestones=v2` on Forgejo. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
 
+## Edit the filter in the window
+
+The **Filter** button on the [[Desktop window#Home page|Home page]] opens a panel that edits every key of the section, one project at a time. The panel reads and writes the manifest itself, so it works without a daemon. That matters because the daemon does not start while a project has no filter. When the last key goes, the panel removes the section, since an empty one is refused.
+
+With a daemon, the panel shows how many open issues match the filter, before it is saved too. It differs from the counts of [[status]]:
+
+- It counts open issues at every stage, those that an agent works on included. `egregore status` counts the issues that the daemon lists.
+- `status` in the filter counts. The check for a [[#Pull requests that need a repair|repair]] leaves it out.
+- On GitHub it comes from the search, so it stops at 1,000 for each assignee and status, and an issue that changed moments ago can be missing.
+
+The total beside it is every open issue of the project, whatever the filter says.
+
 ## A project without the section
 
 `egregore daemon run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the aeon or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees. A running daemon reads `[pickup]` again before each pass, and it keeps the last valid filter while the manifest is invalid. See [[run#Manifest changes]].

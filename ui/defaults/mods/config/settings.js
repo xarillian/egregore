@@ -25,6 +25,8 @@ export const tracker = (v, p) => (p === null ? null : v.value(p, ["tracker", "ki
 export const requestName = (v, p) => forge(v, p) === "gitlab" ? "merge request" : "pull request";
 export const priorities = (v, p) => (p === null ? null : v.value(p, ["labels", "priority"])) ?? PRIORITIES;
 const isLinear = (v, p) => tracker(v, p) === "linear";
+// The priorities of an issue as the project's tracker names them, highest first.
+export const issuePriorities = (v, p) => isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
 
 // Linear's states have two spellings. The file's own one is the one to change.
 function state(v, p, name, called, def, help) {

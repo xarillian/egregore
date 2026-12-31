@@ -164,11 +164,16 @@ export class SaveBar {
       .when(isOff, el => el.opacity(0.5)).when(!isOff && !isMain, el => el.hover(s => s.bg(t.muted))).child(label);
   }
 
+  // Whether something waits to be saved, undone, or read.
+  get isShown() {
+    return this.page.v.draft.size > 0 || this.saved !== null || Boolean(this.reason());
+  }
+
   draw() {
     const { t, v } = this.page;
     const reason = this.reason();
-    if (!v.draft.size && !this.saved && !reason) return div();
-    const bar = h_flex().w_full().items_center().gap(6).children(v.draft.size ? this.draft() : this.done());
+    if (!this.isShown) return div();
+    const bar = h_flex().w_full().flex_wrap().items_center().gap(6).children(v.draft.size ? this.draft() : this.done());
     return v_flex().id("savebar").flex_none().w_full().px(16).py(9).gap(8).bg(t.solid).text_color(t.solid_foreground)
       .when(this.isOpen && v.draft.size > 0 && v.preview !== null, el => el.child(this.lines(v.preview?.files ?? [])))
       .when(reason !== null, el => el.child(div().id("save-error").w_full().px(12).border_l_6().border_color(t.red).child(reason ?? "")))

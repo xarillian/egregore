@@ -6,7 +6,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter, linear_raw_filter};
 
-use super::relations::FINISHED_TYPES;
+use super::relations::{CLOSED_TYPES, FINISHED_TYPES};
 
 /// Workflow state names the listing reads: the unclaimed states the pickup filter narrows, and the claimed state it
 /// leaves alone.
@@ -53,6 +53,32 @@ pub(super) fn passing_issues_filter(
         "state": { "type": { "nin": FINISHED_TYPES } },
         "and": passing
     })))
+}
+
+/// Returns the filter for every open issue of `team_key` that passes `filter`, its statuses included. `None` when the
+/// filter names no assignee, so that no issue passes.
+pub(super) fn counted_issues_filter(
+    filter: &PickupFilter,
+    team_key: &str,
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<Value>> {
+    let Some(mut parts) = passing_parts(filter, maintainer, project_id)? else {
+        return Ok(None);
+    };
+    parts.extend(status_part(filter));
+    let mut counted = team_issues_filter(team_key);
+    counted["and"] = parts.into();
+    Ok(Some(counted))
+}
+
+/// Returns the filter for every open issue of `team_key`. Leaves out duplicates, which Linear gives a state type of their
+/// own.
+pub(super) fn team_issues_filter(team_key: &str) -> Value {
+    json!({
+        "team": { "key": { "eq": team_key } },
+        "state": { "type": { "nin": CLOSED_TYPES } }
+    })
 }
 
 /// Returns the filter for the issues of `team_key` with one of `numbers`, in any state.

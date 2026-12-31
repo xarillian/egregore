@@ -1,7 +1,7 @@
 //! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
 //! daemon may already have it. Changes of the board, changes of the daemon, the opening of an archon's terminal, metrics
-//! queries, changes of issues, and additions to the queue, which wait for the tracker, each have a queue and a socket of
-//! their own, so that Pause waits behind no slow one of the others.
+//! queries, questions about a pickup filter, changes of issues, and the starts and additions that can wait for a tracker
+//! each have a queue and a socket of their own, so that Pause waits behind no slow one of the others.
 use super::{
     Act, Failure,
     json::{
@@ -16,11 +16,11 @@ use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, IssueActionKind, IssueTriageGate, MessageId,
     MetricsQuery, NewEngagementEvent, ReactionKind, RemindWhen, Result, SlotGate, ThreadId, VerdictKind,
     WorkReactionKind, divining_capnp as dc, factory_capnp as fc, rpc_bring_back_removed, rpc_change_issue,
-    rpc_change_polling, rpc_dismiss_mail, rpc_hold, rpc_issues_outside_queue, rpc_message_archon, rpc_open_terminal,
-    rpc_query_metrics, rpc_react_to_work, rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder,
-    rpc_remove_work_reaction, rpc_send_again, rpc_send_issue_change_again, rpc_start_issue, rpc_undo,
-    rpc_undo_archon_change, rpc_undo_issue_change, rpc_undo_polling, rpc_undo_work_reaction, rpc_wake_archon,
-    swarm_capnp as sc,
+    rpc_change_polling, rpc_count_passing_pickup, rpc_dismiss_mail, rpc_hold, rpc_issues_outside_queue,
+    rpc_message_archon, rpc_open_terminal, rpc_pickup_choices, rpc_query_metrics, rpc_react_to_work,
+    rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction, rpc_send_again,
+    rpc_send_issue_change_again, rpc_start_issue, rpc_undo, rpc_undo_archon_change, rpc_undo_issue_change,
+    rpc_undo_polling, rpc_undo_work_reaction, rpc_wake_archon, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ pub(super) enum Action {
     OpenTerminal(String),
     Metrics(MetricsQuery),
     Issue(IssueRequest),
+    Pickup(PickupQuestion),
 }
 
 pub(super) enum IssueRequest {
@@ -91,6 +92,18 @@ pub(super) enum DaemonAction {
     MessageArchon(String, String),
     DismissMail(String, String),
     UndoArchonChange(u64),
+}
+
+/// What a mod asks the tracker of a project about its pickup filter.
+pub(super) enum PickupQuestion {
+    Choices {
+        project: String,
+    },
+    /// `pickup` is the filter's table as JSON.
+    CountPassing {
+        project: String,
+        pickup: String,
+    },
 }
 
 /// One entry of the `events` argument of the `recordEngagement` function.
@@ -177,6 +190,10 @@ impl TryFrom<Act> for Action {
             Act::ChangeIssue { id, action } => Self::Issue(IssueRequest::Change(id, action)),
             Act::BringBackRemoved { project } => Self::Issue(IssueRequest::BringBackRemoved(project)),
             Act::IssuesOutsideQueue { query } => Self::Issue(IssueRequest::FindOutsideQueue(query)),
+            Act::PickupChoices { project } => Self::Pickup(PickupQuestion::Choices { project }),
+            Act::CountPassingPickup { project, pickup } => {
+                Self::Pickup(PickupQuestion::CountPassing { project, pickup: pickup.to_string() })
+            }
         })
     }
 }
@@ -365,6 +382,16 @@ pub(super) async fn change_issue(client: &fc::factory_service::Client, request: 
         }
         IssueRequest::FindOutsideQueue(query) => {
             rpc_issues_outside_queue(client, query).await.map(|issues| json::issues_outside_queue(&issues))
+        }
+    }
+}
+
+/// Returns what `pickupChoices` or `countPassingPickup` resolves with.
+pub(super) async fn ask_about_pickup(client: &fc::factory_service::Client, question: &PickupQuestion) -> Result<Value> {
+    match question {
+        PickupQuestion::Choices { project } => rpc_pickup_choices(client, project).await.map(json::pickup_choices),
+        PickupQuestion::CountPassing { project, pickup } => {
+            rpc_count_passing_pickup(client, project, pickup).await.map(Value::from)
         }
     }
 }

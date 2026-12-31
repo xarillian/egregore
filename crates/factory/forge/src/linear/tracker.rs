@@ -13,6 +13,8 @@ use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::types::*;
 use super::*;
+use crate::offered_issue::{choices, issue_count};
+use egregore_contracts::pickup::PickupChoices;
 
 impl IssueTracker for LinearAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -156,6 +158,41 @@ impl IssueTracker for LinearAdapter {
         self.issues_among(issues, &filter)
     }
 
+    fn count_passing_pickup(&self) -> Result<u32> {
+        let query = r"
+            query($filter: IssueFilter!, $after: String) {
+              issues(first: 100, after: $after, filter: $filter) {
+                pageInfo { hasNextPage endCursor }
+                nodes { identifier }
+              }
+            }
+        ";
+        let (team_key, project_id) = (self.listed_team()?, self.pickup_project_id()?);
+        let maintainer = self.maintainer.as_deref();
+        let filter = pickup::counted_issues_filter(&self.pickup, team_key, maintainer, project_id.as_deref())?;
+        let Some(filter) = filter else {
+            return Ok(0);
+        };
+        let passing: Vec<IdentifierNode> = self.issue_pages(query, &filter)?;
+        issue_count(passing.len())
+    }
+
+    fn pickup_choices(&self) -> Result<PickupChoices> {
+        let query = r"
+            query($filter: IssueFilter!, $after: String) {
+              issues(first: 100, after: $after, filter: $filter) {
+                pageInfo { hasNextPage endCursor }
+                nodes { labels { nodes { name } } creator { displayName } }
+              }
+            }
+        ";
+        let team_key = self.listed_team()?;
+        let issues: Vec<OfferedLinearIssue> = self.issue_pages(query, &pickup::team_issues_filter(team_key))?;
+        let states = self.team(team_key)?.states.nodes.into_iter();
+        let open = states.filter(|state| !super::relations::CLOSED_TYPES.contains(&state.kind.as_str()));
+        choices(issues.into_iter().map(OfferedLinearIssue::offered), open.map(|state| state.name).collect())
+    }
+
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         // An identifier the operator mistyped can end in a number too large for any issue.
         let numbers: Vec<u64> = issues.iter().filter_map(|issue| issue_number(issue).ok()).collect();
@@ -261,18 +298,7 @@ impl IssueTracker for LinearAdapter {
             .team_key
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to create Linear issues".to_owned()))?;
-        let team_query = r"
-            query($key: String!) {
-              teams(filter: {key: {eq: $key}}) { nodes { id key states { nodes { id name type } } } }
-            }
-        ";
-        let team_data: TeamLookupData = self.graphql(team_query, &serde_json::json!({ "key": team_key }))?;
-        let team = team_data
-            .teams
-            .nodes
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
+        let team = self.team(team_key)?;
 
         let state_id = if draft.ready_for_triage { None } else { Some(self.unqueued_state_id(&team)?) };
         let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;

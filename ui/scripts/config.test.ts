@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
+import { KEYS } from "../defaults/mods/home/pickup.js";
 import { named, schema, source } from "./test-support";
 
 const APP = "acme/app";
@@ -192,6 +193,49 @@ test("removing a table drops the changes in it, and leaves a change only for a t
   v.load({ places: v.live, error: null });
 
   expect(v.changes()).toEqual([{ path: CONFIG, key: ["strata", "old"], value: null }, { path: MANIFEST, key: ["agents", "spec", "mcp_servers", "docs"], value: null }]);
+});
+
+const PICKUP = ["pickup"];
+const inPickup = (v: Values) => v.changes().map(({ key, value }) => [dotted(key), value]);
+
+test("a table is changed key by key, and only where it differs from the file", () => {
+  const v = values({ "pickup.labels": file(["agent"]), "pickup.raw": file("sort:x"), "pickup.priority": fallback(null) });
+
+  v.setTable(APP, PICKUP, { labels: ["agent"], priority: ["p1"] });
+
+  expect(inPickup(v)).toEqual([["pickup.priority", ["p1"]], ["pickup.raw", null]]);
+  expect(v.table(APP, PICKUP)).toEqual({ labels: ["agent"], priority: ["p1"] });
+});
+
+test("a table put back to what the file says leaves no change", () => {
+  const v = values({ "pickup.labels": file(["agent"]) });
+  v.setTable(APP, PICKUP, { labels: ["later"], creator: "bob" });
+
+  v.setTable(APP, PICKUP, { labels: ["agent"] });
+
+  expect(v.count()).toBe(0);
+});
+
+test("an empty table is removed whole, and a table that the file does not have leaves no change", () => {
+  const [written, absent] = [values({ "pickup.labels": file(["agent"]), "pickup.raw": file("x") }), values()];
+  for (const v of [written, absent]) {
+    v.setTable(APP, PICKUP, { creator: "bob" });
+    v.setTable(APP, PICKUP, {});
+  }
+
+  expect(inPickup(written)).toEqual([["pickup", null]]);
+  expect(written.table(APP, PICKUP)).toEqual({});
+  expect(absent.count()).toBe(0);
+});
+
+test("a key set after the table was cleared does not bring the other keys back", () => {
+  const v = values({ "pickup.labels": file(["agent"]), "pickup.raw": file("x") });
+  v.setTable(APP, PICKUP, {});
+
+  v.setTable(APP, PICKUP, { labels: ["agent"] });
+
+  expect(v.table(APP, PICKUP)).toEqual({ labels: ["agent"] });
+  expect(inPickup(v)).toEqual([["pickup.raw", null]]);
 });
 
 test("the lints page warns of a local judge only where CI would ask it, as the project's own file says", () => {
@@ -386,6 +430,8 @@ function drawn(project: string | null) {
     const cells = project === null ? [...harnessCells(harness), ...slotCells(v, slot)] : [];
     for (const row of [...rows, ...cells]) if (row.key.length && !["head", "named", "tabs"].includes(row.type)) keys.add(`${row.on === "computer" ? "computer" : ""}:${dotted(row.key)}`);
   }
+  // The Filter panel on Home draws the rows of `[pickup]`.
+  if (project !== null) for (const key of KEYS) keys.add(`:pickup.${key}`);
   return [...keys].map(key => key.split(/:(.*)/s).slice(0, 2));
 }
 
@@ -395,7 +441,6 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^projects\.<name>\.archons\./, "the Archons page, which writes the approval with the archon"],
   [/^notify\.herdr\./, "the Archons page, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "the Archons page, because only the aeon and the archons take one"],
-  [/^pickup\./, "#959, the Filter panel on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],

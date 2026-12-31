@@ -14,7 +14,9 @@ use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::types::*;
 use super::*;
+use crate::offered_issue::{choices, issue_count};
 use crate::updated_issue::{UpdatedIssue, issue_state};
+use egregore_contracts::pickup::PickupChoices;
 use egregore_contracts::time::rfc3339_utc;
 
 /// The fields that [`GraphQlOpenIssue`] reads.
@@ -31,6 +33,15 @@ const QUEUED_ISSUE_FIELDS: &str = r"
     }
     unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
       nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
+    }
+";
+
+const ISSUE_NUMBERS: &str = r"
+    query($search: String!, $after: String) {
+      search(query: $search, type: ISSUE, first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ... on Issue { number } }
+      }
     }
 ";
 
@@ -275,6 +286,40 @@ impl IssueTracker for GitHubAdapter {
         Ok(passing)
     }
 
+    fn count_passing_pickup(&self) -> Result<u32> {
+        let mut passing = BTreeSet::new();
+        for search in pickup::counted_searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
+            let variables = serde_json::json!({ "search": search });
+            let found =
+                self.graphql_pages(ISSUE_NUMBERS, variables, |data: GraphQlIssueNumbersData| Ok(data.search))?;
+            passing.extend(found.into_iter().map(|issue| issue.number));
+        }
+        issue_count(passing.len())
+    }
+
+    /// Lists the issues instead of searching for them, because a search returns at most 1,000.
+    fn pickup_choices(&self) -> Result<PickupChoices> {
+        let query = r"
+            query($owner: String!, $name: String!, $after: String) {
+              repository(owner: $owner, name: $name) {
+                issues(states: OPEN, first: 100, after: $after) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { labels(first: 50) { nodes { name } } author { __typename login } }
+                }
+              }
+            }
+        ";
+        let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name });
+        let issues = self.graphql_pages(query, variables, |data: GraphQlOfferedIssuesData| {
+            data.repository.map(|repository| repository.issues).ok_or_else(|| self.repository_not_found())
+        })?;
+        let statuses = IssueStatus::ALL.into_iter().filter(|status| *status != IssueStatus::Done);
+        choices(
+            issues.into_iter().map(GraphQlOfferedIssue::offered),
+            statuses.map(|status| status.name().to_owned()).collect(),
+        )
+    }
+
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         let mut states = BTreeMap::new();
         for id in issues {
@@ -339,19 +384,11 @@ impl GitHubAdapter {
     /// Returns the numbers in `wanted` that `search` lists. Search has no qualifier for an issue number, so this reads
     /// pages until it has found each one or the results end.
     fn listed_numbers(&self, search: &str, wanted: &BTreeSet<u64>) -> Result<BTreeSet<u64>> {
-        let query = r"
-            query($search: String!, $after: String) {
-              search(query: $search, type: ISSUE, first: 100, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { ... on Issue { number } }
-              }
-            }
-        ";
         let mut found = BTreeSet::new();
         let mut after: Option<String> = None;
         while found.len() < wanted.len() {
             let variables = serde_json::json!({ "search": search, "after": after });
-            let GraphQlIssueNumbersData { search: page } = self.graphql(query, &variables)?;
+            let GraphQlIssueNumbersData { search: page } = self.graphql(ISSUE_NUMBERS, &variables)?;
             found.extend(page.nodes.into_iter().map(|issue| issue.number).filter(|number| wanted.contains(number)));
             if !page.page_info.has_next_page {
                 break;

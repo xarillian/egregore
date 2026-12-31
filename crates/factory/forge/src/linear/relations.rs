@@ -56,8 +56,8 @@ const STATES_QUERY: &str = r"
 /// Workflow state types Linear gives an issue that is done with, completed or not.
 pub(super) const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
 
-/// The workflow state type Linear gives an issue that repeats another one.
-const DUPLICATE_TYPE: &str = "duplicate";
+/// Workflow state types that hold no open issue. Linear gives an issue that repeats another one a type of its own.
+pub(super) const CLOSED_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 
 /// Where the graphed issues live: the pickup filter's project, or else the whole team.
 #[derive(Debug)]
@@ -121,7 +121,7 @@ impl LinearAdapter {
     }
 
     /// Reads every page of the issues that `query` lists under `filter`.
-    fn issue_pages<I: DeserializeOwned>(&self, query: &str, filter: &serde_json::Value) -> Result<Vec<I>> {
+    pub(super) fn issue_pages<I: DeserializeOwned>(&self, query: &str, filter: &serde_json::Value) -> Result<Vec<I>> {
         let mut listed = Vec::new();
         let mut after: Option<String> = None;
         loop {
@@ -284,8 +284,7 @@ struct State {
 
 impl State {
     fn issue_state(&self) -> IssueState {
-        let finished = FINISHED_TYPES.contains(&self.kind.as_str()) || self.kind == DUPLICATE_TYPE;
-        if finished { IssueState::Closed } else { IssueState::Open }
+        if CLOSED_TYPES.contains(&self.kind.as_str()) { IssueState::Closed } else { IssueState::Open }
     }
 }
 

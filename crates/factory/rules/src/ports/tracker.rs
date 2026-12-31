@@ -8,6 +8,8 @@ use crate::error::Result;
 use crate::labels::Priority;
 use crate::triage::issue_rules::IssueType;
 
+use egregore_contracts::pickup::PickupChoices;
+
 use super::{IssueId, IssueTransition, SentBackBy, Stage};
 
 /// Normalized triage readiness state reported by an [`IssueTracker`].
@@ -188,6 +190,23 @@ pub trait IssueTracker: Sync {
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure, or for an ID of another
     /// tracker.
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+
+    /// Returns how many open issues pass `[pickup]`, whatever stage they are at. Unlike in
+    /// [`Self::issues_passing_pickup`], the filter's `status` counts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
+    /// failure.
+    fn count_passing_pickup(&self) -> Result<u32>;
+
+    /// Returns what the open issues offer a pickup filter. Reads every open issue, whether or not it passes `[pickup]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
+    /// failure.
+    fn pickup_choices(&self) -> Result<PickupChoices>;
 
     /// Returns the state of each of `issues`. Leaves out a number the tracker does not know, and one that names a pull
     /// request. An empty set asks the tracker nothing.

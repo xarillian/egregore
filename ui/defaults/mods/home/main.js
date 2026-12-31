@@ -6,6 +6,7 @@ import { checking, nextCommand, run, terminals, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { banner } from "./banner.js";
 import { queueGraph } from "./blockers.js";
+import { FilterPanel } from "./filter.js";
 import { graphPage } from "./graph.js";
 import { answerButtons, authorMark, markdown, openThread, pressable, threadTail, workButtons, workTail } from "./item.js";
 import { bodyOf, listedThreads, listedWork, openCount, placeWork, workText } from "./items.js";
@@ -24,7 +25,6 @@ const NARROW = 608;
 const WIDE_DESK = 410;
 const DESK = 370;
 const AEON_HEIGHT = 540;
-const ICON_BUTTON = 36;
 // The undo bar stands this far above the prompt of the aeon's harness.
 const ABOVE_PROMPT = 55;
 const FIRST_TEXT = { size: 14.5, line: 1.4, lines: 4 };
@@ -39,7 +39,8 @@ class HomePage extends AnsweringPage {
     this.queue = viewFrom(localStorage.getItem("queue"));
     this.openRow = null;
     this.revealing = null;
-    this.showsPanel = false;
+    // The panel that is open: "filter", "view", or null.
+    this.panel = null;
     this.showsGraph = false;
     this.traced = null;
     this.issues = [];
@@ -47,8 +48,10 @@ class HomePage extends AnsweringPage {
     this.items = [];
     this.lastAsked = null;
     this.width = 0;
+    this.height = 0;
     this.scroll = ScrollHandle.new();
     this.menu = new Menu(cx, () => this.handle.focus());
+    this.filter = new FilterPanel(this, cx);
     if (checking()) return;
     this.find = InputState.new({ placeholder: "Find", value: this.queue.find });
     this.find.on("change", (_event, cx) => this.look({ find: this.find.value() }, cx));
@@ -77,6 +80,7 @@ class HomePage extends AnsweringPage {
     this.issues = queue.issues;
     this.isRead = this.isRead || queue.running;
     this.failure = listed.error ?? queue.error;
+    this.isRunning = queue.running;
     this.ready = listed.running && queue.running;
     this.readAnswers(this.now);
     this.names = projectNames(this.issues);
@@ -131,10 +135,16 @@ class HomePage extends AnsweringPage {
     cx.notify();
   }
 
-  togglePanel(cx) {
+  togglePanel(panel, cx) {
     this.handle.focus();
-    this.showsPanel = !this.showsPanel;
-    cx.notify();
+    this.filter.press(() => { this.panel = this.panel === panel ? null : panel; }, cx);
+  }
+
+  // Shows a panel that another part of the window asked for. The graph takes the place of the queue and its panels.
+  showPanel(panel) {
+    this.panel = panel;
+    this.showsGraph = false;
+    this.traced = null;
   }
 
   // ---------- The graph ----------
@@ -220,10 +230,13 @@ class HomePage extends AnsweringPage {
     return h_flex().w_full().px(14).pb(10).items_stretch().gap(6)
       .child(h_flex().id("queue-find").flex_1().min_w(0).px(10).items_center().bg(t.raised)
         .when(Boolean(this.find), (el) => el.child(Input.new(this.find).w_full().min_w(0).accessibility_label("Find in queue"))))
-      // The place of the Filter button, which #959 adds.
-      .child(div().w(ICON_BUTTON).flex_none())
+      .when(this.filter.projects.length > 0, (el) => el.child(this.panelButton(t, "filter", "Filter")))
       .child(this.menu.under(t, sort, sorts, "top_right"))
-      .child(iconButton(t, "queue-view", { icon: "view", label: "View", isOn: this.showsPanel }, (cx) => this.togglePanel(cx)));
+      .child(this.panelButton(t, "view", "View"));
+  }
+
+  panelButton(t, panel, label) {
+    return iconButton(t, `queue-${panel}`, { icon: panel, label, isOn: this.panel === panel }, (cx) => this.togglePanel(panel, cx));
   }
 
   tabs(t) {
@@ -241,7 +254,8 @@ class HomePage extends AnsweringPage {
     return v_flex().w_full().flex_none().pt(12).border_b(1).border_color(t.border)
       .child(this.head(t))
       .child(this.controls(t))
-      .when(this.showsPanel, (el) => el.child(viewPanel(t, this.queue, (part, cx) => this.pressLook({ [part]: !this.queue[part] }, cx))))
+      .children(this.filter.draw())
+      .when(this.panel === "view", (el) => el.child(viewPanel(t, this.queue, (part, cx) => this.pressLook({ [part]: !this.queue[part] }, cx))))
       .child(this.tabs(t));
   }
 
@@ -310,6 +324,7 @@ class HomePage extends AnsweringPage {
   }
 
   key(event, cx) {
+    if (event.key === "tab") this.filter.steer("keyboard", cx);
     if (event.key !== "escape" || !this.isFinding) return;
     cx.stop_propagation();
     this.handle.focus();
@@ -318,12 +333,15 @@ class HomePage extends AnsweringPage {
   render(cx) {
     this.now = Date.now();
     this.read();
+    this.filter.read();
     const t = theme();
     return v_flex().id("home").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
       .track_focus(this.handle)
       .on_key_down((event, cx) => this.key(event, cx))
-      .on_size_change(({ width }, cx) => {
+      .on_mouse_down("left", (_event, cx) => this.filter.steer("mouse", cx))
+      .on_size_change(({ width, height }, cx) => {
         this.width = zoomed(width);
+        this.height = zoomed(height);
         cx.notify();
       })
       .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "home-error")))

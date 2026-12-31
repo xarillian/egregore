@@ -9,6 +9,7 @@ pub mod gitlab;
 pub mod http;
 pub mod linear;
 
+mod offered_issue;
 mod updated_issue;
 
 #[cfg(test)]

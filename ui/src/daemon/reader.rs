@@ -3,8 +3,8 @@
 use super::{
     Failure, Key, Update,
     actions::{
-        Action, Answered, BoardAction, DaemonAction, IssueRequest, Queued, change_board, change_daemon, change_issue,
-        open_terminal, perform_actions, query_metrics,
+        Action, Answered, BoardAction, DaemonAction, IssueRequest, PickupQuestion, Queued, ask_about_pickup,
+        change_board, change_daemon, change_issue, open_terminal, perform_actions, query_metrics,
     },
     json,
 };
@@ -22,6 +22,7 @@ use egregore_client::{
     swarm_capnp as sc,
 };
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
+use egregore_contracts::pickup::PICKUP_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{FORGE_REQUEST_TIMEOUT, OPEN_TERMINAL_TIMEOUT};
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -47,6 +48,7 @@ pub(super) struct Reader {
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
     issue_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
     tracker_requests: mpsc::UnboundedSender<Queued<IssueRequest>>,
+    pickup_questions: mpsc::UnboundedSender<Queued<PickupQuestion>>,
 }
 
 impl Reader {
@@ -60,6 +62,7 @@ impl Reader {
                 let queue = if request.may_ask_tracker() { &self.tracker_requests } else { &self.issue_requests };
                 queue.send((request, answer)).is_ok()
             }
+            Action::Pickup(question) => self.pickup_questions.send((question, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
         if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
@@ -75,6 +78,8 @@ const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// The daemon stops a query at [`QUERY_TIME_LIMIT`] and says so, which the window has to wait for.
 const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
+/// The daemon gives up on a tracker at [`PICKUP_TIME_LIMIT`] and says so.
+const PICKUP_ANSWER_WITHIN: Duration = PICKUP_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
 /// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
 const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
@@ -92,6 +97,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
     let (issue_requests, for_issues) = mpsc::unbounded_channel();
     let (tracker_requests, for_tracker) = mpsc::unbounded_channel();
+    let (pickup_questions, for_pickup) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
@@ -116,6 +122,8 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                         factory_changed.notify_one();
                     }
                 };
+                let pickup = Socket::answering_within("factory", PICKUP_ANSWER_WITHIN);
+                let on_pickup_question = |_: &PickupQuestion| {};
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
@@ -126,6 +134,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
                     () = perform_actions(Socket::new("factory"), change_issue, for_issues, on_issue_request) => {}
                     () = perform_actions(tracker, change_issue, for_tracker, on_issue_request) => {}
+                    () = perform_actions(pickup, ask_about_pickup, for_pickup, on_pickup_question) => {}
                 }
             });
         })
@@ -136,6 +145,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
         daemon_actions,
         terminal_opens,
         metrics_queries,
+        pickup_questions,
         issue_requests,
         tracker_requests,
     })

@@ -446,10 +446,26 @@ interface IssueControl {
   outsideQueue @11 (query :Text) -> (issues :List(IssueOutsideQueue));
 }
 
+# What the open issues of a project offer its pickup filter. `open` is how many there are.
+struct PickupChoices {
+  open @0 :UInt32;
+  labels @1 :List(Text);
+  creators @2 :List(Text);
+  statuses @3 :List(Text);
+}
+
+# Asks the tracker of a project about its open issues. Changes nothing.
+interface PickupViewer {
+  choices @0 (project :Text) -> (choices :PickupChoices);
+  # How many open issues pass `pickup`, a `[pickup]` table as JSON, which the manifest need not hold.
+  countPassing @1 (project :Text, pickup :Text) -> (issues :UInt32);
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);
   usageViewer @2 () -> (viewer :UsageViewer);
   metricsViewer @3 () -> (viewer :MetricsViewer);
-  issueControl @4 () -> (control :IssueControl);
+  pickupViewer @4 () -> (viewer :PickupViewer);
+  issueControl @5 () -> (control :IssueControl);
 }
