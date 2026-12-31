@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 use super::ProjectConfig;
+use super::adversarial_review::{self, default_by};
 
 /// Manifest tables whose values name one project's own issues and labels.
 const PROJECT_TABLES: [&str; 3] = ["pickup", "tracker", "labels"];
@@ -95,7 +96,9 @@ impl ManifestDefaults {
         let default = below.iter().try_fold(defaults.get(*key), |value, name| Some(value?.get(*name)));
         let mut own = manifest.get(*table).and_then(toml::Value::as_table).map_or_else(toml::Table::new, Clone::clone);
         own.remove(*key);
-        default.flatten().is_some() && !selects_otherwise(table, &own, defaults)
+        default.flatten().is_some()
+            && !selects_otherwise(table, &own, defaults)
+            && (*table != adversarial_review::TABLE || inherits_of_reviewer(key, below, manifest, defaults))
     }
 
     /// Returns `manifest` with each key it inherits added to it, at every depth. A manifest that names another value
@@ -110,7 +113,11 @@ impl ManifestDefaults {
             if let toml::Value::Table(own) = own
                 && !selects_otherwise(name, own, defaults)
             {
-                add_left_out(own, defaults);
+                if name == adversarial_review::TABLE {
+                    add_left_out(own, &without_another_reviewers_keys(own, defaults));
+                } else {
+                    add_left_out(own, defaults);
+                }
             }
         }
         manifest
@@ -127,6 +134,47 @@ fn add_left_out(own: &mut toml::Table, defaults: &toml::Table) {
             (Some(toml::Value::Table(own)), toml::Value::Table(defaults)) => add_left_out(own, defaults),
             (Some(_), _) => {}
         }
+    }
+}
+
+/// Returns whether `manifest` inherits the key `below` of `[adversarial_review.<author>]` once it leaves that key out.
+fn inherits_of_reviewer(author: &str, below: &[&str], manifest: &toml::Table, defaults: &toml::Table) -> bool {
+    let table = |tables: &toml::Table| tables.get(author).and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let [key] = below else {
+        return true;
+    };
+    let mut own =
+        manifest.get(adversarial_review::TABLE).and_then(toml::Value::as_table).map_or_else(toml::Table::new, table);
+    own.remove(*key);
+    is_for_the_same_reviewer(author, key, &own, &table(defaults))
+}
+
+/// Returns `defaults`, those of `[adversarial_review]`, without the keys of a reviewer that `own` replaces.
+fn without_another_reviewers_keys(own: &toml::Table, defaults: &toml::Table) -> toml::Table {
+    let mut inherited = defaults.clone();
+    for (author, reviewer) in &mut inherited {
+        if let (Some(own), Some(reviewer)) = (own.get(author).and_then(toml::Value::as_table), reviewer.as_table_mut())
+        {
+            let written = reviewer.clone();
+            reviewer.retain(|key, _| is_for_the_same_reviewer(author, key, own, &written));
+        }
+    }
+    inherited
+}
+
+/// Returns whether `key` of `defaults` still applies beside `own`, both tables `[adversarial_review.<author>]`. A model
+/// belongs to the harness it was chosen for, and `random` takes no model.
+fn is_for_the_same_reviewer(author: &str, key: &str, own: &toml::Table, defaults: &toml::Table) -> bool {
+    let by = |table: &toml::Table| table.get(adversarial_review::BY).and_then(toml::Value::as_str).map(str::to_owned);
+    match key {
+        adversarial_review::MODEL => {
+            let chosen_for = by(defaults).unwrap_or_else(|| default_by(author).to_owned());
+            by(own).is_none_or(|named| named == chosen_for)
+        }
+        adversarial_review::BY => {
+            !own.contains_key(adversarial_review::MODEL) || by(defaults).as_deref() != Some(adversarial_review::RANDOM)
+        }
+        _ => true,
     }
 }
 

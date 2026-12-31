@@ -12,6 +12,7 @@ use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig, names};
 use egregore_contracts::RepoId;
 
+use super::adversarial_review::{RawAdversarialReview, parse_adversarial_review};
 use super::defaults::ManifestDefaults;
 
 use super::*;
@@ -58,6 +59,8 @@ struct RawProjectConfig {
     classifier: Option<RawClassifierConfig>,
     /// Review triage, merging, and the self-review of implementing agents.
     review: Option<RawReviewConfig>,
+    /// The review of each change by another agent before its pull request opens.
+    adversarial_review: Option<RawAdversarialReview>,
     /// How the decision model judges `.agents/lints/`.
     lint: Option<RawLintConfig>,
     /// How agent worktrees share build output, and what the daemon runs before it removes one.
@@ -432,6 +435,7 @@ impl ProjectConfig {
         }
         let classifier = parse_classifier(raw.classifier, CLASSIFIER_TABLE)?;
         let review = parse_review(raw.review, &labels)?;
+        let adversarial_review = parse_adversarial_review(raw.adversarial_review)?;
         let lint = parse_lint(raw.lint)?;
         let worktree = parse_worktree(raw.worktree)?;
         let triage = parse_triage(raw.triage)?;
@@ -459,6 +463,7 @@ impl ProjectConfig {
             tracker,
             classifier,
             review,
+            adversarial_review,
             lint,
             worktree,
             triage,
@@ -824,7 +829,7 @@ fn parse_snag_target(
 }
 
 /// Trims an optional name, refusing one that is present but blank.
-fn trimmed_name(value: Option<String>, field: &str) -> Result<Option<String>> {
+pub(super) fn trimmed_name(value: Option<String>, field: &str) -> Result<Option<String>> {
     match value {
         Some(raw) if raw.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
         Some(raw) => Ok(Some(raw.trim().to_owned())),
