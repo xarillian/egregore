@@ -684,6 +684,20 @@ test("removing and saving a chart can be undone, and restoring deletes the copy"
   expect(page.drawn[0].title).toBe("Tokens written");
 });
 
+test("cancel closes the editor and leaves the chart and its file as they were", async () => {
+  await start();
+  const { id, title } = page.drawn[0];
+  await press(`edit-${id}`);
+  editor().title.type("My draft");
+
+  await press("metrics-cancel");
+
+  expect(editor()).toBeNull();
+  expect(page.drawn[0]).toMatchObject({ id, title });
+  expect(shown()).not.toContain("My draft");
+  expect(await exists(join(home, "dashboards/metrics/usage.json"))).toBe(false);
+});
+
 test("undo keeps the draft of another chart, and closes the editor of the chart that it puts back", async () => {
   await start();
   await press(`edit-${page.drawn[0].id}`);
