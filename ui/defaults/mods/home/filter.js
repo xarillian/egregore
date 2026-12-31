@@ -1,0 +1,261 @@
+// The Filter panel over the queue: the `[pickup]` table of one project, which says which issues egregore takes. It drafts
+// and saves as the Config page does.
+import { div } from "gpui-kit";
+import { h_flex, Input, v_flex } from "gpui-base";
+import { icon, mark } from "./controls.js";
+import { drafting } from "./drafting.js";
+import { pressable } from "./item.js";
+import { Matches } from "./matches.js";
+import { flag, iconButton } from "./menus.js";
+import {
+  assignees, everything, flipped, hasFilter, labelsLeft, leftToAdd, people, shownRows, withAssignee, withKey,
+} from "./pickup.js";
+import { issuePriorities, tracker } from "./settings.js";
+
+const PICKUP = ["pickup"];
+const PENDING = 0.5;
+// The share of the page that the panel may take before it scrolls, so that the queue stays in view.
+const MOST = 0.48;
+
+export class FilterPanel extends drafting(Object) {
+  // `page` is the Home page, which gives the panel its keyboard handle and its menu.
+  constructor(page, cx) {
+    super();
+    this.page = page;
+    this.handle = page.handle;
+    this.project = null;
+    // The condition that was added last. Its row shows before it has a value.
+    this.added = null;
+    this.matches = new Matches();
+    this.startDrafting(cx);
+  }
+
+  get height() {
+    return this.page.height;
+  }
+
+  get isOpen() {
+    return this.page.panel === "filter";
+  }
+
+  // ---------- The filter ----------
+
+  get projects() {
+    return this.v.places().map(({ project }) => project).filter((project) => project !== null);
+  }
+
+  get pickup() {
+    return this.v.table(this.project, PICKUP);
+  }
+
+  get saved() {
+    return this.v.tableInFile(this.project, PICKUP);
+  }
+
+  put(pickup) {
+    this.v.setTable(this.project, PICKUP, pickup);
+  }
+
+  set(key, value) {
+    this.put(withKey(this.pickup, key, value));
+  }
+
+  flip(key, item) {
+    this.set(key, flipped(this.pickup[key] ?? [], item, this.saved[key]));
+  }
+
+  // Takes a typed item once: typing it again does not take it out.
+  add(key, item) {
+    if (!(this.pickup[key] ?? []).includes(item)) this.flip(key, item);
+  }
+
+  flipAssignee(id) {
+    this.put(withAssignee(this.pickup, flipped(assignees(this.pickup), id, this.saved.assignee), this.saved));
+  }
+
+  show(project) {
+    if (project === this.project) return;
+    this.project = project;
+    this.added = null;
+  }
+
+  // ---------- Reading ----------
+
+  // Reads the config files while the panel needs them. The first read tells whether there is a project to filter.
+  read() {
+    const open = this.takeOpen("home.filter");
+    if (open) this.page.showPanel("filter");
+    const isNeeded = this.isOpen || this.savebar.isShown;
+    if (isNeeded || !this.projects.length) this.beginDraw();
+    else this.fields.begin();
+    if (this.projects.includes(open?.project)) this.show(open.project);
+    if (!this.projects.includes(this.project)) this.show(this.projects[0] ?? null);
+  }
+
+  finishDraw(cx) {
+    super.finishDraw(cx);
+    if (this.isOpen && this.project !== null && !this.error) this.matches.ask(this.project, this.pickup, this.page.isRunning, cx);
+    else this.matches.forget();
+  }
+
+  // Why the manifest cannot be read. A draft that is refused leaves the rows, so that it can be corrected.
+  get error() {
+    return this.v.livePlace(this.project)?.error ?? null;
+  }
+
+  // ---------- Drawing ----------
+
+  // A press of `act`, after what is typed in a box is taken.
+  pressed(id, act) {
+    return pressable(this.t, id, "enabled", (cx) => this.press(act, cx));
+  }
+
+  chip(id, name, isOn, act) {
+    return flag(this.t, "switch", isOn, this.pressed(`filter-${id}`, act).child(name));
+  }
+
+  removable(id, name, act) {
+    const { t } = this;
+    return this.pressed(`filter-${id}`, act).px(6).py(1).text_size(14).max_w("100%").accessibility_label(`Remove ${name}`)
+      .bg(t.background).hover((s) => s.bg(t.hover)).child(`${name} ×`);
+  }
+
+  // A button that opens a menu of `options`. Nothing opens while there is nothing to pick, such as before the tracker answers.
+  menu(id, { shown, label, options, picked, choose }) {
+    const { t } = this;
+    const isReady = this.matches.choices !== null && options.length > 0;
+    const trigger = pressable(t, `filter-${id}`, isReady ? "enabled" : "disabled", () => {}).px(6).py(1).text_size(14).accessibility_label(label)
+      .bg(t.background).when(isReady, (el) => el.hover((s) => s.bg(t.hover)))
+      .child(h_flex().items_center().gap(6).child(shown).child(icon("down", 12)));
+    if (!isReady) return trigger;
+    return this.page.menu.under(t, trigger, { id: `filter-${id}`, options, picked, choose: (option, cx) => this.press(() => choose(option), cx) }, "top_left");
+  }
+
+  // A box of text. With `adds` it is empty again after Enter.
+  box(id, { label, ...spec }) {
+    const { t } = this;
+    const state = this.fields.ask(`filter-${id}`, spec);
+    return div().id(`filter-${id}`).flex_1().min_w(120).px(8).py(3).bg(t.background).text_size(14).cursor_text()
+      .child(state ? Input.new(state).w_full().text_size(14).text_color(t.foreground).accessibility_label(label) : spec.value || " ");
+  }
+
+  // A box that adds what is typed, for when the tracker does not say what there is.
+  adder(id, label, add) {
+    return this.box(id, { label, value: "", placeholder: label, adds: true, commit: (text) => { if (text.trim()) add(text.trim()); } });
+  }
+
+  get isWithoutChoices() {
+    return this.matches.choicesError !== null;
+  }
+
+  some(key, known) {
+    const picked = this.pickup[key] ?? [];
+    const names = [...known, ...picked.filter((name) => !known.includes(name))];
+    return [
+      this.chip(`${key}-any`, "Any", !picked.length, () => this.set(key, null)),
+      ...names.map((name) => this.chip(`${key}-${name}`, name, picked.includes(name), () => this.flip(key, name))),
+    ];
+  }
+
+  labels(key, label) {
+    const { matches, pickup } = this;
+    const add = (name) => this.add(key, name);
+    const left = labelsLeft(matches.choices?.labels ?? [], pickup, issuePriorities(this.v, this.project));
+    return [
+      ...(pickup[key] ?? []).map((name) => this.removable(`${key}-${name}`, name, () => this.flip(key, name))),
+      this.isWithoutChoices ? this.adder(`${key}-add`, label, add)
+        : this.menu(`${key}-add`, { shown: "Add", label, options: left.map((id) => ({ id, name: id })), choose: add }),
+    ];
+  }
+
+  creator() {
+    const { matches, pickup } = this;
+    const { creator = "" } = pickup;
+    if (this.isWithoutChoices) return [this.box("creator", { label: "Opened by", value: creator, placeholder: "Anyone", commit: (text) => this.set("creator", text.trim()) })];
+    const known = matches.choices?.creators ?? [];
+    const names = creator && !known.includes(creator) ? [creator, ...known] : known;
+    const options = [{ id: "", name: "Anyone" }, ...names.map((id) => ({ id, name: id }))];
+    return [this.menu("creator", { shown: creator || "Anyone", label: "Opened by", options, picked: creator, choose: (name) => this.set("creator", name) })];
+  }
+
+  assignee() {
+    const picked = assignees(this.pickup);
+    return people(this.pickup).map(({ id, name, isUser }) => isUser
+      ? this.removable(`assignee-${id}`, name, () => this.flipAssignee(id))
+      : this.chip(`assignee-${id}`, name, picked.includes(id), () => this.flipAssignee(id)));
+  }
+
+  text(key, label, placeholder) {
+    return [this.box(key, { label, value: this.pickup[key] ?? "", placeholder, commit: (text) => this.set(key, text.trim()) })];
+  }
+
+  status() {
+    const known = this.some("status", this.matches.choices?.statuses ?? []);
+    if (!this.isWithoutChoices) return known;
+    return [...known, this.adder("status-add", "Status", (name) => this.add("status", name))];
+  }
+
+  row({ key, name }) {
+    const drawn = {
+      priority: () => this.some("priority", issuePriorities(this.v, this.project)),
+      labels: () => this.labels("labels", "With label"),
+      exclude_labels: () => this.labels("exclude_labels", "Without label"),
+      status: () => this.status(),
+      creator: () => this.creator(),
+      assignee: () => this.assignee(),
+      raw: () => this.text("raw", "Tracker search", 'milestone:"v2"'),
+      project: () => this.text("project", "Project", "owner/number"),
+    };
+    return h_flex().id(`filter-row-${key}`).w_full().items_center()
+      .child(div().w(84).flex_none().text_color(this.t.muted).child(name))
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(drawn[key]()));
+  }
+
+  // Which projects there are, with a mark at each that egregore does not start.
+  places() {
+    const { t } = this;
+    const tab = (project) => {
+      const isOn = project === this.project;
+      const isStarted = hasFilter(this.v.table(project, PICKUP));
+      return flag(t, "tab", isOn, this.pressed(`filter-project-${project}`, () => this.show(project))
+        .when(!isStarted, (el) => el.accessibility_label(`${this.shortName(project)}, no filter`))
+        .child(h_flex().items_center().gap(6).when(!isStarted, (el) => el.child(mark(t, "you"))).child(this.shortName(project))));
+    };
+    return h_flex().id("filter-projects").w_full().flex_wrap().gap(4).pb(6).border_b(1).border_color(t.border).children(this.projects.map(tab));
+  }
+
+  bar(pickup) {
+    const { t } = this;
+    const { text, isPending } = hasFilter(pickup) ? this.matches.shown() : { text: "egregore will not start until this has a filter.", isPending: false };
+    const isOn = pickup.unfiltered === true;
+    const left = leftToAdd(pickup, tracker(this.v, this.project), this.added).map(({ key, adds }) => ({ id: key, name: adds }));
+    const add = iconButton(t, "filter-add", { icon: "plus", label: "Add a condition", fill: t.background }, () => {}).px(6).py(2);
+    const adding = { id: "filter-add", options: left, choose: (key, cx) => this.press(() => { this.added = key; }, cx) };
+    return h_flex().w_full().items_center().gap(8)
+      .child(div().id("filter-matches").flex_1().min_w(0).text_color(t.muted).when(isPending, (el) => el.opacity(PENDING)).child(text))
+      .child(this.chip("everything", "Everything", isOn, () => this.put(everything(pickup, !isOn))))
+      .when(left.length > 0, (el) => el.child(this.page.menu.under(t, add, adding, "top_right")));
+  }
+
+  content() {
+    if (this.error) return [div().id("filter-error").w_full().text_color(this.t.red_text).child(this.error)];
+    const { pickup } = this;
+    return [this.bar(pickup), ...shownRows(pickup, tracker(this.v, this.project), this.added).map((condition) => this.row(condition))];
+  }
+
+  panel() {
+    return v_flex().id("queue-filter-panel").mx(14).mb(10).px(12).py(10).gap(8).bg(this.t.raised)
+      .when(!this.page.narrow && this.height > 0, (el) => el.max_h(Math.round(this.height * MOST)).overflow_y_scroll())
+      .child(this.places())
+      .children(this.content());
+  }
+
+  // The panel while it is open, and the bar that saves for as long as something waits in it.
+  draw() {
+    this.fields.wake?.();
+    return [
+      ...(this.isOpen && this.project !== null ? [this.panel()] : []),
+      ...(this.savebar.isShown ? [div().w_full().pb(10).child(this.savebar.draw())] : []),
+    ];
+  }
+}

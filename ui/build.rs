@@ -11,12 +11,13 @@ use std::path::Path;
 
 /// The files of one mod that another mod uses too, as source, target, and files. A mod can only import from its own
 /// folder.
-const SHARED_FILES: [(&str, &str, &[&str]); 5] = [
+const SHARED_FILES: [(&str, &str, &[&str]); 6] = [
     ("inbox", "item", THREAD_FILES),
     ("inbox", "home", THREAD_FILES),
     ("item", "home", &["drawing.js", "work.js"]),
     ("sheet-pane", "home", &["banner.js"]),
     ("config", "archons", CONFIG_FILES),
+    ("config", "home", DRAFT_FILES),
 ];
 
 /// The files that draw and answer a thread of the Inbox.
@@ -26,6 +27,7 @@ const THREAD_FILES: &[&str] = &["answering.js", "item.js", "items.js", "mentions
 /// page's folder.
 const CONFIG_FILES: &[&str] = &[
     "controls.js",
+    "drafting.js",
     "fields.js",
     "library.js",
     "models.js",
@@ -36,6 +38,10 @@ const CONFIG_FILES: &[&str] = &[
     "shipped.js",
     "values.js",
 ];
+
+/// The files that draft and save a change of a config file, for the Filter panel of Home.
+const DRAFT_FILES: &[&str] =
+    &["controls.js", "drafting.js", "fields.js", "library.js", "savebar.js", "settings.js", "shipped.js", "values.js"];
 
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();

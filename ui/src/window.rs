@@ -11173,6 +11173,8 @@ export default class Probe extends View {
     #[cfg(unix)]
     include!("window/home_tests.rs");
     #[cfg(unix)]
+    include!("window/filter_tests.rs");
+    #[cfg(unix)]
     include!("window/archons_page_tests.rs");
     #[cfg(unix)]
     include!("window/metrics_tests.rs");
