@@ -71,15 +71,17 @@ fn has_passed(state_dir: &Path) -> io::Result<bool> {
     Ok(fs::read_to_string(state_dir.join("egregore/daemon.log"))?.contains("list terminals"))
 }
 
-/// Runs `egregore daemon serve --once` over one GitLab project `acme/billing` whose manifest holds `queue` after its tables,
-/// returning stderr and whether the daemon logged a pass.
-fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
+const MAINTAINER: &str = "maintainer = \"austin\"\n";
+
+/// Runs `egregore daemon serve --once` over one GitLab project `acme/billing` whose manifest holds `maintainer` in
+/// `[tracker]` and `queue` after its tables, returning stderr and whether the daemon logged a pass.
+fn run_billing(maintainer: &str, queue: &str) -> io::Result<(bool, String, bool)> {
     let dir = ScratchDir::new()?;
     let project = dir.0.join("billing");
     fs::create_dir_all(project.join(".agents"))?;
     let manifest = format!(
         "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
-         [tracker]\nkind = \"gitlab\"\n\n{queue}"
+         [tracker]\nkind = \"gitlab\"\n{maintainer}\n{queue}"
     );
     fs::write(project.join(".agents/egregore.toml"), manifest)?;
     let config_path = dir.0.join("config.toml");
@@ -107,7 +109,7 @@ fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
 
 #[test]
 fn run_once_refuses_a_project_without_a_queue_section_before_any_pass() {
-    let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
+    let (succeeded, stderr, passed) = run_billing(MAINTAINER, "").expect("run egregore");
 
     assert!(!succeeded);
     assert!(stderr.contains("egregore starts no project while any manifest lacks [queue]"), "{stderr}");
@@ -117,10 +119,19 @@ fn run_once_refuses_a_project_without_a_queue_section_before_any_pass() {
 
 #[test]
 fn run_once_gets_past_the_gate_when_the_project_takes_every_issue() {
-    let (_succeeded, stderr, passed) = run_billing("[queue]\nunfiltered = true\n").expect("run egregore");
+    let (_succeeded, stderr, passed) = run_billing(MAINTAINER, "[queue]\nunfiltered = true\n").expect("run egregore");
 
     assert!(!stderr.contains("[queue]"), "{stderr}");
     assert!(passed, "the daemon starts a pass");
+}
+
+#[test]
+fn run_once_refuses_a_gitlab_project_without_a_maintainer_before_any_pass() {
+    let (succeeded, stderr, passed) = run_billing("", "[queue]\nunfiltered = true\n").expect("run egregore");
+
+    assert!(!succeeded);
+    assert!(stderr.contains("acme/billing: tracker.maintainer is required"), "{stderr}");
+    assert!(!passed, "the daemon logs no pass");
 }
 
 #[test]

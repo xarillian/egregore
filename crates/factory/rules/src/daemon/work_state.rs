@@ -308,6 +308,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         let listed = project.listed_issue(issue);
         let claimed_now = world.is_issue_claimed(repo, issue);
         let claimed = claimed_now || listed.is_some_and(|listed| listed.stage.is_claimed());
+        let dispatched = claimed_now || listed.is_some_and(|listed| world.is_dispatched(project, listed));
         // The snapshot still lists the stage that the issue left, so only the next pass can say where it is.
         let left_queue = world.has_left_triage_stage(repo, issue);
         let queued = listed.filter(|_| !claimed && !left_queue && !issues.underway.contains(issue));
@@ -328,7 +329,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             || (claimed_now && project.spec_enabled)
         {
             (Step::Spec, self.agent_waits(issues, issue, Condition::WritingSpec))
-        } else if claimed {
+        } else if claimed && dispatched {
             (Step::Implementation, self.agent_waits(issues, issue, Condition::Implementing))
         } else {
             return None;

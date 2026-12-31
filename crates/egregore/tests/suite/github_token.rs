@@ -32,7 +32,10 @@ impl Scratch {
             fs::remove_dir_all(&path)?;
         }
         fs::create_dir_all(path.join(".agents"))?;
-        fs::write(path.join(".agents/egregore.toml"), "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
+        fs::write(
+            path.join(".agents/egregore.toml"),
+            "default_branch = \"main\"\n\n[tracker]\nmaintainer = \"austin\"\n\n[queue]\nunfiltered = true\n",
+        )?;
         fs::write(path.join("config.toml"), "")?;
         fs::write(path.join("body.md"), "Body.\n")?;
         Ok(Self { path })

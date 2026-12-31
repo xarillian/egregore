@@ -126,7 +126,7 @@ struct RawTrackerConfig {
     closed_state: Option<String>,
     /// The five Linear states as one table, in place of the `*_state` keys.
     states: Option<RawLinearStates>,
-    /// The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner.
+    /// The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. The daemon requires it.
     maintainer: Option<String>,
 }
 

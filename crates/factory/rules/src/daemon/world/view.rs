@@ -548,6 +548,18 @@ impl<'a> WorldView<'a> {
         self.ledger.fingerprints.get(&key).or_else(|| self.overlay.minted.get(&key))
     }
 
+    /// Returns whether egregore dispatched `issue` of `project`: the ledger holds its fingerprint or its claim, a live
+    /// agent is labelled with it, or its branch has a managed worktree. The claimed stage alone does not show that, since
+    /// a person can move an issue there.
+    #[must_use]
+    pub fn is_dispatched(&self, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+        let (repo, id) = (&project.repo, &issue.issue_id);
+        self.is_issue_claimed(repo, id)
+            || self.issue_fingerprint(repo, id).is_some()
+            || self.agents_labelled(repo, id).next().is_some()
+            || project.worktrees.as_slice().iter().any(|state| state.worktree.branch == issue.branch())
+    }
+
     /// Returns the issue in `repo` that `fingerprint` is stored or was minted for, with the stored fingerprint.
     pub(crate) fn fingerprint_owner(
         &self,

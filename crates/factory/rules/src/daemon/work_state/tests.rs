@@ -507,6 +507,23 @@ fn a_claimed_issue_no_agent_runs_waits_on_the_live_aeon_and_else_on_the_operator
 }
 
 #[test]
+fn a_claimed_issue_that_egregore_never_dispatched_has_no_state() {
+    let by_a_person = Scene::of(project(vec![issue(5, Stage::InProgress)]));
+
+    let state = by_a_person.view_at(NOW, |view| state_of(view, &repo(), &IssueId::GitHub(5)));
+
+    assert_eq!(state, None);
+}
+
+#[test]
+fn a_claimed_issue_without_a_fingerprint_is_implementing_while_its_branch_has_a_managed_worktree() {
+    let mut scene = Scene::of(project(vec![issue(5, Stage::InProgress)]));
+    scene.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::None)]);
+
+    assert_eq!(scene.state().step, Step::Implementation);
+}
+
+#[test]
 fn an_errored_agent_waits_on_the_live_aeon_and_else_on_the_operator() {
     let with_aeon = Scene::claimed().agent("implement", "error").terminal(aeon());
     let without = Scene::claimed().agent("implement", "error");

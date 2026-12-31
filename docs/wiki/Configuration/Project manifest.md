@@ -40,7 +40,8 @@ kind = "github" # "github" | "gitlab" | "linear"
 # claimed_state = "In Progress" # an agent is working on it
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
-# maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore daemon run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
+# Required on every tracker: without it, `egregore daemon run` refuses to start and `egregore diagnose` fails.
+maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand.
 
 [queue]
 # Required for `egregore daemon run`. Which unclaimed issues the daemon may list; see [[Queue filter]].
@@ -310,7 +311,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `tracker.closed_state` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |
 | `tracker.host` | string |  | Forgejo host URL. Defaults to the `[forge]` host when unset. |
 | `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`, `forgejo`. |
-| `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner. |
+| `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. The daemon requires it. |
 | `tracker.not_ready_state` | string |  | Where an issue that is not ready for an agent waits: a GitHub status, a GitLab label, or a Linear state. Defaults to `Backlog` on GitHub, `egregore:under-specified` on GitLab, and `Todo` on Linear. Forgejo does not read it. |
 | `tracker.ready_state` | string |  | Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`. |
 | `tracker.states` | table |  | The five Linear states as one table, in place of the `*_state` keys. |

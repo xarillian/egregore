@@ -1,6 +1,6 @@
 //! What `egregore status` shows of the issues past the queue.
 
-use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
+use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _, Stage};
 use egregore_factory_workflows::status::collect_status;
 
 use crate::mentions::{reply_on_thread_about, resting_in_other};
@@ -38,6 +38,30 @@ fn status_shows_each_issue_past_the_queue_and_what_it_waits_for() -> TestResult 
     assert!(agents.len() == 1 && agents.iter().all(resting), "{agents:?}");
     let queue = "  Queue for acme/app: 1 open issue passes the filter.".to_owned();
     assert!(lines.contains(&queue), "{lines:?}");
+    Ok(())
+}
+
+#[test]
+fn status_calls_an_issue_stalled_only_when_egregore_started_an_agent_on_it_that_is_gone() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no implementation agent")?;
+    factory.herdr.close(&agent);
+    factory.app.file(43, "Watch the manifest");
+    factory.app.tracker.change(43, |issue| issue.stage = Stage::InProgress);
+
+    // Execute
+    let status = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, 1_060)?;
+    let lines = status.lines();
+
+    // Assert
+    let stalled = section(&lines, "acme/app", "Stalled");
+    let [lost] = &stalled[..] else { return Err(format!("{stalled:?}").into()) };
+    assert!(lost.starts_with("    #42 Load the manifest: egregore started it, but no agent runs it"), "{lost}");
+    let not_in_progress = section(&lines, "acme/app", "Not in progress");
+    assert_eq!(not_in_progress, ["    #43 Watch the manifest: no agent is working on it"]);
     Ok(())
 }
 

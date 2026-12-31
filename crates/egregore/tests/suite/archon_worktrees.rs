@@ -158,7 +158,7 @@ fn add_checkout(root: &Path, name: &str, host: &str) -> TestResult {
     let path = root.join(name);
     fs::create_dir_all(path.join(".agents"))?;
     let manifest = format!(
-        "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n[tracker]\nkind = \"gitlab\"\n[queue]\nunfiltered = true\n"
+        "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n[tracker]\nkind = \"gitlab\"\nmaintainer = \"austin\"\n[queue]\nunfiltered = true\n"
     );
     fs::write(path.join(".agents/egregore.toml"), manifest)?;
     git(root, &["init", "--quiet", "--bare", "-b", "main", &format!("{name}.git")])?;

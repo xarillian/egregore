@@ -110,7 +110,7 @@ A rubric a decision model judges against a change's diff. Lints advise before a 
 
 ## Maintainer
 
-The repository owner. Only the maintainer skips issue triage or signs off a pull request.
+The person that `[tracker] maintainer` names. Only the maintainer skips issue triage or signs off a pull request.
 
 ## Manifest
 

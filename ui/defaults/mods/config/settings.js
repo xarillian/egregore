@@ -57,7 +57,7 @@ const GENERAL = (v, p) => [
   s("Run before removing a worktree", "worktree.teardown_cmd", "cmd", null, { hint: "docker compose down", help: "Each agent works in its own copy of the project, called a worktree. After the change is merged or closed, egregore runs this command in the worktree and then deletes it. Use it to stop what the agent left running, such as Docker containers." }),
   ...(p === null ? [] : [
     tracker(v, p) === "forgejo" && s("Issues address", "tracker.host", "text", null, { help: "The address of the Forgejo server that holds the issues. If you do not set one, egregore uses the code address." }),
-    s("Maintainer", "tracker.maintainer", "text", null, { help: isLinear(v, p) ? "Your Linear email or name. Only your moves to ready count, and Linear needs this setting." : "Your login. Only your moves to ready count. If you do not set one, egregore uses the owner of the repository." }),
+    s("Maintainer", "tracker.maintainer", "text", null, { help: (isLinear(v, p) ? "Your Linear email or name." : "Your username.") + " egregore uses it to tell your issues from other people's, and only your moves to ready count. The daemon does not start without it." }),
     isLinear(v, p) && state(v, p, "triage", "Status for issue triage", "Queued", "egregore triages issues that have this status."),
     isLinear(v, p) && state(v, p, "ready", "Status for ready issues", "Agent Queue", "egregore gives an issue this status when it passes issue triage, and starts agents on issues that have it."),
     isLinear(v, p) && state(v, p, "claimed", "Status for issues in progress", "In Progress", "egregore gives an issue this status while an agent works on it."),

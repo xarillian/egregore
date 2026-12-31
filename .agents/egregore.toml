@@ -4,6 +4,7 @@ verify_cmd = ["cargo", "xtask", "check"]
 
 [tracker]
 kind = "github"
+maintainer = "xarillian"
 
 [spec]
 enabled = true

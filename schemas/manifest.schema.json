@@ -1158,7 +1158,7 @@
           ]
         },
         "maintainer": {
-          "description": "The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner.",
+          "description": "The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. The daemon requires it.",
           "type": [
             "string",
             "null"

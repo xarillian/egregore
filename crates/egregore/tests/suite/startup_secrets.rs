@@ -33,7 +33,7 @@ impl Machine {
             project.join(".agents/egregore.toml"),
             format!(
                 "default_branch = \"main\"\n\n[forge]\nkind = \"{kind}\"\nhost = \"http://127.0.0.1:9\"\n\n\
-                 [tracker]\nkind = \"{kind}\"\n\n[classifier]\nbackend = \"harness\"\n\n[queue]\nunfiltered = true\n"
+                 [tracker]\nkind = \"{kind}\"\nmaintainer = \"austin\"\n\n[classifier]\nbackend = \"harness\"\n\n[queue]\nunfiltered = true\n"
             ),
         )?;
         fs::write(
