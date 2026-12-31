@@ -1,4 +1,4 @@
-//! How long the daemon holds a board answer before it applies it, as `undo_secs` sets it.
+//! How long the operator can undo a change from the window, as `undo_secs` sets it.
 
 use std::time::Duration;
 
@@ -9,13 +9,13 @@ use crate::error::{Error, Result};
 
 const DEFAULT_SECS: u64 = 8;
 
-/// Seconds the operator has to undo a reply or an answer on the board, from 5 to 10.
+/// Seconds the operator has to undo a change from the window, from 5 to 10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(try_from = "u64", into = "u64")]
-#[schemars(extend("minimum" = UndoTime::LEAST, "maximum" = UndoTime::MOST))]
-pub struct UndoTime(u64);
+#[schemars(extend("minimum" = UndoSecs::LEAST, "maximum" = UndoSecs::MOST))]
+pub struct UndoSecs(u64);
 
-impl UndoTime {
+impl UndoSecs {
     pub const LEAST: u64 = 5;
     pub const MOST: u64 = 10;
 
@@ -25,13 +25,13 @@ impl UndoTime {
     }
 }
 
-impl Default for UndoTime {
+impl Default for UndoSecs {
     fn default() -> Self {
         Self(DEFAULT_SECS)
     }
 }
 
-impl TryFrom<u64> for UndoTime {
+impl TryFrom<u64> for UndoSecs {
     type Error = Error;
 
     fn try_from(secs: u64) -> Result<Self> {
@@ -43,8 +43,8 @@ impl TryFrom<u64> for UndoTime {
     }
 }
 
-impl From<UndoTime> for u64 {
-    fn from(time: UndoTime) -> Self {
+impl From<UndoSecs> for u64 {
+    fn from(time: UndoSecs) -> Self {
         time.0
     }
 }

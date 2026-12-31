@@ -1,4 +1,5 @@
-//! The clock that undo times end by, and RFC 3339 timestamps, the form the ledger, the board, and memory store times in.
+//! Undo times and the clock that they end by, and RFC 3339 timestamps, the form the ledger, the board, and memory store
+//! times in.
 
 use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,6 +20,44 @@ pub fn now_ms() -> u64 {
 #[must_use]
 pub fn as_ms(length: Duration) -> u64 {
     u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The time in which a change can be undone, in milliseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoTime {
+    pub from_ms: u64,
+    pub length_ms: u64,
+}
+
+impl UndoTime {
+    /// Returns an undo time of `length` that starts now.
+    #[must_use]
+    pub fn starting_now(length: Duration) -> Self {
+        Self { from_ms: now_ms(), length_ms: as_ms(length) }
+    }
+
+    /// Returns the undo time of a stored change, which has its end and its length.
+    #[must_use]
+    pub const fn ending_at(until_ms: u64, length_ms: u64) -> Self {
+        Self { from_ms: until_ms.saturating_sub(length_ms), length_ms }
+    }
+
+    #[must_use]
+    pub const fn until_ms(self) -> u64 {
+        self.from_ms.saturating_add(self.length_ms)
+    }
+
+    /// Returns when the change is made, in Unix epoch seconds.
+    #[must_use]
+    pub const fn from_secs(self) -> u64 {
+        self.from_ms / 1_000
+    }
+}
+
+/// Returns the first whole second, since the Unix epoch, at which an undo time that ends at `until_ms` is over.
+#[must_use]
+pub const fn undo_over_at_secs(until_ms: u64) -> u64 {
+    until_ms.div_ceil(1_000)
 }
 
 /// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
@@ -65,7 +104,7 @@ mod tests {
     use jiff::tz::{TimeZone, offset};
     use proptest::prelude::*;
 
-    use super::{as_ms, local_datetime, now_ms, parse_rfc3339_epoch_secs, rfc3339_utc};
+    use super::{UndoTime, as_ms, local_datetime, now_ms, parse_rfc3339_epoch_secs, rfc3339_utc, undo_over_at_secs};
 
     proptest! {
         #[test]
@@ -74,6 +113,21 @@ mod tests {
 
             prop_assert_eq!(parse_rfc3339_epoch_secs(&formatted), Some(secs));
         }
+    }
+
+    #[test]
+    fn an_undo_time_starts_in_the_second_of_its_change_and_is_over_in_the_second_after_its_end() {
+        // Setup
+        let undo = UndoTime { from_ms: 900_500, length_ms: 10_000 };
+
+        // Execute
+        let times = (undo.from_secs(), undo.until_ms(), undo_over_at_secs(undo.until_ms()));
+        let stored = UndoTime::ending_at(undo.until_ms(), undo.length_ms);
+
+        // Assert
+        assert_eq!(times, (900, 910_500, 911));
+        assert_eq!(undo_over_at_secs(910_000), 910);
+        assert_eq!(stored, undo);
     }
 
     #[test]

@@ -86,9 +86,7 @@ fn checked_session(
     transcript: &str,
 ) -> Result<ReportedSession> {
     let refused = |why: String| Err(Error::Validation(why));
-    let Some(harness) = HarnessKind::named(harness) else {
-        return refused(format!("`{harness}` is no harness that Egregore knows"));
-    };
+    let harness = HarnessKind::require_named(harness)?;
     if !names_a_session(session_id) || !names_a_session(root_session_id) {
         return refused(format!(
             "a session ID has 1 to {MAX_ID_BYTES} letters, digits, `-`, or `_`, and does not start with `-`"

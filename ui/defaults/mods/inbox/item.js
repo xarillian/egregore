@@ -334,7 +334,7 @@ function replyField(t, item, page) {
 }
 
 // The bar below an item, which holds its answers.
-export const barFrame = (t, page) =>
+const barFrame = (t, page) =>
   h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
     .px(page.barPadding);
 

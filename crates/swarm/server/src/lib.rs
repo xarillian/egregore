@@ -15,7 +15,7 @@ pub use capabilities::{
 };
 pub use handle::{
     Clock, DueArchonsHook, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PausedAgentCheck, PollingHook,
-    ResumeHook, SendHook, StopRequestLister, SwarmHandle, TerminalLister, UndoTime,
+    ResumeHook, SendHook, StopRequestLister, SwarmHandle, TerminalLister, UndoLength,
 };
 pub use persistent::{ArchonSwarmBackend, NextWakeHook, OpenTerminalHook, SwarmStoreBackend, WakeTriggerHook};
 

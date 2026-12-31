@@ -29,7 +29,7 @@ use crate::project_archons::ProjectArchons;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
-use crate::undo::UndoTime;
+use crate::undo::UndoSecs;
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
 pub const DEFAULT_STALL_MINUTES: u64 = 30;
@@ -315,10 +315,11 @@ pub struct DaemonConfig {
     /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
-    /// Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator
-    /// can undo it. Pause and Stop from the window apply at once, and can be undone for as long.
+    /// Seconds in which the operator can undo a change from the window. The daemon holds a reply, an answer, Play, a start
+    /// or a resume of an issue, and a wake of an archon or a message to it until the time ends. Every other change
+    /// applies at once, such as Pause, Stop, and a new key.
     #[serde(default)]
-    pub undo_secs: UndoTime,
+    pub undo_secs: UndoSecs,
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,

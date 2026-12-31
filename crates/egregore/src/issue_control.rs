@@ -12,7 +12,7 @@ use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::issue_control::{
     IssueActionKind, IssueChangeState, IssueOutsideQueue, IssueTriageGate, RecentIssueChange, SlotGate,
 };
-use egregore_contracts::time::{as_ms, now_ms};
+use egregore_contracts::time::{as_ms, now_ms, undo_over_at_secs};
 use egregore_contracts::wire::issue_control::{write_issue_change, write_issue_outside_queue};
 use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::{HarnessLauncher, StopRequest};
@@ -243,7 +243,7 @@ impl IssueControl {
         let (control, id) = (self.clone(), change.id);
         let undo_time = Duration::from_millis(change.undo_ms);
         // A pass compares whole seconds, so it sees the undo time end at the next one.
-        let due_ms = change.undo_until_ms.div_ceil(1_000).saturating_mul(1_000);
+        let due_ms = undo_over_at_secs(change.undo_until_ms).saturating_mul(1_000);
         drop(tokio::task::spawn_local(async move {
             tokio::time::sleep(undo_time).await;
             // The ledger applies all of a change or none of it, so one that failed can be tried again.
@@ -287,7 +287,7 @@ impl IssueControl {
     fn message_agents_of_pause(&self, pause: IssueChange) {
         // An undo can land before the pause sends its messages. Neither may continue an agent that was asked to stop
         // before the pause.
-        let asked_since = pause.undo_until_ms.saturating_sub(pause.undo_ms) / 1_000;
+        let asked_since = UndoTime::ending_at(pause.undo_until_ms, pause.undo_ms).from_secs();
         let control = self.clone();
         drop(tokio::task::spawn_local(async move {
             control.report("message the agents of an issue", control.follow_choice(pause, asked_since).await);
@@ -311,7 +311,7 @@ impl IssueControl {
     }
 
     fn undo_time(&self) -> UndoTime {
-        UndoTime { from_ms: now_ms(), length_ms: self.undo_ms() }
+        UndoTime::starting_now((self.sources.swarm.undo_time)())
     }
 
     fn undo_ms(&self) -> u64 {

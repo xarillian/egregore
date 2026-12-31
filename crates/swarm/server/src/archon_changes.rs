@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::error::{Error, Result, too_late_to_undo};
-use egregore_contracts::time::{as_ms, now_ms};
+use egregore_contracts::time::{UndoTime, now_ms, undo_over_at_secs};
 use egregore_swarm_core::{ArchonAct, MailboxPriority, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource};
 
 use crate::handle::SwarmHandle;
@@ -20,26 +20,6 @@ const MESSAGE_TITLE: &str = "Message from the operator";
 pub(crate) struct ArchonChanges {
     pub(crate) handle: SwarmHandle,
     pub(crate) backend: Arc<dyn ArchonSwarmBackend>,
-}
-
-/// The undo time of one change.
-#[derive(Clone, Copy)]
-struct Undo {
-    time: Duration,
-    ms: u64,
-    until_ms: u64,
-}
-
-impl Undo {
-    fn starting_at(now_ms: u64, time: Duration) -> Self {
-        let ms = as_ms(time);
-        Self { time, ms, until_ms: now_ms.saturating_add(ms) }
-    }
-
-    /// Returns the first whole second, since the epoch, at which the undo time is over.
-    const fn over_at_secs(self) -> u64 {
-        self.until_ms.div_ceil(1_000)
-    }
 }
 
 impl ArchonChanges {
@@ -76,7 +56,7 @@ impl ArchonChanges {
         };
         let queue = move || {
             backend.require_archon(&message.agent_name)?;
-            backend.enqueue_at(&message, undo.over_at_secs())
+            backend.enqueue_at(&message, undo_over_at_secs(undo.until_ms()))
         };
         let (outcome, item) = off_thread(queue).await?;
         match outcome {
@@ -114,31 +94,31 @@ impl ArchonChanges {
         if undone { Ok(()) } else { Err(too_late_to_undo()) }
     }
 
-    fn undo(&self) -> Undo {
-        Undo::starting_at(now_ms(), (self.handle.undo_time)())
+    fn undo(&self) -> UndoTime {
+        UndoTime::starting_now((self.handle.undo_time)())
     }
 
-    fn keep_new(self, agent: &str, act: ArchonAct, undo: Undo) -> Result<u64> {
+    fn keep_new(self, agent: &str, act: ArchonAct, undo: UndoTime) -> Result<u64> {
         self.keep(agent, act, undo)?.ok_or_else(too_late_to_undo)
     }
 
-    fn keep(self, agent: &str, act: ArchonAct, undo: Undo) -> Result<Option<u64>> {
-        let id = self.handle.state.add_archon_change(agent, act, undo.until_ms, undo.ms)?;
+    fn keep(self, agent: &str, act: ArchonAct, undo: UndoTime) -> Result<Option<u64>> {
+        let id = self.handle.state.add_archon_change(agent, act, undo)?;
         if let Some(id) = id {
             drop(tokio::task::spawn_local(self.end_after(id, undo)));
         }
         Ok(id)
     }
 
-    async fn end_after(self, id: u64, undo: Undo) {
-        tokio::time::sleep(undo.time).await;
+    async fn end_after(self, id: u64, undo: UndoTime) {
+        tokio::time::sleep(Duration::from_millis(undo.length_ms)).await;
         let log_failure = Arc::clone(&self.handle.log_failure);
         if let Err(error) = self.end_undo_time(id, undo).await {
             log_failure("deliver to an archon", &error);
         }
     }
 
-    async fn end_undo_time(self, id: u64, undo: Undo) -> Result<()> {
+    async fn end_undo_time(self, id: u64, undo: UndoTime) -> Result<()> {
         let Some((change, act)) = self.handle.state.take_archon_change(id)? else {
             return Ok(());
         };
@@ -149,7 +129,7 @@ impl ArchonChanges {
             }
             ArchonAct::Message { .. } => {
                 // The mailbox counts whole seconds, so wait until the message is due.
-                let due_ms = undo.over_at_secs().saturating_mul(1_000);
+                let due_ms = undo_over_at_secs(undo.until_ms()).saturating_mul(1_000);
                 tokio::time::sleep(Duration::from_millis(due_ms.saturating_sub(now_ms()))).await;
                 (self.handle.wake_due_archons)()
             }
