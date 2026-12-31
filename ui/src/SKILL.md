@@ -20,13 +20,6 @@ prints the built-in command list even without an open window. Do not launch bare
 signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
-`app.check_updates` checks for newer releases on demand, even when automatic
-checks are off. When Settings → Updates finds a version available, use
-`app.download_update` to stage it and `app.update` to restart into it.
-Package-managed cores are checked but updated through their package manager.
-Dismiss a core update error with its × or `overlay.close {id:"core-update-error"}`;
-it stays dismissed until the error changes or the update recovers.
-
 ## Show something when asked
 
 New spaces and tabs are shown immediately: only create them when asked.
@@ -137,9 +130,8 @@ then the current environment stays active. If the selected distribution lacks
 herdr-core, Setup offers to install it there. egregore keeps WSL running after
 closing the window. Switching environments lets the old distro stop.
 `app.restart` saves layout
-documents before relaunching and keeps terminals running; `app.update` requires
-a downloaded update. Local folders, shells, and commands use that distribution,
-while the app home stays on Windows.
+documents before relaunching and keeps terminals running. Local folders, shells,
+and commands use that distribution, while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, egregore creates a tab in that space.

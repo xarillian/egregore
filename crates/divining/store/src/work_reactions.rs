@@ -1,20 +1,21 @@
 //! Reads and writes of `work_reactions`: the operator's pins and dismissals of work that is not on the board.
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::time::UndoTime;
 use egregore_divining_domain::{WorkReaction, WorkReactionKind};
 use rusqlite::{Connection, params};
 
 use crate::held::undo_until;
-use crate::{DbResult, DiviningStore, UndoPeriod, to_i64, to_u64, write_transaction};
+use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
 
 impl DiviningStore {
-    /// Records a reaction to `work` at `revision`, which can be undone for `period`, and returns its id. It replaces an
-    /// earlier `kind` reaction to `work`, so one undo takes back a reaction that was given twice.
+    /// Records a reaction to `work` at `revision`, which can be undone for the time of `undo`, and returns its id. It
+    /// replaces an earlier `kind` reaction to `work`, so one undo takes back a reaction that was given twice.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `work` is empty, and [`Error::Database`] on SQLite failure.
-    pub fn react_to_work(&self, work: &str, revision: &str, kind: WorkReactionKind, period: UndoPeriod) -> Result<u64> {
+    pub fn react_to_work(&self, work: &str, revision: &str, kind: WorkReactionKind, undo: UndoTime) -> Result<u64> {
         if work.is_empty() {
             return Err(Error::Validation("a reaction to work needs the id of the work".to_owned()));
         }
@@ -22,7 +23,7 @@ impl DiviningStore {
         take_off(&tx, work, kind)?;
         tx.execute(
             "INSERT INTO work_reactions (work, revision, kind, undo_until_ms, undo_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![work, revision, kind.as_str(), undo_until(period)?, to_i64(period.undo_ms, "undo_ms")?],
+            params![work, revision, kind.as_str(), undo_until(undo)?, to_i64(undo.length_ms, "undo_ms")?],
         )
         .db()?;
         let id = to_u64(tx.last_insert_rowid(), "work_reactions.id")?;
@@ -99,11 +100,12 @@ fn take_off(conn: &Connection, work: &str, kind: WorkReactionKind) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::time::UndoTime;
     use egregore_divining_domain::WorkReactionKind;
 
-    use crate::{DiviningStore, UndoPeriod};
+    use crate::DiviningStore;
 
-    const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000, undo_ms: 8_000 };
+    const UNDO: UndoTime = UndoTime { from_ms: 10_000, length_ms: 8_000 };
     const ITEM: &str = "issue:acme/app#4";
 
     fn reactions(store: &DiviningStore) -> Vec<(String, WorkReactionKind)> {
@@ -115,8 +117,8 @@ mod tests {
     fn a_reaction_is_undone_within_its_undo_time_and_stays_after_it() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let undone = store.react_to_work(ITEM, "a", WorkReactionKind::Dismiss, PERIOD).expect("dismiss");
-        let kept = store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin");
+        let undone = store.react_to_work(ITEM, "a", WorkReactionKind::Dismiss, UNDO).expect("dismiss");
+        let kept = store.react_to_work(ITEM, "a", WorkReactionKind::Pin, UNDO).expect("pin");
 
         // Execute
         let in_time = store.undo_work_reaction(undone, 17_999);
@@ -135,11 +137,11 @@ mod tests {
     fn one_undo_takes_back_a_reaction_that_was_given_twice() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin");
-        store.react_to_work(ITEM, "a", WorkReactionKind::Dismiss, PERIOD).expect("dismiss");
+        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, UNDO).expect("pin");
+        store.react_to_work(ITEM, "a", WorkReactionKind::Dismiss, UNDO).expect("dismiss");
 
         // Execute
-        let again = store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin again");
+        let again = store.react_to_work(ITEM, "a", WorkReactionKind::Pin, UNDO).expect("pin again");
         store.undo_work_reaction(again, 17_999).expect("undo");
 
         // Assert
@@ -150,9 +152,9 @@ mod tests {
     fn removing_a_pin_takes_it_off_the_item_alone_and_succeeds_when_there_is_none() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin");
-        store.react_to_work(ITEM, "b", WorkReactionKind::Dismiss, PERIOD).expect("dismiss");
-        store.react_to_work("issue:acme/app#5", "c", WorkReactionKind::Pin, PERIOD).expect("pin another");
+        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, UNDO).expect("pin");
+        store.react_to_work(ITEM, "b", WorkReactionKind::Dismiss, UNDO).expect("dismiss");
+        store.react_to_work("issue:acme/app#5", "c", WorkReactionKind::Pin, UNDO).expect("pin another");
 
         // Execute
         let removed = store.remove_work_reaction(ITEM, WorkReactionKind::Pin);

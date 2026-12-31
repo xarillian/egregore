@@ -5,6 +5,7 @@ use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use egregore_contracts::time::UndoTime;
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
     ActivityMark, AgentReadings, AgentSession, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo,
@@ -216,12 +217,7 @@ impl InMemorySwarmState {
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn change_polling(
-        &self,
-        to: DaemonPollingState,
-        undo_until_ms: u64,
-        undo_ms: u64,
-    ) -> Result<Option<PollingUndo>> {
+    pub fn change_polling(&self, to: DaemonPollingState, undo: UndoTime) -> Result<Option<PollingUndo>> {
         let mut inner = self.lock()?;
         let from = inner.polling.state;
         if from == to {
@@ -232,13 +228,14 @@ impl InMemorySwarmState {
             return Ok(None);
         }
         inner.last_polling_undo_id += 1;
-        let undo = PollingUndo { id: inner.last_polling_undo_id, from, to, undo_until_ms, undo_ms };
-        inner.polling_undo = Some(undo);
-        if !undo.waits() {
+        let (undo_until_ms, undo_ms) = (undo.until_ms(), undo.length_ms);
+        let change = PollingUndo { id: inner.last_polling_undo_id, from, to, undo_until_ms, undo_ms };
+        inner.polling_undo = Some(change);
+        if !change.waits() {
             inner.poll(to);
         }
         drop(inner);
-        Ok(Some(undo))
+        Ok(Some(change))
     }
 
     /// Returns the polling state in force, with the change that can still be undone.
@@ -287,13 +284,7 @@ impl InMemorySwarmState {
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn add_archon_change(
-        &self,
-        agent: &str,
-        act: ArchonAct,
-        undo_until_ms: u64,
-        undo_ms: u64,
-    ) -> Result<Option<u64>> {
+    pub fn add_archon_change(&self, agent: &str, act: ArchonAct, undo: UndoTime) -> Result<Option<u64>> {
         let mut inner = self.lock()?;
         let waits = |(change, held): &(ArchonChange, ArchonAct)| change.agent == agent && *held == ArchonAct::Wake;
         if act == ArchonAct::Wake && inner.archon_changes.iter().any(waits) {
@@ -301,6 +292,7 @@ impl InMemorySwarmState {
         }
         inner.last_archon_change_id += 1;
         let id = inner.last_archon_change_id;
+        let (undo_until_ms, undo_ms) = (undo.until_ms(), undo.length_ms);
         let change = ArchonChange { id, kind: act.kind(), agent: agent.to_owned(), undo_until_ms, undo_ms };
         inner.archon_changes.push((change, act));
         drop(inner);
@@ -660,6 +652,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use egregore_contracts::time::UndoTime;
     use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
     use egregore_contracts::{
         ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
@@ -670,6 +663,10 @@ pub(crate) mod tests {
     use proptest::sample::select;
 
     use super::{ArchonAct, InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
+
+    const UNDO: UndoTime = UndoTime { from_ms: 4_000, length_ms: 5_000 };
+    const FIRST_UNDO: UndoTime = UndoTime { from_ms: 0, length_ms: 10 };
+    const SECOND_UNDO: UndoTime = UndoTime { from_ms: 10, length_ms: 10 };
 
     pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
@@ -709,7 +706,7 @@ pub(crate) mod tests {
                 // Execute
                 match step {
                     Step::Set(to) => state.set_polling_state(to).expect("set"),
-                    Step::Change(to) => drop(state.change_polling(to, 10, 10).expect("change")),
+                    Step::Change(to) => drop(state.change_polling(to, FIRST_UNDO).expect("change")),
                     Step::Undo(id) => drop(state.undo_polling(id)),
                     Step::End(id) => state.end_polling_undo(id).expect("end"),
                 }
@@ -733,10 +730,10 @@ pub(crate) mod tests {
         // Setup
         let state = InMemorySwarmState::new();
         state.set_polling_state(DaemonPollingState::Paused).expect("pause");
-        state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+        state.change_polling(DaemonPollingState::Polling, FIRST_UNDO).expect("play").expect("changed");
 
         // Execute
-        let stop = state.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop");
+        let stop = state.change_polling(DaemonPollingState::Stopped, SECOND_UNDO).expect("stop");
 
         // Assert
         assert!(stop.is_some());
@@ -747,8 +744,8 @@ pub(crate) mod tests {
     fn the_id_of_a_replaced_change_undoes_nothing() {
         // Setup
         let state = InMemorySwarmState::new();
-        let pause = state.change_polling(DaemonPollingState::Paused, 10, 10).expect("pause").expect("changed");
-        let stop = state.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+        let pause = state.change_polling(DaemonPollingState::Paused, FIRST_UNDO).expect("pause").expect("changed");
+        let stop = state.change_polling(DaemonPollingState::Stopped, FIRST_UNDO).expect("stop");
 
         // Execute
         let undone = state.undo_polling(pause.id);
@@ -763,10 +760,10 @@ pub(crate) mod tests {
         // Setup
         let state = InMemorySwarmState::new();
         state.set_polling_state(DaemonPollingState::Paused).expect("pause");
-        let play = state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play");
+        let play = state.change_polling(DaemonPollingState::Polling, FIRST_UNDO).expect("play");
 
         // Execute
-        let again = state.change_polling(DaemonPollingState::Polling, 20, 10).expect("play again");
+        let again = state.change_polling(DaemonPollingState::Polling, SECOND_UNDO).expect("play again");
 
         // Assert
         assert_eq!(again, None);
@@ -778,13 +775,13 @@ pub(crate) mod tests {
         // Setup
         let (waiting, applied) = (InMemorySwarmState::new(), InMemorySwarmState::new());
         waiting.set_polling_state(DaemonPollingState::Paused).expect("pause");
-        waiting.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
-        let stop = applied.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+        waiting.change_polling(DaemonPollingState::Polling, FIRST_UNDO).expect("play").expect("changed");
+        let stop = applied.change_polling(DaemonPollingState::Stopped, FIRST_UNDO).expect("stop");
 
         // Execute
         let answers = [
-            waiting.change_polling(DaemonPollingState::Paused, 20, 10).expect("pause again"),
-            applied.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop again"),
+            waiting.change_polling(DaemonPollingState::Paused, SECOND_UNDO).expect("pause again"),
+            applied.change_polling(DaemonPollingState::Stopped, SECOND_UNDO).expect("stop again"),
         ];
 
         // Assert
@@ -1124,7 +1121,7 @@ pub(crate) mod tests {
     fn an_archon_has_one_wake_that_waits_and_any_number_of_other_changes() {
         // Setup
         let state = InMemorySwarmState::new();
-        let add = |agent: &str, act| state.add_archon_change(agent, act, 9_000, 5_000).expect("state");
+        let add = |agent: &str, act| state.add_archon_change(agent, act, UNDO).expect("state");
 
         // Execute
         let ids = [
@@ -1149,7 +1146,7 @@ pub(crate) mod tests {
         // Setup
         let state = InMemorySwarmState::new();
         for item in ["item-1", "item-2"] {
-            state.add_archon_change("herald", dismissal(item), 9_000, 5_000).expect("state");
+            state.add_archon_change("herald", dismissal(item), UNDO).expect("state");
         }
 
         // Execute
@@ -1167,7 +1164,7 @@ pub(crate) mod tests {
         let state = InMemorySwarmState::new();
         let acts = [ArchonAct::Message { item: "item-1".to_owned() }, dismissal("item-1"), dismissal("item-2")];
         for act in acts {
-            state.add_archon_change("herald", act, 9_000, 5_000).expect("state");
+            state.add_archon_change("herald", act, UNDO).expect("state");
         }
 
         // Execute

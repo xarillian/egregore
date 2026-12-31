@@ -405,9 +405,7 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
 
     fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
         let AgentSession { harness, transcript, .. } = session;
-        let harness = HarnessKind::named(harness)
-            .ok_or_else(|| Error::Validation(format!("`{harness}` is no harness that Egregore knows")))?;
-        last_message(harness, transcript)
+        last_message(HarnessKind::require_named(harness)?, transcript)
             .map_err(|err| Error::Config(format!("the transcript {} was not read: {err}", transcript.display())))
     }
 }

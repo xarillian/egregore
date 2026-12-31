@@ -73,8 +73,7 @@ impl<'a> SessionLaunch<'a> {
     ) -> Result<Self> {
         let archon_spec = spec_from_config(archon);
         let LaunchSite { config, config_path, host, machine_env, worktrees } = site;
-        let harness = HarnessKind::named(&candidate.harness)
-            .ok_or_else(|| Error::Config(format!("unsupported harness `{}`", candidate.harness)))?;
+        let harness = HarnessKind::require_named(&candidate.harness)?;
         let identity = agent_identity(config, config_path)?;
         if !archon.implement_in.is_empty() {
             identity.preflight()?;

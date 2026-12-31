@@ -1602,7 +1602,7 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 
 What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
 draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, `saveConfig`, and the
-functions that change the board or an archon write anything.
+functions that change the board, an issue, or an archon write anything.
 
 - `apiVersion()`: the version of the mod API that this window supports.
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of

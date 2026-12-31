@@ -22,7 +22,7 @@ export const CONTEXT_LIMIT = 400000;
 export const harnessName = id => HARNESSES.find(([harness]) => harness === id)?.[1] ?? id;
 export const forge = (v, p) => v.value(p, ["forge", "kind"]) ?? "github";
 export const tracker = (v, p) => (p === null ? null : v.value(p, ["tracker", "kind"])) ?? "github";
-export const requestName = (v, p) => forge(v, p) === "gitlab" ? "merge request" : "pull request";
+const requestName = (v, p) => forge(v, p) === "gitlab" ? "merge request" : "pull request";
 export const priorities = (v, p) => (p === null ? null : v.value(p, ["labels", "priority"])) ?? PRIORITIES;
 const isLinear = (v, p) => tracker(v, p) === "linear";
 // The priorities of an issue as the project's tracker names them, highest first.

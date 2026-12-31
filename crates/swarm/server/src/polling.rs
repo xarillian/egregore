@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::time::{as_ms, now_ms};
+use egregore_contracts::time::UndoTime;
 use egregore_contracts::{DaemonPollingState, PollingUndo};
 
 use crate::handle::SwarmHandle;
@@ -17,8 +17,7 @@ pub(crate) fn change(handle: &SwarmHandle, to: DaemonPollingState) -> Result<Opt
         handle.report_polling(to, (handle.now_epoch_secs)())?;
     }
     let undo_time = (handle.undo_time)();
-    let undo_ms = as_ms(undo_time);
-    let Some(change) = handle.state.change_polling(to, now_ms().saturating_add(undo_ms), undo_ms)? else {
+    let Some(change) = handle.state.change_polling(to, UndoTime::starting_now(undo_time))? else {
         return Ok(None);
     };
     start_timer(handle.clone(), change.id, undo_time);
@@ -93,7 +92,7 @@ fn end_undo_time(handle: &SwarmHandle, id: u64) -> Result<()> {
 }
 
 const fn changed_at_secs(change: &PollingUndo) -> u64 {
-    change.undo_until_ms.saturating_sub(change.undo_ms) / 1_000
+    UndoTime::ending_at(change.undo_until_ms, change.undo_ms).from_secs()
 }
 
 #[cfg(test)]
