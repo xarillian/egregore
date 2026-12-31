@@ -152,6 +152,35 @@ fn an_answered_pull_request_is_listed_again_only_after_a_send_back_that_no_agent
 }
 
 #[test]
+fn a_pull_request_that_was_sent_back_returns_to_the_operator_once_its_agent_rests_without_a_push() -> TestResult {
+    // Setup
+    let (factory, agent) = held_with_agent()?;
+    let published = Published::new("returned");
+    let change = wait(&factory, Some(42), PullRequestAction::SendBack)?;
+    apply(&factory, &change, 908)?;
+    let listed_after = |now| -> TestResult<Vec<String>> {
+        factory.pass_with(now, &published.context())?;
+        let changes = factory.ledger.pull_request_changes()?;
+        let work = published.work.for_operator(&changes).ok_or("nothing was published")?;
+        Ok(work.into_iter().map(|work| work.id).collect())
+    };
+
+    // Execute
+    let handed_over = listed_after(910)?;
+    factory.herdr.turn(&agent, "working");
+    let working = listed_after(970)?;
+    factory.herdr.turn(&agent, "idle");
+    let rested = listed_after(1_030)?;
+    let heard = sent_back_messages(&factory, &agent);
+
+    // Assert
+    let held = vec![pull_request_work_id(&factory.app.repo, 7)];
+    assert_eq!((handed_over, working, rested), (vec![], vec![], held));
+    assert_eq!(heard, 1);
+    Ok(())
+}
+
+#[test]
 fn an_undone_change_brings_the_pull_request_and_its_issue_back_as_they_were() -> TestResult {
     // Setup
     let (factory, _) = held_with_agent()?;

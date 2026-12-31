@@ -2298,15 +2298,18 @@ fn a_head_that_the_operator_approved_through_the_window_waits_for_review_triage_
 }
 
 #[test]
-fn a_send_back_that_the_operator_replaced_during_the_pass_reaches_no_agent() {
+fn a_send_back_reaches_its_agent_unless_the_operator_replaced_it_during_the_pass() {
     // Setup
     let scenes = [sent_back_by_operator().agent("implement", "idle"), sent_back_by_operator()];
     let mut approved = scenes[0].ledger.pull_request_changes.clone();
-    approved.insert((repo(), 50), PullRequestChange { id: 8, ..operator_change(PullRequestAction::Approve, None) });
+    let approval = PullRequestChange { id: 8, ..operator_change(PullRequestAction::Approve, None) };
+    approved.insert((repo(), 50), approval.clone());
+    let mut approved_another = scenes[0].ledger.pull_request_changes.clone();
+    approved_another.insert((repo(), 51), approval);
 
     for scene in scenes {
         // Execute
-        let overruled = [&scene.ledger.pull_request_changes, &approved].map(|changes_now| {
+        let overruled = [&approved_another, &approved].map(|changes_now| {
             scene.view_at(NOW, |view| {
                 let intents = CiRepair.reconcile(view);
                 let is_overruled = |intent| is_overruled(view, &view.ledger.issue_choices, changes_now, intent);

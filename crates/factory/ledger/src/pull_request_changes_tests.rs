@@ -152,6 +152,27 @@ fn a_change_that_a_stopped_daemon_left_unfinished_is_not_applied_until_it_is_sen
 }
 
 #[test]
+fn a_change_that_is_taken_up_or_sent_again_is_returned_with_its_new_state_and_undo_time() {
+    // Setup
+    let ledger = ledger();
+    let id = change(&ledger, 12, PullRequestAction::Approve);
+
+    // Execute
+    let taken_up = ledger.take_up_pull_request_change(id).expect("take up").expect("a waiting change");
+    let while_applying = stored(&ledger, 12);
+    ledger.refuse_pull_request_change(id, "HTTP 422").expect("refuse");
+    let later = UndoTime { from_ms: 5_000_000, length_ms: 8_000 };
+    let again = ledger.send_pull_request_change_again(id, later).expect("send again");
+
+    // Assert
+    assert_eq!(taken_up.state, PullRequestChangeState::Applying);
+    assert_eq!(Some(taken_up), while_applying);
+    let waits = (PullRequestChangeState::Waiting, 5_008_000, 8_000);
+    assert_eq!((again.state.clone(), again.undo_until_ms, again.undo_ms), waits);
+    assert_eq!(Some(again), stored(&ledger, 12));
+}
+
+#[test]
 fn only_the_changes_of_the_projects_closed_pull_requests_are_dropped() {
     // Setup
     let ledger = ledger();

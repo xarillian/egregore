@@ -480,6 +480,30 @@ fn a_project_that_cannot_be_read_in_full_keeps_what_waits_for_the_operator() -> 
 }
 
 #[test]
+fn a_held_pull_request_is_found_by_its_id_among_several_once_a_pass_published_them() -> TestResult {
+    // Setup
+    let factory = sent_back()?;
+    for number in [12, 9] {
+        factory.other().open_pull_request(number, number);
+        hold(&factory, &factory.other().repo, number, &["Classifier held diff"])?;
+    }
+    factory.other().forge.finish_ci(&HeadCi::Passed);
+    let published = Published::new("ask-found");
+    let ids =
+        ["pull_request:acme/other#9", "pull_request:acme/other#12", "pull_request:acme/other#7", "issue:acme/app#42"];
+    let find = || ids.map(|id| published.work.held_pull_request(id).map(|held| held.map(|held| held.shown.number)));
+
+    // Execute
+    let unread = find();
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    assert_eq!(unread, [None; 4]);
+    assert_eq!(find(), [Some(Some(9)), Some(Some(12)), Some(None), Some(None)]);
+    Ok(())
+}
+
+#[test]
 fn pull_requests_of_every_project_come_before_issues() -> TestResult {
     // Setup
     let factory = sent_back()?;

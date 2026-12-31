@@ -358,6 +358,27 @@ async fn sending_an_approval_again_after_its_answer_was_lost_posts_no_second_rev
 }
 
 #[tokio::test]
+async fn an_approval_whose_head_moved_cannot_be_sent_again() {
+    // Setup
+    let daemon = Daemon::new(UNDO_TIME, Forge { review: (502, "Bad Gateway"), ..WILLING });
+
+    // Execute
+    let (lost, refused) = daemon
+        .serve(async |service| {
+            let change =
+                rpc_change_pull_request(&service, HELD, HEAD, PullRequestAction::Approve).await.expect("taken");
+            let lost = daemon.settled().await;
+            daemon.read("def", PullRequestOrigin::SameRepository);
+            (lost, refusal(rpc_send_pull_request_change_again(&service, change).await))
+        })
+        .await;
+
+    // Assert
+    assert!(refused.contains(HEAD_CHANGED), "{refused}");
+    assert_eq!((daemon.state(), daemon.reviews().len()), (lost, 1));
+}
+
+#[tokio::test]
 async fn a_normal_stop_applies_what_waits_and_takes_nothing_more() {
     // Setup
     let daemon = Daemon::new(NEVER, WILLING);
