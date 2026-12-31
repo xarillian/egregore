@@ -189,6 +189,26 @@ fn a_new_agent_that_does_not_start_is_reported_with_its_last_state_and_leaves_no
     Ok(())
 }
 
+#[test]
+fn a_reviewer_that_asks_a_person_a_question_has_started_and_keeps_its_terminal() -> Result<()> {
+    // Setup
+    let dir = launch_dir("reviewer-question");
+    let asking = r#"{"address":"t9","status":{"state":"blocked","msg":"trust this folder"}}"#;
+
+    // Execute
+    let outcome = launch_in(&dir, ":", asking, |spec| spec.room = LaunchRoom::Reviewer);
+
+    // Assert
+    let was_closed = dir.join("closed").exists();
+    std::fs::remove_dir_all(&dir)?;
+    assert!(
+        matches!(&outcome, Ok(LaunchOutcome::Launched { terminal_address, .. }) if terminal_address == "t9"),
+        "{outcome:?}"
+    );
+    assert!(!was_closed, "the operator answers in this terminal");
+    Ok(())
+}
+
 /// Launches an agent that continues the session in `transcript`, and returns the outcome and what `hc` closed.
 fn resume(test: &str, transcript: Option<&str>, run: &str, terminal: &str) -> Result<(LaunchOutcome, String)> {
     let dir = launch_dir(test);

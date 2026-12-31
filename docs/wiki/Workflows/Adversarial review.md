@@ -55,6 +55,8 @@ The change waits, and the daemon asks the operator on the board. The implementin
 | The harness or the model is at its usage limit | **Wait for the reset**, **Skip the review** | The review starts or goes on after the reset |
 | The harness has no slots by day or by night, or no table in the machine config. For `random`, no pair has a harness with slots | **Keep waiting**, **Skip the review** | The review starts once a reviewer has a harness with slots |
 
+A reviewer can also stop at a question of its harness that only a person can answer. It keeps its terminal, `egregore status` shows it as blocked with the question, and the [[Stall watch]] leaves it alone. Claude Code asks whether to trust each repository it has not seen, and every copy is a new repository. A Claude Code reviewer therefore stops at that question in each review.
+
 A harness whose slots are all in use, or that has none at this hour, is an ordinary wait. The issue then has the condition `no_free_slot`, and the daemon asks nothing.
 
 - Only **Skip the review** skips. An answer in other words counts as the first option.

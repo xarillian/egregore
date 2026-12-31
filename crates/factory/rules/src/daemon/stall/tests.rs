@@ -433,6 +433,19 @@ fn the_implementing_agent_is_not_stalled_while_its_change_waits_for_a_review() {
 }
 
 #[test]
+fn a_reviewer_that_waits_for_a_person_is_neither_nudged_nor_stopped() {
+    // Setup
+    let blocked = Scene::agent("review", (ISSUE_LABEL, "#21"), "blocked").quiet_for(600);
+    let working = Scene::agent("review", (ISSUE_LABEL, "#21"), "working").quiet_for(600);
+
+    // Execute
+    let verdicts = [blocked.verdict(), working.verdict()];
+
+    // Assert
+    assert_eq!(verdicts, [Some(Verdict::Waiting), Some(Verdict::Stalled(Stall::SameStatus))]);
+}
+
+#[test]
 fn an_agent_whose_issue_is_in_review_is_watched_as_one_in_progress() {
     let mut scene = Scene::implementing_agent("idle");
     if let Observed::Fresh(issues) = &mut scene.project.issues {

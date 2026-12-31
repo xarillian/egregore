@@ -53,7 +53,7 @@ pub use swarm::{
     OPEN_TERMINAL_TIMEOUT, PaneManager, PollingUndo, PressureSpan, PromptSection, REPO_LABEL, Rested, STAGE_LABEL,
     SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess, SwarmRuntimeState, TabNaming, TerminalActivity,
     TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, archon_in, board_name, is_aeon_name,
-    is_aeon_terminal, is_busy_status, is_daemon_terminal, is_known_status,
+    is_aeon_terminal, is_blocked_status, is_busy_status, is_daemon_terminal, is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

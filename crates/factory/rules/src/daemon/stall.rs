@@ -23,6 +23,7 @@ mod text;
 mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
+use egregore_contracts::is_blocked_status;
 pub(crate) use follow_up::{StallFollowUp, StalledWork, follow_up};
 pub(crate) use text::stall_question;
 pub use text::{earlier_agent_report, format_duration, pull_request_state, resume_message, send_back_comment, shorten};
@@ -226,7 +227,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
 }
 
 fn judge(world: &WorldView<'_>, observation: &Observation, open_prs: &[OpenPullRequest]) -> Verdict {
-    if observation.waits_out_usage_limit() {
+    if observation.waits_out_usage_limit() || observation.is_reviewer_awaiting_person() {
         return Verdict::Waiting;
     }
     let working = is_busy_status(&observation.state);
@@ -379,6 +380,12 @@ impl Observation {
     #[must_use]
     pub fn waits_out_usage_limit(&self) -> bool {
         self.usage_limit_resets_at.is_some_and(|at| at > self.observed_at)
+    }
+
+    /// Returns whether the agent is a reviewer that only a person can help on, such as one whose harness asks whether to
+    /// trust the copy that it reads.
+    fn is_reviewer_awaiting_person(&self) -> bool {
+        self.agent.stage == AgentStage::Review && is_blocked_status(&self.state)
     }
 
     /// Returns the agent's issue while the tracker shows it claimed.

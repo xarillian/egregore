@@ -312,7 +312,9 @@ impl AgentCounts {
 
 /// Herdr's agent states in which the agent is mid-turn: `working`, or `blocked` on a permission, question, or sign-in
 /// prompt.
-const BUSY_STATES: [&str; 2] = ["working", "blocked"];
+const BUSY_STATES: [&str; 2] = ["working", BLOCKED];
+
+const BLOCKED: &str = "blocked";
 
 /// Herdr's agent states in which the agent rests, plus `""` for a terminal whose program never reported a state, such
 /// as a plain shell.
@@ -322,6 +324,12 @@ const RESTING_STATES: [&str; 4] = ["", "idle", "done", "error"];
 #[must_use]
 pub fn is_busy_status(state: &str) -> bool {
     BUSY_STATES.contains(&state)
+}
+
+/// Returns whether an agent in Herdr state `state` waits for a person, at a permission, question, or sign-in prompt.
+#[must_use]
+pub fn is_blocked_status(state: &str) -> bool {
+    state == BLOCKED
 }
 
 /// Returns whether `state` is one of the agent states Herdr documents (`hc schema`), or the empty state of a terminal
