@@ -63,6 +63,15 @@ pub(super) fn numbered_issues_filter(team_key: &str, numbers: &[u64]) -> Value {
     })
 }
 
+/// Returns the filter for the open issues of `team_key` with one of `numbers`, at any stage.
+pub(super) fn open_numbered_issues_filter(team_key: &str, numbers: &[u64]) -> Value {
+    json!({
+        "team": { "key": { "eq": team_key } },
+        "number": { "in": numbers },
+        "state": { "type": { "nin": FINISHED_TYPES } }
+    })
+}
+
 /// Returns what every issue passing `filter` matches, apart from its state, with the raw filter last. `None` when the
 /// filter names no assignee.
 fn passing_parts(

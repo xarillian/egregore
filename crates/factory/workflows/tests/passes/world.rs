@@ -398,6 +398,8 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The open issues that are at no stage, until something moves them to one.
+    unstaged: Mutex<BTreeSet<IssueId>>,
     /// The error every claim answers with, while set.
     refusal: Mutex<Option<String>>,
     /// The error that every move to another stage answers with, while set.
@@ -487,9 +489,11 @@ impl IssueTracker for Tracker {
             Some(error) => Err(Error::Tracker(error.clone())),
             None => {
                 let unlisted = lock(&self.unlisted).clone();
+                let unstaged = lock(&self.unstaged).clone();
                 Ok(lock(&self.issues)
                     .iter()
                     .filter(|issue| Some(&issue.issue_id) != unlisted.as_ref())
+                    .filter(|issue| !unstaged.contains(&issue.issue_id))
                     .cloned()
                     .collect())
             }
@@ -501,6 +505,12 @@ impl IssueTracker for Tracker {
             Some(error) => Err(Error::Tracker(error.clone())),
             None => Ok(lock(&self.updated).clone()),
         }
+    }
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        let open = lock(&self.issues);
+        let unstaged = lock(&self.unstaged).intersection(issues).cloned().collect();
+        let issues = open.iter().filter(|issue| issues.contains(&issue.issue_id)).cloned().collect();
+        Ok(FoundIssues { issues, unstaged })
     }
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
@@ -564,6 +574,7 @@ impl IssueTracker for Tracker {
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
         }
+        lock(&self.unstaged).remove(id);
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {

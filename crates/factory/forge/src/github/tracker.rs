@@ -6,8 +6,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, FoundIssues, IssueComment, IssueDraft, IssueId,
+    IssueReadinessState, IssueState, IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue,
+    TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -15,6 +16,23 @@ use super::types::*;
 use super::*;
 use crate::updated_issue::{UpdatedIssue, issue_state};
 use egregore_contracts::time::rfc3339_utc;
+
+/// The fields that [`GraphQlOpenIssue`] reads.
+const QUEUED_ISSUE_FIELDS: &str = r"
+    number
+    title
+    createdAt
+    issueType { name }
+    status { name }
+    labels(first: 20) { nodes { name } }
+    blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
+    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
+    }
+    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
+      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
+    }
+";
 
 impl IssueTracker for GitHubAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -156,7 +174,12 @@ impl IssueTracker for GitHubAdapter {
                 self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
                 self.set_status(number, status)
             }
-            Stage::Ready | Stage::Triage | Stage::InProgress | Stage::InReview => self.set_status(number, status),
+            // The label would keep the daemon from judging the issue again.
+            Stage::Triage | Stage::InProgress => {
+                self.remove_label(number, EgregoreLabel::UnderSpecified.name())?;
+                self.set_status(number, status)
+            }
+            Stage::Ready | Stage::InReview => self.set_status(number, status),
         }
     }
 
@@ -191,45 +214,50 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        let query = r"
-            query($search: String!, $after: String) {
-              search(query: $search, type: ISSUE, first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes {
-                  ... on Issue {
-                    number
-                    title
-                    createdAt
-                    issueType { name }
-                    status { name }
-                    labels(first: 20) { nodes { name } }
-                    blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
-                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
-                      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
-                    }
-                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
-                      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
-                    }
-                  }
-                }
-              }
-            }
-        ";
+        let query = format!(
+            "query($search: String!, $after: String) {{
+              search(query: $search, type: ISSUE, first: 50, after: $after) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ ... on Issue {{ {QUEUED_ISSUE_FIELDS} }} }}
+              }}
+            }}"
+        );
         let mut issues = BTreeMap::new();
         for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
             let variables = serde_json::json!({ "search": search });
-            for node in self.graphql_pages(query, variables, |data: GraphQlOpenIssuesData| Ok(data.search))? {
+            for node in self.graphql_pages(&query, variables, |data: GraphQlOpenIssuesData| Ok(data.search))? {
                 if issues.contains_key(&node.number) {
                     continue;
                 }
-                if let Some(issue) = self.queued_issue(node)?
-                    && let IssueId::GitHub(number) = issue.issue_id
-                {
-                    issues.entry(number).or_insert(issue);
+                if let Some(stage) = node.status_stage() {
+                    issues.insert(node.number, self.queued_issue(node, stage)?);
                 }
             }
         }
         Ok(issues.into_values().collect())
+    }
+
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        let query = format!(
+            "query($owner: String!, $name: String!, $number: Int!) {{
+              repository(owner: $owner, name: $name) {{ issue(number: $number) {{ {QUEUED_ISSUE_FIELDS} }} }}
+            }}"
+        );
+        let mut found = FoundIssues::default();
+        // GraphQL answers a number it does not know, or one of a pull request, with an error.
+        let open = self.issue_states_among(issues)?.into_iter().filter(|(_, state)| *state == IssueState::Open);
+        for (id, _) in open {
+            let number = Self::require_github_number(&id)?;
+            let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "number": number });
+            let data: GraphQlNumberedIssueData = self.graphql(&query, &variables)?;
+            let Some(node) = data.repository.and_then(|repository| repository.issue) else {
+                continue;
+            };
+            let stage = node.stage();
+            let issue = self.queued_issue(node, stage.unwrap_or(Stage::Triage))?;
+            found.push(stage, issue);
+        }
+        Ok(found)
     }
 
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
@@ -239,7 +267,7 @@ impl IssueTracker for GitHubAdapter {
         }
         let mut passing = BTreeSet::new();
         for search in pickup::passing_searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
-            for number in self.find_issues(&search, &wanted)? {
+            for number in self.listed_numbers(&search, &wanted)? {
                 wanted.remove(&number);
                 passing.insert(IssueId::GitHub(number));
             }
@@ -310,7 +338,7 @@ impl IssueTracker for GitHubAdapter {
 impl GitHubAdapter {
     /// Returns the numbers in `wanted` that `search` lists. Search has no qualifier for an issue number, so this reads
     /// pages until it has found each one or the results end.
-    fn find_issues(&self, search: &str, wanted: &BTreeSet<u64>) -> Result<BTreeSet<u64>> {
+    fn listed_numbers(&self, search: &str, wanted: &BTreeSet<u64>) -> Result<BTreeSet<u64>> {
         let query = r"
             query($search: String!, $after: String) {
               search(query: $search, type: ISSUE, first: 100, after: $after) {

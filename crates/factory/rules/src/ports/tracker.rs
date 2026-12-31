@@ -137,6 +137,24 @@ pub enum FeedbackVerdict {
     SentBack { by: SentBackBy, reasons: Vec<String> },
 }
 
+/// Open issues that the tracker found by ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundIssues {
+    pub issues: Vec<QueuedIssue>,
+    /// Those of `issues` that are at no stage. Each reads as [`Stage::Triage`].
+    pub unstaged: BTreeSet<IssueId>,
+}
+
+impl FoundIssues {
+    /// Adds `issue`, which the tracker has at `stage`, or at none.
+    pub fn push(&mut self, stage: Option<Stage>, issue: QueuedIssue) {
+        if stage.is_none() {
+            self.unstaged.insert(issue.issue_id.clone());
+        }
+        self.issues.push(issue);
+    }
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -152,6 +170,15 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure.
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
+
+    /// Reads those of `issues` that are open, whatever stage they are at and whether or not they pass `[pickup]`. Leaves
+    /// out a number the tracker does not know, and one that names a pull request. An empty set asks the tracker nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure, or for an ID of another
+    /// tracker.
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues>;
 
     /// Returns those of `issues` that are open and pass `[pickup]`, whatever stage they are at. The filter's `status`
     /// does not count, since it narrows pickup within stages. An empty set asks the tracker nothing.
