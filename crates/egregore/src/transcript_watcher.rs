@@ -5,10 +5,8 @@ use std::mem;
 use std::time::Duration;
 
 use egregore_contracts::StructuredLog;
-use egregore_contracts::time::parse_rfc3339_epoch_secs;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_harness_adapters::transcript::activity::{NewestEntry, SessionReader};
-use egregore_harness_core::transcript::RequestUsage;
+use egregore_harness_adapters::transcript::activity::{ModelCapture, SessionActivity, SessionReader};
 use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
 
 use crate::repeated_failure::log_new_failure;
@@ -55,18 +53,15 @@ impl<'a, G: StructuredLog> TranscriptWatcher<'a, G> {
 
     fn read(&self, reader: &mut SessionReader, agent: &str, session: &ReportedSession) -> Result<()> {
         let ReportedSession { harness, session_id, transcript, .. } = session;
-        let NewestEntry { at, read } = reader.newest_entry_at(*harness, transcript, session_id);
+        let capture = if session.is_own_session() { ModelCapture::OwnTranscript } else { ModelCapture::Skip };
+        let SessionActivity { at, models, read } = reader.read_activity(*harness, transcript, session_id, capture);
         if let Some(at) = at {
             self.state.record_entry(agent, session, at)?;
         }
-        let request = reader.newest_request(*harness, transcript);
-        if let Ok(Some(RequestUsage { model, at, .. })) = &request
-            && let Some(at) = parse_rfc3339_epoch_secs(at)
-        {
-            self.state.record_model(agent, session, model, at)?;
+        for (model, model_at) in models {
+            self.state.record_model(agent, session, &model, model_at)?;
         }
-        read.and(request.map(drop))
-            .map_err(|err| Error::Config(format!("{agent}'s transcript {}: {err}", transcript.display())))
+        read.map_err(|err| Error::Config(format!("{agent}'s transcript {}: {err}", transcript.display())))
     }
 }
 
@@ -144,5 +139,39 @@ mod tests {
         let models = state.agent_readings().expect("readings").models;
         let answered = BTreeMap::from([("gpt-5.6-terra".to_owned(), 50), ("qwen4".to_owned(), 10)]);
         assert_eq!(models, BTreeMap::from([("ldthmrgp".to_owned(), answered)]));
+    }
+
+    #[test]
+    fn models_from_a_subagent_session_are_not_recorded_and_mid_round_switches_are_kept() {
+        // Setup
+        let dir = TempRepo::new("transcript-subagent-models").expect("directory");
+        let (state, log) = (InMemorySwarmState::new(), Lines::default());
+        let own = session("s1", dir.path.join("s1"));
+        let sub = ReportedSession {
+            harness: HarnessKind::Pi,
+            session_id: "s2".to_owned(),
+            root_session_id: "s1".to_owned(),
+            transcript: dir.path.join("s2"),
+        };
+        let answer = |model: &str, second: u64| {
+            let content = r#"[{"type":"text","text":"ok"}]"#;
+            let said =
+                format!(r#"{{"role":"assistant","model":"{model}","content":{content},"usage":{{"output":5}}}}"#);
+            format!(r#"{{"type":"message","id":"{second}","timestamp":"1970-01-01T00:00:{second}Z","message":{said}}}"#)
+        };
+        dir.write("s1", &[answer("qwen4", 10), answer("gpt-5.6-terra", 20)].join("\n")).expect("own transcript");
+        dir.write("s2", &answer("haiku-helper", 30)).expect("subagent transcript");
+        state.report_session("ldthmrgp", own).expect("report own");
+        state.report_session("ldthmrgp", sub).expect("report sub");
+        let rounds = Cell::new(0);
+
+        // Execute
+        TranscriptWatcher::new(&state, &log).watch(|_| rounds.set(rounds.get() + 1), || rounds.get() < 2);
+
+        // Assert
+        let readings = state.agent_readings().expect("readings");
+        assert_eq!(readings.last_entries, BTreeMap::from([("ldthmrgp".to_owned(), 30)]));
+        let answered = BTreeMap::from([("gpt-5.6-terra".to_owned(), 20), ("qwen4".to_owned(), 10)]);
+        assert_eq!(readings.models, BTreeMap::from([("ldthmrgp".to_owned(), answered)]));
     }
 }
