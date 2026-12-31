@@ -243,6 +243,8 @@ impl fc::issue_control::Server for Server {
         let removed = answers.issue_control.outside.iter().filter(|issue| issue.is_removed && issue.project == project);
         let removed: Vec<_> = removed.map(|issue| issue.id.clone()).collect();
         let changes: Vec<_> = removed.into_iter().map(|id| answers.record(id, IssueActionKind::BringBack)).collect();
+        let of_project = |issue: &&mut IssueOutsideQueue| issue.project == project;
+        answers.issue_control.outside.iter_mut().filter(of_project).for_each(|issue| issue.is_removed = false);
         let mut brought_back = results.get().init_changes(list_len(changes.len()));
         for (index, change) in (0..).zip(changes) {
             brought_back.set(index, change);

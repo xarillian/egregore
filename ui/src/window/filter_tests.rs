@@ -311,3 +311,37 @@ fn filter_has_no_label_left(cx: &mut gpui::TestAppContext) {
     assert!(drawn(cx, "filter-labels-add").is_some());
     assert!(drawn(cx, "filter-labels-add-menu").is_none());
 }
+
+#[test]
+fn the_filter_panel_brings_back_removed_issues_only_for_a_project_that_has_some() {
+    with_two_projects("filter_brings_back");
+}
+
+#[gpui::test]
+fn filter_brings_back(cx: &mut gpui::TestAppContext) {
+    if !running_alone("filter_brings_back") {
+        return;
+    }
+    // Setup
+    let daemon = counting_daemon(&[8]);
+    daemon.answers().issue_control.outside = vec![egregore_client::IssueOutsideQueue {
+        id: "acme/app#8".into(),
+        project: "acme/app".into(),
+        issue: "#8".into(),
+        title: "Store the tags".into(),
+        is_removed: true,
+    }];
+    let (_view, cx) = open_filter(cx);
+    once_drawn(cx, "filter-bring-back");
+
+    // Execute
+    click(cx, "filter-project-acme/web");
+    once_gone(cx, "filter-bring-back");
+    click(cx, "filter-project-acme/app");
+    once_drawn(cx, "filter-bring-back");
+    click(cx, "filter-bring-back");
+
+    // Assert
+    once_gone(cx, "filter-bring-back");
+    assert!(daemon.answers().asked.contains(&"bring_back_removed acme/app".to_owned()));
+}
