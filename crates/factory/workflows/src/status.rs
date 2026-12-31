@@ -1,6 +1,6 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -17,8 +17,8 @@ use egregore_factory_rules::daemon::world::{
 use egregore_factory_rules::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, IssueId, OpenPullRequest, RepoId,
-    Stage, StopProgress, StopRequest, TerminalInfo,
+    AgentStage, ChosenIssue, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, IssueId, OpenPullRequest,
+    RepoId, Stage, StopProgress, StopRequest, TerminalInfo,
 };
 use egregore_factory_rules::text::one_line;
 
@@ -40,13 +40,15 @@ pub struct FactoryStatus {
     pub projects: Vec<ProjectStatus>,
 }
 
-/// One repository's default branch state, issues past the queue, stalled claims, and messages held for a slot, beside
-/// its outlook.
+/// One repository's default branch state, issues past the queue, claimed issues without an agent, and messages held for a
+/// slot, beside its outlook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub default_branch_green: bool,
     pub in_progress: Vec<IssueProgress>,
     pub stalled: Vec<StalledIssue>,
+    /// The claimed issues that egregore did not dispatch, that pass `[pickup]`, and that have no work state.
+    pub not_in_progress: Vec<QueuedIssue>,
     pub held: Vec<WaitingMessage>,
     /// The repository's failed Egregore workflow runs, newest first.
     pub failed_runs: Vec<FailedTriageRun>,
@@ -137,7 +139,7 @@ pub enum AgentSlot {
     Free,
 }
 
-/// Claimed issue with no live agent terminal running it.
+/// Claimed issue that egregore dispatched and that no live agent terminal runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StalledIssue {
     pub issue: QueuedIssue,
@@ -182,8 +184,8 @@ pub fn collect_status(
         .projects
         .iter()
         .map(|project| {
-            let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
-            project_status(project, config, &view, (&forecast, &states, daemon_polling), deps)
+            let handle = projects.iter().find(|handle| handle.repo == project.repo);
+            project_status(project, handle, &view, (&forecast, &states, daemon_polling), deps)
         })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus {
@@ -198,20 +200,26 @@ pub fn collect_status(
 
 fn project_status(
     project: &ProjectWorld,
-    config: Option<&ProjectConfig>,
+    handle: Option<&ProjectHandle<'_>>,
     view: &WorldView<'_>,
     (forecast, states, polling): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
+    let undispatched = undispatched_issues(project, handle, view, deps)?;
+    let mut in_progress = in_progress(project, states, polling, view.snapshot.now_epoch_secs);
+    in_progress.retain(|progress| !undispatched.outside_filter.contains(&progress.issue));
+    let has_state = |issue: &QueuedIssue| in_progress.iter().any(|progress| progress.issue == issue.issue_id);
+    let not_in_progress = undispatched.passing.into_iter().filter(|issue| !has_state(issue)).collect();
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
-        in_progress: in_progress(project, states, polling, view.snapshot.now_epoch_secs),
-        stalled: stalled_issues(project, &agents, deps)?,
+        in_progress,
+        stalled: stalled_issues(project, &agents, view, deps)?,
+        not_in_progress,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         unjudged: unjudged(project, view),
-        pickup: config.and_then(|config| pickup_line(project, config)),
+        pickup: handle.and_then(|handle| pickup_line(project, &handle.config)),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states, polling)),
     })
 }
@@ -396,9 +404,44 @@ fn shown_state(stop_requests: &[StopRequest], terminal: &TerminalInfo) -> String
     terminal.status_state.clone()
 }
 
+/// The claimed issues of one project that egregore did not dispatch, by whether they pass `[pickup]`.
+#[derive(Default)]
+struct UndispatchedIssues {
+    passing: Vec<QueuedIssue>,
+    outside_filter: BTreeSet<IssueId>,
+}
+
+/// Asks the tracker which claimed issues that egregore did not dispatch pass `[pickup]`, since it lists claimed issues
+/// whatever the filter says. An issue that the operator added passes.
+fn undispatched_issues(
+    project: &ProjectWorld,
+    handle: Option<&ProjectHandle<'_>>,
+    view: &WorldView<'_>,
+    deps: &DaemonDeps<'_>,
+) -> Result<UndispatchedIssues> {
+    let listed = project.issues.as_ref().into_iter().flatten();
+    let undispatched: Vec<&QueuedIssue> =
+        listed.filter(|issue| issue.stage.is_claimed() && !view.is_dispatched(project, issue)).collect();
+    let (Some(handle), false) = (handle, undispatched.is_empty()) else {
+        return Ok(UndispatchedIssues::default());
+    };
+    let is_added = |issue: &IssueId| view.chosen(&project.repo, issue).is_some_and(ChosenIssue::is_in_queue);
+    let (added, asked): (BTreeSet<IssueId>, BTreeSet<IssueId>) =
+        undispatched.iter().map(|issue| issue.issue_id.clone()).partition(is_added);
+    let passing = deps.check(
+        Some(&project.repo),
+        "check claimed issues against pickup",
+        handle.tracker.issues_passing_pickup(&asked),
+    )?;
+    let outside_filter = asked.difference(&passing).cloned().collect();
+    let passes = |issue: &&QueuedIssue| added.contains(&issue.issue_id) || passing.contains(&issue.issue_id);
+    Ok(UndispatchedIssues { passing: undispatched.into_iter().filter(passes).cloned().collect(), outside_filter })
+}
+
 fn stalled_issues(
     project: &ProjectWorld,
     agents: &[&TerminalInfo],
+    view: &WorldView<'_>,
     deps: &DaemonDeps<'_>,
 ) -> Result<Vec<StalledIssue>> {
     let mut stalled = Vec::new();
@@ -406,7 +449,7 @@ fn stalled_issues(
         return Ok(stalled);
     };
     let worktrees = project.worktrees.as_slice();
-    for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
+    for issue in issues.iter().filter(|issue| issue.stage.is_claimed() && view.is_dispatched(project, issue)) {
         let issue_key = issue.issue_id.to_string();
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;
@@ -500,6 +543,12 @@ impl ProjectStatus {
         section(&mut lines, "In progress", self.in_progress.iter().map(|progress| vec![progress.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
+        let not_in_progress = self.not_in_progress.iter();
+        section(
+            &mut lines,
+            "Not in progress",
+            not_in_progress.map(|issue| vec![queue_line(issue, "no agent is working on it")]),
+        );
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
         section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| self.pull_request_lines(pr)));
         lines
@@ -618,7 +667,7 @@ impl WaitingMessage {
 
 impl StalledIssue {
     fn lines(&self) -> Vec<String> {
-        let head = format!("{} {}: claimed, but no agent runs it", self.issue.issue_id, self.issue.title);
+        let head = format!("{} {}: egregore started it, but no agent runs it", self.issue.issue_id, self.issue.title);
         match &self.unpushed {
             None => vec![format!("{head}, no worktree")],
             Some(UnpushedWork { branch, commits }) if commits.is_empty() => {

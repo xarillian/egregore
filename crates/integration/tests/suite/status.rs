@@ -238,13 +238,13 @@ esac
             "  In progress".to_owned(),
 "    #5 Add five: pull request; waits on the operator: review triage holds it: Classifier held scope; waits on an agent: answering review".to_owned(),
 "    #7 Half done: implementation; waits on the operator: no agent runs it".to_owned(),
-"    #8 Never started: implementation; waits on the operator: no agent runs it".to_owned(),
 "  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
-            "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
+            "    #7 Half done: egregore started it, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
             format!("      {} feat: second half", shas[0]),
             format!("      {} feat: first half", shas[1]),
-            "    #8 Never started: claimed, but no agent runs it, no worktree".to_owned(),
+            "  Not in progress".to_owned(),
+            "    #8 Never started: no agent is working on it".to_owned(),
             "  Queue".to_owned(),
             "    #10 Blocked work: blocked by #99, xarillian/lib#4".to_owned(),
             "    #11 Ready work: no free implementation slot: claude (no free claude slot (1 of 1 held))".to_owned(),
@@ -299,6 +299,9 @@ esac
         }
         ("GET", "/projects/acme%2Fapp/issues?state=opened&labels=egregore%3Ain-progress&per_page=100") => {
             (200, serde_json::json!([gitlab_issue(47, "Fix the parser"), gitlab_issue(48, "Add a flag")]).to_string())
+        }
+        ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") && p.contains("iids") => {
+            (200, serde_json::json!([gitlab_issue(47, "Fix the parser")]).to_string())
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") => (200, "[]".to_owned()),
         ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
@@ -364,11 +367,11 @@ esac
             "    #48 being specced in t-spec [spcgtd-484848]: claude, default model, working; holds a claude slot"
                 .to_owned(),
             "  In progress".to_owned(),
-            "    #47 Fix the parser: implementation; waits on the operator: no agent runs it".to_owned(),
             "    #48 Add a flag: implementation; waits on an agent: implementing".to_owned(),
             "  Held messages: none".to_owned(),
-            "  Stalled".to_owned(),
-            "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
+            "  Stalled: none".to_owned(),
+            "  Not in progress".to_owned(),
+            "    #47 Fix the parser: no agent is working on it".to_owned(),
             "  Queue: none".to_owned(),
             "  Pull requests: none".to_owned(),
         ]
@@ -548,6 +551,7 @@ esac
             "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
                 .to_owned(),
             "  Stalled: none".to_owned(),
+            "  Not in progress: none".to_owned(),
             "  Queue: none".to_owned(),
             "  Pull requests".to_owned(),
             "    #30 (egregore/issue-6): CI passed, review triage not posted".to_owned(),
@@ -622,6 +626,26 @@ fn status_counts_the_open_issues_that_pass_the_pickup_filter() {
     let lines = status_with_pickup("[pickup]\nlabels = [\"agent\"]\n", issues).expect("status");
 
     assert!(lines.contains(&"  Pickup for acme/app: 2 open issues pass the filter.".to_owned()), "{lines:?}");
+}
+
+#[test]
+fn status_lists_the_operators_and_unassigned_claimed_issues_as_not_in_progress_and_leaves_out_a_teammates() {
+    // Setup
+    let claimed = |number, assignee| FakeIssue { claimed: true, assignee, ..FakeIssue::passing(number) };
+    let issues = vec![claimed(1, Some("austin")), claimed(2, None), claimed(3, Some("mallory"))];
+
+    // Execute
+    let lines = status_with_pickup("[pickup]\nassignee = [\"@maintainer\", \"@none\"]\n", issues).expect("status");
+
+    // Assert
+    let not_in_progress: Vec<&String> =
+        lines.iter().filter(|line| line.ends_with("no agent is working on it")).collect();
+    let [operators, unassigned] = not_in_progress[..] else { panic!("{lines:?}") };
+    assert!(operators.contains("#1 ") && unassigned.contains("#2 "), "{lines:?}");
+    assert!(!lines.iter().any(|line| line.contains("#3 ")), "{lines:?}");
+    for heading in ["In progress", "Stalled"] {
+        assert!(lines.contains(&format!("  {heading}: none")), "{lines:?}");
+    }
 }
 
 #[test]
