@@ -1811,7 +1811,7 @@
     },
     "undo_secs": {
       "default": 8,
-      "description": "Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator\ncan undo it. Pause and Stop from the window apply at once, and can be undone for as long.",
+      "description": "Seconds in which the operator can undo a change from the window. The daemon holds a reply, an answer, Play, a start\nor a resume of an issue, and a wake of an archon or a message to it until the time ends. Every other change\napplies at once, such as Pause, Stop, and a new key.",
       "format": "uint64",
       "maximum": 10,
       "minimum": 5,

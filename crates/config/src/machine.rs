@@ -315,8 +315,9 @@ pub struct DaemonConfig {
     /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
-    /// Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator
-    /// can undo it. Pause and Stop from the window apply at once, and can be undone for as long.
+    /// Seconds in which the operator can undo a change from the window. The daemon holds a reply, an answer, Play, a start
+    /// or a resume of an issue, and a wake of an archon or a message to it until the time ends. Every other change
+    /// applies at once, such as Pause, Stop, and a new key.
     #[serde(default)]
     pub undo_secs: UndoTime,
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.

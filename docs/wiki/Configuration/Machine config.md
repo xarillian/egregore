@@ -236,7 +236,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds egregore waits for the server to answer after `serve` exits. |
 | `strata.<name>.serve` | list of strings |  | Command that starts the server when no server answers. It must exit once the server is ready. |
 | `strata.<name>.stop` | list of strings |  | Command that stops a server that egregore started. Without it, egregore leaves every server running. |
-| `undo_secs` | integer | `8` | Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator can undo it. Pause and Stop from the window apply at once, and can be undone for as long. |
+| `undo_secs` | integer | `8` | Seconds in which the operator can undo a change from the window. The daemon holds a reply, an answer, Play, a start or a resume of an issue, and a wake of an archon or a message to it until the time ends. Every other change applies at once, such as Pause, Stop, and a new key. |
 
 <!-- End of the generated reference. -->
 

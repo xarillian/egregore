@@ -21,6 +21,8 @@ The operator can act on one issue without changing the [[Pickup filter]] or the 
 
 The daemon refuses any other combination and says why, such as "egregore already started this issue. Pause it instead." `WorkIssue.actions` lists what it takes for an issue now.
 
+An archon that works on the issue does not count as its agent. When no other agent works on the issue, the daemon refuses Pause, and it never asks the archon to stop. While an issue is paused, the archon gets no mail about its pull request.
+
 The rules are in `crates/factory/rules/src/issue_control.rs`, and the choices in `ports/issue_choice.rs`.
 
 ## Undo
@@ -36,7 +38,7 @@ The daemon does nothing irreversible because of a change that can still be undon
 
 A start waits for [[triage issue|issue triage]] and for a free [[Harness slots|slot]]. The operator can skip either one.
 
-- **Skip triage** starts the issue at any stage. It also skips the checks in place of triage: a Ready marker that someone other than the maintainer set, an open question of triage, and a verdict that sent the issue back.
+- **Skip triage** starts the issue at any stage before a claim. The daemon refuses each start of an issue at a later stage. It also skips the checks in place of triage: a Ready marker that someone other than the maintainer set, an open question of triage, and a verdict that sent the issue back.
 - **Skip slots** starts the issue although its harness, its role, or its project has as many agents as the config allows. When the project has the [[Spec stage]], it also covers the agent that implements the spec, and nothing after that. The harness can then run over its limit and reach a rate limit. A limit of 0 turns a harness or an entry of a role off for that hour, and no start goes past it.
 
 No start skips an open blocker, a red default branch, a cooldown, or the [[Usage optimization#At the shared memory limit|shared memory limit]].
@@ -51,10 +53,10 @@ An issue that the operator adds or starts can be at no stage, or under-specified
 
 | Tracker | Move to the triage stage | Who triages | A start that skips triage |
 |---|---|---|---|
-| GitHub | The status Todo, without `egregore:under-specified` | The daemon, at pickup | Claims the issue from any status |
-| Forgejo | The stage in `egregore.db` | The daemon, at pickup | Claims the issue from any stage |
+| GitHub | The status Todo, without `egregore:under-specified` | The daemon, at pickup | Claims the issue from any earlier status |
+| Forgejo | The stage in `egregore.db` | The daemon, at pickup | Claims the issue from any earlier stage |
 | GitLab | The label `egregore:triage` | CI, on the label | Claims the issue and removes every other stage label |
-| Linear | The state in `triage_state` | CI | Claims the issue from any state |
+| Linear | The state in `triage_state` | CI | Claims the issue from any earlier state |
 
 On GitLab and Linear, a start that does not skip triage waits until CI marks the issue ready, and its condition says so.
 

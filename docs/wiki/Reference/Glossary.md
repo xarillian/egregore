@@ -94,7 +94,7 @@ The services Egregore talks to. See [[External systems]].
 
 ## Hold
 
-A reason review triage keeps a pull request from merging on its own. See [[triage review]].
+What keeps a pull request from merging: a reason that review triage gives, or the operator's own hold on its issue. See [[triage review]] and [[Issue control]].
 
 ## Jev
 
