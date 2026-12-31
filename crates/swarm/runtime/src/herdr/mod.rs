@@ -19,8 +19,8 @@ use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, NotResumedCause, PaneManager,
-    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, archon_in,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, LaunchRoom, NamedTab, NotResumedCause,
+    PaneManager, SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, archon_in,
     is_aeon_terminal, is_busy_status,
 };
 
@@ -28,7 +28,7 @@ use app::{AppTab, HerdrApp};
 
 use crate::agent_slice::{Agent, Shares};
 use crate::git::main_checkout_root;
-use crate::sandbox::{AgentRoom, Sandbox};
+use crate::sandbox::{AgentRoom, ReviewerRoom, Sandbox};
 
 mod app;
 mod archon;
@@ -198,14 +198,8 @@ impl HerdrAdapter {
             cmd.args(["--label", &format!("{key}={value}")]);
         }
         label_model_and_place(&mut cmd, &spec.model, place.as_ref());
-        let checkout = self.sandbox.as_ref().map(|_| main_checkout_root(&spec.worktree)).transpose()?;
-        let room = checkout.as_deref().map(|checkout| AgentRoom {
-            worktree: &spec.worktree,
-            checkout,
-            shared_target: spec.shared_target_dir.as_deref(),
-            board_socket: None,
-        });
-        self.push_agent_command(&mut cmd, &spec.name, room, &session_env(spec), agent_cmd)?;
+        let in_room = |sandbox: &Sandbox, socket: Option<&Path>| wrap_in_room(sandbox, spec, socket);
+        self.push_agent_command(&mut cmd, &spec.name, Some(&in_room), &session_env(spec), agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
@@ -273,7 +267,7 @@ impl HerdrAdapter {
     }
 
     /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
-    /// own. A servitor with a `room` runs inside the sandbox. The command runs through `env` with
+    /// own. `wrap` returns what runs it inside a sandbox with the agent's socket. The command runs through `env` with
     /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
     /// `egregore`, with `BASH_ENV` set when it has a sandbox host, with `CARGO_BUILD_JOBS` set when that host limits
     /// agents, and with the assignments in `session_env`, because `hc run` has no environment flag.
@@ -281,7 +275,7 @@ impl HerdrAdapter {
         &self,
         cmd: &mut Command,
         name: &str,
-        room: Option<AgentRoom<'_>>,
+        wrap: Option<&WrapInRoom<'_>>,
         session_env: &[OsString],
         agent_cmd: &[String],
     ) -> Result<()> {
@@ -292,8 +286,8 @@ impl HerdrAdapter {
             let scope = sandbox.host().agent_scope(Agent::Terminal(name), Shares::default())?;
             scope_env.extend(scope.env.into_iter().map(|(key, value)| OsString::from(format!("{key}={value}"))));
             cmd.args(scope.command);
-            if let Some(room) = room {
-                cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
+            if let Some(wrap) = wrap {
+                cmd.args(wrap(sandbox, socket.as_deref())?);
             }
         }
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
@@ -626,6 +620,21 @@ impl HarnessLauncher for HerdrAdapter {
 impl PaneManager for HerdrAdapter {
     fn focus_terminal(&self, terminal_address: &str) -> Result<()> {
         self.app.focus_terminal(terminal_address)
+    }
+}
+
+/// Returns the command that runs an agent in its room of a sandbox, given the agent's own socket.
+type WrapInRoom<'a> = dyn Fn(&Sandbox, Option<&Path>) -> Result<Vec<String>> + 'a;
+
+fn wrap_in_room(sandbox: &Sandbox, spec: &AgentLaunchSpec, board_socket: Option<&Path>) -> Result<Vec<String>> {
+    match spec.room {
+        LaunchRoom::Servitor => sandbox.wrap(&AgentRoom {
+            worktree: &spec.worktree,
+            checkout: &main_checkout_root(&spec.worktree)?,
+            shared_target: spec.shared_target_dir.as_deref(),
+            board_socket,
+        }),
+        LaunchRoom::Reviewer => sandbox.wrap_reviewer(&ReviewerRoom { copy: &spec.worktree, board_socket }),
     }
 }
 

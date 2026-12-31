@@ -1347,6 +1347,14 @@ impl WorktreeManager for Worktrees {
         lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));
         lock(&self.guarded).pop_front().unwrap_or_else(|| Ok(GuardedFiles::Brought(Vec::new())))
     }
+    fn copy_commit(&self, _: &Path, commit: &str, copy: &Path) -> Result<()> {
+        lock(&self.journal).push(format!("copy {commit} to {}", copy.display()));
+        Ok(())
+    }
+    fn remove_copy(&self, copy: &Path) -> Result<()> {
+        lock(&self.journal).push(format!("remove {}", copy.display()));
+        Ok(())
+    }
 }
 
 /// The mailboxes of the machine's archons, which take each event once as the store does.

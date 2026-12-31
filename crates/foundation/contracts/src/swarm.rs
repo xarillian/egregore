@@ -793,6 +793,21 @@ pub trait WorktreeManager: Sync {
     /// Returns [`crate::error::Error::Git`] when `tip` cannot be fetched or compared, and
     /// [`crate::error::Error::Validation`] when a file cannot be written.
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
+
+    /// Checks `commit` of `repo_path` out into a repository of its own at `copy`, in place of what is there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] when `repo_path` does not hold `commit`, and
+    /// [`crate::error::Error::Io`] when `copy` cannot be written.
+    fn copy_commit(&self, repo_path: &Path, commit: &str, copy: &Path) -> Result<()>;
+
+    /// Removes the repository at `copy`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Io`] when it cannot be removed.
+    fn remove_copy(&self, copy: &Path) -> Result<()>;
 }
 
 /// What the sleep inhibitor keeps awake while coding agents work, set by `keep_awake` in the machine configuration.

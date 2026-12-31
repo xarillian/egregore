@@ -6,7 +6,7 @@ use egregore_config::DaemonConfig;
 use egregore_config::sandbox::SandboxConfig;
 use egregore_config::share::CpuShare;
 
-use super::{AgentRoom, Sandbox, SandboxHost, paths_after, with_linked_files};
+use super::{AgentRoom, ReviewerRoom, Sandbox, SandboxHost, paths_after, with_linked_files};
 use crate::agent_slice::Shares;
 
 fn scratch(label: &str) -> PathBuf {
@@ -234,4 +234,59 @@ fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_witho
     let secrets = [config.clone(), config.join("secrets.env")].map(|path| path.display().to_string());
     assert!(!args.iter().any(|arg| secrets.contains(arg)), "{args:?}");
     drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_reviewers_room_has_no_credential_and_no_checkout() {
+    // Setup
+    let home = Path::new("/home/me");
+    let copy = home.join(".local/state/egregore/reviews/app-7-1");
+    let board = Path::new("/run/user/1000/egregore/agents/issue-7-review-1/board.sock");
+    let sandbox = Sandbox::new(SandboxHost { writable: vec![home.join("repo")], ..host(home) });
+
+    // Execute
+    let args = sandbox.wrap_reviewer(&ReviewerRoom { copy: &copy, board_socket: Some(board) }).expect("args");
+
+    // Assert
+    let mounted = |flag: &str| {
+        let mounts = args.windows(3).filter(|w| w[0] == flag);
+        mounts.map(|w| w[2].strip_prefix("/home/me/").unwrap_or(&w[2]).to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(mounted("--bind"), Vec::<String>::new());
+    assert_eq!(
+        mounted("--bind-try"),
+        [
+            ".local/state/oneironautics",
+            ".claude",
+            ".claude.json",
+            ".cache/claude",
+            ".pi",
+            ".gemini",
+            ".config/antigravity",
+            ".cache/antigravity",
+        ]
+    );
+    let read_only = [mounted("--ro-bind"), mounted("--ro-bind-try")].concat();
+    for withheld in ["broker", ".config/egregore/gh", ".gitconfig", ".config/git", ".ssh", ".cargo/registry", "repo"] {
+        assert!(!read_only.iter().any(|path| path.contains(withheld)), "{withheld}: {read_only:?}");
+    }
+    assert!(read_only.contains(&"/run/user/1000/egregore/agents/issue-7-review-1".to_owned()), "{read_only:?}");
+    assert!(mount(&args, "--ro-bind", &copy).is_some());
+}
+
+#[test]
+fn every_writable_directory_of_a_reviewer_that_is_in_memory_has_a_size_limit() {
+    // Setup
+    let home = Path::new("/home/me");
+    let sandbox = Sandbox::new(host(home));
+
+    // Execute
+    let args = sandbox.wrap_reviewer(&ReviewerRoom { copy: &home.join("copy"), board_socket: None }).expect("args");
+
+    // Assert
+    let in_memory = |at: &usize| args[*at] == "--tmpfs";
+    let limited = |at: usize| args[at - 2] == "--size" && args[at - 1] == "268435456";
+    let directories: Vec<usize> = (2..args.len()).filter(in_memory).collect();
+    assert_eq!(directories.len(), 4, "{args:?}");
+    assert!(directories.into_iter().all(limited), "{args:?}");
 }

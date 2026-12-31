@@ -24,10 +24,12 @@ use crate::xdg_path;
 mod approved;
 pub(crate) mod mounts;
 mod persistent;
+mod reviewer;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
 pub use persistent::{ArchonFolder, ArchonRoom, launch_hash};
+pub use reviewer::ReviewerRoom;
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -35,31 +37,15 @@ const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"
 const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
-/// Paths under the home directory a harness or its tools only read.
-pub(super) const HOME_READ_ONLY: [&str; 8] = [
-    ".local/bin",
-    ".local/share/claude",
-    ".cargo/bin",
-    ".rustup",
-    ".config/git",
-    ".ssh/known_hosts",
-    ".ssh/config",
-    ".gitconfig",
-];
-/// Paths under the home directory a harness or its tools write: sessions, sign-in, caches, and the servitor's `gh`
-/// config.
-const HOME_WRITABLE: [&str; 10] = [
-    ".claude",
-    ".claude.json",
-    ".cache/claude",
-    ".pi",
-    ".gemini",
-    ".config/antigravity",
-    ".cache/antigravity",
-    ".config/egregore/gh",
-    ".cargo/registry",
-    ".cargo/git",
-];
+/// Paths under the home directory that hold the programs of a harness and its tools, which an agent only reads.
+const HOME_PROGRAMS: [&str; 4] = [".local/bin", ".local/share/claude", ".cargo/bin", ".rustup"];
+/// Paths under the home directory that git and SSH read.
+const HOME_GIT_CONFIG: [&str; 4] = [".config/git", ".ssh/known_hosts", ".ssh/config", ".gitconfig"];
+/// Paths under the home directory that a harness writes: sessions, sign-in, and caches.
+const HARNESS_STATE: [&str; 7] =
+    [".claude", ".claude.json", ".cache/claude", ".pi", ".gemini", ".config/antigravity", ".cache/antigravity"];
+/// Paths under the home directory that a servitor's tools write: its `gh` config and the cargo caches.
+const SERVITOR_TOOL_STATE: [&str; 3] = [".config/egregore/gh", ".cargo/registry", ".cargo/git"];
 
 /// Harness configuration directories whose symlinks point at files the sandbox must also see, such as an `AGENTS.md`
 /// kept in a dotfiles repository.
@@ -283,9 +269,7 @@ impl Sandbox {
     /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the checkout or the guardrails cannot be
     /// read.
     pub fn wrap(&self, room: &AgentRoom<'_>) -> Result<Vec<String>> {
-        let bwrap = self.host.bwrap.as_ref().ok_or_else(|| {
-            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
-        })?;
+        let bwrap = self.bwrap()?;
         let paths = RoomPaths {
             guarded: guarded_paths(room.worktree)?,
             locked: locked_paths(room.checkout, &self.host.locked)?,
@@ -293,6 +277,23 @@ impl Sandbox {
         let mut command = vec![bwrap.display().to_string()];
         command.extend(bwrap_args(&self.host, room, &paths));
         Ok(command)
+    }
+
+    /// Returns the command, from `bwrap` to `--`, that runs a reviewer in `room`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if bubblewrap is not installed.
+    pub fn wrap_reviewer(&self, room: &ReviewerRoom<'_>) -> Result<Vec<String>> {
+        let mut command = vec![self.bwrap()?.display().to_string()];
+        command.extend(reviewer::bwrap_args(&self.host, room));
+        Ok(command)
+    }
+
+    fn bwrap(&self) -> Result<&Path> {
+        self.host.bwrap.as_deref().ok_or_else(|| {
+            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
+        })
     }
 
     /// Returns the command, from `bwrap` to `--`, that runs an archon in `room`, and creates the archon's folder.
@@ -455,11 +456,8 @@ fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf
 /// guardrails read-only over that, and the machine's read-only paths last.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
-    args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
-    args.system();
-    args.mount("--ro-bind", Path::new("/etc"));
-    args.mount("--ro-bind-try", Path::new("/run/systemd/resolve"));
-    args.flags(&["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    args.isolated_system();
+    args.flags(&["--tmpfs", "/tmp"]);
     args.at("--tmpfs", &host.home);
     if let Some(runtime_dir) = &host.runtime_dir {
         args.at("--tmpfs", runtime_dir);
@@ -475,31 +473,22 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     for path in &paths.locked {
         args.mount("--ro-bind", path);
     }
-    for relative in HOME_READ_ONLY {
+    for relative in HOME_PROGRAMS.into_iter().chain(HOME_GIT_CONFIG) {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
     args.mount("--bind-try", &host.memory_dir);
-    for relative in HOME_WRITABLE {
+    for relative in HARNESS_STATE.into_iter().chain(SERVITOR_TOOL_STATE) {
         args.home_mount("--bind-try", &host.home, relative);
     }
-    args.mount("--ro-bind-try", &host.state_dir.join("environments"));
-    args.mount("--ro-bind-try", &host.state_dir.join("pi"));
+    args.agent_environment(host);
     args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket]);
-    let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
-    args.flags(&["--setenv", MANIFEST_DEFAULTS_ENV, &defaults]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }
     for path in &host.writable {
         args.mount("--bind-try", path);
     }
-    // Without these, `hc` and the hooks that describe it would treat the agent as a Herdr terminal.
-    for herdr in HERDR_ENV {
-        args.flags(&["--unsetenv", herdr]);
-    }
-    for path in &host.masked {
-        args.mount_at("--ro-bind", Path::new("/dev/null"), path);
-    }
+    args.without_herdr(host);
     args.at("--chdir", room.worktree);
     args.flags(&["--"]);
     args.0
@@ -552,6 +541,34 @@ impl Args {
         let path = home.join(relative);
         let source = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         self.mount_at(flag, &source, &path);
+    }
+
+    /// Gives the sandbox its own processes and devices, and the host's programs and `/etc` read-only.
+    fn isolated_system(&mut self) {
+        self.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
+        self.system();
+        self.mount("--ro-bind", Path::new("/etc"));
+        self.mount("--ro-bind-try", Path::new("/run/systemd/resolve"));
+        self.flags(&["--proc", "/proc", "--dev", "/dev"]);
+    }
+
+    /// Mounts what the daemon wrote for the agents of `host`: their environments, pi's files, and the machine's defaults
+    /// for a manifest.
+    fn agent_environment(&mut self, host: &SandboxHost) {
+        self.mount("--ro-bind-try", &host.state_dir.join("environments"));
+        self.mount("--ro-bind-try", &host.state_dir.join("pi"));
+        let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+        self.flags(&["--setenv", MANIFEST_DEFAULTS_ENV, &defaults]);
+    }
+
+    /// Hides Herdr. Without this, `hc` and the hooks that describe it would treat the agent as a Herdr terminal.
+    fn without_herdr(&mut self, host: &SandboxHost) {
+        for herdr in HERDR_ENV {
+            self.flags(&["--unsetenv", herdr]);
+        }
+        for path in &host.masked {
+            self.mount_at("--ro-bind", Path::new("/dev/null"), path);
+        }
     }
 
     /// Mounts `/usr` and recreates the top-level directories that link into it.

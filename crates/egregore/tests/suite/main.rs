@@ -27,6 +27,7 @@ mod listings;
 mod model_attribution;
 mod processes;
 mod project_scope;
+mod reviewer_sandbox;
 mod run_once;
 mod sandbox_restart;
 mod secret_guard;

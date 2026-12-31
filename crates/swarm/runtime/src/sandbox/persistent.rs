@@ -12,7 +12,7 @@ use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOC
 use egregore_swarm_core::NetworkPolicy;
 use serde_json::{Map, Value, json};
 
-use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
+use super::{Args, HOME_GIT_CONFIG, HOME_PROGRAMS, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
 const HARNESS_AUTH_READ_ONLY: [&str; 9] = [
@@ -259,7 +259,7 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
         args.mount("--bind", &dir);
     }
 
-    for relative in HOME_READ_ONLY {
+    for relative in HOME_PROGRAMS.into_iter().chain(HOME_GIT_CONFIG) {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
     for relative in HARNESS_AUTH_READ_ONLY {
@@ -448,7 +448,7 @@ mod tests {
             .windows(3)
             .position(|w| w[0] == "--bind-try" && w[1] == host.memory_dir.display().to_string())
             .expect("memory_dir RW");
-        assert!(local_bin_ro < memory_rw, "memory_dir must be mounted writable after HOME_READ_ONLY");
+        assert!(local_bin_ro < memory_rw, "memory_dir must be mounted writable after the programs");
         assert!(
             !args.iter().any(|a| a.ends_with("/.agents")),
             "~/.agents should not be mounted into persistent sandboxes"

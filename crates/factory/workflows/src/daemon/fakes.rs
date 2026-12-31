@@ -175,6 +175,12 @@ impl WorktreeManager for NoopWorktrees {
     fn bring_guarded_files(&self, _: &Path, _: &str, _: &str) -> Result<GuardedFiles> {
         Ok(GuardedFiles::Brought(Vec::new()))
     }
+    fn copy_commit(&self, _: &Path, _: &str, _: &Path) -> Result<()> {
+        Err(Error::Config("unused in test".to_owned()))
+    }
+    fn remove_copy(&self, _: &Path) -> Result<()> {
+        Ok(())
+    }
     fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
         Ok(())
     }
