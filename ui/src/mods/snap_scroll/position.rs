@@ -90,6 +90,15 @@ pub(super) struct Position {
     motion: Motion,
     preference: MotionPreference,
     turn: Option<Turn>,
+    momentum: Option<Momentum>,
+}
+
+/// The events that macOS sends after the fingers have left the touchpad, as one gesture that slows down.
+#[derive(Clone, Copy, Debug)]
+struct Momentum {
+    /// The direction of a swipe that was too short to go on by itself, until its momentum takes it there.
+    flick: Option<Direction>,
+    last: Instant,
 }
 
 /// The part of a line that a high-resolution wheel has turned since its last notch.
@@ -109,6 +118,7 @@ impl Position {
             motion: Motion::Rest,
             preference: MotionPreference::Full,
             turn: None,
+            momentum: None,
         }
     }
 
@@ -141,9 +151,24 @@ impl Position {
 
     /// Whether the next event of a gesture belongs to the one that the area has taken.
     pub(super) fn follows_gesture(&self, now: Instant) -> bool {
+        if self.momentum(now).is_some() {
+            return true;
+        }
         match self.motion {
             Motion::Gesture { last, .. } | Motion::StillGesture { last, .. } => is_same_gesture(last, now),
             Motion::Rest | Motion::Slide { .. } => false,
+        }
+    }
+
+    fn momentum(&self, now: Instant) -> Option<Momentum> {
+        self.momentum.filter(|momentum| is_same_gesture(momentum.last, now))
+    }
+
+    /// Begins a gesture. An event of it belongs to no gesture before.
+    pub(super) fn begin(&mut self) {
+        self.momentum = None;
+        if matches!(self.motion, Motion::StillGesture { .. }) {
+            self.motion = Motion::Rest;
         }
     }
 
@@ -244,6 +269,9 @@ impl Position {
     /// A gesture that comes back to the item it began on rests there, so that the item can scroll with the rest of it.
     pub(super) fn pull(&mut self, items: f64, now: Instant) {
         let direction = direction_of(items);
+        if let Some(momentum) = self.momentum(now) {
+            return self.take_momentum(momentum, direction, now);
+        }
         match self.preference {
             MotionPreference::Full => {
                 let from_start = self.drawn - place(self.to);
@@ -278,6 +306,23 @@ impl Position {
             pulled = None;
         }
         self.motion = Motion::StillGesture { pulled, last: now };
+    }
+
+    /// Follows no momentum, so that one swipe goes at most one item on. Only a flick takes its step from it.
+    fn take_momentum(&mut self, momentum: Momentum, direction: Direction, now: Instant) {
+        if momentum.flick == Some(direction) {
+            self.step(direction);
+        }
+        self.momentum = Some(Momentum { flick: None, last: now });
+    }
+
+    /// Ends a gesture whose fingers have left the touchpad. Its momentum can follow.
+    pub(super) fn lift(&mut self, now: Instant) {
+        let Motion::Gesture { direction, .. } = self.motion else { return };
+        let began_on = self.to;
+        self.release();
+        let flick = (self.to == began_on).then_some(direction);
+        self.momentum = Some(Momentum { flick, last: now });
     }
 
     /// Ends a gesture: slides on in its last direction if enough of the next item shows, or else back.
@@ -374,6 +419,8 @@ mod tests {
         Jump(usize),
         RestOn(usize),
         Pull(f64),
+        Begin,
+        Lift,
         Release,
         Cancel,
         Wait(u64),
@@ -393,6 +440,8 @@ mod tests {
             (0..8usize).prop_map(Input::Jump),
             (0..8usize).prop_map(Input::RestOn),
             (-3.0..3.0).prop_map(Input::Pull),
+            Just(Input::Begin),
+            Just(Input::Lift),
             Just(Input::Release),
             Just(Input::Cancel),
             (0..400u64).prop_map(Input::Wait),
@@ -418,6 +467,8 @@ mod tests {
             Input::Jump(item) => position.jump(item),
             Input::RestOn(item) => position.rest_on(item),
             Input::Pull(items) => position.pull(items, *now),
+            Input::Begin => position.begin(),
+            Input::Lift => position.lift(*now),
             Input::Release => position.release(),
             Input::Cancel => position.cancel(),
             Input::Wait(ms) => *now += Duration::from_millis(ms),
@@ -459,6 +510,36 @@ mod tests {
             prop_assert_eq!(position.drawn, place(position.to));
             prop_assert_eq!(position.at(), position.to());
             prop_assert!(position.to <= position.last);
+        }
+
+        #[test]
+        fn a_swipe_and_its_momentum_go_at_most_one_item_on(
+            start in 0..8usize,
+            swipe in prop::collection::vec(0.0..0.3f64, 1..4),
+            momentum in prop::collection::vec((0.0..1.0f64, 0..149u64), 0..40),
+            direction in direction(),
+            preference in prop_oneof![Just(MotionPreference::Full), Just(MotionPreference::Reduced)],
+        ) {
+            // Setup
+            let (mut position, mut now) = (Position::new(8), Instant::now());
+            position.rest_on(start);
+            position.prefer(preference);
+            let towards = |items: f64| if direction == Direction::Next { items } else { -items };
+
+            // Execute
+            position.begin();
+            for items in swipe {
+                apply(&mut position, Input::Pull(towards(items)), &mut now);
+            }
+            position.lift(now);
+            for (items, ms) in momentum {
+                now += Duration::from_millis(ms);
+                apply(&mut position, Input::Pull(towards(items)), &mut now);
+            }
+            let_rest(&mut position, &mut now);
+
+            // Assert
+            prop_assert!(position.to().abs_diff(start) <= 1, "{position:?}");
         }
 
         #[test]
@@ -550,6 +631,36 @@ mod tests {
             (&[0.9], Position::cancel, 1),
         ] {
             assert_eq!(rests_after(pulls, end), wanted, "after {pulls:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_flick_goes_on_with_its_momentum_and_the_next_swipe_does_not_wait_for_its_end() {
+        for preference in [MotionPreference::Full, MotionPreference::Reduced] {
+            // Setup
+            let (mut position, mut now) = (Position::new(5), Instant::now());
+            position.prefer(preference);
+            let swipe = |position: &mut Position, now: &mut Instant| {
+                position.begin();
+                position.pull(0.05, *now);
+                position.lift(*now);
+                for items in [0.2, 0.4, 0.2] {
+                    *now += FRAME;
+                    position.pull(items, *now);
+                    position.advance(*now);
+                }
+            };
+
+            // Execute
+            swipe(&mut position, &mut now);
+            let after_one = position.to();
+            swipe(&mut position, &mut now);
+            let after_two = position.to();
+            position.lift(now);
+            let_rest(&mut position, &mut now);
+
+            // Assert
+            assert_eq!((after_one, after_two, position.to()), (1, 2, 2), "{preference:?}");
         }
     }
 

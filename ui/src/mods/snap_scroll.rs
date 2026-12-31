@@ -358,6 +358,9 @@ fn follow_wheel(
     window: &Window,
     cx: &App,
 ) -> bool {
+    if event.touch_phase == TouchPhase::Started {
+        change_area(key, |area| area.position.begin());
+    }
     let Some(wheel) = wheel_move(event, height, window.line_height()) else { return false };
     let (preference, now) = (motion_preference(cx), cx.background_executor().now());
     let taken = change_area(key, |area| {
@@ -387,7 +390,7 @@ fn follow_gesture(position: &mut Position, items: f64, phase: TouchPhase, now: I
     }
     match phase {
         TouchPhase::Started | TouchPhase::Moved => {}
-        TouchPhase::Ended => position.release(),
+        TouchPhase::Ended => position.lift(now),
         TouchPhase::Cancelled => position.cancel(),
     }
 }
