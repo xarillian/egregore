@@ -339,6 +339,42 @@ test("what a person changes while a save runs stays in the draft", () => {
   expect(v.refusals()).toEqual([]);
 });
 
+test("a filter that someone else changed stays refused after its last condition goes, and after a new one", () => {
+  const v = values({ "pickup.labels": file(["agent"]) });
+  v.setTable(APP, PICKUP, { labels: ["agent", "later"] });
+  v.load({ places: values({ "pickup.labels": file(["agent", "urgent"]) }).live, error: null });
+
+  v.setTable(APP, PICKUP, {});
+  const afterLast = v.refusal(MANIFEST, PICKUP);
+  v.setTable(APP, PICKUP, { creator: "bob" });
+
+  expect(afterLast).toContain("changed since you began to edit it");
+  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("changed since you began to edit it");
+});
+
+test("clearing the TOML of a setting after typing in it can be saved", () => {
+  const settings = ["agents", "implementation", "claude", "settings"];
+  const v = values({ [dotted(settings)]: file({ a: 1 }) });
+
+  v.setToml(APP, settings, "a = 2");
+  v.set(APP, settings, null);
+
+  expect(v.changes()).toEqual([{ path: MANIFEST, key: settings, value: null }]);
+  expect(v.refusals()).toEqual([]);
+});
+
+test("a value drafted during a save is refused once someone else changes it in a file that the save did not write", () => {
+  const v = values({ "pickup.labels": file(["agent"]) });
+  v.set(null, ["undo_secs"], 9);
+  const sent = new Map(v.draft);
+  v.setTable(APP, PICKUP, { labels: ["later"] });
+
+  v.load({ places: values({ "pickup.labels": file(["urgent"]) }).live, error: null });
+  v.settle(sent);
+
+  expect(v.refusal(MANIFEST, ["pickup", "labels"])).toContain("changed since you began to edit it");
+});
+
 test("a file belongs to the nearest project", () => {
   const v = values();
   v.load({ places: [...v.live, { ...place("acme/inner", "/app/inner/.agents/egregore.toml", {}), root: "/app/inner" }], error: null });

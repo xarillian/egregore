@@ -29,6 +29,8 @@ const TABLES_OF_KEYS = [["schedule"], ["watch", "factory"]];
 // there.
 const SET_WHEN_EMPTY = { aeon: "aeon.watch_minutes", "notify.herdr": "notify.herdr.action" };
 const NEW_PROMPT = "# Goal\n\n\n\n# Ask the operator when\n\n- \n";
+// The base of a change whose table someone else changed. No file holds it, so the change stays refused.
+const OVERTAKEN = "\0overtaken";
 const folderOf = path => path.slice(0, path.lastIndexOf("/"));
 const startsWith = (key, start) => same(key.slice(0, start.length), start);
 
@@ -105,6 +107,11 @@ export class Values {
     return "toml" in change ? tomlText(setting.value) : setting.value;
   }
 
+  // The value on disk as `bases` keeps it: the same for a setting written as TOML and for its removal.
+  replacedBy({ toml, ...change }) {
+    return this.onDisk(change);
+  }
+
   textOnDisk(path) {
     for (const place of this.known()) {
       // A rule is read as fields, and only a delete of its file asks for its text.
@@ -142,7 +149,7 @@ export class Values {
     const id = idOf(change);
     if (same(changed(change), this.onDisk(change)) && !this.isNewRule(change.path)) this.draft.delete(id);
     else {
-      if (!this.draft.has(id)) this.bases.set(id, this.onDisk(change));
+      if (!this.draft.has(id)) this.bases.set(id, this.replacedBy(change));
       this.draft.set(id, change);
     }
     this.touch();
@@ -173,19 +180,20 @@ export class Values {
   // Takes the changes of a save out of the draft. What the person changed while it ran stays.
   settle(sent) {
     for (const [id, change] of sent) if (this.draft.get(id) === change) this.draft.delete(id);
-    this.rebase();
+    this.rebase(sent);
     this.touch();
   }
 
   // Drafts again what a save wrote, once its undo has put the files back. What the person changed since then stays.
   restore(sent) {
     this.draft = new Map([...sent, ...this.draft]);
-    this.rebase();
+    this.rebase(sent);
   }
 
-  // Takes the files as they are now as what the draft replaces, because egregore wrote them itself.
-  rebase() {
-    for (const [id, change] of this.draft) this.bases.set(id, this.onDisk(change));
+  // Takes the files of a save as they are now as what the draft replaces, because egregore wrote them itself.
+  rebase(sent) {
+    const written = new Set([...sent.values()].map(change => change.path));
+    for (const [id, change] of this.draft) if (written.has(change.path)) this.bases.set(id, this.replacedBy(change));
   }
 
   changes() {
@@ -216,17 +224,26 @@ export class Values {
   }
 
   refusals() {
-    // A change replaces the whole text or value, so it would undo what someone else wrote there meanwhile.
-    const overtaken = [...this.draft].filter(([id, change]) => !same(this.bases.get(id), this.onDisk(change))).map(([id, change]) => {
-      const [what, shown] = isText(change) ? [change.path, "text"] : [`${dotted(change.key)} in ${change.path}`, "value"];
-      return { id, path: change.path, reason: `${what} changed since you began to edit it. Copy what you need, and discard your changes to see the new ${shown}.` };
-    });
-    return [...overtaken, ...(this.preview?.refusals ?? []).map(refusal => ({ ...refusal, id: this.preview.ids[refusal.change] ?? null }))];
+    const overtaken = [...this.draft].map(([id, change]) => ({ id, path: change.path, reason: this.overtaken(id) }));
+    return [...overtaken.filter(({ reason }) => reason), ...this.previewRefusals()];
   }
 
   refusal(path, key) {
     const id = idOf(key ? { path, key } : { path, text: null });
-    return this.refusals().find(refusal => refusal.id === id)?.reason ?? null;
+    return this.overtaken(id) ?? this.previewRefusals().find(refusal => refusal.id === id)?.reason ?? null;
+  }
+
+  // Why a drafted change can no longer be saved, or null. A change replaces the whole text or value, so it would undo
+  // what someone else wrote there meanwhile.
+  overtaken(id) {
+    const change = this.draft.get(id);
+    if (!change || same(this.bases.get(id), this.replacedBy(change))) return null;
+    const [what, shown] = isText(change) ? [change.path, "text"] : [`${dotted(change.key)} in ${change.path}`, "value"];
+    return `${what} changed since you began to edit it. Copy what you need, and discard your changes to see the new ${shown}.`;
+  }
+
+  previewRefusals() {
+    return (this.preview?.refusals ?? []).map(refusal => ({ ...refusal, id: this.preview.ids[refusal.change] ?? null }));
   }
 
   // The text of each file as the person saw it, for `saveConfig`.
@@ -290,11 +307,14 @@ export class Values {
     return [...new Set([...inPlace, ...drafted])];
   }
 
-  // Removes a table with the changes to its keys.
+  // Removes a table with the changes to its keys. The removal is refused when one of those changes was.
   removeTable(project, key) {
     const target = this.target(project, key);
-    for (const [id, change] of this.draft) if (isUnder(change, target)) this.drop(id);
+    const dropped = [...this.draft].filter(([, change]) => isUnder(change, target)).map(([id]) => id);
+    const isOvertaken = dropped.some(id => this.overtaken(id));
+    for (const id of dropped) this.drop(id);
     this.put({ path: target.path, key: target.key, value: null });
+    if (isOvertaken) this.bases.set(idOf(target), OVERTAKEN);
   }
 
   // The keys of a table that this place's own file sets, with the draft on top. A table drafted for removal has none.
@@ -318,12 +338,14 @@ export class Values {
     if (!Object.keys(table).length) return this.removeTable(project, key);
     const target = this.target(project, key);
     const bases = new Map([...this.draft.keys()].map(id => [id, this.bases.get(id)]));
+    const isRemovalOvertaken = this.overtaken(idOf(target)) !== null;
     for (const [id, change] of this.draft) if (isUnder(change, target)) this.drop(id);
     // The new keys go first, so that the table is never empty on the way.
     for (const [name, value] of Object.entries(table)) this.put({ path: target.path, key: [...target.key, name], value });
     for (const name of Object.keys(this.tableInFile(project, target.key))) if (!(name in table)) this.put({ path: target.path, key: [...target.key, name], value: null });
     // A key that is drafted again still replaces what it did before.
     for (const [id, base] of bases) if (this.draft.has(id)) this.bases.set(id, base);
+    if (isRemovalOvertaken) for (const [id, change] of this.draft) if (isUnder(change, target)) this.bases.set(id, OVERTAKEN);
   }
 
   // Role slots ----------------------------------------------------------------
