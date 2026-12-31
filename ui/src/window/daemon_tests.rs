@@ -57,11 +57,17 @@ fn until(cx: &mut gpui::VisualTestContext, key: &str, pointer: &str, wanted: ser
     wait_for(cx, &described, || crate::mods::shared(key).filter(|read| read.pointer(pointer) == Some(&wanted)))
 }
 
-/// Waits until the daemon has answered `reads` more reads of the feed.
+/// Has the window read the daemon `reads` more times, and waits until it has what each reader found.
 fn after_reads(cx: &mut gpui::VisualTestContext, daemon: &crate::daemon::fake::FakeDaemon, reads: usize) {
+    use crate::daemon::rounds;
     let count = || daemon.answers().asked.iter().filter(|asked| *asked == "ranked_feed").count();
     let wanted = count() + reads;
+    for _ in 0..reads {
+        let round = rounds::begin();
+        wait_for(cx, "every reader to end a round", || rounds::ended(round).then_some(()));
+    }
     wait_for(cx, "more reads of the feed", || (count() >= wanted).then_some(()));
+    cx.run_until_parked();
 }
 
 #[test]

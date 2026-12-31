@@ -24,6 +24,8 @@ pub(crate) use actions::rejection;
 #[cfg(unix)]
 pub(crate) use last_reads::{Failure, Update, is_polling, store};
 pub(crate) use last_reads::{last, perform, want};
+#[cfg(all(test, unix))]
+pub(crate) use reader::rounds;
 #[cfg(unix)]
 pub(crate) use reader::{NOT_RUNNING, Socket};
 
