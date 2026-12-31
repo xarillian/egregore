@@ -103,7 +103,7 @@ impl ArchonChanges {
     }
 
     fn keep(self, agent: &str, act: ArchonAct, undo: UndoTime) -> Result<Option<u64>> {
-        let id = self.handle.state.add_archon_change(agent, act, undo.until_ms(), undo.length_ms)?;
+        let id = self.handle.state.add_archon_change(agent, act, undo)?;
         if let Some(id) = id {
             drop(tokio::task::spawn_local(self.end_after(id, undo)));
         }

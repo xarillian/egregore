@@ -178,7 +178,7 @@ mod tests {
     use crate::tests::{new_database, post_by, thread_opened};
 
     const NOW: u64 = 10_000;
-    const PERIOD: UndoTime = UndoTime { from_ms: NOW * 1000, length_ms: 8_000 };
+    const UNDO: UndoTime = UndoTime { from_ms: NOW * 1000, length_ms: 8_000 };
     const HOUR: u64 = 3_600;
     const SERVITOR: &str = "servitor-1";
 
@@ -223,7 +223,7 @@ mod tests {
     }
 
     fn remind(store: &DiviningStore, thread: &ThreadId, when: RemindWhen) -> u64 {
-        store.hold(&HeldAction::Reminder { thread_id: thread.clone(), when }, PERIOD).expect("remind")
+        store.hold(&HeldAction::Reminder { thread_id: thread.clone(), when }, UNDO).expect("remind")
     }
 
     /// Returns the reminder that stands on `thread` at `now`.
@@ -290,7 +290,7 @@ mod tests {
 
         // Execute
         let refused = [resolved, missing]
-            .map(|thread_id| store.hold(&HeldAction::Reminder { thread_id, when: RemindWhen::InAnHour }, PERIOD));
+            .map(|thread_id| store.hold(&HeldAction::Reminder { thread_id, when: RemindWhen::InAnHour }, UNDO));
 
         // Assert
         assert!(refused.iter().all(Result::is_err), "{refused:?}");
@@ -326,7 +326,7 @@ mod tests {
         let undoable = remind(&store, &removed, RemindWhen::InAnHour);
 
         // Execute
-        store.apply_held(applied, PERIOD.until_ms()).expect("end the undo time");
+        store.apply_held(applied, UNDO.until_ms()).expect("end the undo time");
         store.remove_reminder(&removed).expect("remove");
         store.remove_reminder(&removed).expect("remove what is not there");
 
@@ -348,8 +348,8 @@ mod tests {
 
         // Execute
         store.add_reply(&own).expect("own reply");
-        let held = store.hold(&held_reply, PERIOD).expect("hold");
-        store.apply_held(held, PERIOD.until_ms()).expect("apply");
+        let held = store.hold(&held_reply, UNDO).expect("hold");
+        store.apply_held(held, UNDO.until_ms()).expect("apply");
         let after_own = reminder(&store, &thread, NOW);
         store.add_reply(&reply_by(SERVITOR, AuthorRole::Servitor, &thread)).expect("reply");
 

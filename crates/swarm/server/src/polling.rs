@@ -17,8 +17,7 @@ pub(crate) fn change(handle: &SwarmHandle, to: DaemonPollingState) -> Result<Opt
         handle.report_polling(to, (handle.now_epoch_secs)())?;
     }
     let undo_time = (handle.undo_time)();
-    let undo = UndoTime::starting_now(undo_time);
-    let Some(change) = handle.state.change_polling(to, undo.until_ms(), undo.length_ms)? else {
+    let Some(change) = handle.state.change_polling(to, UndoTime::starting_now(undo_time))? else {
         return Ok(None);
     };
     start_timer(handle.clone(), change.id, undo_time);

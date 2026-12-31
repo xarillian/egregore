@@ -409,7 +409,7 @@ mod tests {
     use crate::DiviningStore;
     use crate::tests::{new_database, post_by, thread_opened};
 
-    const PERIOD: UndoTime = UndoTime { from_ms: 10_000_000, length_ms: 8_000 };
+    const UNDO: UndoTime = UndoTime { from_ms: 10_000_000, length_ms: 8_000 };
 
     fn post(store: &DiviningStore, payload: AttachmentPayload) -> ThreadDetail {
         post_by(store, "servitor-1", vec![payload])
@@ -481,7 +481,7 @@ mod tests {
         ];
 
         // Execute
-        let accepted: Vec<&HeldAction> = invalid.iter().filter(|action| store.hold(action, PERIOD).is_ok()).collect();
+        let accepted: Vec<&HeldAction> = invalid.iter().filter(|action| store.hold(action, UNDO).is_ok()).collect();
 
         // Assert
         assert_eq!(accepted, Vec::<&HeldAction>::new());
@@ -495,8 +495,8 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
-        let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
-        let posted_at = PERIOD.from_ms / 1000 + 3;
+        let held = store.hold(&reply(&thread, "Yes"), UNDO).expect("hold");
+        let posted_at = UNDO.from_ms / 1000 + 3;
         let meanwhile = NewReply {
             author_id: "servitor-1".to_owned(),
             author_role: AuthorRole::Servitor,
@@ -505,10 +505,10 @@ mod tests {
         store.add_reply(&meanwhile).expect("reply");
 
         // Execute
-        store.apply_held(held, PERIOD.until_ms()).expect("apply");
+        store.apply_held(held, UNDO.until_ms()).expect("apply");
 
         // Assert
-        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.from_ms / 1000)));
+        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(UNDO.from_ms / 1000)));
     }
 
     #[test]
@@ -516,12 +516,12 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
-        let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
-        let opened_at = PERIOD.from_ms / 1000 + 3;
+        let held = store.hold(&reply(&thread, "Yes"), UNDO).expect("hold");
+        let opened_at = UNDO.from_ms / 1000 + 3;
         store.record_engagement(&[thread_opened(&thread, opened_at)]).expect("open");
 
         // Execute
-        store.apply_held(held, PERIOD.until_ms()).expect("apply");
+        store.apply_held(held, UNDO.until_ms()).expect("apply");
 
         // Assert
         assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&opened_at));
@@ -533,7 +533,7 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request());
         let answers = [reply(&thread.summary.id, "Yes"), verdict(&thread.attachments[0].id, VerdictKind::Approve)];
-        let held = answers.map(|answer| store.hold(&answer, PERIOD).expect("hold"));
+        let held = answers.map(|answer| store.hold(&answer, UNDO).expect("hold"));
 
         // Execute
         for id in held {
@@ -552,14 +552,14 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request());
         let attachment = &thread.attachments[0].id;
-        let id = store.hold(&verdict(attachment, VerdictKind::Approve), PERIOD).expect("hold");
+        let id = store.hold(&verdict(attachment, VerdictKind::Approve), UNDO).expect("hold");
         let elsewhere = NewVerdict::by_operator(attachment.clone(), VerdictKind::Refuse, 10_003);
         let given = store.submit_verdict(&elsewhere).expect("verdict");
 
         // Execute
         let applied = store.apply_held(id, 20_000_000).expect("apply");
         let held = store.held_answers().expect("held");
-        let again = store.send_again(id, PERIOD);
+        let again = store.send_again(id, UNDO);
 
         // Assert
         let reason = format!("attachment `{attachment}` already has a verdict");
@@ -586,7 +586,7 @@ mod tests {
             // Setup
             let store = DiviningStore::open_in_memory().expect("store");
             let thread = post(&store, file_request());
-            let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
+            let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), UNDO).expect("hold");
             let before = (board_of(&store, &thread.summary.id), store.held_answers().expect("held"));
 
             // Execute
@@ -608,12 +608,12 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
-        store.hold(&reply(&thread, "Not applied"), PERIOD).expect("hold");
+        store.hold(&reply(&thread, "Not applied"), UNDO).expect("hold");
         store.mark_not_applied("restarted").expect("mark");
         let pin = HeldAction::Reaction { target: ReactionTarget::Thread(thread.clone()), reaction: ReactionKind::Pin };
-        store.hold(&pin, PERIOD).expect("pin");
-        let last = store.hold(&reply(&thread, "Last"), PERIOD).expect("hold");
-        let first = store.hold(&reply(&thread, "First"), UndoTime { length_ms: 5_000, ..PERIOD }).expect("hold");
+        store.hold(&pin, UNDO).expect("pin");
+        let last = store.hold(&reply(&thread, "Last"), UNDO).expect("hold");
+        let first = store.hold(&reply(&thread, "First"), UndoTime { length_ms: 5_000, ..UNDO }).expect("hold");
 
         // Execute
         let waiting = store.waiting_ids().expect("waiting");
@@ -628,10 +628,10 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request());
         let attachment = &thread.attachments[0].id;
-        store.hold(&verdict(attachment, VerdictKind::Approve), PERIOD).expect("hold");
+        store.hold(&verdict(attachment, VerdictKind::Approve), UNDO).expect("hold");
 
         // Execute
-        let second = store.hold(&verdict(attachment, VerdictKind::Refuse), PERIOD);
+        let second = store.hold(&verdict(attachment, VerdictKind::Refuse), UNDO);
 
         // Assert
         assert!(second.expect_err("second").to_string().contains("already waits"));
@@ -649,13 +649,13 @@ mod tests {
             || -> i64 { store.conn.query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0)).expect("count") };
 
         // Execute
-        let undone = store.hold(&dismiss, PERIOD).expect("hold");
+        let undone = store.hold(&dismiss, UNDO).expect("hold");
         let held = reactions();
         let state = store.held_answers().expect("held")[0].state;
         store.undo_held(undone).expect("undo");
         let after_undo = reactions();
-        let kept = store.hold(&dismiss, PERIOD).expect("hold again");
-        store.apply_held(kept, PERIOD.from_ms).expect("end the undo time");
+        let kept = store.hold(&dismiss, UNDO).expect("hold again");
+        store.apply_held(kept, UNDO.from_ms).expect("end the undo time");
         let late = store.undo_held(kept);
 
         // Assert
@@ -665,7 +665,7 @@ mod tests {
 
     fn react(store: &DiviningStore, thread: &ThreadId, reaction: ReactionKind) -> u64 {
         let target = ReactionTarget::Thread(thread.clone());
-        store.hold(&HeldAction::Reaction { target, reaction }, PERIOD).expect("hold")
+        store.hold(&HeldAction::Reaction { target, reaction }, UNDO).expect("hold")
     }
 
     fn flags(store: &DiviningStore, thread: &ThreadId) -> (bool, bool) {
@@ -687,7 +687,7 @@ mod tests {
             (&other, ReactionKind::Pin),
         ] {
             let held = react(&store, on, kind);
-            store.apply_held(held, PERIOD.from_ms).expect("end the undo time");
+            store.apply_held(held, UNDO.from_ms).expect("end the undo time");
         }
 
         // Execute
@@ -727,11 +727,11 @@ mod tests {
             snapshots[0].dismissed_at >= Some(snapshots[0].summary.last_activity_at)
         };
         let reply = HeldAction::Reply { thread_id: thread.clone(), body: "Later".to_owned(), parent_message_id: None };
-        let first = store.hold(&reply, PERIOD).expect("hold");
+        let first = store.hold(&reply, UNDO).expect("hold");
         react(&store, &thread, ReactionKind::Dismiss);
 
         // Execute
-        store.apply_held(first, PERIOD.from_ms + 60_000).expect("apply");
+        store.apply_held(first, UNDO.from_ms + 60_000).expect("apply");
         let after_own_reply = stands();
         store
             .add_reply(&NewReply {
@@ -741,12 +741,12 @@ mod tests {
                 author_id: "servitor-1".to_owned(),
                 author_role: AuthorRole::Servitor,
                 body: "One more thing".to_owned(),
-                created_at: PERIOD.from_ms / 1000 + 90,
+                created_at: UNDO.from_ms / 1000 + 90,
             })
             .expect("reply");
         let after_other_reply = stands();
-        let second = store.hold(&reply, PERIOD).expect("hold");
-        store.apply_held(second, PERIOD.from_ms + 120_000).expect("apply");
+        let second = store.hold(&reply, UNDO).expect("hold");
+        store.apply_held(second, UNDO.from_ms + 120_000).expect("apply");
 
         // Assert
         assert_eq!((after_own_reply, after_other_reply, stands()), (true, false, false));
@@ -777,7 +777,7 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request());
-        let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
+        let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), UNDO).expect("hold");
 
         // Execute
         let left = store.mark_not_applied("The daemon stopped before it applied this.").expect("mark");
@@ -804,7 +804,7 @@ mod tests {
         let path = new_database("held-second-open");
         let store = DiviningStore::open(&path).expect("open");
         let thread = post(&store, file_request()).summary.id;
-        store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
+        store.hold(&reply(&thread, "Yes"), UNDO).expect("hold");
 
         // Execute
         let other = DiviningStore::open(&path).expect("open again");
@@ -849,7 +849,7 @@ mod tests {
         let thread = post(&store, spec_draft(&store));
         let attachment = &thread.attachments[0].id;
         let approve = verdict(attachment, VerdictKind::Approve);
-        let id = store.hold(&approve, PERIOD).expect("hold");
+        let id = store.hold(&approve, UNDO).expect("hold");
         store.apply_held(id, 20_000_000).expect("apply");
 
         // Execute
@@ -1008,7 +1008,7 @@ mod tests {
             Step::Hold(asked) => {
                 let action = asked.action(shared, &format!("answer {}", entries.len()));
                 let expected = open_to_an_answer(entries, action.attachment_id());
-                let held = store.hold(&action, PERIOD);
+                let held = store.hold(&action, UNDO);
                 assert_eq!(held.is_ok(), expected, "hold {:?}: {:?}", action, held);
                 let fate = match action {
                     HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => Fate::Reacted,
@@ -1057,7 +1057,7 @@ mod tests {
                 let at = if lost.is_empty() { index.index(entries.len()) } else { *index.get(&lost) };
                 let attachment = entries[at].action.attachment_id();
                 let expected = entries[at].fate == Fate::NotApplied && open_to_an_answer(entries, attachment);
-                assert_eq!(store.send_again(entries[at].id, PERIOD).is_ok(), expected);
+                assert_eq!(store.send_again(entries[at].id, UNDO).is_ok(), expected);
                 if expected {
                     entries[at].fate = Fate::Waiting;
                 }
