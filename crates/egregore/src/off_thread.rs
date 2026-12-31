@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use egregore_factory_ledger::StateReader;
+use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::error::{Error, Result};
 
 /// Runs `work` on a thread that may block, since git, SQLite, Herdr, the tracker, and the forge all block.
@@ -25,4 +25,17 @@ pub(crate) async fn read_state<T: Send + 'static>(
 ) -> Result<T> {
     let db_path = db_path.to_path_buf();
     off_thread(move || read(&StateReader::open(&db_path)?)).await
+}
+
+/// Runs `run` on the ledger at `db_path`, on a thread that may block.
+///
+/// # Errors
+///
+/// Returns the error of `run` or of opening the ledger, and [`Error::Config`] when `run` panics.
+pub(crate) async fn with_ledger<T: Send + 'static>(
+    db_path: &Path,
+    run: impl FnOnce(&SqliteLedger) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let db_path = db_path.to_path_buf();
+    off_thread(move || run(&SqliteLedger::open(&db_path)?)).await
 }

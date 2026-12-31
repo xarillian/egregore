@@ -66,6 +66,18 @@ impl PullRequestChange {
 /// The last change of each pull request that the operator changed, by its number.
 pub type PullRequestChanges = BTreeMap<(RepoId, u64), PullRequestChange>;
 
+/// Returns the change of the pull request `number` of `repo` that a world read at `read_at` (Unix epoch seconds) does not
+/// show yet.
+#[must_use]
+pub fn newer_change<'a>(
+    changes: &'a PullRequestChanges,
+    repo: &RepoId,
+    number: u64,
+    read_at: u64,
+) -> Option<&'a PullRequestChange> {
+    changes.get(&(repo.clone(), number)).filter(|change| change.is_newer_than(read_at))
+}
+
 /// Persistence port for the operator's changes of held pull requests. Each write is one transaction.
 pub trait PullRequestChangeStore {
     /// Returns the last change of each pull request.
@@ -88,13 +100,13 @@ pub trait PullRequestChangeStore {
         undo: UndoTime,
     ) -> Result<PullRequestChange>;
 
-    /// Forgets the change `id`, which waits or was not applied, and returns it.
+    /// Forgets the change `id`, which waits or was not applied.
     ///
     /// # Errors
     ///
     /// Returns [`egregore_contracts::too_late_to_undo`] when the change was replaced or taken up, or
     /// [`crate::error::Error::Database`] on storage failure.
-    fn undo_pull_request_change(&self, id: u64) -> Result<PullRequestChange>;
+    fn undo_pull_request_change(&self, id: u64) -> Result<()>;
 
     /// Marks the waiting change `id` as [`PullRequestChangeState::Applying`] and returns it, or `None` when it was undone,
     /// replaced, or taken up before.

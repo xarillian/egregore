@@ -2,8 +2,8 @@
 
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::judgement_due;
-use crate::daemon::repair_fingerprint::repair_fingerprint;
-use crate::daemon::work_state::Condition;
+use crate::daemon::repair_fingerprint::{may_agent_take, repair_fingerprint};
+use crate::daemon::work_state::{Condition, is_held_by_operator};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{OpenPullRequest, PullRequestChange, StatusVerdict};
 
@@ -31,8 +31,8 @@ pub(crate) fn operator_sent_back<'a>(
     if world.ledger.standing_send_backs.is_some() {
         return Some(change);
     }
-    let may_be_taken = matches!(repair_fingerprint(world, project, pr), Ok(_) | Err(Condition::FilterUnread));
-    let is_with_agent = !world.has_agent_taken(change) || has_working_agent(world, project, pr);
+    let may_be_taken = may_agent_take(world, project, pr);
+    let is_with_agent = !world.ledger.taken_send_backs.contains(&change.id) || has_working_agent(world, project, pr);
     (may_be_taken && is_with_agent).then_some(change)
 }
 
@@ -52,13 +52,16 @@ pub(crate) fn send_back_of<'a>(
     is_held.then_some(change)
 }
 
+/// Returns the verdict of review triage on `pr`'s head, or `None` while it has not judged it.
+pub(crate) fn triage_ruling<'a>(project: &ProjectWorld, pr: &'a OpenPullRequest) -> Option<&'a StatusVerdict> {
+    pr.review_triage.as_ref().filter(|verdict| {
+        verdict.state != "pending" && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
+    })
+}
+
 /// Returns the verdict by which review triage did not pass `pr`'s head.
 pub(crate) fn failed_verdict<'a>(project: &ProjectWorld, pr: &'a OpenPullRequest) -> Option<&'a StatusVerdict> {
-    pr.review_triage.as_ref().filter(|verdict| {
-        !verdict.passed()
-            && verdict.state != "pending"
-            && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
-    })
+    triage_ruling(project, pr).filter(|verdict| !verdict.passed())
 }
 
 /// Returns whether review triage, a pending reapproval, or the operator's own hold keeps `pr` from merging. An approval of
@@ -66,8 +69,7 @@ pub(crate) fn failed_verdict<'a>(project: &ProjectWorld, pr: &'a OpenPullRequest
 fn is_held_for_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
     let holds_change = world.awaits_reapproval(&project.repo, pr)
         || (failed_verdict(project, pr).is_some() && judgement_due(project, pr).is_none());
-    let is_own_hold = world.chosen_for_pull_request(project, pr).is_some_and(|chosen| chosen.choice.held_at.is_some());
-    is_own_hold || (holds_change && !world.is_approved(project, pr))
+    is_held_by_operator(world, project, pr) || (holds_change && !world.is_approved(project, pr))
 }
 
 /// Returns whether the agent of `pr` works, or rests only until someone answers it, resumes its issue, or restarts it.

@@ -55,9 +55,7 @@ pub fn is_overruled(
         }
         Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
-            let project = world.project(repo);
-            let open = project.and_then(|project| Some((project, project.open_pull_request(*pr_number)?)));
-            open.is_some_and(|(project, pr)| now.is_held(project, pr))
+            world.open_pull_request(repo, *pr_number).is_some_and(|(project, pr)| now.is_held(project, pr))
         }
         Effect::RemoveWorktree { .. }
         | Effect::ClaimIssue { .. }
@@ -103,8 +101,7 @@ fn repair_of(effect: &Effect) -> Option<&CiRepairCandidate> {
 /// Returns whether `candidate` is a send-back of the operator that they since replaced, or that nothing calls for now.
 fn is_send_back_over(now: &WorldView<'_>, candidate: &CiRepairCandidate) -> bool {
     let RepairCause::SentBackByOperator(sent) = &candidate.cause else { return false };
-    let project = now.project(&candidate.repo);
-    let open = project.and_then(|project| Some((project, project.open_pull_request(candidate.pr_number)?)));
+    let open = now.open_pull_request(&candidate.repo, candidate.pr_number);
     let standing = open.and_then(|(project, pr)| operator_sent_back(now, project, pr));
     standing.is_none_or(|change| change.id != sent.change)
 }

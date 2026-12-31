@@ -10,10 +10,8 @@ use egregore_factory_rules::ports::{
     IssueAction, PullRequestAction, PullRequestChange, PullRequestChangeState, PullRequestChangeStore,
     PullRequestChanges, RepoId, ShownPullRequest, UndoTime,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
-use super::issue_choices::{issue_key, ms_to_sql, sql_to_ms, stored_choice, write_choice};
+use super::issue_choices::{from_json, issue_key, ms_to_sql, sql_to_ms, stored_choice, to_json, write_choice};
 use super::state::{id_to_sql, sql_to_id};
 use super::{
     DbResult as _, SqliteLedger, StateReader, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch,
@@ -82,16 +80,15 @@ impl PullRequestChangeStore for SqliteLedger {
         })
     }
 
-    fn undo_pull_request_change(&self, id: u64) -> Result<PullRequestChange> {
+    fn undo_pull_request_change(&self, id: u64) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
         let can_undo = |change: &PullRequestChange| match change.state {
             PullRequestChangeState::Waiting | PullRequestChangeState::NotApplied { .. } => true,
             PullRequestChangeState::Applying | PullRequestChangeState::Applied => false,
         };
-        let change = change_with(&tx, id)?.filter(can_undo).ok_or_else(too_late_to_undo)?;
+        change_with(&tx, id)?.filter(can_undo).ok_or_else(too_late_to_undo)?;
         tx.execute("DELETE FROM pull_request_changes WHERE id = ?1", [id_to_sql(id)?]).db()?;
-        tx.commit().db()?;
-        Ok(change)
+        tx.commit().db()
     }
 
     fn take_up_pull_request_change(&self, id: u64) -> Result<Option<PullRequestChange>> {
@@ -159,12 +156,12 @@ impl PullRequestChangeStore for SqliteLedger {
     }
 
     fn drop_changes_of_closed_pull_requests(&self, repo: &RepoId, open: &BTreeSet<u64>) -> Result<()> {
-        let tx = write_transaction(&self.conn)?;
-        let changed = changes(&tx, "WHERE repo = ?1", [repo.to_string()])?;
+        // Each pass asks, mostly with nothing to drop, so take the write lock only for a row. An ID is never used twice.
+        let changed = changes(&self.conn, "WHERE repo = ?1", [repo.to_string()])?;
         for change in changed.iter().filter(|change| !open.contains(&change.pull_request.number)) {
-            tx.execute("DELETE FROM pull_request_changes WHERE id = ?1", [id_to_sql(change.id)?]).db()?;
+            self.conn.execute("DELETE FROM pull_request_changes WHERE id = ?1", [id_to_sql(change.id)?]).db()?;
         }
-        tx.commit().db()
+        Ok(())
     }
 }
 
@@ -251,12 +248,4 @@ impl StoredChange {
             state: from_json(&self.state)?,
         })
     }
-}
-
-fn to_json(value: &impl Serialize) -> Result<String> {
-    serde_json::to_string(value).map_err(|err| Error::Database(format!("a change of a pull request: {err}")))
-}
-
-fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
-    serde_json::from_str(json).map_err(|err| Error::Database(format!("a stored change of a pull request: {err}")))
 }

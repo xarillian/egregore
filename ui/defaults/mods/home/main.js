@@ -46,6 +46,7 @@ class HomePage extends AnsweringPage {
     this.issues = [];
     this.isRead = false;
     this.items = [];
+    this.work = [];
     this.lastAsked = null;
     this.width = 0;
     this.height = 0;
@@ -89,7 +90,8 @@ class HomePage extends AnsweringPage {
   }
 
   readFirst() {
-    const placed = placeWork(listedThreads(this.threads, this.held), listedWork(workForOperator().work));
+    this.work = workForOperator().work;
+    const placed = placeWork(listedThreads(this.threads, this.held), listedWork(this.work));
     const first = placed.find(({ thread, work }) => work || openCount(thread, this.held) > 0);
     this.items = first ? [first.work ? this.workItemOf(first.work) : this.itemOf(first.thread)] : [];
     this.followAsked(first?.work?.id ?? this.items[0]?.open[0]?.id ?? null);

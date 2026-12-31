@@ -1193,7 +1193,7 @@ impl PullRequestChangeStore for VerdictLedger {
     ) -> Result<PullRequestChange, Error> {
         Err(unused_ledger_method())
     }
-    fn undo_pull_request_change(&self, _: u64) -> Result<PullRequestChange, Error> {
+    fn undo_pull_request_change(&self, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
     fn take_up_pull_request_change(&self, _: u64) -> Result<Option<PullRequestChange>, Error> {

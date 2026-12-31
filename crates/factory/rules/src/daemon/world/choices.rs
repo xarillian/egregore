@@ -6,7 +6,7 @@ use super::{ProjectWorld, WorldView, fingerprint_of};
 use crate::daemon::lint_gate::maintainer_approved;
 use crate::daemon::work_state::{issue_of_agent, issue_of_fingerprint, issue_of_pull_request};
 use crate::fingerprint::Fingerprint;
-use crate::ports::{ChosenIssue, IssueId, OpenPullRequest, PullRequestChange, RepoId, StartChoice, TerminalInfo};
+use crate::ports::{ChosenIssue, IssueId, OpenPullRequest, RepoId, StartChoice, TerminalInfo};
 
 impl<'a> WorldView<'a> {
     /// Returns what the operator chose about `issue` in `repo`, or `None` when they chose nothing.
@@ -57,11 +57,6 @@ impl<'a> WorldView<'a> {
             return None;
         }
         self.chosen(&project.repo, &issue_of_pull_request(self, project, pr)?)
-    }
-
-    /// Returns whether an agent took the operator's send-back `change`.
-    pub(crate) fn has_agent_taken(&self, change: &PullRequestChange) -> bool {
-        self.ledger.taken_send_backs.contains(&change.id)
     }
 
     /// Returns whether the maintainer approved `pr`'s head, on the forge or through the window. Review triage can still

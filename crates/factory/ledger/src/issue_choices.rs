@@ -348,12 +348,12 @@ fn parse_state(raw: &str) -> Result<IssueChangeState> {
         .ok_or_else(|| Error::Database(format!("unknown state `{raw}` of a change of an issue")))
 }
 
-fn to_json(value: &impl Serialize) -> Result<String> {
-    serde_json::to_string(value).map_err(|err| Error::Database(format!("a choice about an issue: {err}")))
+pub(crate) fn to_json(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|err| Error::Database(format!("a choice of the operator: {err}")))
 }
 
-fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
-    serde_json::from_str(json).map_err(|err| Error::Database(format!("a stored choice about an issue: {err}")))
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(|err| Error::Database(format!("a stored choice of the operator: {err}")))
 }
 
 /// Converts a time in milliseconds. A time past what SQLite holds is stored as the latest it holds.

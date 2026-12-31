@@ -28,7 +28,7 @@ use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
 use egregore_factory_workflows::work_registry::{LocatedIssue, Reading, WorkRegistry, work_id};
 use egregore_swarm_server::SwarmHandle;
 
-use crate::off_thread::{off_thread, read_state};
+use crate::off_thread::{off_thread, read_state, with_ledger};
 use crate::taking::Taking;
 use crate::wiring::now_epoch_secs;
 use crate::work_viewer::not_read;
@@ -307,8 +307,7 @@ impl IssueControl {
         &self,
         run: impl FnOnce(&SqliteLedger) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let db_path = self.sources.db_path.clone();
-        off_thread(move || run(&SqliteLedger::open(&db_path)?)).await
+        with_ledger(&self.sources.db_path, run).await
     }
 
     fn undo_time(&self) -> UndoTime {

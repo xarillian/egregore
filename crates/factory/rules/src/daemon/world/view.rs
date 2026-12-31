@@ -499,6 +499,16 @@ impl<'a> WorldView<'a> {
         self.snapshot.project(repo)
     }
 
+    /// Returns the open pull request `number` of `repo`, with its project.
+    pub(crate) fn open_pull_request(
+        &self,
+        repo: &RepoId,
+        number: u64,
+    ) -> Option<(&'a ProjectWorld, &'a OpenPullRequest)> {
+        let project = self.project(repo)?;
+        Some((project, project.open_pull_request(number)?))
+    }
+
     /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
     ///
     /// Returns `None` when `repo` is unknown or its checkouts were not freshly read.

@@ -1,7 +1,6 @@
 //! The operator's own login at the forge, which only the daemon uses, to approve held pull requests in their name. It is no
 //! [`Credential`](egregore_factory_rules::secrets::Credential), so the credential socket gives it to nobody.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use egregore_factory_forge::forgejo::ForgejoAdapter;
@@ -14,10 +13,9 @@ use egregore_factory_rules::ports::{CodeForge, HeadGuarded, RepoId, ShownPullReq
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::triage::review_rules::maintainer_sign_off;
 
-use crate::credentials::require_secret;
-use crate::github_token::require_github_token;
+use crate::credentials::require_key;
 use crate::live_machine::Live;
-use crate::wiring::{build_forge_with_machine, forgejo_api_base};
+use crate::wiring::{build_forge_with_machine, forgejo_api_base, project_config};
 
 /// Why a change of another head than the one that the operator saw is not applied.
 pub(crate) const HEAD_CHANGED: &str = "The pull request changed after the window showed it.";
@@ -86,31 +84,26 @@ pub(crate) fn operator_logins_in(machine: Live<DaemonConfig>) -> OperatorLogins 
     })
 }
 
-/// Returns the manifest of `repo` over the defaults of `machine`.
-pub(crate) fn project_config(machine: &DaemonConfig, repo: &RepoId) -> Result<ProjectConfig> {
-    let name = repo.to_string();
-    let path: Option<&PathBuf> = machine.projects.iter().find(|project| project.repo == name).map(|entry| &entry.path);
-    let path = path.ok_or_else(|| Error::Config(format!("the machine config has no project {repo}")))?;
-    ProjectConfig::load_layered(path, &machine.defaults)
+/// Returns the secret with the operator's own login at `forge`, or `None` when the agents of this machine use that login.
+pub(crate) const fn operator_secret(forge: ForgeKind, identity: Identity) -> Option<Secret> {
+    match (forge, identity) {
+        (ForgeKind::GitHub, Identity::Operator) => None,
+        (ForgeKind::GitHub, Identity::Servitor) => Some(Secret::GitHubToken),
+        (ForgeKind::GitLab, _) => Some(Secret::GitLabOperatorToken),
+        (ForgeKind::Forgejo, _) => Some(Secret::ForgejoOperatorToken),
+    }
 }
 
 fn operator_login(repo: &RepoId, config: &ProjectConfig, machine: &DaemonConfig) -> Result<OperatorLogin> {
-    let host = config.forge.host.as_deref();
-    let forge: Box<dyn CodeForge> = match (config.forge.kind, machine.identity()) {
-        (ForgeKind::GitHub, Identity::Operator) => return Err(refused(AGENTS_USE_IT)),
-        (ForgeKind::GitHub, Identity::Servitor) => {
-            Box::new(GitHubAdapter::with_auth(repo.clone(), GitHubAuth::Static(require_github_token()?)))
-        }
-        (ForgeKind::GitLab, _) => {
-            Box::new(GitLabAdapter::new(repo.clone(), host, require_secret(Secret::GitLabOperatorToken)?))
-        }
-        (ForgeKind::Forgejo, _) => Box::new(ForgejoAdapter::new(
-            repo.clone(),
-            forgejo_api_base(config)?,
-            require_secret(Secret::ForgejoOperatorToken)?,
-        )),
+    let kind = config.forge.kind;
+    let secret = operator_secret(kind, machine.identity()).ok_or_else(|| refused(AGENTS_USE_IT))?;
+    let (repo_id, token) = (repo.clone(), require_key(secret)?);
+    let forge: Box<dyn CodeForge> = match kind {
+        ForgeKind::GitHub => Box::new(GitHubAdapter::with_auth(repo_id, GitHubAuth::Static(token))),
+        ForgeKind::GitLab => Box::new(GitLabAdapter::new(repo_id, config.forge.host.as_deref(), token)),
+        ForgeKind::Forgejo => Box::new(ForgejoAdapter::new(repo_id, forgejo_api_base(config)?, token)),
     };
-    let agents = match config.forge.kind {
+    let agents = match kind {
         // Agents act as the GitHub App, which has no login of a person.
         ForgeKind::GitHub => None,
         ForgeKind::GitLab | ForgeKind::Forgejo => Some(build_forge_with_machine(repo, config, Some(machine))?),

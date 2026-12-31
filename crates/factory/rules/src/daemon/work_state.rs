@@ -28,7 +28,7 @@ use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
-use crate::daemon::operator_send_back::operator_sent_back;
+use crate::daemon::operator_send_back::{operator_sent_back, triage_ruling};
 use crate::daemon::reconciler::{
     DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
     judgement_due, pickup_hold, review_hold, sent_back, unheard_verdict,
@@ -43,7 +43,7 @@ use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentStage, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, TerminalInfo,
+    RequestKind, SpecReview, TerminalInfo, newer_change,
 };
 use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
@@ -123,8 +123,8 @@ fn under_choices(
 fn under_choices_of(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId, state: &UnchosenState) -> Option<WorkState> {
     let now = world.snapshot.now_epoch_secs;
     let changes = &world.ledger.pull_request_changes;
-    let change = state.pull_request.as_ref().and_then(|head| changes.get(&(repo.clone(), head.number)));
-    state.under(world.chosen(repo, issue), change.filter(|change| change.is_newer_than(now)), now)
+    let change = state.pull_request.as_ref().and_then(|head| newer_change(changes, repo, head.number, now));
+    state.under(world.chosen(repo, issue), change, now)
 }
 
 /// Returns the state of every issue `world` shows, before what the operator chose about it. `forecast` divides the free
@@ -158,8 +158,9 @@ fn ledger_without_choices<'a>(world: &WorldView<'a>) -> Cow<'a, LedgerSnapshot> 
 /// Returns the pull requests that the operator sent back and that are with an agent, or wait for one.
 fn standing_send_backs(world: &WorldView<'_>) -> BTreeSet<(RepoId, u64)> {
     let stands = |(repo, number): &&(RepoId, u64)| {
-        let found = world.project(repo).and_then(|project| Some((project, project.open_pull_request(*number)?)));
-        found.is_some_and(|(project, pr)| operator_sent_back(world, project, pr).is_some())
+        world
+            .open_pull_request(repo, *number)
+            .is_some_and(|(project, pr)| operator_sent_back(world, project, pr).is_some())
     };
     world.ledger.pull_request_changes.keys().filter(stands).cloned().collect()
 }
@@ -839,7 +840,7 @@ pub fn pull_requests_held_for_operator<'a>(
 }
 
 /// Returns whether the operator keeps `pr` from merging. One that they released waits only for the undo time.
-fn is_held_by_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+pub(crate) fn is_held_by_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
     world.chosen_for_pull_request(project, pr).is_some_and(|chosen| chosen.choice.held_at.is_some())
 }
 
@@ -861,8 +862,8 @@ fn lints_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullR
     match project.uncleared_lints(pr) {
         None => (!project.lints_clear(pr) || project.lints_hold_pipeline(pr)).then_some(Condition::Lints),
         Some(status) if is_lint_failure(&status.verdict) => {
-            let approved = if world.is_approved(project, pr) { Condition::Lints } else { Condition::AwaitsReapproval };
-            world.awaits_reapproval(&project.repo, pr).then_some(approved)
+            let waits_for = if world.is_approved(project, pr) { Condition::Lints } else { Condition::AwaitsReapproval };
+            world.awaits_reapproval(&project.repo, pr).then_some(waits_for)
         }
         Some(status) => Some(Condition::HeldByLints { reason: status.verdict.description.clone() }),
     }
@@ -873,10 +874,7 @@ fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &O
     if sent_back(world, project, pr).is_some() {
         return None;
     }
-    let ruled = pr.review_triage.as_ref().filter(|verdict| {
-        verdict.state != "pending" && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
-    });
-    Some(match ruled {
+    Some(match triage_ruling(project, pr) {
         None => Condition::ReviewTriage,
         // Review triage passes a head that the maintainer approved, once it has read the approval.
         Some(_) if world.is_approved(project, pr) => Condition::ReviewTriage,

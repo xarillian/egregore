@@ -14,6 +14,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
+use crate::daemon::operator_send_back::{operator_sent_back, send_back_refusal};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project, queued_issue};
 use crate::daemon::world::{
@@ -1462,6 +1463,41 @@ proptest! {
             let is_changed = says(|condition| matches!(condition, Condition::Approving { .. }))
                 || state.step == Step::Implementation;
             prop_assert!(!listed || says_held || out_of_send_backs || is_changed, "#{number} is listed: {state:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_pull_request_that_an_agent_can_take_leaves_the_operator_once_they_send_it_back(setting in setting()) {
+        let mut built = setting.build();
+        built.ledger.pull_request_changes.clear();
+        built.ledger.taken_send_backs.clear();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let project = view.project(&repo()).expect("project");
+        let offered: Vec<_> = pull_requests_held_for_operator(&view, project)
+            .into_iter()
+            .map(|held| held.pull_request.clone())
+            .filter(|pr| send_back_refusal(&view, project, pr).is_none())
+            .collect();
+        for pr in offered {
+            let change = PullRequestChange {
+                id: pr.number,
+                pull_request: ShownPullRequest {
+                    repo: repo(),
+                    number: pr.number,
+                    head_sha: pr.head_sha.clone(),
+                    issue: None,
+                },
+                action: PullRequestAction::SendBack,
+                undo_until_ms: 0,
+                undo_ms: 0,
+                applied_at: Some(NOW - 1),
+                state: PullRequestChangeState::Applied,
+            };
+            let changes = BTreeMap::from([((repo(), pr.number), change)]);
+            let ledger = LedgerSnapshot { pull_request_changes: changes, ..built.ledger.clone() };
+            let sent = WorldView { ledger: &ledger, ..view };
+            prop_assert!(operator_sent_back(&sent, project, &pr).is_some(), "still with the operator: {pr:?}");
         }
     }
 

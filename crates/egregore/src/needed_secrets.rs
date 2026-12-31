@@ -11,6 +11,7 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_factory_rules::secrets::Secret;
 
 use crate::credentials::{github_secrets, linear_secrets, missing_secret};
+use crate::operator_login::operator_secret;
 use crate::wiring::LoadedProject;
 
 /// A secret that a polled project needs.
@@ -134,12 +135,9 @@ impl<'p> ProjectNeeds<'p> {
     /// Adds the token that approves in the name of the operator. A machine that acts as the operator on GitHub has none
     /// that its agents do not use too.
     fn add_operator_login(&mut self) {
-        let (secret, without) = match (self.project.config.forge.kind, self.identity) {
-            (ForgeKind::GitHub, Identity::Operator) => return,
-            (ForgeKind::GitHub, Identity::Servitor) => (Secret::GitHubToken, Without::GhLoginOrNoApprovals),
-            (ForgeKind::GitLab, _) => (Secret::GitLabOperatorToken, Without::NoApprovals),
-            (ForgeKind::Forgejo, _) => (Secret::ForgejoOperatorToken, Without::NoApprovals),
-        };
+        let Some(secret) = operator_secret(self.project.config.forge.kind, self.identity) else { return };
+        let is_github = secret == Secret::GitHubToken;
+        let without = if is_github { Without::GhLoginOrNoApprovals } else { Without::NoApprovals };
         self.add(&[secret], "holds pull requests for your approval", without);
     }
 

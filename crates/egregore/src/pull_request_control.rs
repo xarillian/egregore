@@ -17,10 +17,11 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     PullRequestChange, PullRequestChangeStore as _, PullRequestChanges, ShownPullRequest, UndoTime,
 };
-use egregore_factory_workflows::work_registry::{HeldForOperator, WorkRegistry, pull_request_work_id};
+use egregore_factory_workflows::operator_work::HeldForOperator;
+use egregore_factory_workflows::work_registry::{WorkRegistry, pull_request_work_id};
 use egregore_swarm_server::SwarmHandle;
 
-use crate::off_thread::{off_thread, read_state};
+use crate::off_thread::{off_thread, read_state, with_ledger};
 use crate::operator_login::{HEAD_CHANGED, OperatorLogins};
 use crate::taking::Taking;
 use crate::wiring::now_epoch_secs;
@@ -86,13 +87,9 @@ impl PullRequestControl {
     async fn act(&self, work: &str, revision: &str, action: PullRequestAction) -> Result<u64> {
         self.taking.get().check_open()?;
         let shown = self.require_takable(work, revision, action).await?;
-        let undo_ms = self.undo_ms();
-        let change = self
-            .with_ledger(move |ledger| {
-                // Start the undo time here, since the forge can answer late.
-                ledger.change_pull_request(&shown, action, UndoTime { from_ms: now_ms(), length_ms: undo_ms })
-            })
-            .await?;
+        // Start the undo time here, since the forge can answer late.
+        let undo = self.undo_time();
+        let change = self.with_ledger(move |ledger| ledger.change_pull_request(&shown, action, undo)).await?;
         self.follow(&change)?;
         Ok(change.id)
     }
@@ -134,12 +131,8 @@ impl PullRequestControl {
         {
             self.require_takable(&work_of(&pull_request), &pull_request.head_sha, action).await?;
         }
-        let undo_ms = self.undo_ms();
-        let change = self
-            .with_ledger(move |ledger| {
-                ledger.send_pull_request_change_again(id, UndoTime { from_ms: now_ms(), length_ms: undo_ms })
-            })
-            .await?;
+        let undo = self.undo_time();
+        let change = self.with_ledger(move |ledger| ledger.send_pull_request_change_again(id, undo)).await?;
         self.follow(&change)
     }
 
@@ -221,12 +214,11 @@ impl PullRequestControl {
         &self,
         run: impl FnOnce(&SqliteLedger) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let db_path = self.sources.db_path.clone();
-        off_thread(move || run(&SqliteLedger::open(&db_path)?)).await
+        with_ledger(&self.sources.db_path, run).await
     }
 
-    fn undo_ms(&self) -> u64 {
-        as_ms((self.sources.swarm.undo_time)())
+    fn undo_time(&self) -> UndoTime {
+        UndoTime { from_ms: now_ms(), length_ms: as_ms((self.sources.swarm.undo_time)()) }
     }
 
     /// Returns what `done` holds, or logs its error, which no caller waits for.

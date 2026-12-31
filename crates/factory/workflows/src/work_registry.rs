@@ -17,12 +17,11 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::issue_control::{AgentPresence, IssueStanding};
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{
-    ChosenIssues, DaemonPollingState, IssueId, PullRequestChange, PullRequestChanges, RepoId, TerminalInfo,
+    ChosenIssues, DaemonPollingState, IssueId, PullRequestChanges, RepoId, TerminalInfo, newer_change,
 };
 
 use crate::daemon::{ProjectHandle, is_read_in_full};
-pub use crate::operator_work::HeldForOperator;
-use crate::operator_work::{OperatorWork, OperatorWorkSource, VerdictSource};
+use crate::operator_work::{HeldForOperator, OperatorWork, OperatorWorkSource, VerdictSource};
 
 /// The last published work of each polled project. The pass thread writes it and the RPC thread reads it, and every
 /// clone shares it.
@@ -44,20 +43,6 @@ struct PublishedProject {
     for_operator: OperatorWork,
     /// The names of the agents that work on a pull request of no issue.
     pull_request_agents: Vec<MentionName>,
-}
-
-/// What the operator did since a pass read one project.
-#[derive(Clone, Copy)]
-struct NewerChanges<'a> {
-    repo: &'a RepoId,
-    read_at: u64,
-    changes: &'a PullRequestChanges,
-}
-
-impl<'a> NewerChanges<'a> {
-    fn of(self, pull_request: u64) -> Option<&'a PullRequestChange> {
-        self.changes.get(&(self.repo.clone(), pull_request)).filter(|change| change.is_newer_than(self.read_at))
-    }
 }
 
 impl PublishedProject {
@@ -109,8 +94,8 @@ impl PublishedIssue {
     /// Returns the issue under `reading`, or `None` when the operator removed it from the queue.
     fn issue(&self, repo: &RepoId, read_at: u64, reading: &Reading<'_>) -> Option<WorkIssue> {
         let chosen = reading.chosen.get(&(repo.clone(), self.issue_id.clone()));
-        let newer = NewerChanges { repo, read_at, changes: reading.changes };
-        let change = self.state.pull_request.as_ref().and_then(|head| newer.of(head.number));
+        let pull_request = self.state.pull_request.as_ref();
+        let change = pull_request.and_then(|head| newer_change(reading.changes, repo, head.number, read_at));
         let state = self.state.under(chosen, change, reading.now_epoch_secs)?;
         let standing = IssueStanding { step: Some(state.step), agent: self.agent_presence(), chosen };
         Some(WorkIssue {
@@ -238,9 +223,8 @@ impl WorkRegistry {
     pub fn for_operator(&self, changes: &PullRequestChanges) -> Option<Vec<WorkForOperator>> {
         self.read(|published| {
             let still_held = published.iter().flat_map(|(repo, project)| {
-                let newer = NewerChanges { repo, read_at: project.read_at, changes };
                 let is_held = move |held: &&HeldForOperator| {
-                    let change = newer.of(held.shown.number);
+                    let change = newer_change(changes, repo, held.shown.number, project.read_at);
                     change.is_none_or(|change| change.pull_request.head_sha != held.shown.head_sha)
                 };
                 project.for_operator.pull_requests.iter().filter(is_held).map(|held| &held.work)

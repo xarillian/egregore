@@ -1,7 +1,6 @@
 // Draws one issue of the queue: a short row, and what a click on its title opens under it.
 import { div } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
-import { workForOperator } from "egregore";
 import { act, issueActs } from "./acts.js";
 import { conditionList, conditionMark, stepBar } from "./drawing.js";
 import { issueLink, openLink, openThread, pressable, textButton } from "./item.js";
@@ -52,7 +51,7 @@ function opened(t, issue, page) {
   const button = (name, { label, main, state }, press) =>
     textButton(t, `queue-${name}-${id}`, { label, main, state, fill: t.background }, press).px(7).py(2).text_size(14);
   const answer = (one) => button(one.id, { ...one, state: page.state }, one.press);
-  const work = answerableWork(workForOperator().work, id);
+  const work = answerableWork(page.work, id);
   const { before, after } = answers(issue, work, page);
   return v_flex().id(`queue-more-${id}`).w_full()
     .child(stepBar(t, `queue-${id}`, step, STEP_BAR).mt(12).mb(8))
