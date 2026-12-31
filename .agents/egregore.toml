@@ -22,7 +22,7 @@ fallback = "local"
 [worktree]
 shared_target_dir = true
 
-[pickup]
+[queue]
 assignee = ["@daemon", "@maintainer", "@none"]
 
 [agents.spec]
