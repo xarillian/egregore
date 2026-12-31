@@ -21,8 +21,8 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree,
-    ChosenIssue, Cooldown, GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RepoId, RunWork,
-    StallOutcome,
+    ChosenIssue, Cooldown, GuardedFiles, IssueId, JobLog, LaunchOutcome, LaunchRoom, Letter, PullRequestMail, RepoId,
+    RunWork, StallOutcome,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -92,7 +92,7 @@ impl Executor<'_> {
                 let checkout = AgentCheckout {
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
-                    fingerprint: batch.fingerprint.clone(),
+                    fingerprint: Some(batch.fingerprint.clone()),
                     issue,
                 };
                 self.launch_spec(project, servitor, entry, &work, prompt, checkout)?
@@ -124,7 +124,7 @@ impl Executor<'_> {
                 let checkout = AgentCheckout {
                     worktree: worktree.clone(),
                     branch: branch.clone(),
-                    fingerprint: self.stalled_fingerprint(stalled)?,
+                    fingerprint: Some(self.stalled_fingerprint(stalled)?),
                     issue: issue.as_ref().map(ToString::to_string),
                 };
                 self.resumed_agent(stalled, work, title, checkout, entry, &self.taken_names(snapshot, overlay))?
@@ -232,7 +232,7 @@ impl Executor<'_> {
         let review_passes = project.config.review.effective_passes(&plan.entry.harness, priority, &issue.labels);
         let spec_ref = match stage {
             AgentStage::Spec if denial.is_none() => None,
-            AgentStage::Spec | AgentStage::Implement | AgentStage::Repair => {
+            AgentStage::Spec | AgentStage::Implement | AgentStage::Review | AgentStage::Repair => {
                 attempt("read stored spec", self.deps.specs.latest_spec(&issue.repo, &issue.issue_id, None))?
                     .map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body))
             }
@@ -254,12 +254,13 @@ impl Executor<'_> {
         };
         let (work, prompt) = match stage {
             AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), assemble_spec_prompt(&kickoff)),
-            AgentStage::Implement | AgentStage::Repair => {
+            AgentStage::Implement | AgentStage::Review | AgentStage::Repair => {
                 (AgentWork::Implement(issue.issue_id.clone()), assemble_kickoff_prompt(&kickoff))
             }
         };
         let servitor = Servitor::for_issue(&issue.issue_id, &issue.title, &self.taken_names(snapshot, overlay));
-        let checkout = AgentCheckout { worktree, branch, fingerprint, issue: Some(issue.issue_id.to_string()) };
+        let checkout =
+            AgentCheckout { worktree, branch, fingerprint: Some(fingerprint), issue: Some(issue.issue_id.to_string()) };
         self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout)
     }
 
@@ -329,7 +330,11 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<()> {
-        overlay.mint(&plan.issue.repo, &plan.issue.issue_id, spec.fingerprint.clone());
+        overlay.mint(
+            &plan.issue.repo,
+            &plan.issue.issue_id,
+            spec.fingerprint.clone().unwrap_or_else(|| plan.fingerprint.clone()),
+        );
         overlay.add_agent(spec, terminal_address);
         summary.launched.push(plan.clone());
         Ok(())
@@ -674,7 +679,7 @@ impl Executor<'_> {
         let checkout = AgentCheckout {
             worktree: site.worktree,
             branch: target.head_ref.to_owned(),
-            fingerprint: site.fingerprint,
+            fingerprint: Some(site.fingerprint),
             issue: target.issue.map(ToString::to_string),
         };
         self.launch_spec(project, servitor, entry, &work, prompt, checkout)
@@ -693,6 +698,7 @@ impl Executor<'_> {
     ) -> Outcome<AgentLaunchSpec> {
         let AgentCheckout { worktree, branch, fingerprint, issue } = checkout;
         let role = Role::of_stage(work.stage());
+        let room = if role == Role::Reviewer { LaunchRoom::Reviewer } else { LaunchRoom::Servitor };
         let environment =
             AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
         Ok(AgentLaunchSpec {
@@ -713,6 +719,7 @@ impl Executor<'_> {
             fingerprint,
             issue,
             resume: None,
+            room,
         })
     }
 
@@ -733,7 +740,8 @@ impl Executor<'_> {
 pub(super) struct AgentCheckout {
     pub(super) worktree: PathBuf,
     pub(super) branch: String,
-    pub(super) fingerprint: Fingerprint,
+    /// `None` for a reviewer, which must not pass for the agent that implements the change.
+    pub(super) fingerprint: Option<Fingerprint>,
     pub(super) issue: Option<String>,
 }
 
@@ -762,7 +770,7 @@ fn launched_run(spec: &AgentLaunchSpec, terminal: &str) -> AgentObservation {
         branch: Some(spec.branch.clone()),
         state: "working".to_owned(),
         status_message: None,
-        fingerprint: Some(spec.fingerprint.clone()),
+        fingerprint: spec.fingerprint.clone(),
         session: spec.resume.clone(),
     }
 }

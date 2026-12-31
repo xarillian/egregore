@@ -91,7 +91,9 @@ impl Executor<'_> {
         let run = &stalled.run;
         let project = self.project(&run.repo)?;
         let mut servitor = match work {
-            AgentWork::Spec(issue) | AgentWork::Implement(issue) => Servitor::for_issue(issue, title, taken),
+            AgentWork::Spec(issue) | AgentWork::Implement(issue) | AgentWork::Review(issue) => {
+                Servitor::for_issue(issue, title, taken)
+            }
             AgentWork::Repair { pr_number } => Servitor::for_pull_request(*pr_number, title, taken),
         };
         if !taken.contains(&run.agent) {

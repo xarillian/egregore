@@ -274,6 +274,7 @@ const fn role(stage: AgentStage) -> &'static str {
     match stage {
         AgentStage::Spec => "spec agent",
         AgentStage::Implement => "implementing agent",
+        AgentStage::Review => "reviewer",
         AgentStage::Repair => "CI repair agent",
     }
 }

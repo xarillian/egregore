@@ -280,7 +280,9 @@ fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread>
 fn stall_question_thread(question: &StallQuestion, at: u64) -> Result<NewThread> {
     let StallQuestion { repo, work, title, body } = question;
     let (parent, hand_back) = match work {
-        AgentWork::Spec(issue) | AgentWork::Implement(issue) => (ParentRef::issue(repo, issue), SEND_BACK),
+        AgentWork::Spec(issue) | AgentWork::Implement(issue) | AgentWork::Review(issue) => {
+            (ParentRef::issue(repo, issue), SEND_BACK)
+        }
         AgentWork::Repair { pr_number } => (ParentRef::pull_request(repo, *pr_number), LEAVE),
     };
     let poll = FactoryPoll {

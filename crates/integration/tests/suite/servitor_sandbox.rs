@@ -11,7 +11,7 @@ use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchRoom, RepoId};
 use egregore_swarm_runtime::agent_slice::{Shares, build_jobs, install_bash_env};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
@@ -89,9 +89,10 @@ impl Lab {
             prompt: "Implement #421".to_owned(),
             shared_target_dir: None,
             environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
-            fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+            fingerprint: Some(Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?),
             issue: None,
             resume: None,
+            room: LaunchRoom::Servitor,
         })
     }
 

@@ -116,7 +116,7 @@ fn launches(config: &DaemonConfig, role: &Role) -> Vec<(String, String, ContextL
             .into_iter()
             .map(|candidate| (candidate.harness, candidate.model, candidate.context_limit))
             .collect(),
-        Role::Spec | Role::Implementation => {
+        Role::Spec | Role::Implementation | Role::Reviewer => {
             config.role_pool(role).into_iter().map(|entry| (entry.harness, entry.model, entry.context_limit)).collect()
         }
     }

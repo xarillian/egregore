@@ -103,7 +103,8 @@ fn the_first_stall_resumes_the_session_in_its_worktree_and_moves_no_issue_and_st
     let [_, resumed] = launches.as_slice() else { return Err(format!("{launches:?}").into()) };
     assert_eq!(resumed.resume, Some(session("s1")));
     assert_eq!((resumed.name.as_str(), resumed.work.kind.as_str()), (stalling.agent.as_str(), "implement"));
-    assert_eq!((&resumed.fingerprint, resumed.branch.as_str()), (&stalling.fingerprint, "egregore/issue-42"));
+    assert_eq!(resumed.fingerprint.as_ref(), Some(&stalling.fingerprint));
+    assert_eq!(resumed.branch, "egregore/issue-42");
     assert_eq!(resumed.worktree, PathBuf::from("/worktrees/issue-42"));
     assert!(resumed.prompt.contains("working 1h2m with no status message"), "{}", resumed.prompt);
     assert!(resumed.prompt.ends_with("stops it and asks the operator how the work goes on."), "{}", resumed.prompt);
@@ -223,7 +224,8 @@ fn a_session_that_cannot_be_resumed_gets_a_new_agent_on_the_same_branch_without_
     let [_, refused, replacing] = launches.as_slice() else { return Err(format!("{launches:?}").into()) };
     assert_eq!((refused.resume.is_some(), held), (true, None));
     assert_eq!((&replacing.resume, replacing.work.kind.as_str()), (&None, "implement"));
-    assert_eq!((&replacing.fingerprint, replacing.branch.as_str()), (&stalling.fingerprint, "egregore/issue-42"));
+    assert_eq!(replacing.fingerprint.as_ref(), Some(&stalling.fingerprint));
+    assert_eq!(replacing.branch, "egregore/issue-42");
     for part in
         ["## Earlier agent", "The session could not be resumed: the harness did not reach its prompt.", LAST_MESSAGE]
     {
@@ -547,7 +549,7 @@ fn a_harness_that_fails_to_resume_one_session_is_not_tried_with_another_until_th
         path: second.worktree.clone(),
         branch: second.branch.clone(),
         head: "abc1234".to_owned(),
-        fingerprint: Some(second.fingerprint.clone()),
+        fingerprint: second.fingerprint.clone(),
     });
     stalling.factory.runtime.report_session(&second.name, &session("s2"));
     stalling.stall()?;

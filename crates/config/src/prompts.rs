@@ -4,6 +4,7 @@ use crate::roles::Role;
 
 const EVERY_ROLE: &[Role] = &Role::ALL;
 const SERVITORS: &[Role] = &[Role::Spec, Role::Implementation];
+const ISSUE_AGENTS: &[Role] = &[Role::Spec, Role::Implementation, Role::Reviewer];
 const SPEC: &[Role] = &[Role::Spec];
 const IMPLEMENTATION: &[Role] = &[Role::Implementation];
 const AEON: &[Role] = &[Role::Aeon];
@@ -311,7 +312,7 @@ pub const PROMPTS: &[Prompt] = &[
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/stop_request_message.md",
-        Reader::Roles(SERVITORS),
+        Reader::Roles(ISSUE_AGENTS),
         "The operator presses Stop while the agent works",
         "Asks the agent to finish its step and end its turn",
         None,
@@ -320,7 +321,7 @@ pub const PROMPTS: &[Prompt] = &[
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/continue_message.md",
-        Reader::Roles(SERVITORS),
+        Reader::Roles(ISSUE_AGENTS),
         "The daemon polls again, or the operator resumes an agent that was asked to stop",
         "Tells the agent to pick up where it stopped",
         None,
@@ -329,7 +330,7 @@ pub const PROMPTS: &[Prompt] = &[
     ),
     prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge.md",
-        Reader::Roles(SERVITORS),
+        Reader::Roles(ISSUE_AGENTS),
         "The stall watch finds an agent that stopped making progress",
         "Says what looks stalled, the next step, and when its terminal is closed",
         None,
@@ -395,7 +396,7 @@ pub const PROMPTS: &[Prompt] = &[
     ),
     prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge_same_status.md",
-        Reader::Roles(SERVITORS),
+        Reader::Roles(ISSUE_AGENTS),
         "In the nudge, when an agent shows the same status for too long",
         "Suggests a change of approach unless the step really runs that long",
         Some("nudge"),
@@ -801,6 +802,6 @@ mod tests {
         let readers = [nudge, memory].map(|prompt| Role::ALL.map(|role| prompt.is_read_by(&role)));
 
         // Assert
-        assert_eq!(readers, [[true, true, false], [false, false, false]]);
+        assert_eq!(readers, [[true, true, true, false], [false; 4]]);
     }
 }

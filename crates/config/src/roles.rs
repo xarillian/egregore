@@ -22,18 +22,22 @@ use egregore_contracts::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
 pub enum Role {
     Spec,
     Implementation,
+    /// Reviews the changes of implementing agents. It has no pool, because `[adversarial_review]` names its harness and
+    /// model.
+    Reviewer,
     Aeon,
     Archon(String),
 }
 
 impl Role {
     /// Every built-in role, in the order `egregore status` lists them.
-    pub const ALL: [Self; 3] = [Self::Spec, Self::Implementation, Self::Aeon];
+    pub const ALL: [Self; 4] = [Self::Spec, Self::Implementation, Self::Reviewer, Self::Aeon];
 
-    /// Built-in roles whose agents hold slots. The aeon holds none, so its pool only orders its model chain.
+    /// Built-in roles that draw their slots from a pool. The aeon holds none, so its pool only orders its model chain. A
+    /// reviewer holds a slot of its harness and has no pool.
     pub const SLOT_HOLDING: [Self; 2] = [Self::Spec, Self::Implementation];
 
-    /// Parses a role name from configuration (`spec`, `implementation`, `aeon`, or a valid persistent agent name).
+    /// Parses a role name from configuration (`spec`, `implementation`, `reviewer`, `aeon`, or a valid persistent agent name).
     ///
     /// # Errors
     ///
@@ -42,6 +46,7 @@ impl Role {
         match raw {
             "spec" => Ok(Self::Spec),
             "implementation" => Ok(Self::Implementation),
+            "reviewer" => Ok(Self::Reviewer),
             "aeon" => Ok(Self::Aeon),
             other => {
                 validate_project_archon_name(other)?;
@@ -56,6 +61,7 @@ impl Role {
         match self {
             Self::Spec => "spec",
             Self::Implementation => "implementation",
+            Self::Reviewer => "reviewer",
             Self::Aeon => "aeon",
             Self::Archon(name) => name.as_str(),
         }
@@ -72,6 +78,7 @@ impl Role {
     pub const fn hook_profile(&self) -> HookProfile {
         match self {
             Self::Spec | Self::Implementation => HookProfile::TaskBranch,
+            Self::Reviewer => HookProfile::Reviewer,
             Self::Aeon => HookProfile::Aeon,
             Self::Archon(_) => HookProfile::Archon,
         }
@@ -96,6 +103,7 @@ impl Role {
         match stage {
             AgentStage::Spec => Self::Spec,
             AgentStage::Implement | AgentStage::Repair => Self::Implementation,
+            AgentStage::Review => Self::Reviewer,
         }
     }
 }
@@ -118,7 +126,7 @@ impl JsonSchema for Role {
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "description": "Built-in role (`spec`, `implementation`, `aeon`) or the name of a configured archon. A project's archon is named `<owner>__<repo>__<name>`."
+            "description": "Built-in role (`spec`, `implementation`, `reviewer`, `aeon`) or the name of a configured archon. A project's archon is named `<owner>__<repo>__<name>`."
         })
     }
 }
@@ -293,6 +301,8 @@ impl DaemonConfig {
             Role::Spec | Role::Implementation => {
                 self.role_pool(role).iter().any(|entry| entry.has_slots() && entry.harness == harness)
             }
+            // `[adversarial_review]` of each project decides where its reviewers run.
+            Role::Reviewer => false,
             Role::Aeon => {
                 self.aeon_chain_where(PoolEntry::has_slots).iter().any(|candidate| candidate.harness == harness)
             }
@@ -306,7 +316,7 @@ impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
-    /// Archon roles (`aeon` and `[archons.<name>]`) have no implicit entries. Without `aeon` entries,
+    /// Archon roles (`aeon` and `[archons.<name>]`) and the reviewer have no implicit entries. Without `aeon` entries,
     /// the aeon runs [`AeonConfig::default_chain`].
     #[must_use]
     pub fn role_pool(&self, role: &Role) -> Vec<PoolEntry> {
@@ -316,7 +326,7 @@ impl DaemonConfig {
             .filter(|entry| &entry.role == role)
             .filter_map(|entry| Some(PoolEntry::configured(entry, self.archon(role), self.harness(&entry.harness)?)))
             .collect();
-        if !configured.is_empty() || role.is_archon() {
+        if !configured.is_empty() || role.is_archon() || *role == Role::Reviewer {
             return configured;
         }
         self.harnesses.iter().map(|harness| PoolEntry::implicit(role, harness)).collect()
@@ -466,6 +476,13 @@ fn require_listed_archon_harness(config: &DaemonConfig, archon: &ArchonConfig) -
 }
 
 fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
+    if entry.role == Role::Reviewer {
+        return Err(Error::Config(
+            "[[role_slots]] has an entry for role reviewer, which takes none: a reviewer uses a slot of its harness, and \
+             [adversarial_review] names the harness and the model"
+                .to_owned(),
+        ));
+    }
     if entry.role == Role::Aeon && entry.effort.is_some() {
         return Err(Error::Config(
             "[[role_slots]] entry for role aeon sets effort. Set it in [aeon] instead".to_owned(),
@@ -686,12 +703,27 @@ nighttime_slots = 2
     #[test]
     fn an_unknown_role_is_rejected_by_name() {
         let error = rejection(
-            "[[role_slots]]\nrole = \"reviewer\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+            "[[role_slots]]\nrole = \"critic\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
         );
 
-        assert!(error.contains("reviewer"), "{error}");
+        assert!(error.contains("critic"), "{error}");
         assert!(error.contains("implementation"), "the error lists the roles: {error}");
-        assert!(error.contains("archons.reviewer"), "the error names the missing table: {error}");
+        assert!(error.contains("archons.critic"), "the error names the missing table: {error}");
+    }
+
+    #[test]
+    fn a_reviewer_has_no_pool_and_takes_no_entry() {
+        // Setup
+        let entry =
+            "[[role_slots]]\nrole = \"reviewer\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+        // Execute
+        let refused = rejection(entry);
+        let pool = parse("").expect("config").role_pool(&Role::Reviewer);
+
+        // Assert
+        assert!(refused.contains("role reviewer") && refused.contains("[adversarial_review]"), "{refused}");
+        assert_eq!(pool, []);
     }
 
     #[test]
@@ -805,6 +837,7 @@ nighttime_slots = 2
         assert_eq!(role("spec"), Some(Role::Spec));
         assert_eq!(role("implement"), Some(Role::Implementation));
         assert_eq!(role("repair"), Some(Role::Implementation));
+        assert_eq!(role("review"), Some(Role::Reviewer));
         assert_eq!(Role::of_terminal(&terminal(&[(AEON_ROLE_LABEL, AEON_ROLE_VALUE)])), Some(Role::Aeon));
         assert_eq!(Role::of_terminal(&terminal(&[])), None, "a terminal outside the daemon has no role");
     }

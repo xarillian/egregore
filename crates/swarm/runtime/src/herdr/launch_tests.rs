@@ -10,7 +10,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, AgentSession, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _,
-    LaunchOutcome, NotResumedCause, RepoId, TabNaming, UsageLimit, WorkRef,
+    LaunchOutcome, LaunchRoom, NotResumedCause, RepoId, TabNaming, UsageLimit, WorkRef,
 };
 use egregore_test_support::write_executable;
 
@@ -97,9 +97,10 @@ fn launch_in(
         prompt: "go".to_owned(),
         shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle(),
-        fingerprint: Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?,
+        fingerprint: Some(Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?),
         issue: Some("#9".to_owned()),
         resume: None,
+        room: LaunchRoom::Servitor,
     };
     change(&mut spec);
     adapter.launch(&spec)

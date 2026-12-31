@@ -265,7 +265,7 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             (handed_out && !failure.has_newer_run)
                 .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
         }
-        (AgentStage::Repair, Work::Issue(_)) => None,
+        (AgentStage::Review, _) | (AgentStage::Repair, Work::Issue(_)) => None,
     }
 }
 
@@ -299,7 +299,7 @@ impl LabelledAgent {
         let label = |key: &str| terminal.labels.get(key);
         let stage = AgentStage::from_label(label(STAGE_LABEL)?)?;
         let work = match stage {
-            AgentStage::Spec | AgentStage::Implement => Work::Issue(label(ISSUE_LABEL)?.clone()),
+            AgentStage::Spec | AgentStage::Implement | AgentStage::Review => Work::Issue(label(ISSUE_LABEL)?.clone()),
             AgentStage::Repair => Work::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
         };
         Some(Self {

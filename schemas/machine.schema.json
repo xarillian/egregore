@@ -584,6 +584,155 @@
       "additionalProperties": false,
       "description": "Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review\ntriage in CI never reads them.",
       "properties": {
+        "adversarial_review": {
+          "additionalProperties": false,
+          "description": "The review of each change by another agent before its pull request opens.",
+          "properties": {
+            "antigravity": {
+              "additionalProperties": false,
+              "description": "Who reviews the changes from Antigravity.",
+              "properties": {
+                "by": {
+                  "default": "claude",
+                  "description": "The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review.",
+                  "enum": [
+                    "claude",
+                    "antigravity",
+                    "pi",
+                    "random",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "model": {
+                  "description": "The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = \"random\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "claude": {
+              "additionalProperties": false,
+              "description": "Who reviews the changes from Claude Code.",
+              "properties": {
+                "by": {
+                  "default": "antigravity",
+                  "description": "The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review.",
+                  "enum": [
+                    "claude",
+                    "antigravity",
+                    "pi",
+                    "random",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "model": {
+                  "description": "The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = \"random\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": false,
+              "description": "Has another agent review each change before its pull request opens. The implementing agent decides which findings it acts on.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "pi": {
+              "additionalProperties": false,
+              "description": "Who reviews the changes from pi.",
+              "properties": {
+                "by": {
+                  "default": "claude",
+                  "description": "The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review.",
+                  "enum": [
+                    "claude",
+                    "antigravity",
+                    "pi",
+                    "random",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "model": {
+                  "description": "The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = \"random\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "random": {
+              "default": [],
+              "description": "What `by = \"random\"` picks from for each review, each written `<harness>:<model>`. `<harness>:` stands for the harness's `default_model`. An empty list stands for the `default_model` of each harness with slots.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "reviews": {
+              "default": 1,
+              "description": "The most reviews of one change, at least 1. The reviews end earlier when one finds nothing.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "steps": {
+              "default": [
+                "Assume that the change is wrong, and try to prove it.",
+                "Look for bugs, acceptance criteria that it does not meet, missing tests, and security problems.",
+                "Report each problem with its file, its line, and an example that fails."
+              ],
+              "description": "Instructions for the reviewer, in order, whatever its harness. A list replaces the default.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "ci": {
           "additionalProperties": false,
           "description": "When and how often the daemon hands a pull request to an agent for repair.",

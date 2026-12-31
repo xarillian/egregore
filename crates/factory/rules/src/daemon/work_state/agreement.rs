@@ -370,7 +370,9 @@ impl OpenStall {
                 repo: repo(),
                 work: match self.stage {
                     AgentStage::Repair => RunWork::PullRequest(PULL_REQUEST + number),
-                    AgentStage::Spec | AgentStage::Implement => RunWork::Issue(format!("#{number}")),
+                    AgentStage::Spec | AgentStage::Implement | AgentStage::Review => {
+                        RunWork::Issue(format!("#{number}"))
+                    }
                 },
                 stage: self.stage,
                 agent: format!("issue-{number}"),

@@ -18,17 +18,20 @@ pub enum AgentWork {
     Spec(IssueId),
     /// Implements an issue.
     Implement(IssueId),
+    /// Reviews the change of an issue before its pull request opens.
+    Review(IssueId),
     /// Repairs failed CI on a pull request.
     Repair { pr_number: u64 },
 }
 
 impl AgentWork {
-    /// Returns the work of an agent at `stage` of `issue`. A repair agent has a pull request instead of an issue, so only
-    /// the spec stage differs from implementing.
+    /// Returns the work of an agent at `stage` of `issue`. A repair agent has a pull request instead of an issue, so its
+    /// stage counts as implementing.
     #[must_use]
     pub const fn at_stage(stage: AgentStage, issue: IssueId) -> Self {
         match stage {
             AgentStage::Spec => Self::Spec(issue),
+            AgentStage::Review => Self::Review(issue),
             AgentStage::Implement | AgentStage::Repair => Self::Implement(issue),
         }
     }
@@ -39,6 +42,7 @@ impl AgentWork {
         match self {
             Self::Spec(_) => AgentStage::Spec,
             Self::Implement(_) => AgentStage::Implement,
+            Self::Review(_) => AgentStage::Review,
             Self::Repair { .. } => AgentStage::Repair,
         }
     }
@@ -47,7 +51,7 @@ impl AgentWork {
     #[must_use]
     pub fn labels(&self) -> [(&'static str, String); 2] {
         let subject = match self {
-            Self::Spec(issue) | Self::Implement(issue) => (ISSUE_LABEL, issue.to_string()),
+            Self::Spec(issue) | Self::Implement(issue) | Self::Review(issue) => (ISSUE_LABEL, issue.to_string()),
             Self::Repair { pr_number } => (PULL_REQUEST_LABEL, pr_number.to_string()),
         };
         [(STAGE_LABEL, self.stage().as_str().to_owned()), subject]
@@ -57,7 +61,7 @@ impl AgentWork {
     #[must_use]
     pub fn to_work_ref(&self) -> WorkRef {
         let key = match self {
-            Self::Spec(issue) | Self::Implement(issue) => issue.to_string(),
+            Self::Spec(issue) | Self::Implement(issue) | Self::Review(issue) => issue.to_string(),
             Self::Repair { pr_number } => format!("pr#{pr_number}"),
         };
         let labels = self.labels().into_iter().map(|(k, v)| (k.to_owned(), v)).collect();

@@ -5,7 +5,7 @@ use crate::support::{TempRepo, TestResult, create_executable_script};
 use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchRoom, RepoId};
 
 #[test]
 fn a_launcher_given_no_machine_writes_the_environment_beside_its_fake_hc() -> TestResult {
@@ -32,9 +32,10 @@ fn a_launcher_given_no_machine_writes_the_environment_beside_its_fake_hc() -> Te
         prompt: "Implement #522".to_owned(),
         shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
-        fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        fingerprint: Some(Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?),
         issue: None,
         resume: None,
+        room: LaunchRoom::Servitor,
     };
 
     // Execute

@@ -12,7 +12,7 @@ use egregore_harness_core::{HarnessKind, HookEvent};
 pub fn hook_events(profile: HookProfile) -> Vec<HookEvent> {
     match profile {
         HookProfile::Aeon => vec![HookEvent::Secrets, HookEvent::Filter],
-        HookProfile::Archon => vec![HookEvent::Start, HookEvent::Secrets, HookEvent::Filter],
+        HookProfile::Archon | HookProfile::Reviewer => vec![HookEvent::Start, HookEvent::Secrets, HookEvent::Filter],
         HookProfile::TaskBranch => {
             vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
         }

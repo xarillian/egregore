@@ -418,6 +418,9 @@ pub enum HookProfile {
     /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
     #[default]
     TaskBranch,
+    /// Hook set of a reviewer (`Start`, `Secrets`, `Filter`). It cannot write a file of the project and has no change to
+    /// verify, so it goes without `Guard` and `Stop`.
+    Reviewer,
     /// Hook set of an archon (`Start`, `Secrets`, `Filter`), without the guard and stop gates of a task branch. `Start`
     /// only reports the session, so that the daemon can resume one whose turns called no tool.
     Archon,
@@ -458,6 +461,16 @@ pub struct EnvironmentBundle {
     pub pi_excluded_tools: Vec<String>,
 }
 
+/// The sandbox that a launched agent works in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LaunchRoom {
+    /// The agent writes its worktree and reaches the forge.
+    #[default]
+    Servitor,
+    /// The agent reads a copy of a change, and has neither the worktree nor a credential for the forge.
+    Reviewer,
+}
+
 /// Parameters required to spawn an agent in a worktree.
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
@@ -476,11 +489,14 @@ pub struct AgentLaunchSpec {
     /// The directory through which the project's worktrees share compiled dependencies, or `None` when they share none.
     pub shared_target_dir: Option<PathBuf>,
     pub environment: EnvironmentBundle,
-    pub fingerprint: Fingerprint,
+    /// The fingerprint of the agent's work, or `None` for a reviewer, because a terminal with the fingerprint of a change
+    /// counts as its implementing agent.
+    pub fingerprint: Option<Fingerprint>,
     /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
     pub issue: Option<String>,
     /// The session that the agent continues, with `prompt` as the next message in it, or `None` for a new session.
     pub resume: Option<AgentSession>,
+    pub room: LaunchRoom,
 }
 
 impl AgentLaunchSpec {
@@ -488,7 +504,8 @@ impl AgentLaunchSpec {
     #[must_use]
     pub fn work_labels(&self) -> Vec<(String, String)> {
         let mut labels = self.work.labels.clone();
-        labels.push((FINGERPRINT_LABEL.to_owned(), self.fingerprint.to_string()));
+        labels
+            .extend(self.fingerprint.iter().map(|fingerprint| (FINGERPRINT_LABEL.to_owned(), fingerprint.to_string())));
         labels
     }
 }

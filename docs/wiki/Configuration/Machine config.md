@@ -131,6 +131,20 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
 | `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage in CI never reads them. |
+| `defaults.adversarial_review` | table |  | The review of each change by another agent before its pull request opens. |
+| `defaults.adversarial_review.antigravity` | table |  | Who reviews the changes from Antigravity. |
+| `defaults.adversarial_review.antigravity.by` | string | `"claude"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `defaults.adversarial_review.antigravity.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `defaults.adversarial_review.claude` | table |  | Who reviews the changes from Claude Code. |
+| `defaults.adversarial_review.claude.by` | string | `"antigravity"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `defaults.adversarial_review.claude.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `defaults.adversarial_review.enabled` | boolean | `false` | Has another agent review each change before its pull request opens. The implementing agent decides which findings it acts on. |
+| `defaults.adversarial_review.pi` | table |  | Who reviews the changes from pi. |
+| `defaults.adversarial_review.pi.by` | string | `"claude"` | The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review. Allowed: `claude`, `antigravity`, `pi`, `random`. |
+| `defaults.adversarial_review.pi.model` | string |  | The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`. |
+| `defaults.adversarial_review.random` | list of strings | `[]` | What `by = "random"` picks from for each review, each written `<harness>:<model>`. `<harness>:` stands for the harness's `default_model`. An empty list stands for the `default_model` of each harness with slots. |
+| `defaults.adversarial_review.reviews` | integer | `1` | The most reviews of one change, at least 1. The reviews end earlier when one finds nothing. |
+| `defaults.adversarial_review.steps` | list of strings | `["Assume that the change is wrong, and try to prove it.","Look for bugs, acceptance criteria that it does not meet, missing tests, and security problems.","Report each problem with its file, its line, and an example that fails."]` | Instructions for the reviewer, in order, whatever its harness. A list replaces the default. |
 | `defaults.ci` | table |  | When and how often the daemon hands a pull request to an agent for repair. |
 | `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. Also limits how often review triage sends one pull request back, over all its heads. |
 | `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |

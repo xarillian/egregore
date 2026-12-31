@@ -1214,9 +1214,9 @@ impl HarnessLauncher for Herdr {
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
             (STAGE_LABEL, spec.work.kind.clone()),
-            (FINGERPRINT_LABEL, spec.fingerprint.to_string()),
         ];
-        let labels = labels.map(|(label, value)| (label.to_owned(), value)).into_iter();
+        let fingerprint = spec.fingerprint.as_ref().map(|fingerprint| (FINGERPRINT_LABEL, fingerprint.to_string()));
+        let labels = labels.into_iter().chain(fingerprint).map(|(label, value)| (label.to_owned(), value));
         let opened =
             self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
         Ok(match lock(&self.launch_refusal).clone() {

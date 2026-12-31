@@ -17,8 +17,8 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    AgentLaunchSpec, AgentWork, ArchonWorktree, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability,
-    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, PullRequestOrigin, RepoId, StopRequest,
+    AgentLaunchSpec, AgentWork, ArchonWorktree, Checkout, IssueId, LabelActor, LabelChangeKind, LaunchRoom,
+    Mergeability, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, PullRequestOrigin, RepoId, StopRequest,
     TerminalActivity, TerminalInfo, WatchedState,
 };
 
@@ -217,9 +217,10 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
                 &crate::environment::AgentsConfig::new(),
             )
             .to_environment_bundle(),
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: Some(Fingerprint::parse("tst-abc123").expect("fingerprint")),
             issue: None,
             resume: None,
+            room: LaunchRoom::Servitor,
         },
         "t2".to_owned(),
     );
@@ -262,9 +263,10 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
                 &crate::environment::AgentsConfig::new(),
             )
             .to_environment_bundle(),
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: Some(Fingerprint::parse("tst-abc123").expect("fingerprint")),
             issue: None,
             resume: None,
+            room: LaunchRoom::Servitor,
         },
         "t3".to_owned(),
     );

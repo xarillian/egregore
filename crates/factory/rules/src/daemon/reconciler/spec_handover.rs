@@ -110,7 +110,7 @@ impl Submission<'_> {
         let QueuedIssue { repo, issue_id, .. } = self.issue;
         let gate = match role {
             Role::Implementation => world.handover_slots(repo, issue_id),
-            Role::Spec | Role::Aeon | Role::Archon(_) => SlotGate::Respected,
+            Role::Spec | Role::Reviewer | Role::Aeon | Role::Archon(_) => SlotGate::Respected,
         };
         let entry = slots.take(world, role, repo, gate).ok()?;
         Some(DispatchPlan { issue: self.issue.clone(), entry, fingerprint: fingerprint.clone() })
