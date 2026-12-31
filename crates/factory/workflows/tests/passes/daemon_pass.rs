@@ -910,19 +910,39 @@ fn a_harness_that_hangs_at_start_is_tried_once_in_each_pass_and_does_not_cool_do
     let factory = Factory::new("", "")?;
     factory.app.file(42, "Load the manifest");
     factory.other.file(43, "Save the manifest");
-    factory.herdr.hang_at_start(Some("did not enter `working`"));
+    factory.herdr.hang_at_start(&["claude"]);
 
     // Execute
     factory.pass(1_000)?;
     let in_first_pass = factory.herdr.launches().len();
     factory.pass(1_060)?;
     let in_both_passes = factory.herdr.launches().len();
-    factory.herdr.hang_at_start(None);
+    factory.herdr.hang_at_start(&[]);
     factory.pass(1_120)?;
 
     // Assert
     assert_eq!((in_first_pass, in_both_passes), (1, 2));
     assert_eq!(factory.herdr.launches().len(), 4);
     assert!(factory.runtime.cooldowns().is_empty());
+    Ok(())
+}
+
+#[test]
+fn work_goes_to_the_next_harness_of_the_role_in_the_same_pass_when_one_hangs_at_start() -> TestResult {
+    // Setup
+    let factory =
+        Factory::new("[harnesses.pi]\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"qwen\"\n", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.other.file(43, "Save the manifest");
+    factory.herdr.hang_at_start(&["claude"]);
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    let tried: Vec<String> = factory.herdr.launches().into_iter().map(|launch| launch.harness).collect();
+    assert_eq!(tried, ["claude", "pi", "pi"]);
+    let faults: Vec<String> = factory.changes()?.into_iter().filter(|change| change.contains("launch agent")).collect();
+    assert_eq!(faults.len(), 1, "{faults:?}");
     Ok(())
 }

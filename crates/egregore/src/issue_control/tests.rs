@@ -395,7 +395,7 @@ async fn an_action_that_an_issue_does_not_take_is_refused_with_the_reason() {
     let daemon = Daemon::new(NEVER);
     let refused = [
         (IN_PROGRESS, IssueActionKind::RemoveFromQueue, "egregore already started this issue. Pause it instead."),
-        (IN_PROGRESS, IssueActionKind::Start, "egregore already started this issue."),
+        (IN_PROGRESS, IssueActionKind::Start, "Work on this issue has already begun."),
         (QUEUED, IssueActionKind::AddToQueue, "The queue lists this issue already."),
         ("acme/app#99", IssueActionKind::AddToQueue, "acme/app has no open issue #99."),
         ("acme/other#4", IssueActionKind::AddToQueue, "No project of the daemon has `acme/other#4`."),

@@ -28,7 +28,7 @@ The rules are in `crates/factory/rules/src/issue_control.rs`, and the choices in
 The daemon does nothing irreversible because of a change that can still be undone. The undo time is `undo_secs` in the [[Machine config]].
 
 - **One change for each issue:** only the last change of an issue can be undone. A new action applies a start or a resume that still waits, and takes its place. A second start or resume replaces the first without applying it, so an undo takes back both.
-- **While a pass runs:** the executor reads the choices again before each effect. It drops a launch, a message, a merge, or a move that they no longer allow, and a triage verdict when the operator chose something about the issue while the model judged it.
+- **While a pass runs:** the executor reads the choices again before each effect, and once more right before it starts an agent. It drops a launch, a message, a stop or a question of the [[Stall watch]], a merge, or a move that they no longer allow, and a triage verdict when the operator chose something about the issue while the model judged it.
 - **A normal stop:** the daemon applies every change that waits, as it does with [[divining#Held answers|held answers]].
 - **After a crash:** the next daemon marks what waited as not applied. The undo bar shows it with **Send again** and **Discard**. What had applied stays.
 
@@ -37,7 +37,7 @@ The daemon does nothing irreversible because of a change that can still be undon
 A start waits for [[triage issue|issue triage]] and for a free [[Harness slots|slot]]. The operator can skip either one.
 
 - **Skip triage** starts the issue at any stage. It also skips the checks in place of triage: a Ready marker that someone other than the maintainer set, an open question of triage, and a verdict that sent the issue back.
-- **Skip slots** starts the issue although its harness, its role, or its project has as many agents as the config allows. When the project has the [[Spec stage]], it also covers the agent that implements the spec, and nothing after that. The harness can then run over its limit and reach a rate limit.
+- **Skip slots** starts the issue although its harness, its role, or its project has as many agents as the config allows. When the project has the [[Spec stage]], it also covers the agent that implements the spec, and nothing after that. The harness can then run over its limit and reach a rate limit. A limit of 0 turns a harness or an entry of a role off for that hour, and no start goes past it.
 
 No start skips an open blocker, a red default branch, a cooldown, or the [[Usage optimization#At the shared memory limit|shared memory limit]].
 
@@ -64,7 +64,7 @@ On GitLab and Linear, a start that does not skip triage waits until CI marks the
 
 ## Forgetting a choice
 
-The daemon forgets its choices about an issue once the ledger has the issue as closed.
+The daemon forgets its choices about an issue once the ledger has the issue as closed and no pull request of the issue as open. A hold therefore keeps an open pull request from merging after its issue closed.
 
 ## See also
 

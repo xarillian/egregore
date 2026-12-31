@@ -1034,8 +1034,8 @@ pub(crate) struct Herdr {
     resume_failure: Mutex<Option<(NotResumedCause, String)>>,
     /// Why every launch is refused, if it is.
     launch_refusal: Mutex<Option<String>>,
-    /// Why no new agent starts in time, while set.
-    start_timeout: Mutex<Option<String>>,
+    /// The harnesses on which no new agent starts in time.
+    hanging: Mutex<BTreeSet<String>>,
     journal: Journal,
 }
 
@@ -1134,9 +1134,9 @@ impl Herdr {
         *lock(&self.launch_refusal) = Some(reason.to_owned());
     }
 
-    /// Starts no new agent in time, with `reason` as the text of the timeout, or starts them again.
-    pub(crate) fn hang_at_start(&self, reason: Option<&str>) {
-        *lock(&self.start_timeout) = reason.map(str::to_owned);
+    /// Starts no new agent in time on `harnesses`, and starts them again on every other harness.
+    pub(crate) fn hang_at_start(&self, harnesses: &[&str]) {
+        *lock(&self.hanging) = harnesses.iter().map(|&harness| harness.to_owned()).collect();
     }
 
     /// Refuses to resume any session, because of `cause` and with `reason` as its text.
@@ -1207,8 +1207,8 @@ impl HarnessLauncher for Herdr {
         if let Some((cause, reason)) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
             return Ok(LaunchOutcome::NotResumed { reason, cause });
         }
-        if let Some(reason) = lock(&self.start_timeout).clone() {
-            return Ok(LaunchOutcome::NotStarted { reason });
+        if lock(&self.hanging).contains(&spec.harness) {
+            return Ok(LaunchOutcome::NotStarted { reason: "did not enter `working`".to_owned() });
         }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),

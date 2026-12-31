@@ -7,6 +7,7 @@ use super::{
     EndedCooldown, RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess,
 };
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
+use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, queued_issue};
 use crate::daemon::world::{
@@ -16,9 +17,9 @@ use crate::daemon::world::{
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
-    ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
-    OpenRequest, PressureSpan, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict,
-    StopRequest, TerminalActivity, TerminalInfo, UsageLimit,
+    ActivityMark, Checkout, ChosenIssue, ChosenIssues, CiFailure, CommitStatus, HeadCi, IssueAction, IssueChoice,
+    IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest, PressureSpan, RepoId, RequestKind, SpecReview,
+    SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -306,6 +307,24 @@ fn stop(intents: &[Intent]) -> Option<&StallReport> {
         [Intent { effect: Effect::StopAgent(report), .. }] => Some(report.as_ref()),
         _ => None,
     }
+}
+
+#[test]
+fn a_pause_during_a_pass_overrules_the_stop_of_its_own_stalled_agent_and_of_no_other() {
+    // Setup
+    let scene = Scene::spec_agent("idle").nudged("no spec in episode 0", 31);
+    let intents = scene.intents();
+    let paused = |number| {
+        let choice = IssueChoice::default().after(IssueAction::Pause, NOW);
+        ChosenIssues::from([((repo(), IssueId::GitHub(number)), ChosenIssue { choice, change: None })])
+    };
+
+    // Execute
+    let overruled = [21, 22].map(|number| scene.view_with(|view| is_overruled(view, &paused(number), &intents[0])));
+
+    // Assert
+    assert!(stop(&intents).is_some(), "{intents:?}");
+    assert_eq!(overruled, [true, false]);
 }
 
 #[test]

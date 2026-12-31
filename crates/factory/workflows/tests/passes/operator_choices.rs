@@ -4,9 +4,11 @@ use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::Step;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon::world::{ISSUE_LABEL, is_busy_status};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::ports::{
-    HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
-    SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
+    HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueState, IssueTriageGate,
+    LedgerStore as _, SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, TrackedIssue, UndoTime,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
@@ -14,7 +16,7 @@ use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 
 use crate::daemon_loop::driven_with;
 use crate::published::Published;
-use crate::world::{ActsOnceDue, Factory, Inhibitor, TestResult};
+use crate::world::{ActsOnceDue, Factory, Inhibitor, TestResult, lock};
 
 const MERGES: &str = "[review]\nauto_merge = \"squash\"\n";
 const START: IssueAction = start(IssueTriageGate::Respected, SlotGate::Respected);
@@ -252,6 +254,31 @@ fn a_held_pull_request_merges_only_after_the_undo_time_of_its_release() -> TestR
 }
 
 #[test]
+fn a_held_pull_request_does_not_merge_after_its_issue_closes() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MERGES)?;
+    factory.app.open_pull_request(8, 40);
+    factory.app.forge.approve(8);
+    choose(&factory, 40, IssueAction::Hold, 900)?;
+    *lock(&factory.app.tracker.updated) = vec![TrackedIssue {
+        id: IssueId::GitLab(40),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Closed,
+        opened_at: 100,
+        closed_at: Some(950),
+        updated_at: 950,
+    }];
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_100)?;
+
+    // Assert
+    assert_eq!(merges(&factory), 0);
+    Ok(())
+}
+
+#[test]
 fn a_start_waits_while_the_daemon_is_paused_and_says_so_until_play() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
@@ -300,6 +327,43 @@ fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it(
 
         // Assert
         assert_eq!(launched(&factory), ["#42"], "{action:?}");
+    }
+    Ok(())
+}
+
+/// Runs `act` when a launch is ready to start its harness, as the operator may choose while the daemon prepares it.
+struct ActsBeforeStart<'a> {
+    act: &'a dyn Fn(),
+}
+
+impl DaemonLog for ActsBeforeStart<'_> {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<(), Error> {
+        if matches!(event, DaemonEvent::RoleWithoutContext { .. }) {
+            (self.act)();
+        }
+        Ok(())
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+}
+
+#[test]
+fn a_choice_made_while_the_daemon_prepares_a_launch_keeps_the_agent_from_starting() -> TestResult {
+    for action in [IssueAction::RemoveFromQueue, IssueAction::Pause] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        let log = ActsBeforeStart { act: &|| drop(choose(&factory, 42, action, 900).expect("choose")) };
+        let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+        // Execute
+        run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+        // Assert
+        assert_eq!(factory.ledger.chosen_issues()?.len(), 1, "the operator chose during the pass");
+        assert_eq!(launched(&factory), Vec::<String>::new(), "{action:?}");
     }
     Ok(())
 }

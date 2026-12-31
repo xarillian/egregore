@@ -1,13 +1,14 @@
 //! Whether the operator's choices since a pass read them forbid an effect that the pass planned.
 
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReplacedWork};
+use crate::daemon::mentions::archon_letters;
 use crate::daemon::world::{LedgerSnapshot, WorldView};
 use crate::ports::{ChosenIssues, IssueId};
 
 /// Returns whether `chosen_now` forbids `intent`, which a reconciler planned from the choices in `world`.
 ///
 /// Forbids the triage, the offer and the first launch of an issue about which the operator chose anything since, work of
-/// an agent on a paused issue, and the merge or the branch update of a held pull request.
+/// an agent on a paused issue and the end of that agent, and the merge or the branch update of a held pull request.
 #[must_use]
 pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &Intent) -> bool {
     if *chosen_now == world.ledger.issue_choices {
@@ -18,6 +19,8 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
     let repo = &intent.repo;
     let is_paused = |issue: &IssueId| now.is_paused(repo, issue);
     let has_changed = |issue: &IssueId| world.chosen(repo, issue) != now.chosen(repo, issue);
+    let is_paused_terminal =
+        |address: &str| world.active_terminals().any(|live| live.address == address && now.is_paused_agent(live));
     match &intent.effect {
         Effect::LaunchAgent(launch) => match launch.as_ref() {
             LaunchIntent::Spec(plan) | LaunchIntent::Implement(plan) => has_changed(&plan.issue.issue_id),
@@ -34,9 +37,13 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         Effect::TriageIssue { issue_id } | Effect::OfferIssue { issue_id } => has_changed(issue_id),
         // The aeon rules on the spec of a paused issue too.
         Effect::MessageAgent { purpose: MessagePurpose::SpecReview(_), .. } => false,
-        Effect::MessageAgent { terminal, .. } => {
-            let mut live = world.active_terminals();
-            live.find(|live| live.address == *terminal).is_some_and(|live| now.is_paused_agent(live))
+        Effect::MessageAgent { terminal, .. } => is_paused_terminal(terminal),
+        Effect::StopAgent(report) => is_paused_terminal(&report.observation.agent.terminal),
+        Effect::AskAboutStall { stalled, .. } => {
+            stalled.run.fingerprint.as_ref().is_some_and(|fingerprint| now.is_paused_work(fingerprint))
+        }
+        Effect::MailLetter { archon, letter } => {
+            !archon_letters(&now).iter().any(|(owned, due)| owned.archon == *archon && due == letter)
         }
         Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
@@ -56,7 +63,6 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         | Effect::RecordPause { .. }
         | Effect::PostLintHold { .. }
         | Effect::PostMentionNotice(_)
-        | Effect::MailLetter { .. }
         | Effect::RecordStackedBase { .. }
         | Effect::ChangePullRequestBase { .. }
         | Effect::ConcludeHandover
@@ -66,8 +72,6 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         | Effect::SendSpecToOperator { .. }
         | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)
-        | Effect::StopAgent(_)
-        | Effect::AskAboutStall { .. }
         | Effect::EndStall(_)
         | Effect::SendBackStalled { .. }
         | Effect::RecordUsageLimit(_) => false,
