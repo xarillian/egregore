@@ -15,7 +15,7 @@ export class Harnesses {
     const { t } = this.page;
     const line = () => h_flex().flex_none().items_center().border_b_1().border_color(t.border).gap(10);
     return div().id(id).w_full().mb(12).overflow_x_scroll().child(v_flex().flex_none()
-      .child(line().text_color(t.muted).py(5).child(div().w(NAME).flex_none().child(name)).children(heads.map(cell => div().w(WIDTHS[cell.name]).flex_none().child(cell.name))))
+      .child(line().text_color(t.muted).font_medium().py(5).child(div().w(NAME).flex_none().child(name)).children(heads.map(cell => div().w(WIDTHS[cell.name]).flex_none().child(cell.name))))
       .children(rows.map(({ first, cells }) => line().py(7).child(div().w(NAME).flex_none().font_semibold().child(first)).children(cells.map(cell => this.cell(cell))))));
   }
 

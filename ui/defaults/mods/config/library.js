@@ -94,11 +94,11 @@ export class Library {
       : place === null ? "" : " Grey marks come from Global, and you cannot change them here.";
     const groups = this.groups(place, kind).map(group => v_flex().w_full().max_w(860).mt(14)
       .child(h_flex().w_full().items_end().pb(6).border_b_1().border_color(t.border)
-        .child(v_flex().flex_1().min_w(0).child(div().font_semibold().child(group.name)).when(Boolean(group.where), el => el.child(div().text_size(13).text_color(t.muted).child(group.where))))
-        .children(roles.map(([, name]) => div().w(96).flex_none().text_size(13).text_color(t.muted).child(name))))
+        .child(v_flex().flex_1().min_w(0).child(div().font_medium().child(group.name)).when(Boolean(group.where), el => el.child(div().text_size(13).text_color(t.muted).child(group.where))))
+        .children(roles.map(([, name]) => div().w(96).flex_none().text_size(13).font_medium().text_color(t.muted).child(name))))
       .children(group.entries.map(entry => h_flex().w_full().items_center().py(8).border_b_1().border_color(t.border)
         .child(v_flex().id(`${kind}-${group.name}-${entry.name}`).flex_1().min_w(0).pr(16).when(entry.path !== null, el => el.tooltip(entry.path))
-          .child(kind === "commands" ? `/${entry.name}` : entry.name).child(div().text_size(13).text_color(t.muted).child(firstSentence(entry.description))))
+          .child(div().font_semibold().child(kind === "commands" ? `/${entry.name}` : entry.name)).child(div().text_size(13).text_color(t.muted).child(firstSentence(entry.description))))
         .children(roles.map(role => this.tick(kind, group, entry, role))))));
     return [div().max_w(650).mb(4).text_color(t.muted).child(`Choose which agents get each ${one}.${locked}`), ...groups,
       ...(groups.length ? [] : [div().text_color(t.muted).child("None yet.")])];
