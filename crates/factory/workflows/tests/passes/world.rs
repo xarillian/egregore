@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::pickup::PickupChoices;
 use egregore_contracts::work::LinesChanged;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
@@ -505,6 +506,12 @@ impl IssueTracker for Tracker {
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
+    }
+    fn count_passing_pickup(&self) -> Result<u32> {
+        unused()
+    }
+    fn pickup_choices(&self) -> Result<PickupChoices> {
+        unused()
     }
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         *lock(&self.lookups) += 1;

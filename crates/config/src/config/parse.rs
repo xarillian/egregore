@@ -478,6 +478,18 @@ impl ProjectConfig {
     pub fn pickup_filter(&self) -> PickupFilter {
         self.pickup.clone().unwrap_or_default()
     }
+
+    /// Returns this config with `pickup` in place of its `[pickup]` table, checked as the manifest's own is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `pickup` is no `[pickup]` table, or one that the manifest could not hold.
+    pub fn with_pickup(self, pickup: serde_json::Value) -> Result<Self> {
+        let raw: RawPickupConfig =
+            serde_json::from_value(pickup).map_err(|err| Error::Config(format!("invalid [pickup]: {err}")))?;
+        let filter = PickupFilter::parse(raw, self.tracker.kind, &self.labels)?;
+        Ok(Self { pickup: Some(filter), ..self })
+    }
 }
 
 fn read_manifest(repo_path: &Path) -> Result<String> {

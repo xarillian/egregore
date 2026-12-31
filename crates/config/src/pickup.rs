@@ -441,8 +441,11 @@ fn name(value: &str, field: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use serde_json::json;
+
     use super::{Assignee, AssigneeTerm, PickupFilter, RawPickupConfig};
-    use crate::config::TrackerKind;
+    use crate::config::{ProjectConfig, TrackerKind};
     use crate::error::{Error, Result};
     use crate::labels::{LabelNames, Priority};
 
@@ -603,5 +606,52 @@ mod tests {
             "unfiltered: every issue the tracker lists, assigned to @daemon (the account the daemon logs in as), \
              @maintainer or nobody; claimed issues stay listed"
         );
+    }
+
+    fn drafted(tracker: &str, pickup: serde_json::Value) -> Result<ProjectConfig> {
+        ProjectConfig::parse(&format!("[tracker]\nkind = \"{tracker}\"\n"))?.with_pickup(pickup)
+    }
+
+    #[test]
+    fn a_drafted_table_is_refused_as_the_manifest_refuses_it() {
+        for (tracker, pickup, reason) in [
+            ("github", json!({}), "sets no filter"),
+            ("github", json!({ "colour": "red" }), "unknown field `colour`"),
+            ("github", json!({ "unfiltered": true, "labels": ["agent"] }), "may set only assignee beside it"),
+            ("gitlab", json!({ "status": ["Todo"] }), "not available on GitLab"),
+        ] {
+            let refused = drafted(tracker, pickup).expect_err("refused").to_string();
+            assert!(refused.contains(reason), "{refused}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_drafted_table_gives_the_filter_that_the_same_table_in_the_manifest_gives(
+            assignee in proptest::option::of(proptest::sample::subsequence(vec!["@daemon", "@none", "alice"], 1..=3)),
+            labels in proptest::option::of(proptest::collection::vec("[a-z]{1,8}", 1..3)),
+            exclude_labels in proptest::option::of(proptest::collection::vec("[a-z]{1,8}", 1..3)),
+            status in proptest::option::of(Just(["Todo"])),
+            project in proptest::option::of(Just("acme/7")),
+            priority in proptest::option::of(proptest::sample::subsequence(vec!["p0", "p1", "p2"], 1..=3)),
+            creator in proptest::option::of("[a-z]{1,8}"),
+            raw in proptest::option::of(Just("milestone:\"v2\"")),
+            unfiltered in proptest::option::of(any::<bool>()),
+        ) {
+            // Setup
+            let mut table = json!({
+                "assignee": assignee, "labels": labels, "exclude_labels": exclude_labels, "status": status,
+                "project": project, "priority": priority, "creator": creator, "raw": raw, "unfiltered": unfiltered,
+            });
+            table.as_object_mut().expect("table").retain(|_, value| !value.is_null());
+            let manifest = toml::to_string(&json!({ "pickup": table })).expect("manifest");
+
+            // Execute
+            let written = ProjectConfig::parse(&manifest).map(|config| config.pickup).map_err(|err| err.to_string());
+            let drafted = drafted("github", table).map(|config| config.pickup).map_err(|err| err.to_string());
+
+            // Assert
+            prop_assert_eq!(drafted, written);
+        }
     }
 }

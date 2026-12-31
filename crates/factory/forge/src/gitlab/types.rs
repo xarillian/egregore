@@ -6,6 +6,7 @@ use egregore_factory_rules::labels::EgregoreLabel;
 
 use super::relations::is_closed;
 use crate::http::encode_path_segment;
+use crate::offered_issue::OfferedIssue;
 use egregore_factory_rules::ports::{
     CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
     RunOutcome, StatusSource, StatusVerdict,
@@ -266,6 +267,18 @@ pub(super) struct GitLabReferences {
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabIssueIid {
     pub(super) iid: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GitLabOfferedIssue {
+    labels: Vec<String>,
+    author: Option<GitLabUser>,
+}
+
+impl GitLabOfferedIssue {
+    pub(super) fn offered(self) -> OfferedIssue {
+        OfferedIssue { labels: self.labels, creator: self.author.map(|author| author.username) }
+    }
 }
 
 #[derive(Debug, Deserialize)]

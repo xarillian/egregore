@@ -13,7 +13,9 @@ use egregore_factory_rules::ports::{
 use super::types::*;
 use super::*;
 use crate::http::encode_path_segment;
+use crate::offered_issue::{choices, issue_count};
 use crate::updated_issue::{UpdatedIssue, issue_state};
+use egregore_contracts::pickup::PickupChoices;
 use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitLabAdapter {
@@ -127,6 +129,20 @@ impl IssueTracker for GitLabAdapter {
             passing.extend(found.into_iter().map(|issue| IssueId::GitLab(issue.iid)));
         }
         Ok(passing)
+    }
+
+    fn count_passing_pickup(&self) -> Result<u32> {
+        let mut passing = BTreeSet::new();
+        for query in self.passing_queries(None) {
+            let found: Vec<GitLabIssueIid> = self.rest_pages(&self.open_issues_path(Some(&query)))?;
+            passing.extend(found.into_iter().map(|issue| issue.iid));
+        }
+        issue_count(passing.len())
+    }
+
+    fn pickup_choices(&self) -> Result<PickupChoices> {
+        let issues: Vec<GitLabOfferedIssue> = self.rest_pages(&self.open_issues_path(None))?;
+        choices(issues.into_iter().map(GitLabOfferedIssue::offered), Vec::new())
     }
 
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {

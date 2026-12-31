@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::support::TestResult;
-use crate::support::pickup_fakes::{self, FakeIssue, LINEAR_VIEWER};
+use crate::support::pickup_fakes::{self, FakeIssue, LINEAR_DUPLICATE, LINEAR_VIEWER};
 use crate::support::{
     ClassifierSet, GITHUB_LOGIN, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
     github_status_moves, logged_messages, write_standard_classifiers,
@@ -449,6 +449,149 @@ fn no_tracker_is_called_to_check_no_issues() -> TestResult {
         assert_eq!(adapter.issues_passing_pickup(&Default::default())?, Default::default());
         assert!(server.requests().is_empty(), "{}", tracker.kind());
     }
+    Ok(())
+}
+
+// How many open issues pass a filter, and what the open issues offer one (#959).
+
+/// Returns how many of `issues` pass `pickup`, as `tracker` counts them.
+fn counted(tracker: Tracker, pickup: &str, issues: Vec<FakeIssue>) -> TestResult<u32> {
+    let (_server, adapter) = connected(tracker, Some(pickup), issues)?;
+    Ok(adapter.count_passing_pickup()?)
+}
+
+/// Asserts that `tracker` counts an issue that passes `pickup` at each stage, and none of `failing`, each of which
+/// differs from it by one setting.
+fn assert_counts_at_any_stage(tracker: Tracker, pickup: &str, failing: Vec<FakeIssue>) -> TestResult {
+    let stages = [
+        FakeIssue { claimed: true, ..assigned("alice") },
+        assigned("alice"),
+        FakeIssue { status: "Backlog", ..assigned("alice") },
+    ];
+    let issues = (1..).zip(stages.into_iter().chain(failing)).map(|(number, issue)| FakeIssue { number, ..issue });
+
+    assert_eq!(counted(tracker, pickup, issues.collect())?, 3);
+    Ok(())
+}
+
+#[test]
+fn github_counts_the_issues_that_pass_every_setting_at_any_stage() -> TestResult {
+    let mut failing = failing_one_setting();
+    failing.push(FakeIssue { project: "acme/9", ..assigned("alice") });
+    failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
+
+    let pickup = format!("{EVERY_TRACKER_READS}project = \"acme/7\"\nraw = \"milestone:v2\"");
+    assert_counts_at_any_stage(Tracker::GitHub, &pickup, failing)
+}
+
+#[test]
+fn gitlab_counts_the_issues_that_pass_every_setting_at_any_stage() -> TestResult {
+    let mut failing = failing_one_setting();
+    failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
+
+    let pickup = format!("{EVERY_TRACKER_READS}raw = \"milestone=v2\"");
+    assert_counts_at_any_stage(Tracker::GitLab, &pickup, failing)
+}
+
+#[test]
+fn linear_counts_the_issues_that_pass_every_setting_at_any_stage_but_no_duplicate() -> TestResult {
+    let mut failing = failing_one_setting();
+    failing.push(FakeIssue { project: "Other", ..assigned("alice") });
+    failing.push(FakeIssue { estimate: 5, ..assigned("alice") });
+    failing.push(FakeIssue { status: LINEAR_DUPLICATE, ..assigned("alice") });
+
+    let shared = EVERY_TRACKER_READS.replace("p1", "High");
+    let pickup = format!("{shared}project = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
+    assert_counts_at_any_stage(Tracker::Linear, &pickup, failing)
+}
+
+#[test]
+fn a_status_narrows_the_count_where_the_filter_takes_one() -> TestResult {
+    for tracker in [Tracker::GitHub, Tracker::Linear] {
+        let issues = vec![
+            FakeIssue::passing(1),
+            FakeIssue { status: "Backlog", ..FakeIssue::passing(2) },
+            FakeIssue { claimed: true, ..FakeIssue::passing(3) },
+        ];
+
+        assert_eq!(counted(tracker, "status = [\"Todo\"]", issues)?, 1, "{}", tracker.kind());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_count_and_the_choices_read_every_page() -> TestResult {
+    for tracker in [Tracker::GitHub, Tracker::GitLab, Tracker::Linear] {
+        // Setup
+        let issues: Vec<FakeIssue> = (1..=101).map(FakeIssue::passing).collect();
+        let (_server, adapter) = connected(tracker, Some("labels = [\"agent\"]"), issues)?;
+
+        // Execute
+        let (passing, choices) = (adapter.count_passing_pickup()?, adapter.pickup_choices()?);
+
+        // Assert
+        assert_eq!((passing, choices.open), (101, 101), "{}", tracker.kind());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_choices_hold_each_label_and_creator_of_the_open_issues_once() -> TestResult {
+    let expected = [
+        (Tracker::GitHub, vec!["agent", "later", "p1"], vec!["Backlog", "Todo", "In progress", "In review"]),
+        (Tracker::GitLab, vec!["agent", "egregore:implementation", "later", "p1"], vec![]),
+        (Tracker::Linear, vec!["agent", "later"], vec!["Todo", "In Progress"]),
+    ];
+    for (tracker, labels, statuses) in expected {
+        // Setup
+        let issues = vec![
+            FakeIssue::passing(1),
+            FakeIssue { creator: "carol", labels: vec!["later", "agent"], ..FakeIssue::passing(2) },
+            FakeIssue { assignee: Some("carol"), ..FakeIssue::passing(3) },
+        ];
+        let (_server, adapter) = connected(tracker, Some("labels = [\"later\"]"), issues)?;
+
+        // Execute
+        let choices = adapter.pickup_choices()?;
+
+        // Assert
+        assert_eq!(choices.open, 3, "{}", tracker.kind());
+        assert_eq!(
+            (choices.labels, choices.creators),
+            (owned(&labels), owned(&["bob", "carol"])),
+            "{}",
+            tracker.kind()
+        );
+        assert_eq!(choices.statuses, owned(&statuses), "{}", tracker.kind());
+    }
+    Ok(())
+}
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn linear_offers_no_duplicate_to_a_filter() -> TestResult {
+    let repeated = FakeIssue { status: LINEAR_DUPLICATE, labels: vec!["repeated"], ..FakeIssue::passing(2) };
+    let (_server, adapter) = connected(Tracker::Linear, None, vec![FakeIssue::passing(1), repeated])?;
+
+    let choices = adapter.pickup_choices()?;
+
+    assert_eq!((choices.open, choices.labels), (1, owned(&["agent"])));
+    Ok(())
+}
+
+#[test]
+fn a_bot_daemon_alone_in_the_assignees_passes_no_issue_and_sends_no_search() -> TestResult {
+    let config = ProjectConfig::parse("[pickup]\nassignee = [\"@daemon\"]\n")?;
+    let server = pickup_fakes::github_bot(vec![passing()])?;
+    let base = server.base_url.clone();
+    let github = GitHubAdapter::with_urls(RepoId::parse("acme/app")?, &base, format!("{base}/graphql"), "tok")
+        .with_pickup(config.pickup_filter(), "austin");
+
+    assert_eq!(github.count_passing_pickup()?, 0);
+    assert!(server.requests().iter().all(|request| request.path != "/graphql"));
     Ok(())
 }
 

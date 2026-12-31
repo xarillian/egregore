@@ -20,6 +20,7 @@ pub mod keys;
 pub mod log;
 pub mod metrics;
 pub mod model_attribution;
+pub mod pickup;
 pub mod session;
 pub mod sigil;
 pub mod spec_review;

@@ -190,7 +190,7 @@ fn load_projects(entries: &[ProjectEntry], defaults: &ManifestDefaults) -> Resul
     entries.iter().map(|entry| load_project(entry, defaults)).collect()
 }
 
-fn load_project(entry: &ProjectEntry, defaults: &ManifestDefaults) -> Result<LoadedProject> {
+pub(crate) fn load_project(entry: &ProjectEntry, defaults: &ManifestDefaults) -> Result<LoadedProject> {
     Ok(LoadedProject {
         repo: RepoId::parse(&entry.repo)?,
         path: entry.path.clone(),

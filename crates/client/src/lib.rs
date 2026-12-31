@@ -18,8 +18,9 @@ pub use divining::{
     rpc_undo, rpc_undo_work_reaction, rpc_waiting_answers,
 };
 pub use factory::{
-    rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_mention_names, rpc_merged_pull_requests,
-    rpc_query_metrics, rpc_usage, rpc_work, rpc_work_for_operator, rpc_work_item,
+    rpc_all_graph_snapshots, rpc_count_passing_pickup, rpc_graph_snapshot, rpc_list_graph_projects, rpc_mention_names,
+    rpc_merged_pull_requests, rpc_pickup_choices, rpc_query_metrics, rpc_usage, rpc_work, rpc_work_for_operator,
+    rpc_work_item,
 };
 pub use keys::{rpc_key_page, rpc_remove_key, rpc_save_key, rpc_skip_unlock, rpc_undo_key, rpc_unlock};
 pub use swarm::{
@@ -39,6 +40,7 @@ pub use egregore_contracts::keys::{
     Unlocking,
 };
 pub use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery, MetricsValue};
+pub use egregore_contracts::pickup::PickupChoices;
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     Dismissal, LinesChanged, MentionKind, MentionName, MergedPullRequest, OperatorAsk, PullRequestHold, Step, WaitsOn,
