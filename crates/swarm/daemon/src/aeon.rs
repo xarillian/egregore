@@ -167,8 +167,9 @@ pub fn ensure_aeon_running(
                     reason: &reason,
                 })?;
             }
+            Ok(LaunchOutcome::NotStarted { reason }) => return launch_failed(Error::Config(reason), policy, on_event),
             // An aeon's launch names no session to continue.
-            Ok(LaunchOutcome::NotResumed { reason }) => {
+            Ok(LaunchOutcome::NotResumed { reason, .. }) => {
                 return launch_failed(Error::Validation(reason), policy, on_event);
             }
             Err(err) => return launch_failed(err, policy, on_event),
@@ -261,7 +262,7 @@ fn record_aeon_launch(
             updated_at: launched_at,
         },
     )?;
-    store.set_agent_state(AEON_TERMINAL_NAME, ArchonState::WarmIdle, Some(launched_at), launched_at)?;
+    store.set_agent_state(AEON_TERMINAL_NAME, ArchonState::Sleeping, Some(launched_at), launched_at)?;
     let next_due = (watch_minutes > 0).then(|| launched_at.saturating_add(watch_minutes.saturating_mul(60)));
     store.upsert_schedule(&AgentScheduleState {
         agent_name: AEON_TERMINAL_NAME.to_owned(),
@@ -586,7 +587,7 @@ nighttime_slots = 1
         // Assert
         assert_eq!(addr_watch.as_ref().map(|l| l.terminal_address.as_str()), Some("t-aeon-new"));
         assert_eq!(addr_zero.as_ref().map(|l| l.terminal_address.as_str()), Some("t-aeon-new"));
-        assert_eq!(agent_watch.state, egregore_swarm_core::ArchonState::WarmIdle);
+        assert_eq!(agent_watch.state, egregore_swarm_core::ArchonState::Sleeping);
         assert_eq!(agent_watch.terminal_address.as_deref(), Some("t-aeon-new"));
         assert_eq!(agent_watch.session_harness.as_deref(), Some("claude"));
         assert_eq!(agent_watch.session_model.as_deref(), Some("opus"));

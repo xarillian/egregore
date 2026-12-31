@@ -14,9 +14,11 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use capnp::capability::Rc;
+use egregore_contracts::ARCHON_ENV;
 use egregore_contracts::factory_capnp::transcript_desk;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_server::AgentDesks;
+use egregore_test_support::git::TempRepo;
 use egregore_test_support::temp_socket_dir;
 use serde_json::{Value, json};
 
@@ -102,6 +104,33 @@ fn start_and_secrets_report_the_session_of_every_harness_and_a_payload_without_a
         roots.iter().flat_map(|(harness, root)| [[*harness, "s1", *root, "/logs/s1.jsonl"]; 2]).collect();
     assert_eq!(reported.iter().collect::<Vec<_>>(), expected);
     drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn start_sets_the_hooks_path_of_a_checkout_except_in_the_session_of_an_archon() {
+    // Setup
+    let scratch = Scratch::with_betterleaks("hooks-path").expect("scratch");
+    let checkout = |name: &str| {
+        let checkout = TempRepo::new(name).expect("checkout");
+        checkout.write(".agents/egregore.toml", "").expect("manifest");
+        checkout.write(".githooks/commit-msg", "#!/bin/sh\n").expect("hook");
+        checkout.git(&["init", "--quiet"]).expect("init");
+        checkout
+    };
+    let (of_archon, of_servitor) = (checkout("archon-checkout"), checkout("servitor-checkout"));
+    let start = |checkout: &TempRepo| {
+        scratch.command(&["hook", "claude", "start", &json!({ "cwd": checkout.path }).to_string()])
+    };
+
+    // Execute
+    let archon = start(&of_archon).env(ARCHON_ENV, "herald").output().expect("hook");
+    let servitor = start(&of_servitor).env_remove(ARCHON_ENV).output().expect("hook");
+
+    // Assert
+    assert!(archon.status.success() && servitor.status.success(), "{archon:?} {servitor:?}");
+    let hooks_path = |checkout: &TempRepo| fs::read_to_string(checkout.path.join(".git/config")).expect("git config");
+    assert!(!hooks_path(&of_archon).contains("hooksPath"));
+    assert!(hooks_path(&of_servitor).contains("hooksPath = .githooks"));
 }
 
 #[test]

@@ -12,6 +12,7 @@ mod tests;
 use types::*;
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,7 +25,8 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
 
 use egregore_factory_rules::ports::{
-    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome, StatusSource, StatusVerdict,
+    CiFailure, CodeForge as _, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome,
+    StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -43,6 +45,7 @@ pub struct GitLabAdapter {
     pickup: PickupFilter,
     maintainer: String,
     labels: LabelNames,
+    own_username: OnceLock<String>,
 }
 
 impl fmt::Debug for GitLabAdapter {
@@ -77,6 +80,7 @@ impl GitLabAdapter {
             agent: crate::http::agent(),
             pickup: PickupFilter::default(),
             labels: LabelNames::default(),
+            own_username: OnceLock::new(),
         }
     }
 
@@ -153,11 +157,24 @@ impl GitLabAdapter {
         self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
     }
 
-    /// Returns the note that holds the triage feedback on issue `iid`.
+    /// Returns the note of egregore's own account that holds the triage feedback on issue `iid`.
     fn feedback_note(&self, iid: u64) -> Result<Option<GitLabNote>> {
         let notes_path = format!("/projects/{}/issues/{iid}/notes?per_page=100", self.encoded_project());
-        let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
-        Ok(existing.into_iter().rev().find(|note| note.body.contains(crate::feedback::MARKER)))
+        let mut marked: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        marked.retain(|note| note.body.contains(crate::feedback::MARKER));
+        if marked.is_empty() {
+            return Ok(None);
+        }
+        let own_username = self.own_username()?;
+        Ok(marked.into_iter().rev().find(|note| note.author.username == own_username))
+    }
+
+    fn own_username(&self) -> Result<&str> {
+        if let Some(username) = self.own_username.get() {
+            return Ok(username);
+        }
+        let username = self.authenticated_actor()?.login;
+        Ok(self.own_username.get_or_init(|| username))
     }
 
     fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {

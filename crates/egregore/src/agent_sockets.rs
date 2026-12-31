@@ -20,6 +20,7 @@ use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::grants_from_config;
 use egregore_swarm_runtime::herdr::BoardSockets;
+use egregore_swarm_runtime::sandbox::{ArchonFolder, SandboxHost};
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::time::Instant;
@@ -29,7 +30,7 @@ use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
 use crate::snag_desk::SnagDesks;
-use crate::transcript_desk::transcript_desk_client;
+use crate::transcript_desk::{SandboxHome, transcript_desk_client};
 use crate::usage_desk::usage_desk_client;
 use crate::worktree_desk::WorktreeDesks;
 
@@ -92,6 +93,7 @@ pub(crate) async fn serve_agent_sockets(
 ) {
     let mut served: BTreeMap<String, Served> = BTreeMap::new();
     let mut served_swarm: BTreeMap<String, (egregore_swarm_core::SwarmGrants, UdsServerHandle)> = BTreeMap::new();
+    let mut config_changes = services.config.changes();
     let mut tidy = tokio::time::interval(TIDY_EVERY);
     tidy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let report = |call: &'static str, error: &Error| {
@@ -116,6 +118,8 @@ pub(crate) async fn serve_agent_sockets(
                 // A launcher that gave up waiting has nothing left to tell.
                 drop(reply.send(mint_for_launch(&mut served, &services, &agent_id, &agent_socket_path)));
             }
+            // An archon loses a grant when the config that withdraws it comes into force.
+            Ok(()) = config_changes.changed() => tidy.reset_immediately(),
             _ = tidy.tick() => {
                 sync_persistent_sockets(
                     &mut served,
@@ -218,13 +222,15 @@ fn mint(
         let identity = board_identity(agent_id, &cfg);
         // The aeon and configured persistent agents were not launched for a single issue, so they get no `IssueDesk`.
         let issue = identity.is_servitor().then(|| services.desks.desk_for(agent_id));
-        let worktree = is_configured_persistent(agent_id, &cfg).then(|| services.worktrees.desk_for(agent_id));
+        let is_archon = is_configured_persistent(agent_id, &cfg);
+        let worktree = is_archon.then(|| services.worktrees.desk_for(agent_id));
+        let home = is_archon.then(|| archon_home(agent_id)).transpose()?;
         let desks = AgentDesks {
             issue,
             worktree,
-            usage: Some(usage_desk_client(services.state.clone())),
+            usage: Some(usage_desk_client(services.state.clone(), agent_id)),
             snag: Some(services.snags.desk_for(identity.clone())),
-            transcript: Some(transcript_desk_client(services.state.clone(), agent_id)),
+            transcript: Some(transcript_desk_client(services.state.clone(), agent_id, home)),
         };
         let server = spawn_agent_uds_server(&path, services.store.clone(), identity, desks)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
@@ -282,6 +288,12 @@ pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String
         .collect()
 }
 
+/// Returns the home that archon `name` sees in place of the operator's.
+fn archon_home(name: &str) -> Result<SandboxHome> {
+    let host = SandboxHost::for_machine()?;
+    Ok(SandboxHome { on_host: ArchonFolder::new(&host.state_dir, name).home(), inside: host.home })
+}
+
 /// Returns whether `name` is declared under `[archons.<name>]`.
 fn is_configured_persistent(name: &str, config: &DaemonConfig) -> bool {
     config.archons.iter().any(|agent| agent.name == name)
@@ -329,7 +341,7 @@ mod tests {
     use crate::live_machine::Live;
     use crate::snag_desk::SnagDesks;
     use crate::transcript_desk::report_session;
-    use crate::usage_desk::report_limits;
+    use crate::usage_desk::{StatusLineReport, report_status_line};
     use crate::worktree_desk::WorktreeDesks;
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::ports::{LedgerStore as _, StopRequest};
@@ -524,10 +536,12 @@ mod tests {
                     let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
                     let limit =
                         AllowanceLimit { window: LimitWindow::Week, group: None, used_percent, resets_at: None };
-                    tokio::task::spawn_blocking(move || report_limits(&path, &[limit]))
-                        .await
-                        .expect("report thread")
-                        .expect("report");
+                    tokio::task::spawn_blocking(move || {
+                        report_status_line(&path, &StatusLineReport { limits: vec![limit], cost_microusd: 0 })
+                    })
+                    .await
+                    .expect("report thread")
+                    .expect("report");
                     let limits = services.state.allowance("claude", 0).expect("allowance");
                     kept.extend(limits.iter().map(|limit| limit.used_percent));
                 }
@@ -722,6 +736,49 @@ mod tests {
         assert!(silent_swarm, "every persistent agent gets an attenuated swarm socket even with empty grants");
         assert!(unchanged_rebound, "unchanged grants keep the existing swarm socket");
         assert!(changed_rebound, "updated grants rebind the swarm socket with the new capabilities");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_open_connection_of_an_archon_ends_when_its_grants_change() {
+        // Setup
+        let dir = temp_socket_dir("withdrawn-grant");
+        let board_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.sock"))) };
+        let swarm_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.swarm.sock"))) };
+        let services = services_under("[archons.herald]\nswarm_grants = [\"observe\"]\n", PathBuf::from("egregore.db"));
+        let swarm = egregore_swarm_server::SwarmHandle::idle();
+
+        // Execute
+        let [granted, held, reconnected] = LocalSet::new()
+            .run_until(async {
+                let (mut board, mut grants) = (BTreeMap::new(), BTreeMap::new());
+                let mut sync = async || {
+                    super::sync_persistent_sockets(
+                        &mut board,
+                        &mut grants,
+                        &services,
+                        &swarm,
+                        &board_path,
+                        &swarm_path,
+                        &no_failures,
+                    )
+                    .await;
+                };
+                let connect = async || connect_uds(&dir.join("herald.swarm.sock")).await.expect("connect").0;
+                sync().await;
+                let open = connect().await;
+                let granted = egregore_client::rpc_swarm_snapshot(&open).await.is_ok();
+
+                services.config.replace(DaemonConfig::parse("[archons.herald]\n").expect("no grants"));
+                sync().await;
+                let held = egregore_client::rpc_swarm_snapshot(&open).await.is_ok();
+                let reconnected = egregore_client::rpc_swarm_snapshot(&connect().await).await.is_ok();
+                [granted, held, reconnected]
+            })
+            .await;
+
+        // Assert
+        assert_eq!([granted, held, reconnected], [true, false, false]);
         drop(fs::remove_dir_all(&dir));
     }
 }

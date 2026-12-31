@@ -225,16 +225,28 @@ pub(crate) fn read_all_pages<T>(
     path: &str,
     size_param: &str,
     page_size: usize,
+    fetch_page: impl FnMut(&str) -> Result<Vec<T>>,
+) -> Result<Vec<T>> {
+    read_pages_until(path, size_param, page_size, fetch_page, |_| false)
+}
+
+/// Reads the pages of the list at `path` as [`read_all_pages`] does, but no page after the first one with an item that
+/// `is_past` accepts. The items of that page are all returned.
+pub(crate) fn read_pages_until<T>(
+    path: &str,
+    size_param: &str,
+    page_size: usize,
     mut fetch_page: impl FnMut(&str) -> Result<Vec<T>>,
+    is_past: impl Fn(&T) -> bool,
 ) -> Result<Vec<T>> {
     let separator = if path.contains('?') { '&' } else { '?' };
     let mut all = Vec::new();
     let mut page = 1_u32;
     loop {
         let items = fetch_page(&format!("{path}{separator}{size_param}={page_size}&page={page}"))?;
-        let full = items.len() == page_size;
+        let last = items.len() < page_size || items.iter().any(&is_past);
         all.extend(items);
-        if !full {
+        if last {
             return Ok(all);
         }
         page = page.saturating_add(1);

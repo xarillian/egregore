@@ -121,10 +121,12 @@ fn section_path(section: &str) -> Option<&str> {
             new = Some(path);
         }
     }
-    match new? {
+    let path = match new? {
         "/dev/null" => old?.strip_prefix("a/"),
         path => path.strip_prefix("b/"),
-    }
+    }?;
+    // Git ends a path that holds a space with a tab.
+    Some(path.strip_suffix('\t').unwrap_or(path))
 }
 
 /// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
@@ -277,12 +279,14 @@ mod properties {
         lines.iter().map(|(marker, text)| format!("{marker}{text}\n")).collect()
     }
 
-    /// One file's section of a unified diff, with the number of lines it adds or removes.
+    /// One file's section of a unified diff as git writes it, with the number of lines it adds or removes.
     fn file_section(name: &'static str) -> impl Strategy<Value = (String, usize)> {
         (name, prop::collection::vec(hunk_line(), 0..10)).prop_map(|(name, lines)| {
             let changed = lines.iter().filter(|(marker, _)| *marker != ' ').count();
             let hunk = hunk(&lines);
-            let section = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n{hunk}");
+            let end = if name.contains(' ') { "\t" } else { "" };
+            let section =
+                format!("diff --git a/{name} b/{name}\n--- a/{name}{end}\n+++ b/{name}{end}\n@@ -1,1 +1,1 @@\n{hunk}");
             (section, changed)
         })
     }
@@ -324,13 +328,13 @@ mod properties {
         #[test]
         fn a_size_leaves_out_exactly_the_lines_of_excluded_files(
             (kept, kept_lines) in diff("src/[a-z]{1,8}"),
-            (excluded, excluded_lines) in diff("docs/[a-z]{1,8}"),
+            (excluded, excluded_lines) in diff("docs/[a-z]{1,8}( [a-z]{1,8})?[.]md"),
         ) {
             // Setup
             let change = ChangeDiff { authored: format!("{kept}{excluded}"), generated: Vec::new() };
 
             // Execute
-            let size = change.size(&["docs/".to_owned()]);
+            let size = change.size(&["**/*.md".to_owned()]);
 
             // Assert
             prop_assert_eq!(size, ChangeSize { code: kept_lines, all: kept_lines + excluded_lines });

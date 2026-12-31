@@ -3,8 +3,8 @@
 use super::{
     Failure, Key, Update,
     actions::{
-        Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, perform_actions,
-        query_metrics,
+        Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, open_terminal,
+        perform_actions, query_metrics,
     },
     json,
 };
@@ -20,6 +20,7 @@ use egregore_client::{
     rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work,
     rpc_work_for_operator, rpc_work_item, swarm_capnp as sc,
 };
+use egregore_contracts::OPEN_TERMINAL_TIMEOUT;
 use egregore_contracts::metrics::QUERY_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -41,6 +42,7 @@ pub(super) struct Reader {
     pub(super) wanted: watch::Sender<BTreeSet<Key>>,
     board_actions: mpsc::UnboundedSender<Queued<BoardAction>>,
     daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
+    terminal_opens: mpsc::UnboundedSender<Queued<String>>,
     metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
 }
 
@@ -49,6 +51,7 @@ impl Reader {
         let sent = match action {
             Action::Board(action) => self.board_actions.send((action, answer)).is_ok(),
             Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
+            Action::OpenTerminal(archon) => self.terminal_opens.send((archon, answer)).is_ok(),
             Action::Metrics(query) => self.metrics_queries.send((query, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
@@ -56,12 +59,17 @@ impl Reader {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod rounds;
+
 const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.
 const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// The daemon stops a query at [`QUERY_TIME_LIMIT`] and says so, which the window has to wait for.
 const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
+/// The daemon gives up on a terminal at [`OPEN_TERMINAL_TIMEOUT`] and says so.
+const TERMINAL_ANSWER_WITHIN: Duration = OPEN_TERMINAL_TIMEOUT.saturating_add(ANSWER_WITHIN);
 
 /// Starts the thread, which runs until the returned senders are dropped.
 pub(super) fn start() -> std::result::Result<Reader, String> {
@@ -70,6 +78,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (wanted, wants) = watch::channel(BTreeSet::new());
     let (board_actions, for_board) = mpsc::unbounded_channel();
     let (daemon_actions, for_daemon) = mpsc::unbounded_channel();
+    let (terminal_opens, for_terminals) = mpsc::unbounded_channel();
     let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
@@ -83,6 +92,9 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     }
                 };
                 let on_daemon_action = |_: &DaemonAction| daemon_changed.notify_one();
+                let terminals = Socket::answering_within("swarm", TERMINAL_ANSWER_WITHIN);
+                // The window hears of a new terminal from Herdr.
+                let on_open_terminal = |_: &String| {};
                 let metrics = Socket::answering_within("factory", METRICS_ANSWER_WITHIN);
                 // A query changes nothing that the window reads again.
                 let on_metrics_action = |_: &MetricsQuery| {};
@@ -92,12 +104,13 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                     () = read_factory(wants, Rc::clone(&factory_changed)) => {}
                     () = perform_actions(Socket::new("divining"), change_board, for_board, on_board_action) => {}
                     () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, on_daemon_action) => {}
+                    () = perform_actions(terminals, open_terminal, for_terminals, on_open_terminal) => {}
                     () = perform_actions(metrics, query_metrics, for_metrics, on_metrics_action) => {}
                 }
             });
         })
         .map_err(cannot)?;
-    Ok(Reader { wanted, board_actions, daemon_actions, metrics_queries })
+    Ok(Reader { wanted, board_actions, daemon_actions, terminal_opens, metrics_queries })
 }
 
 /// Reads the daemon's state and its archons, each while a mod wants to know. It reads again after [`READ_EVERY`], when an
@@ -121,7 +134,7 @@ async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(until_next_round(undo_ends, now_ms())) => {}
+            () = rest("swarm", until_next_round(undo_ends, now_ms())) => {}
         }
     }
 }
@@ -230,7 +243,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(next_round) => {}
+            () = rest("divining", next_round) => {}
         }
     }
 }
@@ -272,7 +285,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<
                 return;
             },
             () = performed.notified() => {}
-            () = tokio::time::sleep(next_round) => {}
+            () = rest("factory", next_round) => {}
         }
     }
 }
@@ -320,6 +333,14 @@ fn undo_ends(held: &[HeldAnswer]) -> impl Iterator<Item = u64> {
 /// Returns when the undo time of each reaction to `work` ends, in milliseconds since the epoch.
 fn reaction_ends(work: &[WorkForOperator]) -> impl Iterator<Item = u64> {
     work.iter().filter_map(|work| work.reactions.undo.map(|undo| undo.undo_until_ms))
+}
+
+/// Waits between two rounds of the reader of `_service`. A test can end the wait.
+async fn rest(_service: &'static str, wait: Duration) {
+    let time_up = tokio::time::sleep(wait);
+    #[cfg(test)]
+    let time_up = rounds::or_sooner(_service, time_up);
+    time_up.await;
 }
 
 /// Returns [`READ_EVERY`], or less when an undo time ends sooner. `undo_ends` are milliseconds since the epoch.

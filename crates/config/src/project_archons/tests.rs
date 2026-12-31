@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use proptest::prelude::*;
 
-use super::{project_archon_name, require_bindable_socket, require_settled_paths};
+use super::{names_archon_of, project_archon_name, require_bindable_socket, require_settled_paths};
 use crate::error::Result;
-use crate::machine::DaemonConfig;
+use crate::machine::{DaemonConfig, ProjectEntry};
 use crate::persistent::{ArchonConfig, SwarmCapabilityConfig};
 
 /// A machine config that lists the checkout of `acme/app`, removed when the test ends.
@@ -290,14 +290,14 @@ fn a_missing_checkout_has_no_archons() {
 #[test]
 fn a_project_archon_is_named_after_its_repository_and_file_within_64_characters() {
     // Execute
-    let named = [("acme/app.js", "docs"), ("Group/Sub/App", "docs")]
+    let named = [("acme/app.js", "docs"), ("Group/Sub/App", "docs"), ("acme/my_app", "docs")]
         .map(|(repo, stem)| project_archon_name(repo, stem).expect(repo));
     let repo = format!("acme/{}", "a".repeat(50));
     let longest = project_archon_name(&repo, "docste").expect("64 characters");
     let refusal = project_archon_name(&repo, "docster").expect_err("65 characters").to_string();
 
     // Assert
-    assert_eq!(named, ["acme__app-js__docs", "group__sub__app__docs"]);
+    assert_eq!(named, ["acme__app___2e-js__docs", "group__sub__app__docs", "acme__my_app__docs"]);
     assert_eq!(longest.len(), 64);
     assert!(refusal.contains("65 characters") && refusal.contains("Shorten the file's name"), "{refusal}");
 }
@@ -319,7 +319,52 @@ fn a_socket_path_over_107_bytes_is_refused_with_how_much_to_shorten_the_name() {
     assert!(refusal.contains("docs.toml") && refusal.contains("by 3 characters"), "{refusal}");
 }
 
+/// The repository and the file of an archon, from few characters, so that two of them are often almost the same.
+fn a_project_and_a_file() -> impl Strategy<Value = (String, String)> {
+    ("[ab._-]{1,4}(/[ab._-]{1,4}){1,2}", "[ab25][ab25e_-]{0,6}")
+}
+
 proptest! {
+    #[test]
+    fn two_archons_of_different_projects_or_files_never_share_a_name(
+        first in a_project_and_a_file(),
+        second in a_project_and_a_file(),
+        (owner, repo, stem) in ("[ab]{1,3}", "[ab._-]{1,4}", "[ab][ab_]{0,4}"),
+    ) {
+        // Setup: the same text cut in two places, beside two pairs that are independent.
+        let cut_early = (format!("{owner}/{repo}"), format!("{stem}__docs"));
+        let cut_late = (format!("{owner}/{repo}__{stem}"), "docs".to_owned());
+        let deeper = (format!("{owner}/{repo}/{stem}"), "docs".to_owned());
+        let archons = [first, second, cut_early, cut_late, deeper];
+
+        // Execute
+        let names = archons.each_ref().map(|(repo, stem)| project_archon_name(repo, stem).ok());
+
+        // Assert
+        for (at, name) in names.iter().enumerate().filter(|(_, name)| name.is_some()) {
+            for (other_at, other) in names.iter().enumerate().skip(at + 1) {
+                prop_assert_eq!(name == other, archons[at] == archons[other_at], "{:?} {:?}", archons, names);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_belongs_to_the_one_project_whose_file_gives_it(
+        (own, stem) in a_project_and_a_file(),
+        (other, _) in a_project_and_a_file(),
+    ) {
+        // Setup
+        let project = |repo: &str| ProjectEntry { repo: repo.to_owned(), ..Machine::new().load().expect("config").projects.remove(0) };
+        let Ok(name) = project_archon_name(&own, &stem) else { return Ok(()) };
+
+        // Execute
+        let (of_own, of_other) = (names_archon_of(&project(&own), &name), names_archon_of(&project(&other), &name));
+
+        // Assert
+        prop_assert!(of_own, "{name}");
+        prop_assert_eq!(of_other, own == other, "{} {}", name, other);
+    }
+
     #[test]
     fn every_name_of_a_project_archon_is_safe_in_a_path_and_a_unit(
         repo in "[^\\s/]{1,30}(/[^\\s/]{1,30}){1,2}",

@@ -344,6 +344,7 @@ pub(super) struct RestClosedPr {
     pub(super) labels: Vec<NamedNode>,
     pub(super) merged_at: Option<String>,
     pub(super) closed_at: Option<String>,
+    pub(super) updated_at: Option<String>,
     pub(super) body: Option<String>,
 }
 

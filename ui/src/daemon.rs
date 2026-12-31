@@ -2,7 +2,7 @@
 //! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `mentionNames()`, and `usage()`,
 //! and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
-//! `messageArchon`, and `dismissMail`.
+//! `openArchonTerminal`, `messageArchon`, and `dismissMail`.
 //! `queryMetrics` reads too, but resolves once like an action, because no mod reads a query again and again.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
@@ -24,6 +24,8 @@ pub(crate) use actions::rejection;
 #[cfg(unix)]
 pub(crate) use last_reads::{Failure, Update, is_polling, store};
 pub(crate) use last_reads::{last, perform, want};
+#[cfg(all(test, unix))]
+pub(crate) use reader::rounds;
 #[cfg(unix)]
 pub(crate) use reader::{NOT_RUNNING, Socket};
 
@@ -43,6 +45,7 @@ pub(crate) enum Act {
     RecordEngagement { events: Value },
     SetDaemon { state: String },
     WakeArchon { name: String },
+    OpenArchonTerminal { name: String },
     MessageArchon { name: String, text: String },
     DismissMail { name: String, item: String },
     QueryMetrics { sql: String, since: Option<String>, project: Option<String> },

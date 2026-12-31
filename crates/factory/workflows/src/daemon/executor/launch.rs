@@ -21,7 +21,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
-    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork, StallOutcome,
+    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RepoId, RunWork, StallOutcome,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -114,9 +114,7 @@ impl Executor<'_> {
                     assemble_conflict_repair_prompt(conflict, worktree, signature)
                 })?
             }
-            LaunchIntent::Resume { stalled, .. }
-                if overlay.failed_resumes.values().any(|harness| *harness == stalled.run.harness) =>
-            {
+            LaunchIntent::Resume { stalled, .. } if overlay.harnesses_not_resuming.contains(&stalled.run.harness) => {
                 // A harness that hangs uses up its whole start timeout, so try it once in each pass.
                 return Ok(Applied::Deferred);
             }
@@ -144,17 +142,28 @@ impl Executor<'_> {
         {
             self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: &role })?;
         }
+        if overlay.harnesses_not_starting.contains(&spec.harness) {
+            // A harness that hangs uses up its whole start timeout, so try it once in each pass.
+            let error = Error::Config(format!("{} did not start an earlier agent of this pass in time", spec.harness));
+            return Err(Failure { call: "launch agent", error });
+        }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
-            LaunchOutcome::RateLimited { reason, cause } => {
+            LaunchOutcome::RateLimited { reason } => {
                 if matches!(launch, LaunchIntent::Replace(_)) {
                     self.close_refused(&spec.name)?;
                 }
-                return self.cool_down(&spec.harness, &reason, cause, overlay, summary);
+                return self.cool_down(&spec.harness, &reason, overlay, summary);
             }
-            LaunchOutcome::NotResumed { reason } => return self.keep_from_resuming(launch, &reason, overlay),
+            LaunchOutcome::NotStarted { reason } => {
+                overlay.fail_start(&spec.harness);
+                return Err(Failure { call: "launch agent", error: Error::Config(reason) });
+            }
+            LaunchOutcome::NotResumed { reason, cause } => {
+                return self.follow_failed_resume(launch, &reason, cause, overlay);
+            }
         };
 
         let started = self.deps.ledger.record_run_start(&launched_run(&spec, &terminal_address), self.now_epoch_secs);
@@ -439,8 +448,8 @@ impl Executor<'_> {
     }
 
     /// Brings the guarded files into the worktree `owned`, and returns whether they are there. While the archon is
-    /// occupied, nothing is written under its hands. One whose sandbox lacks a mount the merge needs is hibernated, so a
-    /// later pass finds the worktree free.
+    /// occupied, nothing is written under its hands. The terminal of one whose sandbox lacks a mount the merge needs is
+    /// closed, so a later pass finds the worktree free.
     fn bring_for_archon(
         &self,
         archons: &dyn ArchonMailbox,
@@ -454,7 +463,7 @@ impl Executor<'_> {
         let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, path)? else {
             return Ok(true);
         };
-        let left = attempt("hibernate archon", archons.hibernate(archon, self.now_epoch_secs))?;
+        let left = attempt("close the terminal of an archon", archons.close_terminal(archon))?;
         if left == ArchonActivity::Resting {
             self.log(&DaemonEvent::ArchonSandboxReplaced { conflict, archon, paths: &paths })?;
         }
@@ -555,7 +564,6 @@ impl Executor<'_> {
         &self,
         harness: &str,
         reason: &str,
-        cause: RefusalCause,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
@@ -563,7 +571,7 @@ impl Executor<'_> {
         let cooled = self.deps.runtime_state.set_harness_cooldown(harness, cooldown_ends_at);
         attempt("record harness cooldown", cooled)?;
         overlay.cool_down(harness, cooldown_ends_at);
-        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason, cause })?;
+        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
     }

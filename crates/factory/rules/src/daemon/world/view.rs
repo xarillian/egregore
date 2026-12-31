@@ -7,7 +7,7 @@ use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::stall::{EndedCooldown, RecordedPause, StallFollowUp, follow_up};
-use crate::daemon::work_state::Condition;
+use crate::daemon::work_state::{Condition, KeptUntil};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
@@ -183,12 +183,16 @@ pub struct PassOverlay {
     pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
     /// Terminals of the agents this pass stopped for a stall.
     pub stalled_terminals: BTreeSet<String>,
-    /// How each stall that this pass ended did, by run.
+    /// How each stall that this pass ended, or whose issue it sent back, did, by run.
     pub ended_stalls: BTreeMap<u64, StallOutcome>,
     /// Board threads on which this pass asked the operator about a stall, by run.
     pub asked_stalls: BTreeMap<u64, String>,
-    /// Harnesses of the runs whose session this pass could not resume, by run.
-    pub failed_resumes: BTreeMap<u64, String>,
+    /// Harnesses that could not resume a session in this pass.
+    pub harnesses_not_resuming: BTreeSet<String>,
+    /// Harnesses on which a new agent did not start in time in this pass.
+    pub harnesses_not_starting: BTreeSet<String>,
+    /// Runs whose session this pass gave up.
+    pub lost_sessions: BTreeSet<u64>,
 }
 
 /// What holds the work of an agent that the daemon stopped for a stall.
@@ -351,7 +355,7 @@ impl PassOverlay {
         self.stalled_terminals.insert(address.to_owned());
     }
 
-    /// Records how the stall of `run` ended in this pass.
+    /// Records how the stall of `run` ended in this pass, or that its issue was sent back.
     pub fn end_stall(&mut self, run: u64, outcome: StallOutcome) {
         self.ended_stalls.insert(run, outcome);
     }
@@ -361,9 +365,19 @@ impl PassOverlay {
         self.asked_stalls.insert(run, thread);
     }
 
-    /// Records that `harness` could not resume the session of `run` in this pass.
-    pub fn fail_resume(&mut self, run: u64, harness: &str) {
-        self.failed_resumes.insert(run, harness.to_owned());
+    /// Records that `harness` could not resume a session in this pass.
+    pub fn fail_resume(&mut self, harness: &str) {
+        self.harnesses_not_resuming.insert(harness.to_owned());
+    }
+
+    /// Records that a new agent on `harness` did not start in time in this pass.
+    pub fn fail_start(&mut self, harness: &str) {
+        self.harnesses_not_starting.insert(harness.to_owned());
+    }
+
+    /// Records that this pass gave up the session of `run`.
+    pub fn lose_session(&mut self, run: u64) {
+        self.lost_sessions.insert(run);
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.
@@ -605,13 +619,17 @@ impl<'a> WorldView<'a> {
         Some(self.ledger.stall_answers.get(thread).unwrap_or(&StallAnswer::Unanswered))
     }
 
-    /// Returns the wait of `stalled` on the operator, who has yet to answer about it or keeps its pull request.
+    /// Returns the wait of `stalled` on the operator, who has yet to answer about it, keeps its pull request, or sent its
+    /// issue back.
     pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
         let thread = self.stall_thread(stalled)?;
         match self.stall_answer(stalled)? {
             StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
-            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => Some(Condition::LeftToOperator),
-            StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
+            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => {
+                Some(Condition::LeftToOperator { until: KeptUntil::PullRequestChange })
+            }
+            StallAnswer::HandBack { .. } => Some(Condition::LeftToOperator { until: KeptUntil::IssueReady }),
+            StallAnswer::StartAgent { .. } => None,
         }
     }
 

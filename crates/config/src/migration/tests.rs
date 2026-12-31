@@ -148,6 +148,7 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[archons.smith]\nmemory_max = \"2G\"\n",
         "[archons.smith]\ncpu_quota = \"200%\"\n",
         "[archons.smith]\ntasks_max = 128\n",
+        "[archons.smith]\nidle_ttl_secs = 3000\n",
         "archons = { smith = { memory_max = \"2G\" } }\n",
         "[archons.smith]\nhandoff_max_tokens = 300000\n",
         "[archons.smith]\nhandoff_warn_tokens = 250000\n",
@@ -168,12 +169,12 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         assert!(error.contains("no longer reads") && error.contains("egregore config migrate"), "{error}");
     }
     assert!(
-        errors[19].contains("archons.herald.budget.max_wakes_per_day") && errors[19].contains("agent_wakes_per_day")
+        errors[20].contains("archons.herald.budget.max_wakes_per_day") && errors[20].contains("agent_wakes_per_day")
     );
-    assert!(errors[20].contains("archons.herald.budget.max_writes_per_hour") && errors[20].contains("removed"));
-    assert!(errors[21].contains("archons.herald.budget.max_turn_secs") && errors[21].contains("removed"));
-    assert!(errors[22].contains("archons.herald.budget.max_budget_usd") && errors[22].contains("removed"));
-    assert!(errors[23].contains("archons.herald.budget") && errors[23].contains("removed"));
+    assert!(errors[21].contains("archons.herald.budget.max_writes_per_hour") && errors[21].contains("removed"));
+    assert!(errors[22].contains("archons.herald.budget.max_turn_secs") && errors[22].contains("removed"));
+    assert!(errors[23].contains("archons.herald.budget.max_budget_usd") && errors[23].contains("removed"));
+    assert!(errors[24].contains("archons.herald.budget") && errors[24].contains("removed"));
 }
 
 #[test]
@@ -191,7 +192,7 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         format!("{harness}[demiurge.models]\nclaude = [\"opus\"]\n"),
         "max_ci_repair_attempts = 2\n".to_owned(),
         "[demiurge]\nspec_review_minutes = 15\n".to_owned(),
-        "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 128\n".to_owned(),
+        "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 128\nidle_ttl_secs = 3000\n".to_owned(),
         "archons = { smith = { memory_max = \"2G\", network = \"host\" } }\n".to_owned(),
         "[archons.smith]\nhandoff_warn_tokens = 250000\nhandoff_max_tokens = 300000\n".to_owned(),
         "archons = { smith = { handoff_max_tokens = 300000, network = \"host\" } }\n".to_owned(),
@@ -214,8 +215,8 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
 #[test]
 fn each_removed_archon_limit_is_deleted_with_a_sentence_naming_the_archon_and_its_old_value() {
     // Setup
-    let old =
-        "[archons.smith]\nmemory_max = \"2G\" # a build\ncpu_quota = \"200%\"\ntasks_max = 128\neffort = \"low\"\n";
+    let old = "[archons.smith]\nmemory_max = \"2G\" # a build\ncpu_quota = \"200%\"\ntasks_max = 128\nidle_ttl_secs = 60\n\
+         effort = \"low\"\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
@@ -223,13 +224,14 @@ fn each_removed_archon_limit_is_deleted_with_a_sentence_naming_the_archon_and_it
     // Assert
     assert!(migration.text.ends_with("[archons.smith]\neffort = \"low\"\n"), "{}", migration.text);
     assert_eq!(
-        migration.changes[..3],
+        migration.changes[..4],
         [
             "Deleted [archons.smith] memory_max = \"2G\". Set memory_share to give smith a memory limit of its own, \
              because until then only the shared limit applies to it.",
             "Deleted [archons.smith] cpu_quota = \"200%\". Set cpu_share to give smith a CPU limit of its own, because \
              until then only the shared limit applies to it.",
             "Deleted [archons.smith] tasks_max = 128, which has no replacement.",
+            "Deleted [archons.smith] idle_ttl_secs = 60, which has no replacement.",
         ]
     );
 }

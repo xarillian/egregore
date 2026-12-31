@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::MAX_ARCHON_NAME;
 use egregore_contracts::ids::RepoId;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -15,11 +16,7 @@ use crate::share::{CpuShare, MemoryShare};
 
 /// Longest name of an archon that the machine config or a file on the machine defines, and longest stem of any archon
 /// file.
-const MAX_ARCHON_NAME: usize = 32;
-
-/// Longest name of a project's archon. `$XDG_RUNTIME_DIR/egregore/agents/<name>/board.sock` takes 42 more bytes under
-/// `/run/user/1000`, and Linux ends a Unix socket path at 107.
-pub(crate) const MAX_PROJECT_ARCHON_NAME: usize = 64;
+const MAX_MACHINE_ARCHON_NAME: usize = 32;
 
 const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
@@ -29,7 +26,7 @@ const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "o
 pub enum ArchonLifecycleConfig {
     /// Long-lived interactive pane kept alive in Herdr.
     Resident,
-    /// Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.
+    /// Runs in a Herdr terminal that opens at the first wake and stays open while the archon has nothing to do.
     #[default]
     OnDemand,
 }
@@ -55,7 +52,7 @@ pub enum SwarmCapabilityConfig {
     Logs,
     /// Pause, resume, and request shutdown of the daemon.
     DaemonControl,
-    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.
+    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and open terminals.
     SwarmControl,
     /// Enqueue items into archon mailboxes.
     MailboxIngress,
@@ -197,7 +194,8 @@ impl Default for ArchonWakeConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ArchonFields {
-    /// Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.
+    /// Execution lifecycle: `on_demand` (a Herdr terminal that opens at the first wake). `resident` is reserved for
+    /// `[aeon]`.
     #[serde(default)]
     lifecycle: ArchonLifecycleConfig,
     /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
@@ -230,12 +228,8 @@ pub(crate) struct ArchonFields {
     /// Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).
     #[serde(default)]
     watch: ArchonWatchConfig,
-    /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
-    #[serde(default = "default_idle_ttl_secs")]
-    idle_ttl_secs: u64,
-    /// Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.
-    /// A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a
-    /// smaller context window hands off at 80% of it.
+    /// Context tokens at which the harness compacts the archon's session. A `[[role_slots]]` entry overrides it. Without
+    /// it, the harness's `context_limit`, then 400,000.
     context_limit: Option<u64>,
     /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
@@ -293,7 +287,6 @@ pub struct ArchonConfig {
     pub implement_in: Vec<String>,
     pub open_pull_requests: u32,
     pub watch: ArchonWatchConfig,
-    pub idle_ttl_secs: u64,
     pub context_limit: Option<u64>,
     pub swarm_grants: Vec<SwarmCapabilityConfig>,
     pub cpu_share: Option<CpuShare>,
@@ -320,7 +313,6 @@ impl Keyed for ArchonConfig {
             implement_in: fields.implement_in,
             open_pull_requests: fields.open_pull_requests,
             watch: fields.watch,
-            idle_ttl_secs: fields.idle_ttl_secs,
             context_limit: fields.context_limit,
             swarm_grants: fields.swarm_grants,
             cpu_share: fields.cpu_share,
@@ -515,7 +507,7 @@ pub(crate) fn reject_sandbox_profiles(machine: &toml::Table) -> Result<()> {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub fn validate_custom_archon_name(name: &str) -> Result<()> {
-    validate_archon_name(name, MAX_ARCHON_NAME)
+    validate_archon_name(name, MAX_MACHINE_ARCHON_NAME)
 }
 
 /// Checks that `name` can be the name of a project's archon: the characters of a custom archon name, and 64 at most.
@@ -524,7 +516,7 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub(crate) fn validate_project_archon_name(name: &str) -> Result<()> {
-    validate_archon_name(name, MAX_PROJECT_ARCHON_NAME)
+    validate_archon_name(name, MAX_ARCHON_NAME)
 }
 
 fn validate_archon_name(name: &str, max_characters: usize) -> Result<()> {
@@ -557,10 +549,6 @@ fn default_factory_watch_events() -> Vec<FactoryWatchEventConfig> {
 
 const fn default_open_pull_requests() -> u32 {
     3
-}
-
-const fn default_idle_ttl_secs() -> u64 {
-    3_000
 }
 
 const fn default_settle_secs() -> u64 {

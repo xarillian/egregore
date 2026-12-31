@@ -846,15 +846,17 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- egregore's interface: `interface.start {argv, folder, beside?}` runs `argv` by itself (its pane closes when it ends) to the left of
+- Each start of the window shows the page called Home: the tab that has it, else a new one. The restored tabs stay
+  behind it. Without a page of that name, the window shows its last tab.
+- egregore's interface: `interface.start {argv, folder, beside?, focus?}` runs `argv` by itself (its pane closes when it ends) to the left of
   the pane showing the terminal `beside`, else in the space made for `folder`, or in a new one. A bare `egregore` calls it.
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
-  `tab.new` keeps the shown space and the target space's selected tab (with no
+- New spaces and tabs are shown at once. `focus: false` on `space.new`,
+  `tab.new` or `interface.start` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
-  `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
+  `pane.zoom {pane?}`, `pane.focus {pane | terminal, select?}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -872,8 +874,10 @@ The main ones:
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
+  With `select: false`, `pane.focus` only makes the model pane the focused one of its tab: the shown space
+  and tab stay. The keyboard stays too, unless that tab is the shown one.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and
-  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
+  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down and no `beside`.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
   Closing panes, tabs or spaces ends the terminals in them. Core ends dependent
@@ -884,7 +888,8 @@ The main ones:
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
-  `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
+  `terminal.keep {terminal, place?, beside?}` (`beside`: right of or below the pane showing that
+  terminal, without showing its tab), `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
@@ -1580,9 +1585,9 @@ functions that change the board or an archon write anything.
   ranked order, each with its `reminder`, or null; leave out those that have one. `parent_ref` is what it is about and
   `parent_kind` whether that is an "issue" or a "pull_request", or null when unknown) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
-- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
-  the `conditions` it waits for, and with `unique_key`, which is false when a pull request can have the same number),
-  `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step`,
+  the `conditions` it waits for, the `labels` of its tracker, and `unique_key`, which is false when a pull request can
+  have the same number), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
   questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
 - `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
@@ -1616,8 +1621,9 @@ functions that change the board or an archon write anything.
 - `archons()` (`archons`: what each archon that the daemon runs does, with its next wake, its mail and its last 8 wakes;
   `changes`: what you did to one, while `undo` can take it back). `wakeArchon(name)`, `messageArchon(name, text)` and
   `dismissMail(name, item)` resolve with the id that `undo(id)` takes. A wake and a message reach the archon when the undo
-  time ends, and a dismissal applies at once. They reject as the board functions do. `name` is the `full_name` that
-  `configPlaces()` gives the archon.
+  time ends, and a dismissal applies at once. They reject as the board functions do. `openArchonTerminal(name)`
+  resolves with the address of the archon's terminal, and starts one that resumes its session when none is open. Its
+  terminal has the label `egregore.archon`. `name` is the `full_name` that `configPlaces()` gives the archon.
 - To replace the Inbox page, clone it with `mod.clone {"name": "inbox"}` or write a mod with its own `page` in
   `mod.json`. It needs only the functions above. egregore restores the shipped `inbox` folder on every start, so both
   pages are in the sidebar.

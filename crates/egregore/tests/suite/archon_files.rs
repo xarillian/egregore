@@ -3,11 +3,19 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use egregore_test_support::temp_socket_dir;
 
 use crate::isolated;
+use crate::support::write_stand_in;
+
+const FAKE_HC: &str = r#"case "$1 $5" in
+  "ls egregore.archon=acme__app__open") echo '{"terminals":[{"address":"t7","cwd":"/","state":"live"}]}' ;;
+  "ls "*) echo '{"terminals":[]}' ;;
+  "get "*) echo '{"address":"t7","status":{"state":"done"}}' ;;
+  *) echo "hc $*" ;;
+esac"#;
 
 /// A home with a machine config that lists the project `acme/app`.
 struct ArchonHome(PathBuf);
@@ -29,8 +37,17 @@ impl ArchonHome {
         fs::write(path, text)
     }
 
+    /// Runs `egregore` outside Herdr, with an `hc` that knows one terminal, that of the archon `acme__app__open`.
     fn egregore(&self, args: &[&str]) -> io::Result<Output> {
-        isolated::egregore(&self.0).args(args).current_dir(&self.0).output()
+        self.command(args)?.env_remove("HC_TERMINAL_ID").output()
+    }
+
+    fn command(&self, args: &[&str]) -> io::Result<Command> {
+        let bin = self.0.join("bin");
+        write_stand_in(&bin.join("hc"), FAKE_HC)?;
+        let mut command = isolated::egregore(&self.0);
+        command.args(args).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).current_dir(&self.0);
+        Ok(command)
     }
 }
 
@@ -76,9 +93,43 @@ fn attach_refuses_an_archon_that_no_config_defines_and_still_reaches_for_the_aeo
     let said = |stderr: Vec<u8>| String::from_utf8_lossy(&stderr).into_owned();
     let refusal = said(undefined?);
     assert!(refusal.contains("no config defines an archon `scribe`"), "{refusal}");
-    for stderr in [of_project?, aeon?] {
-        assert_eq!(said(stderr).trim(), "No daemon is running.");
+    for stderr in [said(of_project?), said(aeon?)] {
+        assert!(stderr.trim().ends_with("has no terminal, and no daemon started one."), "{stderr}");
     }
+    Ok(())
+}
+
+#[test]
+fn attach_shows_the_terminal_that_an_archon_has_open_without_a_daemon() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/open.toml", "effort = \"low\"\n")?;
+
+    // Execute
+    let attached = home.egregore(&["archon", "attach", "acme__app__open"])?;
+
+    // Assert
+    assert!(attached.status.success(), "{}", String::from_utf8_lossy(&attached.stderr));
+    assert_eq!(String::from_utf8_lossy(&attached.stdout), "hc attach t7\n");
+    Ok(())
+}
+
+#[test]
+fn attach_inside_herdr_focuses_the_terminal_once_the_window_lists_it() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/open.toml", "effort = \"low\"\n")?;
+    let window = r#"cd "$(dirname "$0")"
+[ -e asked ] || { touch asked; echo '{"error":"no such pane"}'; exit 1; }
+echo "$*" > focused"#;
+    write_stand_in(&home.0.join("bin/egregore-ui"), window)?;
+
+    // Execute
+    let attached = home.command(&["archon", "attach", "acme__app__open"])?.env("HC_TERMINAL_ID", "t1").output()?;
+
+    // Assert
+    assert!(attached.status.success(), "{}", String::from_utf8_lossy(&attached.stderr));
+    assert_eq!(fs::read_to_string(home.0.join("bin/focused"))?, "do pane.focus {\"terminal\":\"t7\"}\n");
     Ok(())
 }
 
@@ -96,7 +147,7 @@ fn a_broken_file_of_one_archon_does_not_stop_an_attach_to_another() -> io::Resul
     let [docs, broken] =
         attached.map(|output| output.map(|output| String::from_utf8_lossy(&output.stderr).into_owned()));
     let (docs, broken) = (docs?, broken?);
-    assert!(docs.contains("broken.toml") && docs.trim().ends_with("No daemon is running."), "{docs}");
+    assert!(docs.contains("broken.toml") && docs.trim().ends_with("no daemon started one."), "{docs}");
     assert!(broken.contains("broken.toml") && broken.contains("no config defines an archon"), "{broken}");
     Ok(())
 }

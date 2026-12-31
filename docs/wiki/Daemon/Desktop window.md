@@ -10,12 +10,15 @@ tags: [egregore/daemon]
 
 | Where it runs | What it does |
 |---|---|
-| A plain console, or a terminal in Herdr | Opens or raises the window, which runs the [[Daemon interface]] |
+| A plain console, or a terminal in Herdr, with no window open | Opens the window, which shows [[#Home page\|Home]] and runs the [[Daemon interface]] in a tab behind it |
+| A plain console, or a terminal in Herdr, with the window open | Raises the window and shows the interface in it |
 | A terminal of the window | Runs the interface in that terminal |
 | A machine without `egregore-ui` | Runs the interface in a Herdr terminal, and prints how to install the window |
 | No desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` | Runs the interface in a Herdr terminal |
 
 It looks for `egregore-ui` beside its own executable, then on `PATH`. The window's `interface.start` command puts the interface to the left of a running aeon's pane. Without one, the interface gets a tab in the space made for the directory `egregore` started in, or a new space. The pane closes when the interface ends.
+
+Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. `egregore` passes `focus: false` to `interface.start` only when it opened the window. The daemon places the aeon with `beside`, and picks the pane that `[interface] show` names with `select: false`, so neither call changes the shown tab. Without a page called Home, the window shows its last tab.
 
 While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
 
@@ -25,8 +28,8 @@ The `egregore` layout's sidebar holds search, the pages, the spaces, the usage o
 
 - **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab. A page with `"sidebar": "unlisted"` is left out of the sidebar and the search.
 - **Search.** `ctrl-shift-p` finds pages, issues by number or title, spaces, agents and commands.
-- **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
-- **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first, and each archon that works now comes after it. A click on an archon opens [[#The Archons page]] at it. The daemon has no row, and a helper has one only while it is blocked.
+- **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. A harness that has no slots by day or by night in its `[harnesses.<name>]` table counts as one that no role runs on, whatever slots its `[[role_slots]]` entries have. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
+- **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first, and each [[Archons|archon]] with a terminal comes after it, also while it rests. A click shows the terminal. An archon that is waking and has no terminal yet has a row too, and a click on it opens [[#The Archons page]]. The daemon has no row, and a helper has one only while it is blocked.
 - **Daemon buttons.** Stop, Play, and Pause are at the right end of the tab row, in the `daemon-buttons` mod. The button of the current state is filled, and so is Play while it waits for the undo time. Without a daemon, no button is filled. Stop shows how many agents are still on their step. Another mod can take the place of the `daemon-buttons` block in a layout of the operator's own.
 - **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
 
@@ -38,7 +41,7 @@ The window ships a light theme, `egregore-light`, and a dark one, `egregore-dark
 
 - Corners are square and nothing casts a shadow. Status dots stay round.
 - The interface font is Jost and the terminal font is JetBrains Mono. Both ship with the window. On Linux, it also ships both at weights 500, 600, and 700, because its text system draws a variable font only at the default weight. `ui/scripts/weight-instances.py` makes those files from the variable fonts.
-- `red` marks what needs the operator. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
+- `red` marks what needs the operator. The graph on Home also uses it for the path of the issue under the pointer. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
 - Text in both themes has a contrast of at least 4.5 to 1. A test in `ui/src/settings.rs` checks the pairs of colors.
 
 A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's home replaces the shipped theme of that name. `colors` in `settings.json` overrides one color.
@@ -103,13 +106,13 @@ The **Archons** page lists the aeon, the archons of this computer, and those of 
 - **Changes** collect until **Save**, as on [[#The Config page]], and one save covers every archon. Adding and removing an archon wait for **Save** too. A new archon gets a file and a prompt in `archons/` beside the machine config, or in `.agents/archons/` of its project. Remove deletes both, and the archon's `[[role_slots]]` and `[agents.<name>]` entries.
 - **Fallbacks.** An archon's harness and model are in its own settings until it has a fallback. The first fallback moves them into a `[[role_slots]]` entry and adds a second one. Removing the last fallback moves them back.
 - **Approvals.** When a project's archon asks for a host path or a permission, the same save writes the approval to the machine config. See [[Archons#What a project's archon may reach]].
-- **Activity.** **Wake now**, **Open session**, the mailbox, and the last wakes need a daemon. The settings do not.
+- **Activity.** **Wake now**, the mailbox, and the last wakes need a daemon. The settings do not. **Open session** shows the archon's terminal, and needs a daemon only when none is open. The daemon then starts one that resumes the session. See [[Archons#Open and watch an archon]].
 
-The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it. A mod of your own whose page is named Archons opens in its place.
+The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it ([[#The page of one issue|shared files]]). A mod of your own whose page is named Archons opens in its place.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, three that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
 
 | Function | Value |
 |---|---|
@@ -117,7 +120,7 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `archons()` | `archons`: what each archon does now, its next wake, its pending mail, and its last wakes. `changes`: the wakes, messages, and dismissals that `undo` can take back |
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned`, `dismissed_at`, and `reminder` say what the operator did with each. A thread with a reminder is in it too, so a page leaves it out itself |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
-| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
+| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step, its [[Work state|conditions]], and the labels of its tracker |
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
@@ -136,11 +139,29 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 
 `wakeArchon(name)`, `messageArchon(name, text)`, and `dismissMail(name, item)` act on an archon as the operator, and reject for the same reasons. The daemon holds a wake and a message for the undo time, and dismisses an item at once. `undo` takes each back. See [[Archons#Wake, message, and dismiss]].
 
+`openArchonTerminal(name)` starts the archon's terminal when none is open, and resolves with its address once it is there, which can take minutes. It rejects for the same reasons, and `undo` does not take it back.
+
 `queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 
 The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, one for each wake, message, and dismissal of an archon, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
+
+## Home page
+
+The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the queue, and the first item of the Inbox. The session and the banner are on the left. The queue is on the right, with the Inbox item below it. When nothing waits for the operator, the queue takes the whole right side. A page of 608 px or narrower is one column without the banner, with the Inbox item above the queue.
+
+- **Aeon.** The page draws the live terminal of this computer that is labelled `egregore.role=aeon`. Without one, it says how to start an aeon.
+- **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
+- **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
+- **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
+- **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
+- **Inbox item.** It is the first item in the order of the Inbox that needs the operator: a thread with an open attachment, a held pull request, or an under-specified issue. It is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason. The answer buttons do nothing for 500 ms after they appear or change, because they take the place of queue rows.
+- **What stays.** The tab, the order, the text in **Find**, and the **View** panel's choices are kept over a restart.
+
+To replace the page, clone it with `mod.clone` or write a mod whose page is named Home, as for [[#The Config page]].
+
+`openThread(id, { refuse })` in `inbox/item.js` opens the Inbox at a thread, or at a pull request or issue that it lists. It sets the shared value `inbox.open`, which the Inbox follows once for each new `at`. An item that the Inbox does not list changes nothing.
 
 ## Inbox page
 
@@ -164,7 +185,7 @@ A pull request that the lints hold, an issue that triage asks about, and work wh
 
 ## The page of one issue
 
-The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
+The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers on Home and in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
 
 - **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
 - **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
@@ -174,7 +195,14 @@ The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step,
 - **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value. The ledger records only the rulings on a spec that `egregore spec review` gives. The operator's verdict on the board comes from the `ruling` of the latest spec, so one on an earlier revision is missing.
 - **After the merge.** Once `work()` no longer lists the issue, the page keeps the last state it read, without the conditions and the live session.
 
-A mod can only import from its own folder, so `ui/build.rs` embeds the files that draw and answer threads in both `inbox/` and `item/`. Their source is in `inbox/`.
+A mod can only import from its own folder, so `ui/build.rs` embeds the files that several pages share in the folder of each. `SHARED_FILES` lists them:
+
+| Source | Copied to | Files |
+|---|---|---|
+| `inbox/` | `item/`, `home/` | `answering.js`, `item.js`, `items.js`, `mentions.js`, `picker.js` |
+| `item/` | `home/` | `drawing.js`, `work.js` |
+| `sheet-pane/` | `home/` | `banner.js` |
+| `config/` | `archons/` | `controls.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 

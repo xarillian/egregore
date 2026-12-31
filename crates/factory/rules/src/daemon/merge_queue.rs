@@ -165,14 +165,15 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let next = oldest_actionable(project, merge_state, in_flight)?;
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
+    let triage = next.review_triage.as_ref();
+    let untriaged = next.approval.is_maintainer() && !triage.is_some_and(StatusVerdict::passed);
+    let unlinted = !lints_passed(next, project.forge, &project.maintainer, project.lints);
+    let rests_on_approval = untriaged || unlinted;
     if merge_state.current.contains(&next.number) {
-        let untriaged =
-            next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed);
-        let unlinted = !lints_passed(next, project.forge, &project.maintainer, project.lints);
-        let basis = if untriaged || unlinted { MergeBasis::MaintainerApproval } else { MergeBasis::ReviewTriage };
+        let basis = if rests_on_approval { MergeBasis::MaintainerApproval } else { MergeBasis::ReviewTriage };
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
-        let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
+        let prior = if rests_on_approval || triage.is_some_and(StatusVerdict::is_maintainer_approval) {
             Approval::Maintainer
         } else {
             Approval::None
@@ -537,6 +538,24 @@ mod tests {
         };
 
         assert_eq!(step(project(vec![spoofed, missing_creator, candidate(7)], &[5, 6, 7])), [merge(7)]);
+    }
+
+    #[test]
+    fn updating_a_branch_records_the_approval_only_when_triage_or_the_lints_did_not_pass_it() {
+        // Setup
+        let approved = OpenPullRequest { approval: Approval::Maintainer, ..candidate(7) };
+        let unjudged = OpenPullRequest { review_triage: None, ..approved.clone() };
+        let update = |approval| Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), approval);
+
+        // Execute
+        let on_approval = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![unjudged], &[]) });
+        let on_triage = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![approved.clone()], &[]) });
+        let without_lints = step(ProjectWorld { lints: LintRequirement::Required, ..project(vec![approved], &[]) });
+
+        // Assert
+        assert_eq!(on_approval, [update(Approval::Maintainer)]);
+        assert_eq!(on_triage, [update(Approval::None)]);
+        assert_eq!(without_lints, [update(Approval::Maintainer)]);
     }
 
     #[test]

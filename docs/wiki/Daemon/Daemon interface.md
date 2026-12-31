@@ -11,7 +11,7 @@ Bare `egregore` runs the paused daemon in a terminal of the [[Desktop window]], 
 From its first frame, the interface shows the Bauhaus composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
 
 1. `config` reads the machine config. The manifests of the projects to poll load after this step, so a broken manifest stops the start before any question about secrets.
-2. `secrets` reads the entries of `secrets.env` that those projects and the enabled features need. When a password manager has to be unlocked and the daemon runs in the [[Desktop window]], the window asks. Otherwise the interface hands the terminal back and asks first, and Enter skips the password manager. See [[Secrets#What the daemon reads]].
+2. `secrets` opens `keys.sock`, on which the window answers for a password manager, and reads the entries of `secrets.env` that those projects and the enabled features need. When a password manager has to be unlocked and the daemon runs in the [[Desktop window]], the window asks. Otherwise the interface hands the terminal back and asks first, and Enter skips the password manager. See [[Secrets#What the daemon reads]].
 3. `projects` connects each project to poll and names them.
 4. `socket` opens the credential socket (`broker.sock`).
 5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, and `factory.sock`. See [[Capabilities and IPC]].
@@ -51,13 +51,14 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
 | `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once, and `r` while stopped is Play |
-| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
+| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Config | Scroll log, move board selection, scroll the open thread, or scroll config |
+| `k`, `j`, mouse wheel | Graph panel | Cycle graph node |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
 | `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |
 | `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
 | `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment. For a spec, `n` asks for the reason first and sends the spec back with it |
-| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec` |
+| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec`. If the text did not change, nothing is approved |
 | `d`, `u` | Board feed or open thread | Dismiss or upvote the thread (`FeedViewer::set_reaction`) |
 | `s` | Board feed or open thread | Ask when to bring the thread back: `1` in an hour, `2` tomorrow morning, `3` when something changes. The thread leaves the feed until then (`FeedViewer::hold`). See [[divining#Reminders]] |
 | `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
@@ -75,7 +76,7 @@ The window's [[Desktop window#Inbox page|Inbox page]] records engagement through
 
 ## Image and modes
 
-In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints the bands in cell backgrounds. In any other terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, it paints cell backgrounds too. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
+In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints the bands in cell backgrounds. In any other terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, it paints cell backgrounds too. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[interface] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` gives the aeon pane the focus of their tab instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
 
 ## Log
 

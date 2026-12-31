@@ -8,4 +8,5 @@ max-struct-bools = 1
 
 disallowed-methods = [
     { path = "core::result::Result::unwrap_or_default", reason = "Do not silence errors with unwrap_or_default; propagate or handle Err explicitly" },
+    { path = "rusqlite::Connection::unchecked_transaction", reason = "It takes the write lock only at the first write, so a transaction that reads first can fail as busy. Use the store's write_transaction" },
 ]

@@ -84,7 +84,7 @@ pub(crate) fn question(agent: &str, asked_at: u64) -> OpenRequest {
 pub(crate) struct Factory {
     pub(crate) config: DaemonConfig,
     pub(crate) app: Project,
-    other: Project,
+    pub(crate) other: Project,
     pub(crate) herdr: Herdr,
     pub(crate) worktrees: Worktrees,
     pub(crate) archons: Archons,
@@ -152,6 +152,11 @@ impl Factory {
         }
     }
 
+    /// Returns the cursor for closed pull requests that the daemon keeps for `acme/app`.
+    pub(crate) fn closed_prs_cursor(&self) -> Result<Option<u64>> {
+        Ok(self.mirrors.load_project_mirror(&self.app.repo)?.closed_prs_cursor)
+    }
+
     pub(crate) fn pass(&self, now: u64) -> Result<PassSummary> {
         self.pass_with(now, &PassContext::default())
     }
@@ -188,6 +193,11 @@ impl Factory {
     /// Returns the writes asked of the trackers and forges, oldest first.
     pub(crate) fn writes(&self) -> Vec<String> {
         lock(&self.writes).clone()
+    }
+
+    /// Returns the blocking requests that each pass and observation told the board, oldest first.
+    pub(crate) fn recorded_blocking(&self) -> Vec<Vec<BlockingRequest>> {
+        lock(&self.specs.blocking).clone()
     }
 
     pub(crate) fn other(&self) -> &Project {
@@ -376,7 +386,7 @@ pub(crate) struct Tracker {
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
     closed: Mutex<BTreeSet<IssueId>>,
-    /// How many times the daemon asked which issues are closed.
+    /// How many times the daemon asked for the state of issues.
     lookups: Mutex<usize>,
     /// The error every such question answers with, while set.
     lookup_down: Mutex<Option<String>>,
@@ -388,6 +398,12 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The error every claim answers with, while set.
+    refusal: Mutex<Option<String>>,
+    /// The error that every move to another stage answers with, while set.
+    move_refusal: Mutex<Option<String>>,
+    /// The error that every release answers with after it moved the issue, while set.
+    pub(crate) release_comment_down: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -422,6 +438,18 @@ impl Tracker {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id.telemetry_number() == number) {
             change(issue);
         }
+    }
+
+    pub(crate) fn refuse_moves(&self, error: Option<&str>) {
+        *lock(&self.move_refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn refuse_claims(&self, error: Option<&str>) {
+        *lock(&self.refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn stage(&self, number: u64) -> Option<Stage> {
+        lock(&self.issues).iter().find(|issue| issue.issue_id == IssueId::GitLab(number)).map(|issue| issue.stage)
     }
 
     pub(crate) fn remove(&self, number: u64) {
@@ -478,11 +506,15 @@ impl IssueTracker for Tracker {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
     }
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         *lock(&self.lookups) += 1;
         match &*lock(&self.lookup_down) {
             Some(error) => Err(Error::Tracker(error.clone())),
-            None => Ok(lock(&self.closed).intersection(issues).cloned().collect()),
+            None => {
+                let closed = lock(&self.closed).iter().map(|id| (id.clone(), IssueState::Closed)).collect::<Vec<_>>();
+                let open = lock(&self.issues).iter().map(|issue| (issue.issue_id.clone(), IssueState::Open)).collect();
+                Ok([closed, open].into_iter().flatten().filter(|(id, _)| issues.contains(id)).collect())
+            }
         }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -493,15 +525,19 @@ impl IssueTracker for Tracker {
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         wrote(&self.writes, "claim_issue");
-        self.set_stage(id, Stage::InProgress)
+        match &*lock(&self.refusal) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => self.set_stage(id, Stage::InProgress),
+        }
     }
-    fn mark_ready(&self, id: &IssueId, _: Option<&str>) -> Result<()> {
-        wrote(&self.writes, &format!("mark_ready {id}"));
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
+        wrote(&self.writes, &format!("mark_ready {id}: {}", note.unwrap_or("no note")));
         Ok(())
     }
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
         wrote(&self.writes, &format!("drop_claim {id}: {note}"));
-        self.set_stage(id, Stage::UnderSpecified).map(drop)
+        self.set_stage(id, Stage::UnderSpecified)?;
+        lock(&self.release_comment_down).clone().map_or(Ok(()), |error| Err(Error::Tracker(error)))
     }
     fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
         wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
@@ -521,6 +557,9 @@ impl IssueTracker for Tracker {
         unused_write(&self.writes, "close_as_solved")
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        if let Some(error) = &*lock(&self.move_refusal) {
+            return Err(Error::Tracker(error.clone()));
+        }
         wrote(&self.writes, "set_stage");
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
@@ -966,9 +1005,11 @@ pub(crate) struct Herdr {
     /// The last message of every session, while set.
     last_message: Mutex<Option<String>>,
     /// Why no session can be resumed, while set.
-    resume_failure: Mutex<Option<String>>,
+    resume_failure: Mutex<Option<(NotResumedCause, String)>>,
     /// Why every launch is refused, if it is.
     launch_refusal: Mutex<Option<String>>,
+    /// Why no new agent starts in time, while set.
+    start_timeout: Mutex<Option<String>>,
     journal: Journal,
 }
 
@@ -1067,9 +1108,19 @@ impl Herdr {
         *lock(&self.launch_refusal) = Some(reason.to_owned());
     }
 
-    /// Refuses to resume any session, because of `reason`.
-    pub(crate) fn refuse_resumes(&self, reason: &str) {
-        *lock(&self.resume_failure) = Some(reason.to_owned());
+    /// Starts no new agent in time, with `reason` as the text of the timeout, or starts them again.
+    pub(crate) fn hang_at_start(&self, reason: Option<&str>) {
+        *lock(&self.start_timeout) = reason.map(str::to_owned);
+    }
+
+    /// Refuses to resume any session, because of `cause` and with `reason` as its text.
+    pub(crate) fn refuse_resumes(&self, cause: NotResumedCause, reason: &str) {
+        *lock(&self.resume_failure) = Some((cause, reason.to_owned()));
+    }
+
+    /// Resumes sessions again after [`Self::refuse_resumes`].
+    pub(crate) fn accept_resumes(&self) {
+        *lock(&self.resume_failure) = None;
     }
 
     /// Returns the prompts agents were launched with, oldest first.
@@ -1127,8 +1178,11 @@ impl HarnessLauncher for Herdr {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
         lock(&self.issues).push(spec.issue.clone());
         lock(&self.launches).push(spec.clone());
-        if let Some(reason) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
-            return Ok(LaunchOutcome::NotResumed { reason });
+        if let Some((cause, reason)) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
+            return Ok(LaunchOutcome::NotResumed { reason, cause });
+        }
+        if let Some(reason) = lock(&self.start_timeout).clone() {
+            return Ok(LaunchOutcome::NotStarted { reason });
         }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
@@ -1140,7 +1194,7 @@ impl HarnessLauncher for Herdr {
         let opened =
             self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
         Ok(match lock(&self.launch_refusal).clone() {
-            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            Some(reason) => LaunchOutcome::RateLimited { reason },
             None => opened,
         })
     }
@@ -1326,10 +1380,10 @@ impl ArchonMailbox for Archons {
         let occupied = lock(&self.occupied).contains(archon);
         Ok(if occupied { ArchonActivity::Occupied } else { ArchonActivity::Resting })
     }
-    fn hibernate(&self, archon: &str, _: u64) -> Result<ArchonActivity> {
+    fn close_terminal(&self, archon: &str) -> Result<ArchonActivity> {
         let activity = self.activity(archon)?;
         if activity == ArchonActivity::Resting {
-            lock(&self.journal).push(format!("hibernate {archon}"));
+            lock(&self.journal).push(format!("close {archon}"));
         }
         Ok(activity)
     }

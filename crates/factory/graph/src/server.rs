@@ -183,7 +183,7 @@ pub fn spawn_factory_uds_server(
     viewers: CallerViewers,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(registry.clone(), viewers.clone()).client))
+    Ok(spawn_uds_server(listener, move || service_client(registry.clone(), viewers.clone()).client))
 }
 
 #[cfg(test)]

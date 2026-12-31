@@ -15,9 +15,9 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 
 | Table | Holds |
 |---|---|
-| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID (cleared once in `swarm` schema v3, when every archon moved to one sandbox), context token count, latest shift handoff note and session ID, idle deadline, failure counter, daily refused-wake counter, and `retired_at`, the time at which the archon left the config. |
+| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID (cleared once in `swarm` schema v3, when every archon moved to one sandbox), context token count, failure counter, daily refused-wake counter, and `retired_at`, the time at which the archon left the config. |
 | `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
-| `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, and error text. |
+| `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, error text, and the turns and cost that the terminal had counted when the wake reached it. |
 | `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. An edited schedule changes `next_due_at`, and the row goes when the archon loses its schedule or is retired. |
 | `archon_alarms` | One-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. An archon schedules its own, and the daemon schedules one for each new worktree. |
 | `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
@@ -32,7 +32,7 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 | Table | Holds |
 |---|---|
 | `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. The fingerprint, the session ID, and the transcript path were added in `ledger` schema v9. |
-| `stalls` | One row for each run that the [[Stall watch#After a stop\|stall watch]] stopped: when and why, the step the agent owed, the report, its last message, the head of its pull request, why its session could not be resumed, the board thread, and how and when the stall ended. An open stall has no `ended_at`. Added in `ledger` schema v9. |
+| `stalls` | One row for each run that the [[Stall watch#After a stop\|stall watch]] stopped: when and why, the step the agent owed, the report, its last message, the head of its pull request, how many times its session did not start working in time (added in schema v10), why the session could not be resumed, the board thread, and how and when the stall ended. An open stall has no `ended_at`. A stall whose issue the operator sent back has the outcome `sent_back` while it is still open. Added in `ledger` schema v9. |
 | `pull_requests` | Each factory pull request's issue, title, head SHA, CI, review triage verdict, state, and when it opened and merged. `opened_at`, added in `ledger` schema v8, is empty on older rows. |
 | `issues` | Each issue of a project as its tracker last held it: the title, the state, and when it opened, closed, and was last updated. Added in `ledger` schema v8. Only the [[Published tables]] read it. |
 | `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
@@ -62,7 +62,7 @@ Each pass and each observation asks the tracker for the issues updated since the
 
 | Table | Holds |
 |---|---|
-| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
+| `triage_verdicts` | Issue and review triage results, whether the operator sent the issue back (`sent_back_by`), held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
 | `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |

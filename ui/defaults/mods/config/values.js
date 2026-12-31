@@ -624,7 +624,14 @@ export class Values {
 
 // The name that egregore gives an archon of a project, which `configPlaces` gives once its file is written.
 function fullName(project, name) {
-  return project === null ? name : `${project.toLowerCase().replaceAll("/", "__").replace(/[^a-z0-9_-]/g, "-")}__${name}`;
+  return project === null ? name : [...project.toLowerCase().split("/"), name].map(escapedPart).join("__");
+}
+
+// A part of an archon's name, as `escaped_part` in `crates/config/src/project_archons.rs` writes it.
+function escapedPart(part) {
+  const isPlain = character => /^[a-z0-9-]$/.test(character ?? "");
+  const isLiteral = (character, at, all) => isPlain(character) || character === "_" && isPlain(all[at - 1]) && isPlain(all[at + 1]);
+  return [...part].map((character, at, all) => isLiteral(character, at, all) ? character : `___${character.codePointAt(0).toString(16)}-`).join("");
 }
 
 // The keys that a place's own file sets in the table at `key`, or null for a table that it does not have. An MCP server

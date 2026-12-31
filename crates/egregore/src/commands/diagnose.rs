@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 
 use clap::Args;
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
 use egregore_factory_rules::archon_checks::CheckedArchons;
@@ -30,7 +31,7 @@ use egregore_factory_workflows::diagnose::{
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_adapters::loaded_hooks::{AntigravityHooks, HookListing};
-use egregore_harness_core::environment::{Compaction, existing_manifest_path};
+use egregore_harness_core::environment::{CompactAt, existing_manifest_path};
 use egregore_harness_env::environment::{Machine, read_antigravity_hooks};
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_core::launch::to_environment_spec;
@@ -254,7 +255,7 @@ fn list_agy_hooks() -> Result<HookListing> {
         repo_root: None,
         declared: RoleEnvironment::default(),
     };
-    let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
+    let spec = to_environment_spec(&agent.to_environment_bundle(), CompactAt(ContextLimit::Default.tokens()));
     let hooks = AntigravityHooks::prepare(&spec, &machine)?;
     Ok(agy_listing(&hooks).unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason())))
 }

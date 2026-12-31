@@ -28,8 +28,8 @@ use crate::error::Error;
 use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
-    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RefusalCause, RepoId,
-    SpecReviewOutcome, Stage, StallOutcome, StatusVerdict,
+    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RepoId, SpecReviewOutcome, Stage,
+    StallOutcome, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -112,7 +112,8 @@ pub enum DaemonEvent<'a> {
     AgentStopped {
         report: &'a StallReport,
     },
-    /// The harness could not continue the session of a stalled agent, so a new agent takes the work over.
+    /// The harness did not continue the session of a stalled agent. A new agent takes the work over, or after a first
+    /// timeout the next pass resumes the session once more.
     SessionNotResumed {
         agent: &'a LabelledAgent,
         reason: &'a str,
@@ -272,7 +273,6 @@ pub enum DaemonEvent<'a> {
         harness: &'a str,
         cooldown_ends_at: u64,
         reason: &'a str,
-        cause: RefusalCause,
     },
     /// An agent heard news from the board: a servitor of `repo`, or the aeon when `repo` is `None`.
     LetterDelivered {

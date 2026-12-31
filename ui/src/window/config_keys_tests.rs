@@ -50,6 +50,15 @@ impl<'a> KeysPage<'a> {
         self.page.until(&format!("no {drawn}"), |page| page.bounds(drawn).is_none());
     }
 
+    /// Types one half of the password before the window learns that a read was refused, and the other half after it.
+    #[track_caller]
+    fn type_over_a_refused_read(&mut self) {
+        self.page.cx.simulate_input("ses");
+        self.keys(|keys| keys.unread = Some("the daemon is busy".into()));
+        self.sees_no("key-FORGEJO_TOKEN");
+        self.type_and_enter("ame");
+    }
+
     #[track_caller]
     fn type_and_enter(&mut self, text: &str) {
         self.page.cx.simulate_input(text);
@@ -294,6 +303,139 @@ fn keys_unlock(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_request_of_the_start_keeps_what_is_typed_while_the_daemon_refuses_to_show_its_keys() {
+    with_a_config_page("keys_unread_at_start");
+}
+
+#[gpui::test]
+fn keys_unread_at_start(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_unread_at_start") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.type_over_a_refused_read();
+
+    // Assert
+    keys.sees_no("unlock");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn the_request_of_the_page_keeps_what_is_typed_while_the_daemon_refuses_to_show_its_keys() {
+    with_a_config_page("keys_unread_in_page");
+}
+
+#[gpui::test]
+fn keys_unread_in_page(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_unread_in_page") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.page.press("key-FORGEJO_TOKEN-unlock");
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.type_over_a_refused_read();
+
+    // Assert
+    keys.sees_no("unlock");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn a_skip_closes_the_request_while_the_daemon_refuses_it_and_the_next_read_asks_again() {
+    with_a_config_page("keys_skip_unread");
+}
+
+#[gpui::test]
+fn keys_skip_unread(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_skip_unread") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock");
+    keys.keys(|keys| {
+        keys.unread = Some("the daemon is busy".into());
+        // The daemon can get the skip after it shows its keys again.
+        keys.refusal = keys.unread.clone();
+    });
+    keys.sees_no("key-FORGEJO_TOKEN");
+
+    // Execute
+    keys.page.press("unlock-skip");
+    let is_open = keys.page.bounds("unlock").is_some();
+    keys.keys(|keys| keys.unread = None);
+
+    // Assert
+    assert!(!is_open);
+    keys.sees("unlock");
+}
+
+#[test]
+fn the_request_closes_when_the_daemon_stops() {
+    with_a_config_page("keys_stopped");
+}
+
+#[gpui::test]
+fn keys_stopped(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_stopped") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock");
+
+    // Execute
+    keys.daemon.stop();
+
+    // Assert
+    keys.sees_no("unlock");
+}
+
+#[test]
+fn a_pane_that_is_focused_behind_the_request_gets_the_keyboard_only_once_the_request_closes() {
+    with_a_config_page("keys_behind");
+}
+
+#[gpui::test]
+fn keys_behind(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_behind") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.page.run("pane.focus", serde_json::json!({ "terminal": "t1" }));
+    let pane = keys.page.view.update(keys.page.cx, |this, cx| {
+        let term = this.terms.values().find(|term| term.address == "t1").unwrap();
+        term.view.read(cx).focus_target(cx)
+    });
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.page.cx.update(|window, cx| pane.focus(window, cx));
+    keys.page.cx.run_until_parked();
+    let had_keyboard = keys.page.cx.update(|window, _| pane.is_focused(window));
+    keys.page.cx.simulate_keystrokes("s e s a m e enter");
+    keys.sees_no("unlock");
+    let has_keyboard = keys.page.cx.update(|window, _| pane.is_focused(window));
+
+    // Assert
+    assert!(!had_keyboard);
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+    assert!(has_keyboard);
+}
+
+#[test]
 fn a_skipped_key_stays_marked_and_its_button_unlocks_it() {
     with_a_config_page("keys_skip");
 }
@@ -434,7 +576,65 @@ fn keys_unheard(cx: &mut gpui::TestAppContext) {
     // Assert
     assert!(before.contains('a'), "the probe hears keys: {before}");
     assert_eq!(heard(), before);
-    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["xyzw"], "the first key after the move only brings the keyboard back");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["xyzqw"]);
+}
+
+#[test]
+fn a_command_that_focuses_a_pane_behind_the_request_takes_no_key_of_the_password() {
+    with_a_config_page("keys_pane");
+}
+
+#[gpui::test]
+fn keys_pane(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_pane") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+    keys.page.cx.simulate_input("ses");
+
+    // Execute
+    keys.page.run("pane.focus", serde_json::json!({ "terminal": "t1" }));
+    keys.page.cx.simulate_keystrokes("a m e enter");
+    keys.sees_no("unlock");
+
+    // Assert
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn a_dialog_that_opens_behind_the_request_takes_no_key_of_the_password_and_gets_the_keyboard_afterwards() {
+    with_a_config_page("keys_dialog");
+}
+
+#[gpui::test]
+fn keys_dialog(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_dialog") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+    keys.page.cx.simulate_input("ses");
+
+    // Execute
+    let dialog = serde_json::json!({ "kind": "dialog", "mod": "blank" });
+    keys.page.view.update_in(keys.page.cx, |this, window, cx| this.open_overlay("dialog".into(), dialog, window, cx));
+    // `simulate_input` starts with an empty key, which would bring the keyboard back before the first letter.
+    keys.page.cx.simulate_keystrokes("a");
+    keys.page.view.update_in(keys.page.cx, |this, window, cx| this.restart_mods(window, cx));
+    keys.page.cx.simulate_keystrokes("m e enter");
+    keys.sees_no("unlock");
+    let dialog_has_keys = keys.page.view.update_in(keys.page.cx, |this, window, cx| {
+        this.overlays.iter().any(|overlay| overlay.id == "dialog" && overlay.focus.contains_focused(window, cx))
+    });
+
+    // Assert
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+    assert!(dialog_has_keys);
 }
 
 #[test]

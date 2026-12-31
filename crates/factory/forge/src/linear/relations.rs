@@ -1,5 +1,7 @@
 //! Reads a Linear project's issues and their blockers for the dependency graph.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -37,6 +39,16 @@ const UPDATED_QUERY: &str = r"
       issues(first: 100, after: $after, filter: $filter, includeArchived: true) {
         pageInfo { hasNextPage endCursor }
         nodes { identifier title state { name type } createdAt completedAt canceledAt updatedAt }
+      }
+    }
+";
+
+/// Includes archived issues, because Linear archives an issue some time after it is finished.
+const STATES_QUERY: &str = r"
+    query($filter: IssueFilter!, $after: String) {
+      issues(first: 100, after: $after, filter: $filter, includeArchived: true) {
+        pageInfo { hasNextPage endCursor }
+        nodes { identifier state { name type } }
       }
     }
 ";
@@ -102,6 +114,12 @@ impl LinearAdapter {
         updated.into_iter().map(UpdatedIssue::tracked).collect()
     }
 
+    /// Returns the state of each issue that `filter` matches.
+    pub(super) fn issue_states(&self, filter: &serde_json::Value) -> Result<BTreeMap<IssueId, IssueState>> {
+        let found: Vec<StatedIssue> = self.issue_pages(STATES_QUERY, filter)?;
+        Ok(found.into_iter().map(|issue| (IssueId::Linear(issue.identifier), issue.state.issue_state())).collect())
+    }
+
     /// Reads every page of the issues that `query` lists under `filter`.
     fn issue_pages<I: DeserializeOwned>(&self, query: &str, filter: &serde_json::Value) -> Result<Vec<I>> {
         let mut listed = Vec::new();
@@ -143,6 +161,12 @@ struct IssuePage<I> {
 }
 
 #[derive(Debug, Deserialize)]
+struct StatedIssue {
+    identifier: String,
+    state: State,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdatedIssue {
     identifier: String,
@@ -156,14 +180,12 @@ struct UpdatedIssue {
 
 impl UpdatedIssue {
     fn tracked(self) -> Result<TrackedIssue> {
-        let finished = FINISHED_TYPES.contains(&self.state.kind.as_str()) || self.state.kind == DUPLICATE_TYPE;
         let times = IssueTimes {
             opened: &self.created_at,
             closed: self.completed_at.as_deref().or(self.canceled_at.as_deref()),
             updated: &self.updated_at,
         };
-        let state = if finished { IssueState::Closed } else { IssueState::Open };
-        times.tracked(IssueId::Linear(self.identifier), self.title, state)
+        times.tracked(IssueId::Linear(self.identifier), self.title, self.state.issue_state())
     }
 }
 
@@ -258,6 +280,13 @@ struct State {
     name: String,
     #[serde(rename = "type")]
     kind: String,
+}
+
+impl State {
+    fn issue_state(&self) -> IssueState {
+        let finished = FINISHED_TYPES.contains(&self.kind.as_str()) || self.kind == DUPLICATE_TYPE;
+        if finished { IssueState::Closed } else { IssueState::Open }
+    }
 }
 
 #[derive(Debug, Deserialize)]

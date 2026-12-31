@@ -94,10 +94,6 @@ impl SecretValues {
     fn insert(&mut self, secret: Secret, value: String) {
         self.values.insert(secret, value);
     }
-
-    fn extend(&mut self, read: Vec<(Secret, String)>) {
-        self.values.extend(read);
-    }
 }
 
 impl fmt::Debug for SecretValues {
@@ -203,6 +199,9 @@ fn ask_to_unlock(terminal: &Terminal, manager: PasswordManager, question: &str) 
     }
 }
 
+/// What a password manager gave for each entry asked of it: the value, or why there is none.
+type ReadEntries = Vec<(Secret, Result<String>)>;
+
 /// Why [`unlock`] read nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnlockFailure {
@@ -217,7 +216,8 @@ impl From<Error> for UnlockFailure {
     }
 }
 
-/// Unlocks `manager` with what the operator `typed` and reads those of `wanted` that `file` keeps in it.
+/// Unlocks `manager` with what the operator `typed` and reads those of `wanted` that `file` keeps in it. An entry that
+/// the unlocked manager does not give is named in [`Resolved::unread`].
 ///
 /// Bitwarden gets the text on its standard input and is locked again afterwards. 1Password asks the operator for an
 /// approval of its own and gets no text.
@@ -232,33 +232,48 @@ pub fn unlock(
     wanted: &[Secret],
     typed: &Password,
     tools: &SecretTools,
-) -> std::result::Result<SecretValues, UnlockFailure> {
+) -> std::result::Result<Resolved, UnlockFailure> {
     let sorted = Sorted::of(file, wanted);
     let read = match manager {
         PasswordManager::OnePassword => onepassword::read_all(&tools.op, &sorted.one_password)?,
         PasswordManager::Bitwarden => bitwarden::read_all_with(&tools.bw, typed, &sorted.bitwarden)?,
     };
-    Ok(SecretValues { values: read.into_iter().collect() })
+    let mut resolved = Resolved::default();
+    resolved.take(read);
+    Ok(resolved)
 }
 
-/// What the daemon resolved from the secrets file, and why any password manager's secrets are missing from it.
+/// What the daemon resolved from the secrets file, and why any secret of a password manager is missing from it.
 #[derive(Debug, Default)]
 pub struct Resolved {
     pub values: SecretValues,
-    /// The password managers that were not read.
+    /// The password managers, or the single entries of one, that were not read.
     pub unread: Vec<Unread>,
 }
 
 impl Resolved {
-    fn keep(&mut self, entries: &[(Secret, &str)], read: std::result::Result<Vec<(Secret, String)>, WhyUnread>) {
+    fn keep(&mut self, entries: &[(Secret, &str)], read: std::result::Result<ReadEntries, WhyUnread>) {
         match read {
-            Ok(read) => self.values.extend(read),
+            Ok(read) => self.take(read),
             Err(why) => self.unread.push(Unread { secrets: secrets_of(entries), why }),
         }
     }
+
+    /// Takes in each value of `read`. The entries that failed for the same reason become one [`Unread`].
+    fn take(&mut self, read: ReadEntries) {
+        let mut failed: BTreeMap<String, Vec<Secret>> = BTreeMap::new();
+        for (secret, value) in read {
+            match value {
+                Ok(value) => self.values.insert(secret, value),
+                Err(err) => failed.entry(err.into_reason()).or_default().push(secret),
+            }
+        }
+        let unread = |(reason, secrets)| Unread { secrets, why: WhyUnread::Failed(reason) };
+        self.unread.extend(failed.into_iter().map(unread));
+    }
 }
 
-/// The secrets that a password manager left unset because it was not read.
+/// The secrets that a password manager left unset, for one reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
     pub secrets: Vec<Secret>,
@@ -296,8 +311,12 @@ impl From<Error> for WhyUnread {
 /// Resolves `wanted` from `file`, skipping secrets the file does not name.
 fn resolve_from_file(file: &SecretsFile, wanted: &[Secret], tools: &SecretTools) -> Result<SecretValues> {
     let Sorted { mut values, one_password, bitwarden } = Sorted::of(file, wanted);
-    values.extend(onepassword::read_all(&tools.op, &one_password)?);
-    values.extend(bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)?);
+    for (secret, value) in onepassword::read_all(&tools.op, &one_password)? {
+        values.insert(secret, value?);
+    }
+    for (secret, value) in bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)? {
+        values.insert(secret, value?);
+    }
     Ok(values)
 }
 
@@ -431,7 +450,11 @@ fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &s
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what
 /// the run is for in any error.
 fn run_for_output(command: &mut Command, program: &Path, purpose: &str) -> Result<String> {
-    let output = output_within(command, program, purpose, "")?;
+    printed(&output_within(command, program, purpose, "")?, program, purpose)
+}
+
+/// Returns what `program` printed without the final newline, or what it said on standard error when it failed.
+fn printed(output: &Output, program: &Path, purpose: &str) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Config(format!("{purpose} failed: `{}` said: {}", program.display(), stderr.trim())));

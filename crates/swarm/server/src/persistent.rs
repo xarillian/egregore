@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
-    AgentAlarm, AgentLifecycle, ArchonActivity, ArchonMail, ArchonRecord, ArchonSession, ArchonState, ArchonSummary,
-    ArchonWake, AttachPreparation, ItemClosure, MailboxItem, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
-    WakeBatchRecord, WakeSource,
+    AgentAlarm, AgentLifecycle, ArchonActivity, ArchonMail, ArchonRecord, ArchonSummary, ArchonWake, ItemClosure,
+    MailboxItem, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeBatchRecord, WakeSource,
 };
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
@@ -23,11 +22,8 @@ pub type WakeTriggerHook = Arc<dyn Fn(&str, &str, WakeSource) -> Result<()> + Se
 /// the epoch.
 pub type NextWakeHook = Arc<dyn Fn(&str) -> Result<Option<u64>> + Send + Sync>;
 
-/// Callback invoked when `prepareAttach` requests hibernating any warm worker and taking the attach lock.
-pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send + Sync>;
-
-/// Callback invoked when `completeAttach` releases the attach lock.
-pub type CompleteAttachHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+/// Returns the address of an archon's terminal, started when none is live.
+pub type OpenTerminalHook = Arc<dyn Fn(&str) -> Result<String> + Send + Sync>;
 
 /// Thread-safe backend serving `MailboxIngress` and `PersistentAgentControl` RPC calls.
 pub trait ArchonSwarmBackend: Send + Sync {
@@ -139,19 +135,12 @@ pub trait ArchonSwarmBackend: Send + Sync {
     /// Returns [`Error::Validation`] if `agent` is unknown or wake scheduling fails.
     fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()>;
 
-    /// Transitions an agent into `attached` state and returns its active session metadata.
+    /// Returns the address of the archon's Herdr terminal, which the daemon starts when none is live.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if the agent does not exist or is currently working.
-    fn prepare_attach(&self, agent: &str, caller_pid: Option<i32>, now_epoch_secs: u64) -> Result<AttachPreparation>;
-
-    /// Restores an attached agent to `sleeping` so automated wake delivery resumes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] or [`Error::Database`] if the agent does not exist or updating fails.
-    fn complete_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<()>;
+    /// Returns [`Error::Validation`] if `agent` is unknown, and an error if its terminal does not start.
+    fn open_terminal(&self, agent: &str) -> Result<String>;
 
     /// Schedules a one-shot alarm for `agent` at `fire_at`.
     ///
@@ -188,8 +177,7 @@ pub struct SwarmStoreBackend {
     store: Mutex<SwarmStore>,
     on_trigger_wake: Option<WakeTriggerHook>,
     next_wake: Option<NextWakeHook>,
-    on_prepare_attach: Option<PrepareAttachHook>,
-    on_complete_attach: Option<CompleteAttachHook>,
+    on_open_terminal: Option<OpenTerminalHook>,
 }
 
 impl fmt::Debug for SwarmStoreBackend {
@@ -202,13 +190,7 @@ impl SwarmStoreBackend {
     /// Wraps `store` as a thread-safe persistent-agent backend.
     #[must_use]
     pub fn new(store: SwarmStore) -> Self {
-        Self {
-            store: Mutex::new(store),
-            on_trigger_wake: None,
-            next_wake: None,
-            on_prepare_attach: None,
-            on_complete_attach: None,
-        }
+        Self { store: Mutex::new(store), on_trigger_wake: None, next_wake: None, on_open_terminal: None }
     }
 
     /// Attaches a hook that tells when an archon wakes next.
@@ -225,11 +207,10 @@ impl SwarmStoreBackend {
         self
     }
 
-    /// Attaches hooks that hibernate warm workers and manage attach locks in the runtime worker pool.
+    /// Attaches the hook that `openTerminal` calls.
     #[must_use]
-    pub fn with_attach_hooks(mut self, on_prepare: PrepareAttachHook, on_complete: CompleteAttachHook) -> Self {
-        self.on_prepare_attach = Some(on_prepare);
-        self.on_complete_attach = Some(on_complete);
+    pub fn with_terminal_hook(mut self, hook: OpenTerminalHook) -> Self {
+        self.on_open_terminal = Some(hook);
         self
     }
 
@@ -291,7 +272,6 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
                     next_wake_at: self.next_wake_after(&row.name, now_epoch_secs)?,
                     mail: store.list_pending_items(&row.name)?.into_iter().rev().map(shown_mail).collect(),
                     wakes: store.recent_batches(&row.name, SHOWN_WAKES)?.iter().map(shown_wake).collect(),
-                    session: row.active_session_id.map_or(ArchonSession::Missing, |_| ArchonSession::Kept),
                     state: row.state,
                     name: row.name,
                 })
@@ -400,48 +380,10 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn prepare_attach(&self, agent: &str, caller_pid: Option<i32>, now_epoch_secs: u64) -> Result<AttachPreparation> {
-        {
-            let store = self.lock()?;
-            let row = require_active_agent(&store, agent)?;
-            if row.state == ArchonState::Working {
-                return Err(Error::Validation(format!(
-                    "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
-                )));
-            }
-        }
-        // Hibernate any live warm worker and lock the pool before marking the store row attached.
-        if let Some(hook) = &self.on_prepare_attach {
-            hook(agent, caller_pid)?;
-        }
-        let store = self.lock()?;
-        let row = require_active_agent(&store, agent)?;
-        if row.state == ArchonState::Working {
-            if let Some(release) = &self.on_complete_attach {
-                drop(release(agent));
-            }
-            return Err(Error::Validation(format!(
-                "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
-            )));
-        }
-        store.set_agent_state(agent, ArchonState::Attached, None, now_epoch_secs)?;
-        Ok(AttachPreparation {
-            session_id: row.active_session_id.unwrap_or_default(),
-            harness: row.session_harness.unwrap_or_default(),
-            model: row.session_model.unwrap_or_default(),
-        })
-    }
-
-    fn complete_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<()> {
-        if let Some(hook) = &self.on_complete_attach {
-            hook(agent)?;
-        }
-        let store = self.lock()?;
-        // Release a retired archon too. Its row would otherwise stay attached, and it would never wake after it returns.
-        if store.get_agent(agent)?.is_none() {
-            return Err(not_found(agent));
-        }
-        store.set_agent_state(agent, ArchonState::Sleeping, None, now_epoch_secs)
+    fn open_terminal(&self, agent: &str) -> Result<String> {
+        drop(require_active_agent(&*self.lock()?, agent)?);
+        let open = self.on_open_terminal.as_ref();
+        open.ok_or_else(|| Error::Ipc("this daemon starts no archons".to_owned()))?(agent)
     }
 
     fn schedule_alarm(
@@ -511,18 +453,18 @@ fn not_found(agent: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use egregore_swarm_core::{AgentLifecycle, ArchonState, MailboxPriority, RpcEnqueueOutcome, RpcMailboxItemRequest};
+    use egregore_swarm_core::{AgentLifecycle, MailboxPriority, RpcEnqueueOutcome, RpcMailboxItemRequest};
     use egregore_swarm_store::SwarmStore;
 
     use super::{ArchonSwarmBackend as _, SwarmStoreBackend};
 
     #[test]
-    fn an_archon_retired_while_attached_takes_no_mail_or_attach_and_can_be_released() {
+    fn a_retired_archon_takes_no_mail_and_its_terminal_does_not_open() {
         // Setup
         let store = SwarmStore::open_in_memory().expect("store");
         drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("agent"));
-        let backend = SwarmStoreBackend::new(store);
-        drop(backend.prepare_attach("herald", None, 110).expect("attach"));
+        let backend = SwarmStoreBackend::new(store).with_terminal_hook(std::sync::Arc::new(|_| Ok("t7".to_owned())));
+        let opened_before = backend.open_terminal("herald").expect("open");
         backend.lock().expect("store").retire_archon("herald", 120).expect("retire");
         let mail = RpcMailboxItemRequest {
             agent_name: "herald".to_owned(),
@@ -541,13 +483,11 @@ mod tests {
 
         // Execute
         let (sent, _) = backend.enqueue(&mail).expect("enqueue");
-        let attached_again = backend.prepare_attach("herald", None, 140);
-        let released = backend.complete_attach("herald", 150);
+        let opened_after = backend.open_terminal("herald");
 
         // Assert
         assert_eq!(sent, RpcEnqueueOutcome::UnknownAgent);
-        assert!(attached_again.is_err() && released.is_ok(), "{attached_again:?} {released:?}");
-        let row = backend.lock().expect("store").get_agent("herald").expect("read").expect("row");
-        assert_eq!(row.state, ArchonState::Sleeping);
+        assert_eq!(opened_before, "t7");
+        assert!(opened_after.is_err(), "{opened_after:?}");
     }
 }

@@ -437,7 +437,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
         });
     }
-    for name in ["wakeArchon", "messageArchon", "dismissMail"] {
+    for name in ["wakeArchon", "openArchonTerminal", "messageArchon", "dismissMail"] {
         let state = state.clone();
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());

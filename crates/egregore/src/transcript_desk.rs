@@ -21,14 +21,34 @@ const MAX_PATH_BYTES: usize = 4096;
 /// Longest session ID in bytes. Claude Code names a directory after it, and Linux allows no longer name.
 const MAX_ID_BYTES: usize = 255;
 
-/// Returns the `TranscriptDesk` of `agent`, which keeps each session in `state`.
-pub(crate) fn transcript_desk_client(state: InMemorySwarmState, agent: &str) -> transcript_desk::Client {
-    capnp_rpc::new_client(TranscriptDeskServer { state, agent: agent.to_owned() })
+/// The home that an agent sees in its sandbox, and where that folder is on the host.
+#[derive(Debug, Clone)]
+pub(crate) struct SandboxHome {
+    pub(crate) inside: PathBuf,
+    pub(crate) on_host: PathBuf,
+}
+
+impl SandboxHome {
+    /// Returns where the daemon finds `path`, which an agent in the sandbox named.
+    fn locate(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.inside).map_or_else(|_elsewhere| path.to_path_buf(), |rest| self.on_host.join(rest))
+    }
+}
+
+/// Returns the `TranscriptDesk` of `agent`, which keeps each session in `state`. `home` is the agent's own home, when it has
+/// one.
+pub(crate) fn transcript_desk_client(
+    state: InMemorySwarmState,
+    agent: &str,
+    home: Option<SandboxHome>,
+) -> transcript_desk::Client {
+    capnp_rpc::new_client(TranscriptDeskServer { state, agent: agent.to_owned(), home })
 }
 
 struct TranscriptDeskServer {
     state: InMemorySwarmState,
     agent: String,
+    home: Option<SandboxHome>,
 }
 
 impl TranscriptDeskServer {
@@ -36,7 +56,11 @@ impl TranscriptDeskServer {
     /// `egregore` that sends none.
     fn take(&self, harness: &str, session_id: &str, root_session_id: &str, transcript: &str) -> Result<()> {
         let root_session_id = if root_session_id.is_empty() { session_id } else { root_session_id };
-        self.state.report_session(&self.agent, checked_session(harness, session_id, root_session_id, transcript)?)
+        let mut session = checked_session(harness, session_id, root_session_id, transcript)?;
+        if let Some(home) = &self.home {
+            session.transcript = home.locate(&session.transcript);
+        }
+        self.state.report_session(&self.agent, session)
     }
 }
 
@@ -65,9 +89,10 @@ fn checked_session(
     let Some(harness) = HarnessKind::named(harness) else {
         return refused(format!("`{harness}` is no harness that Egregore knows"));
     };
-    let names_a_session = |id: &str| !id.is_empty() && !id.contains('/') && id.len() <= MAX_ID_BYTES;
     if !names_a_session(session_id) || !names_a_session(root_session_id) {
-        return refused(format!("a session ID has 1 to {MAX_ID_BYTES} bytes and no `/`"));
+        return refused(format!(
+            "a session ID has 1 to {MAX_ID_BYTES} letters, digits, `-`, or `_`, and does not start with `-`"
+        ));
     }
     if transcript.len() > MAX_PATH_BYTES || !Path::new(transcript).is_absolute() {
         return refused(format!("a transcript path is absolute and has at most {MAX_PATH_BYTES} bytes"));
@@ -78,6 +103,11 @@ fn checked_session(
         root_session_id: root_session_id.to_owned(),
         transcript: PathBuf::from(transcript),
     })
+}
+
+fn names_a_session(id: &str) -> bool {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    is_plain && !id.is_empty() && !id.starts_with('-') && id.len() <= MAX_ID_BYTES
 }
 
 /// Reports `session` to the daemon at `socket`. Without a daemon, it does nothing.
@@ -107,15 +137,17 @@ async fn send(service: &dc::divining_service::Client, session: &ReportedSession)
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use egregore_swarm_core::InMemorySwarmState;
 
-    use super::{MAX_ID_BYTES, MAX_PATH_BYTES, TranscriptDeskServer};
+    use super::{MAX_ID_BYTES, MAX_PATH_BYTES, SandboxHome, TranscriptDeskServer};
 
     #[test]
     fn a_session_whose_files_the_daemon_could_not_find_is_refused_and_the_longest_names_are_not() {
         // Setup
         let state = InMemorySwarmState::new();
-        let desk = TranscriptDeskServer { state: state.clone(), agent: "ldthmrgp".to_owned() };
+        let desk = TranscriptDeskServer { state: state.clone(), agent: "ldthmrgp".to_owned(), home: None };
         let long_path = |bytes: usize| format!("/{}", "a".repeat(bytes - 1));
         let long_id = |bytes: usize| "a".repeat(bytes);
 
@@ -138,5 +170,42 @@ mod tests {
         assert_eq!(kept_after_refusals, 0);
         assert!(taken.is_ok(), "{taken:?}");
         assert_eq!(state.reported_sessions().expect("sessions").len(), 1);
+    }
+
+    #[test]
+    fn the_transcript_of_an_agent_with_a_home_of_its_own_is_read_from_that_home() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let home = SandboxHome { inside: "/home/ada".into(), on_host: "/state/archons/herald/home".into() };
+        let desk = TranscriptDeskServer { state: state.clone(), agent: "herald".to_owned(), home: Some(home) };
+
+        // Execute
+        let transcripts = ["/home/ada/.claude/s1.jsonl", "/state/archons/herald/sessions/s1.jsonl"].map(|reported| {
+            desk.take("claude", "s1", "", reported).expect("take");
+            state.newest_own_session("herald").expect("read").expect("a session").transcript
+        });
+
+        // Assert
+        let expected = ["/state/archons/herald/home/.claude/s1.jsonl", "/state/archons/herald/sessions/s1.jsonl"];
+        assert_eq!(transcripts, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn a_session_id_has_letters_digits_hyphens_and_underscores_and_starts_with_no_hyphen() {
+        // Setup
+        let desk = TranscriptDeskServer { state: InMemorySwarmState::new(), agent: "ldthmrgp".to_owned(), home: None };
+        let is_taken = |id: &str| {
+            let as_session = desk.take("claude", id, "s0", "/t.jsonl").is_ok();
+            let as_root = desk.take("claude", "s1", id, "/t.jsonl").is_ok();
+            [as_session, as_root]
+        };
+
+        // Execute
+        let plain = ["01a2c8b5-a085-73d7-b045-f9185442a4df", "agent-a5fe955a", "s_1", "_1"].map(is_taken);
+        let other = ["-s1", "--s1", "-", " -s1", "s1 ", "s.1", "sé"].map(is_taken);
+
+        // Assert
+        assert_eq!(plain, [[true; 2]; 4]);
+        assert_eq!(other, [[false; 2]; 7]);
     }
 }

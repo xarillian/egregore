@@ -90,8 +90,6 @@ Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` 
 - **A changed share** applies to running agents on the next config reload, without a restart. A daemon that starts puts its limits on the slice and on the archons that already run.
 - **Where `/tmp` is held in memory**, such as a servitor's sandbox, its files count against the limit.
 
-An archon attached with `egregore archon attach` starts in the slice under the same limits.
-
 ### At the shared memory limit
 
 While agents are at the shared memory limit, the daemon starts no servitor, archon, or aeon, and holds each message that needs a [[Harness slots|slot]]. A working agent still gets its messages, and so does a running aeon.
@@ -113,7 +111,7 @@ The shared memory limit holds back new agents. It says nothing about whether a r
 
 ### What an agent hears about its limits
 
-- **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `agent_wakes_per_day` limit, and the `context_limit` of the model that runs it. On claude and pi, it adds that the handoff comes at 80% of the model's context window when that is lower (see [[Harnesses#Context limit]]). An archon on a machine without limits gets only that list.
+- **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `agent_wakes_per_day` limit, and the `context_limit` of the model that runs it. The harness compacts the session at that limit (see [[Harnesses#Compaction]]). An archon on a machine without limits gets only that list.
 - **Build jobs:** Egregore sets `CARGO_BUILD_JOBS` to the whole cores within the CPU limit, and at least 1. The limit is `cpu_share` of the slice, or the lower `cpu_share` of an archon. The variable overrides `build.jobs` in a cargo config file, even when the configured value is lower. A `--jobs` flag overrides the variable. The variable limits one cargo process, not all the builds on the machine together.
 - **After a stopped process:** every 5 seconds, the running daemon reads `oom_kill` in the `memory.events` of each agent scope. When the count rises, the daemon tells the agent how many of its processes the system stopped, that memory ran out, and that the code may be correct. The kernel counts a process whether the scope, the slice, or the machine ran out of memory.
 
@@ -127,7 +125,7 @@ When the daemon tells an agent depends on the agent:
 
 A paused or stopped daemon sends nothing, and agents hear after a resume. The daemon cannot see a stop in a scope that ends before the next reading. `egregore daemon run --once` reads no scopes.
 
-A changed share applies to running scopes at once. The context and `CARGO_BUILD_JOBS` change at the next launch, or at the next turn of a warm archon worker.
+A changed share applies to running scopes at once. The context and `CARGO_BUILD_JOBS` change at the next launch. An archon gets them at its next wake, in a new terminal.
 
 The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. Run from inside the slice, where a sandbox hides the session bus, `diagnose` skips the check instead. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
 

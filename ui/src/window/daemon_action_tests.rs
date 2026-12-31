@@ -56,7 +56,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
             (
                 "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage"
-                | "wake_archon" | "message_archon"
+                | "wake_archon" | "open_terminal" | "message_archon"
                 | "dismiss_mail" | "undo_archon_change" | "react_to_work" | "undo_work_reaction" | "remove_work_reaction",
                 _,
             ) => Some(serde_json::json!(asked)),
@@ -130,7 +130,7 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
 
 /// Returns the archon `triage` of a daemon, asleep with one message of the aeon and one wake.
 fn sleeping_archon() -> egregore_client::ArchonActivity {
-    use egregore_client::{ArchonActivity, ArchonMail, ArchonSession, ArchonState, ArchonWake, BatchOutcome, PeerRole, TriggerKind};
+    use egregore_client::{ArchonActivity, ArchonMail, ArchonState, ArchonWake, BatchOutcome, PeerRole, TriggerKind};
     let mail = ArchonMail {
         id: "item-1".into(),
         title: "Read #7".into(),
@@ -144,7 +144,6 @@ fn sleeping_archon() -> egregore_client::ArchonActivity {
     ArchonActivity {
         name: "triage".into(),
         state: ArchonState::Sleeping,
-        session: ArchonSession::Kept,
         next_wake_at: Some(200),
         mail: vec![mail],
         wakes: vec![wake],
@@ -165,11 +164,14 @@ fn mod_changes_archon(cx: &mut gpui::TestAppContext) {
     // Setup
     let daemon = daemon_with(&[]);
     daemon.answers().archons = vec![sleeping_archon()];
+    daemon.answers().terminals.insert("triage".into(), "t9".into());
 
     // Execute
     let (_view, cx) = open_action_probe(
         cx,
         json!([
+            ["openArchonTerminal", "triage"],
+            ["openArchonTerminal", "scribe"],
             ["wakeArchon", "triage"],
             ["wakeArchon", "triage"],
             ["messageArchon", "triage", "Look at #7"],
@@ -177,21 +179,22 @@ fn mod_changes_archon(cx: &mut gpui::TestAppContext) {
             ["undo", "archon-2"],
         ]),
     );
-    let acted = acted(cx, 5);
+    let acted = acted(cx, 7);
     let read = until(cx, "archons", "/changes/1/id", json!("archon-3"));
 
     // Assert
-    assert_eq!(acted, ["archon-1", "", "archon-2", "archon-3", ""].map(|id| json!({ "value": if id.is_empty() { json!(null) } else { json!(id) } })));
+    assert_eq!(acted[..2], [json!({ "value": "t9" }), json!({ "error": "`egregore.openArchonTerminal`: The config has no such archon." })]);
+    assert_eq!(acted[2..], ["archon-1", "", "archon-2", "archon-3", ""].map(|id| json!({ "value": if id.is_empty() { json!(null) } else { json!(id) } })));
     assert_eq!(
         changes(&daemon),
-        ["wake_archon triage", "wake_archon triage", "message_archon triage Look at #7", "dismiss_mail triage item-1", "undo_archon_change 2"]
+        ["open_terminal triage", "open_terminal scribe", "wake_archon triage", "wake_archon triage", "message_archon triage Look at #7", "dismiss_mail triage item-1", "undo_archon_change 2"]
     );
     let kinds: Vec<_> = read["changes"].as_array().unwrap().iter().map(|change| [&change["kind"], &change["archon"], &change["undo_ms"]]).collect();
     assert_eq!(kinds, [[&json!("wake"), &json!("triage"), &json!(3_600_000)], [&json!("dismiss"), &json!("triage"), &json!(3_600_000)]]);
     assert_eq!(
         read["archons"],
         json!([{
-            "name": "triage", "state": "sleeping", "has_session": true, "next_wake_at": 200_000,
+            "name": "triage", "state": "sleeping", "next_wake_at": 200_000,
             "mail": [{
                 "id": "item-1", "title": "Read #7", "body": "It is about you.", "from_role": "aeon", "from": "aeon",
                 "source": "peer", "arrived_at": 100_000,

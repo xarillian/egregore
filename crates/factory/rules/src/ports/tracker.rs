@@ -1,6 +1,6 @@
 //! Issue tracker port and normalized issue/comment snapshots.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::TriageOnFail;
 use crate::daemon::QueuedIssue;
@@ -122,13 +122,19 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
-/// What the comment that sent an issue back says.
+/// The last verdict on an issue that a comment on it states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageFeedback {
-    pub by: SentBackBy,
-    pub reasons: Vec<String>,
+    pub verdict: FeedbackVerdict,
     /// When the comment was last written (Unix epoch seconds).
-    pub sent_back_at: u64,
+    pub at: u64,
+}
+
+/// What a comment says that triage decided about an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackVerdict {
+    Passed,
+    SentBack { by: SentBackBy, reasons: Vec<String> },
 }
 
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
@@ -156,14 +162,14 @@ pub trait IssueTracker: Sync {
     /// tracker.
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
 
-    /// Returns those of `issues` that are closed, completed, or cancelled. Leaves out a number the tracker does not know,
-    /// and one that names a pull request. An empty set asks the tracker nothing.
+    /// Returns the state of each of `issues`. Leaves out a number the tracker does not know, and one that names a pull
+    /// request. An empty set asks the tracker nothing.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
     /// failure, or for an ID of another tracker.
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>>;
 
     /// Lists the issues updated at or after `since` (Unix epoch seconds), open and closed, or every issue when `since` is
     /// `None`. Leaves out pull requests.
@@ -224,7 +230,7 @@ pub trait IssueTracker: Sync {
     /// without regard to case.
     fn under_specified_status(&self) -> &str;
 
-    /// Reads the comment that last sent `id` back, or `None` when it has none.
+    /// Reads the last verdict that a comment of egregore's own account on `id` states, or `None` when none does.
     ///
     /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
     ///

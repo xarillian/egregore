@@ -33,6 +33,7 @@ case "$cmd" in
       sep=,
     done
     echo ']}' ;;
+  get) printf '{"address":"%s","status":{"state":"working"},"labels":{}}\n' "$2" ;;
   run)
     printf '%s\n' "$@" end-of-run >> "$dir/hc_runs"
     while [ $# -gt 0 ]; do
@@ -214,6 +215,30 @@ fn with_the_window_installed_egregore_opens_it_and_runs_the_interface_there() ->
         let folder = args["folder"].as_str().expect("folder");
         assert_eq!(fs::canonicalize(folder)?, fs::canonicalize(&setup.0)?);
     }
+    Ok(())
+}
+
+/// Returns the arguments that this setup's window got with `interface.start`.
+fn interface_start(setup: &Setup) -> io::Result<serde_json::Value> {
+    let calls = setup.window_calls()?;
+    let started = calls.iter().find_map(|call| call.split_once("do interface.start "));
+    Ok(serde_json::from_str(started.ok_or(io::ErrorKind::NotFound)?.1)?)
+}
+
+#[test]
+fn the_interface_stays_behind_the_home_page_only_in_a_window_that_egregore_opened() -> io::Result<()> {
+    // Setup
+    let closed = Setup::new()?.with_window()?;
+    let open = Setup::new()?.with_window()?;
+    fs::write(open.0.join("bin/window_open"), "")?;
+
+    // Execute
+    let started = [closed.start()?, open.start()?];
+
+    // Assert
+    assert!(started.iter().all(|output| output.status.success()), "{started:?}");
+    assert_eq!(interface_start(&closed)?["focus"], false);
+    assert!(interface_start(&open)?.get("focus").is_none(), "an open window shows the interface");
     Ok(())
 }
 
@@ -413,8 +438,8 @@ fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pic
 }
 
 #[test]
-fn a_once_run_launches_the_aeon_only_while_the_factory_is_neither_paused_nor_stopped() -> io::Result<()> {
-    for (before, launches) in [(None, 1), (Some("pause"), 0), (Some("stop"), 0)] {
+fn a_once_run_launches_the_aeon_unless_the_factory_is_stopped() -> io::Result<()> {
+    for (before, launches) in [(None, 1), (Some("pause"), 1), (Some("stop"), 0)] {
         // Setup
         let setup = Setup::new()?;
         let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));

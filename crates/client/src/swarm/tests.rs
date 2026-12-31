@@ -14,9 +14,8 @@ use egregore_swarm_core::wire::{
     write_archon_summary, write_cooldown, write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
 use egregore_swarm_core::{
-    AgentAlarm, AlarmStatus, ArchonChangeKind, ArchonMail, ArchonSession, ArchonState, ArchonSummary, ArchonWake,
-    AttachPreparation, BatchOutcome, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome,
-    RpcMailboxItemRequest, TriggerKind,
+    AgentAlarm, AlarmStatus, ArchonChangeKind, ArchonMail, ArchonState, ArchonSummary, ArchonWake, BatchOutcome,
+    ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, TriggerKind,
 };
 use tokio::task::LocalSet;
 
@@ -127,7 +126,6 @@ fn activity() -> ArchonActivity {
     ArchonActivity {
         name: "herald".to_owned(),
         state: ArchonState::Sleeping,
-        session: ArchonSession::Kept,
         next_wake_at: Some(500),
         mail: vec![ArchonMail {
             id: "item-1".to_owned(),
@@ -479,24 +477,13 @@ impl sc::archon_control::Server for FakeSwarm {
         Ok(())
     }
 
-    async fn prepare_attach(
+    async fn open_terminal(
         self: Rc<Self>,
-        params: sc::archon_control::PrepareAttachParams,
-        mut results: sc::archon_control::PrepareAttachResults,
+        params: sc::archon_control::OpenTerminalParams,
+        mut results: sc::archon_control::OpenTerminalResults,
     ) -> capnp::Result<()> {
-        self.record(format!("prepare_attach {}", text_str(params.get()?.get_agent()?)?));
-        results.get().set_session_id("session-1");
-        results.get().set_harness("claude");
-        results.get().set_model("opus");
-        Ok(())
-    }
-
-    async fn complete_attach(
-        self: Rc<Self>,
-        params: sc::archon_control::CompleteAttachParams,
-        _results: sc::archon_control::CompleteAttachResults,
-    ) -> capnp::Result<()> {
-        self.record(format!("complete_attach {}", text_str(params.get()?.get_agent()?)?));
+        self.record(format!("open_terminal {}", text_str(params.get()?.get_agent()?)?));
+        results.get().set_address("t7");
         Ok(())
     }
 
@@ -841,7 +828,7 @@ async fn the_archon_calls_name_the_agent_and_send_their_arguments() {
     let service = swarm.client();
 
     // Execute
-    let (archons, attach) = LocalSet::new()
+    let (archons, address) = LocalSet::new()
         .run_until(async {
             let archons = rpc_list_archons(&service).await.expect("list");
             rpc_set_briefing(&service, "herald", "goal", "ship", Some(50)).await.expect("expiring");
@@ -850,20 +837,14 @@ async fn the_archon_calls_name_the_agent_and_send_their_arguments() {
             rpc_set_mute(&service, "herald", "noisy", MuteAction::Mute, "spam").await.expect("mute");
             rpc_set_mute(&service, "herald", "noisy", MuteAction::Unmute, "fine").await.expect("unmute");
             rpc_trigger_wake(&service, "herald", "now").await.expect("wake");
-            let attach = rpc_prepare_attach(&service, "herald").await.expect("prepare");
-            rpc_complete_attach(&service, "herald").await.expect("complete");
-            (archons, attach)
+            let address = rpc_open_terminal(&service, "herald").await.expect("open");
+            (archons, address)
         })
         .await;
 
     // Assert
     assert_eq!(archons, [archon_summary()]);
-    let expected = AttachPreparation {
-        session_id: "session-1".to_owned(),
-        harness: "claude".to_owned(),
-        model: "opus".to_owned(),
-    };
-    assert_eq!(attach, expected);
+    assert_eq!(address, "t7");
     assert_eq!(
         *swarm.asked.borrow(),
         [
@@ -873,8 +854,7 @@ async fn the_archon_calls_name_the_agent_and_send_their_arguments() {
             "set_mute herald noisy true spam",
             "set_mute herald noisy false fine",
             "trigger_wake herald now",
-            "prepare_attach herald",
-            "complete_attach herald",
+            "open_terminal herald",
         ]
     );
 }

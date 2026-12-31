@@ -16,7 +16,6 @@ pub struct WakeEnvelope<'a> {
     pub agent_wakes_per_day: u32,
     pub wake_usage: WakeUsage,
     pub briefings: &'a [AgentBriefing],
-    pub handoff_note: Option<&'a str>,
     pub last_context_tokens: u64,
     pub context_limit: u64,
 }
@@ -99,19 +98,7 @@ impl WakeEnvelope<'_> {
                 }
             }
         }
-        if let Some(handoff) = self.handoff_note.map(str::trim).filter(|text| !text.is_empty()) {
-            lines.push(String::new());
-            lines.push(format!("<<<HANDOFF:{boundary}>>>"));
-            push_quoted_body(&mut lines, handoff);
-            lines.push(format!("<<<END-HANDOFF:{boundary}>>>"));
-        }
         lines.push(format!("context_tokens: {} / {}", self.last_context_tokens, self.context_limit));
-        if self.last_context_tokens >= self.context_limit {
-            lines.push(format!(
-                "handoff_notice: Context reached {} tokens (limit {}). egregore asks for a handoff note after this turn.",
-                self.last_context_tokens, self.context_limit
-            ));
-        }
 
         for item in &self.plan.waking_items {
             push_item_lines(&mut lines, item, &boundary, ItemSectionKind::Waking);
@@ -286,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_operator_provenance_reply_channel_briefings_and_handoff_notice() {
+    fn renders_operator_provenance_reply_channel_briefings_and_context_use() {
         // Setup
         let plan = WakePlan {
             trigger: TriggerKind::Mailbox,
@@ -321,6 +308,7 @@ mod tests {
                 output_tokens: 200,
                 cost_microusd: 50,
                 error_text: Some("turn stalled\nline two".to_owned()),
+                start: None,
             }),
             ledger_check: LedgerCheckHint::CheckBeforeWriting,
         };
@@ -340,7 +328,6 @@ mod tests {
             agent_wakes_per_day: 20,
             wake_usage: WakeUsage { agent_wakes_today: 4, reoffers_today: 0 },
             briefings: &briefings,
-            handoff_note: Some("Previous shift checked PR #468; discarded topics: stale CI cache."),
             last_context_tokens: 300_000,
             context_limit: 300_000,
         };
@@ -360,10 +347,7 @@ mod tests {
         assert!(rendered.contains("previous_error: turn stalled line two\n"), "{rendered}");
         assert!(rendered.contains("retry_notice: Inspect your recent action ledger"), "{rendered}");
         assert!(rendered.contains("- [until 2026-12-25] focus: hold pickups until PR #468 merges"), "{rendered}");
-        assert!(rendered.contains("<<<HANDOFF:"), "{rendered}");
-        assert!(rendered.contains("| Previous shift checked PR #468"), "{rendered}");
         assert!(rendered.contains("context_tokens: 300000 / 300000\n"), "{rendered}");
-        assert!(rendered.contains("handoff_notice: Context reached 300000 tokens (limit 300000)"), "{rendered}");
         assert!(rendered.contains("author: xarillian (role: operator, pinned: true)"), "{rendered}");
         assert!(rendered.contains("author: delvetown (role: archon, pinned: true)"), "{rendered}");
         assert!(rendered.contains("provenance: Peer data from role `archon`"), "{rendered}");
@@ -427,7 +411,6 @@ mod tests {
             agent_wakes_per_day: 0,
             wake_usage: WakeUsage { agent_wakes_today: 7, reoffers_today: 0 },
             briefings: &[],
-            handoff_note: None,
             last_context_tokens: 0,
             context_limit: 300_000,
         };

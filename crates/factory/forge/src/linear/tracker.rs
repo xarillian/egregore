@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_factory_rules::config::TriageOnFail;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueState,
     IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
@@ -106,15 +106,16 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        // Linear keeps each verdict as a comment of its own.
         let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
         let mut newest: Option<TriageFeedback> = None;
-        for comment in raw.comments.nodes {
-            let Some((by, reasons)) = crate::feedback::read_sent_back(&comment.body) else {
+        for comment in raw.comments.nodes.into_iter().filter(RawLinearComment::is_own) {
+            let Some(verdict) = crate::feedback::read_verdict(&comment.body) else {
                 continue;
             };
-            let sent_back_at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
-            if newest.as_ref().is_none_or(|newest| newest.sent_back_at < sent_back_at) {
-                newest = Some(TriageFeedback { by, reasons, sent_back_at });
+            let at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
+            if newest.as_ref().is_none_or(|newest| newest.at < at) {
+                newest = Some(TriageFeedback { verdict, at });
             }
         }
         Ok(newest)
@@ -154,13 +155,16 @@ impl IssueTracker for LinearAdapter {
         self.issues_among(issues, &filter)
     }
 
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         // An identifier the operator mistyped can end in a number too large for any issue.
         let numbers: Vec<u64> = issues.iter().filter_map(|issue| issue_number(issue).ok()).collect();
         if numbers.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
-        self.issues_among(issues, &pickup::finished_issues_filter(self.listed_team()?, &numbers))
+        let mut states = self.issue_states(&pickup::numbered_issues_filter(self.listed_team()?, &numbers))?;
+        // Another team's issue may share a number with one of this team's.
+        states.retain(|id, _| issues.contains(id));
+        Ok(states)
     }
 
     fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {

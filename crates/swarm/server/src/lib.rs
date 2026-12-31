@@ -17,9 +17,7 @@ pub use handle::{
     Clock, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister,
     SwarmHandle, TerminalLister, UndoTime,
 };
-pub use persistent::{
-    ArchonSwarmBackend, CompleteAttachHook, NextWakeHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook,
-};
+pub use persistent::{ArchonSwarmBackend, NextWakeHook, OpenTerminalHook, SwarmStoreBackend, WakeTriggerHook};
 
 #[cfg(test)]
 mod tests {
@@ -33,11 +31,11 @@ mod tests {
 
     use capnp::capability::Rc;
     use egregore_client::{
-        decode_log_record, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
-        rpc_end_cooldown, rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons,
-        rpc_polling_state, rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent,
-        rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs,
-        rpc_swarm_snapshot, rpc_trigger_wake,
+        decode_log_record, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_end_cooldown,
+        rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_open_terminal,
+        rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
+        rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot,
+        rpc_trigger_wake,
     };
     use egregore_contracts::swarm_capnp as sc;
     use egregore_contracts::{
@@ -329,7 +327,10 @@ mod tests {
                 })
                 .expect("batch"),
         );
-        let backend = Arc::new(super::SwarmStoreBackend::new(store));
+        let backend = Arc::new(
+            super::SwarmStoreBackend::new(store)
+                .with_terminal_hook(Arc::new(|agent| Ok(format!("terminal-of-{agent}")))),
+        );
         let handle =
             SwarmHandle { now_epoch_secs: Arc::new(|| 100_000), persistent: Some(backend), ..SwarmHandle::idle() };
         let observer_identity = super::AgentSwarmIdentity::archon(
@@ -355,8 +356,8 @@ mod tests {
             observer_self_close,
             observer_other_close_err,
             aeon_cross_close,
-            state_while_attached,
-            state_after_detach,
+            observer_open_err,
+            aeon_opened,
         ) = local
             .run_until(async {
                 let obs_srv = super::spawn_agent_swarm_uds_server(&observer_sock, handle.clone(), observer_identity)
@@ -439,14 +440,8 @@ mod tests {
                 rpc_set_mute(&aeon_svc, "delvetown", "noisy", MuteAction::Unmute, "").await.expect("unmute");
                 assert!(inspect.list_muted_peers("delvetown").expect("q2").is_empty());
 
-                drop(rpc_prepare_attach(&aeon_svc, "delvetown").await.expect("attach"));
-                let list_attached = rpc_list_archons(&aeon_svc).await.expect("list attached");
-                let state_while_attached =
-                    list_attached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
-                rpc_complete_attach(&aeon_svc, "delvetown").await.expect("complete attach");
-                let list_detached = rpc_list_archons(&aeon_svc).await.expect("list detached");
-                let state_after_detach =
-                    list_detached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
+                let observer_open_err = rpc_open_terminal(&obs_svc, "delvetown").await;
+                let aeon_opened = rpc_open_terminal(&aeon_svc, "delvetown").await;
                 let unknown_brief = rpc_set_briefing(&aeon_svc, "ghost", "focus", "nope", None).await;
 
                 drop(obs_svc);
@@ -473,8 +468,8 @@ mod tests {
                     observer_self_close,
                     observer_other_close_err,
                     aeon_cross_close,
-                    state_while_attached,
-                    state_after_detach,
+                    observer_open_err,
+                    aeon_opened,
                 )
             })
             .await;
@@ -497,8 +492,8 @@ mod tests {
         assert!(observer_self_close.is_ok());
         assert!(observer_other_close_err.is_err());
         assert!(aeon_cross_close.is_ok());
-        assert_eq!(state_while_attached, "attached");
-        assert_eq!(state_after_detach, "sleeping");
+        assert!(observer_open_err.is_err());
+        assert_eq!(aeon_opened.expect("the aeon opens it"), "terminal-of-delvetown");
         let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect final");
         let item1 = inspect.get_mailbox_item(&aeon_enqueue.1).expect("item1").expect("present");
         assert_eq!(item1.status, egregore_swarm_core::MailboxStatus::Dismissed);

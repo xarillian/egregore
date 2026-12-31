@@ -86,9 +86,9 @@ The content of such a file still needs an approval. The command gives the file a
 
 ## The archon sandbox
 
-Every configured archon runs in one sandbox, which `crates/swarm/runtime/src/sandbox/persistent.rs` builds. It has no setting that turns it off or picks another one. An archon that someone attached with `egregore archon attach` runs in the same sandbox. The aeon runs outside it.
+Every configured archon runs in one sandbox, which `crates/swarm/runtime/src/sandbox/persistent.rs` builds. It has no setting that turns it off or picks another one. The aeon runs outside it.
 
-The sandbox starts with `--new-session` and `--clearenv`, and passes on an explicit list of variables. Its tools act as the same identity as a servitor's (see [[Secrets]]). With `network = "none"`, it has no network.
+The sandbox starts with `--clearenv`, and passes on an explicit list of variables. It has no `--new-session`, because the harness would then not hear that its terminal changed size. A program in the sandbox can therefore type into the archon's terminal where the kernel allows the `TIOCSTI` call. Linux 6.2 and later refuse it when `sysctl dev.tty.legacy_tiocsti` is 0. Its tools act as the same identity as a servitor's (see [[Secrets]]). With `network = "none"`, it has no network.
 
 Later mounts cover earlier ones. The order is:
 
@@ -109,7 +109,7 @@ For an archon that a project defines, `read_only_paths` is the project's checkou
 
 A project that leaves `implement_in` loses its mounts at the archon's next launch. [[Archons]] describes how an archon gets a worktree.
 
-An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon has no terminal label and can have several worktrees, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.
+An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon can have several worktrees and its terminal has no label for them, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.
 
 ## Scopes and limits
 

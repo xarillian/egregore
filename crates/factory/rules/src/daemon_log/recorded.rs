@@ -13,8 +13,8 @@ use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
 use crate::ports::{
-    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StallOutcome,
-    StateStore, UsageLimitObservation,
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RepoId, StallOutcome, StateStore,
+    UsageLimitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -147,9 +147,7 @@ impl DaemonEvent<'_> {
             (pause.agent.harness.as_str(), pause.limit.resets_at)
         } else if let Self::AeonPausedAtUsageLimit { pause, .. } = self {
             (pause.harness.as_deref()?, pause.limit.resets_at)
-        } else if let Self::HarnessRateLimited { harness, cause: RefusalCause::UsageLimit, .. }
-        | Self::AeonModelRateLimited { harness, .. } = self
-        {
+        } else if let Self::HarnessRateLimited { harness, .. } | Self::AeonModelRateLimited { harness, .. } = self {
             (*harness, None)
         } else {
             return None;
@@ -461,7 +459,13 @@ impl DaemonEvent<'_> {
             }
             Self::ArchonSandboxReplaced { conflict, archon, paths } => {
                 let why = format!("its sandbox does not mount {} read-only", paths.join(", "));
-                pr(&conflict.repo, conflict.pr_number, "agent", format!("hibernated archon {archon}"), Some(why))
+                pr(
+                    &conflict.repo,
+                    conflict.pr_number,
+                    "agent",
+                    format!("closed the terminal of archon {archon}"),
+                    Some(why),
+                )
             }
             Self::CommentsMessaged { batch, terminal } => {
                 change(&batch.repo, batch_subject(batch), "told", agent_in(terminal), Some(comment_links(batch)))
@@ -519,7 +523,7 @@ impl DaemonEvent<'_> {
                 let why = format!("default branch CI failed in {failed_run_url}");
                 change(repo, "dispatch".to_owned(), "state", "paused".to_owned(), Some(why))
             }
-            Self::HarnessRateLimited { harness, cooldown_ends_at, reason, cause: _ } => {
+            Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
                 let until = format!("until {}", local_time(*cooldown_ends_at));
                 daemon_change((*harness).to_owned(), "rate limit", until, Some((*reason).to_owned()))
             }

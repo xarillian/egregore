@@ -11,7 +11,7 @@
       "type": "integer"
     },
     "context_limit": {
-      "description": "Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.\nA `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a\nsmaller context window hands off at 80% of it.",
+      "description": "Context tokens at which the harness compacts the archon's session. A `[[role_slots]]` entry overrides it. Without\nit, the harness's `context_limit`, then 400,000.",
       "format": "uint64",
       "minimum": 0,
       "type": [
@@ -41,13 +41,6 @@
         "null"
       ]
     },
-    "idle_ttl_secs": {
-      "default": 3000,
-      "description": "Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).",
-      "format": "uint64",
-      "minimum": 0,
-      "type": "integer"
-    },
     "implement_in": {
       "default": [],
       "description": "Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there\nwith `egregore worktree create`, commits, and opens pull requests.",
@@ -57,7 +50,7 @@
       "type": "array"
     },
     "lifecycle": {
-      "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
+      "description": "Execution lifecycle: `on_demand` (a Herdr terminal that opens at the first wake). `resident` is reserved for\n`[aeon]`.",
       "oneOf": [
         {
           "const": "resident",
@@ -66,7 +59,7 @@
         },
         {
           "const": "on_demand",
-          "description": "Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.",
+          "description": "Runs in a Herdr terminal that opens at the first wake and stays open while the archon has nothing to do.",
           "type": "string"
         }
       ]
@@ -177,7 +170,7 @@
           },
           {
             "const": "swarm_control",
-            "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.",
+            "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and open terminals.",
             "type": "string"
           },
           {

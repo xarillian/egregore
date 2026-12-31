@@ -32,9 +32,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
-    HeadCi, IssueId, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer, StalledRun,
-    StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
+    PullRequestBranchState, RecordedPullRequest, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer,
+    StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -131,7 +131,7 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.mirrors.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
-    let recorded = load_records(projects, deps, resources)?;
+    let recorded = load_records(projects, deps, resources, &previous)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -172,6 +172,14 @@ pub fn observe_world(
     let diff = WorldDiff::compute(&previous, &snapshot);
     let mut ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
     let overlay = PassOverlay::default();
+    // Read before the mentions are addressed, since the answer decides which project's agent hears one.
+    if resources.includes(Resource::MentionedIssues) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let looked_up = read_after_ledger(&view, projects, &recorded, deps, policy, read_mentioned_issues)?;
+        for (world, looked_up) in snapshot.projects.iter_mut().zip(looked_up) {
+            world.mentioned_issues = looked_up;
+        }
+    }
     let addressed =
         mention_letters(&WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay });
     for (to, letter) in addressed {
@@ -197,13 +205,6 @@ pub fn observe_world(
         let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
         for (world, since) in snapshot.projects.iter_mut().zip(since) {
             world.failing_since = since;
-        }
-    }
-    if resources.includes(Resource::MentionedIssues) {
-        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        let looked_up = read_after_ledger(&view, projects, &recorded, deps, policy, read_mentioned_issues)?;
-        for (world, looked_up) in snapshot.projects.iter_mut().zip(looked_up) {
-            world.mentioned_issues = looked_up;
         }
     }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
@@ -362,7 +363,7 @@ fn read_failing_since(
     Observed::Fresh(since)
 }
 
-/// Reads whether each issue is closed that the operator mentioned and no agent works on.
+/// Reads the state of each issue whose mention waits for the tracker's answer.
 fn read_mentioned_issues(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
@@ -374,9 +375,11 @@ fn read_mentioned_issues(
     if mentioned.is_empty() {
         return Observed::Skipped;
     }
-    let looked_up = project.tracker.closed_issues_among(&mentioned).map(|closed| {
-        let state = |issue: &IssueId| {
-            if closed.contains(issue) { MentionedIssue::Closed } else { MentionedIssue::NotClosed }
+    let looked_up = project.tracker.issue_states_among(&mentioned).map(|states| {
+        let state = |issue: &IssueId| match states.get(issue) {
+            Some(IssueState::Closed) => MentionedIssue::Closed,
+            Some(IssueState::Open) => MentionedIssue::Open,
+            None => MentionedIssue::Unknown,
         };
         mentioned.iter().map(|issue| (issue.clone(), state(issue))).collect()
     });
@@ -390,6 +393,8 @@ struct LedgerRecords {
     /// Empty where review triage runs in CI.
     review_verdicts: ReviewVerdicts,
     archon_worktrees: Vec<ArchonWorktree>,
+    /// The pull requests an earlier daemon recorded as open. Empty once this daemon has a cursor for closed ones.
+    recorded_open_prs: Vec<RecordedPullRequest>,
 }
 
 /// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not
@@ -398,6 +403,7 @@ fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
+    previous: &BTreeMap<RepoId, ProjectMirrorState>,
 ) -> Result<Vec<LedgerRecords>> {
     let owned = if resources.includes(Resource::Worktrees) {
         deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?
@@ -416,6 +422,11 @@ fn load_records(
         if resources.includes(Resource::OpenPrs) && project.config.review.runs == ReviewRuns::Daemon {
             let verdicts = deps.ledger.review_verdicts(repo);
             records.review_verdicts = deps.check(Some(repo), "read stored review verdicts", verdicts)?;
+        }
+        let has_cursor = previous.get(repo).is_some_and(|state| state.closed_prs_cursor.is_some());
+        if resources.includes(Resource::ClosedPrs) && !has_cursor {
+            let open = deps.ledger.recorded_open_pull_requests(repo);
+            records.recorded_open_prs = deps.check(Some(repo), "read recorded pull requests", open)?;
         }
         recorded.push(records);
     }
@@ -454,6 +465,24 @@ fn take_stored_verdicts(
     reviews
 }
 
+/// Lists the pull requests that closed since the last pass. The first pass has no last one, so it lists those that
+/// closed after the ledger `recorded` them as open. Any other close was acted on before the daemon stopped.
+fn read_closed_pull_requests(
+    forge: &dyn CodeForge,
+    cursor: Option<u64>,
+    recorded: &[RecordedPullRequest],
+) -> Result<Vec<ClosedPullRequest>> {
+    if let Some(since) = cursor {
+        return forge.list_closed_pull_requests(since);
+    }
+    let Some(since) = recorded.iter().map(|pr| pr.recorded_at).min() else {
+        return Ok(Vec::new());
+    };
+    let mut closed = forge.list_closed_pull_requests(since)?;
+    closed.retain(|pr| recorded.iter().any(|open| open.number == pr.number));
+    Ok(closed)
+}
+
 fn read_project(
     project: &ProjectHandle<'_>,
     machine_templates: Option<&Path>,
@@ -483,16 +512,10 @@ fn read_project(
         Observed::Fresh(_) | Observed::Failed(_) | Observed::Skipped => Observed::Skipped,
     };
 
-    let closed_prs = if resources.includes(Resource::ClosedPrs) {
-        match previous.and_then(|state| state.closed_prs_cursor) {
-            Some(since) => {
-                record_slice("list closed pull requests", project.forge.list_closed_pull_requests(since), &mut errors)
-            }
-            None => Observed::Fresh(Vec::new()),
-        }
-    } else {
-        Observed::Skipped
-    };
+    let closed_prs = read_slice(resources, Resource::ClosedPrs, "list closed pull requests", &mut errors, || {
+        let cursor = previous.and_then(|state| state.closed_prs_cursor);
+        read_closed_pull_requests(project.forge, cursor, &records.recorded_open_prs)
+    });
 
     let (checkouts, worktrees) = if resources.includes(Resource::Worktrees) {
         let checkouts = record_slice("list checkouts", worktrees.list_checkouts(&project.path), &mut errors);
@@ -1407,7 +1430,7 @@ pub(super) fn commit_activity(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Re
 /// finishes cleanly for each repo.
 ///
 /// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
-/// cursors so no comment or close event is skipped. `terminals` are the live terminals once the pass ends, so an agent
+/// cursors so no comment or close event is skipped. One without a closed pull request cursor gets its first. `terminals` are the live terminals once the pass ends, so an agent
 /// launched in it is saved as working and its later change is reported.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
@@ -1417,19 +1440,18 @@ pub(super) fn commit_mirror_state(
 ) -> Result<()> {
     let snapshot = view.snapshot;
     for project in &snapshot.projects {
-        if skipped_repos.contains(&project.repo) {
-            continue;
-        }
-        let (Some(open_prs), Some(closed_prs)) = (project.open_prs.as_ref(), project.closed_prs.as_ref()) else {
+        let prev = previous.get(&project.repo);
+        let read = (project.open_prs.as_ref(), project.closed_prs.as_ref());
+        let (Some(open_prs), Some(closed_prs), false) = (read.0, read.1, skipped_repos.contains(&project.repo)) else {
+            keep_first_closes(deps, snapshot, project, prev)?;
             continue;
         };
-        let prev = previous.get(&project.repo);
         let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
-        let closed_prs_cursor = Some(match max_closed_at {
-            Some(ts) => ts.saturating_add(1),
-            None => prev
-                .and_then(|s| s.closed_prs_cursor)
-                .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
+        let closed_prs_cursor = Some(match (prev.and_then(|s| s.closed_prs_cursor), max_closed_at) {
+            (Some(_), Some(ts)) => ts.saturating_add(1),
+            (Some(cursor), None) => cursor.max(snapshot.now_epoch_secs),
+            // The first pass left out closes it did not need, so a cursor at an old one would list them next time.
+            (None, _) => snapshot.now_epoch_secs,
         });
         let comments_cursor = next_comments_cursor(view, project, prev);
         let observed_prs = observed_prs(open_prs);
@@ -1444,8 +1466,8 @@ pub(super) fn commit_mirror_state(
 /// later label changes. A project whose open pull requests were not read keeps its observed PR states.
 ///
 /// The comment and closed pull request cursors hold, so the next pass still reads every comment and close since the last
-/// one. A project without a closed pull request cursor gets one at the time of this read, so a later read sees what
-/// closes from then on.
+/// one. A project without a closed pull request cursor gets one at the oldest close this read found, since no pass acted
+/// on it yet, or else at the time of this read. It gets none when its closed pull requests could not be read.
 pub(super) fn commit_observed_state(
     deps: &DaemonDeps<'_>,
     snapshot: &WorldSnapshot,
@@ -1459,13 +1481,40 @@ pub(super) fn commit_observed_state(
         };
         let state = ProjectMirrorState {
             comments_cursor: prev.and_then(|s| s.comments_cursor),
-            closed_prs_cursor: prev.and_then(|s| s.closed_prs_cursor).or(Some(snapshot.now_epoch_secs)),
+            closed_prs_cursor: prev
+                .and_then(|s| s.closed_prs_cursor)
+                .or_else(|| first_closed_prs_cursor(snapshot, project)),
             observed_prs,
             watched: watched_state(prev.and_then(|s| s.watched.as_ref()), project),
         };
         save_project_mirror(deps, &project.repo, &state)?;
     }
     Ok(())
+}
+
+/// Saves the first closed pull request cursor of a project that this pass did not finish, so that the next pass lists
+/// the same closes again. The ledger records them as closed already, so only the cursor still finds them.
+fn keep_first_closes(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    project: &ProjectWorld,
+    prev: Option<&ProjectMirrorState>,
+) -> Result<()> {
+    if prev.is_some_and(|state| state.closed_prs_cursor.is_some()) {
+        return Ok(());
+    }
+    let Some(cursor) = first_closed_prs_cursor(snapshot, project) else {
+        return Ok(());
+    };
+    let kept = prev.cloned().unwrap_or_default();
+    save_project_mirror(deps, &project.repo, &ProjectMirrorState { closed_prs_cursor: Some(cursor), ..kept })
+}
+
+/// Returns the oldest close that a read without a cursor found, or the time of the read when it found none. Returns
+/// `None` when the closed pull requests could not be read.
+fn first_closed_prs_cursor(snapshot: &WorldSnapshot, project: &ProjectWorld) -> Option<u64> {
+    let closed = project.closed_prs.as_ref()?;
+    Some(closed.iter().map(|pr| pr.closed_at_epoch_secs).min().unwrap_or(snapshot.now_epoch_secs))
 }
 
 fn observed_prs(open_prs: &[OpenPullRequest]) -> Vec<ObservedPr> {
@@ -1490,4 +1539,55 @@ fn next_comments_cursor(
     let now = view.snapshot.now_epoch_secs;
     let advanced = previous.map_or(now, |cursor| cursor.max(now));
     Some(view.pending_comment_floor(&project.repo).map_or(advanced, |floor| advanced.min(floor)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_factory_forge::github::GitHubAdapter;
+    use egregore_factory_rules::ports::{PullRequestObservation, StateStore as _};
+
+    use super::super::fakes::Fakes;
+    use super::*;
+
+    #[test]
+    fn a_project_with_a_closed_pull_request_cursor_does_not_read_the_recorded_pull_requests() {
+        // Setup
+        let fakes = Fakes::default();
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let open = PullRequestObservation {
+            number: 7,
+            issue: None,
+            title: "Load the manifest".to_owned(),
+            opened_at: None,
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        fakes.ledger.observe_pull_requests(&repo, &[open], &[], 900).expect("record");
+        let github = GitHubAdapter::with_urls(repo.clone(), "http://unused.test", "http://unused.test/graphql", "tok");
+        let project = ProjectHandle {
+            repo: repo.clone(),
+            path: PathBuf::from("/app"),
+            config: ProjectConfig::parse("").expect("config"),
+            tracker: &github,
+            forge: &github,
+        };
+        let read_after = |closed_prs_cursor| {
+            let state = ProjectMirrorState { closed_prs_cursor, ..ProjectMirrorState::default() };
+            let previous = BTreeMap::from([(repo.clone(), state)]);
+            let projects = std::slice::from_ref(&project);
+            let records = load_records(projects, &fakes.deps(), ResourceSet::DAEMON_PASS, &previous).expect("records");
+            records.iter().flat_map(|records| &records.recorded_open_prs).map(|pr| pr.number).collect::<Vec<_>>()
+        };
+
+        // Execute
+        let [without_cursor, with_cursor] = [None, Some(1_000)].map(read_after);
+
+        // Assert
+        assert_eq!(without_cursor, [7]);
+        assert_eq!(with_cursor, Vec::<u64>::new());
+    }
 }

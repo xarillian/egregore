@@ -19,10 +19,10 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend,
     ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore,
-    OverrideRecord, PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SentBackIssue,
-    SnagInput, SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict,
-    StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UsageLimitObservation,
-    WaitObservation,
+    OverrideRecord, PullRequestObservation, PullRequestOrigin, RecordedPullRequest, RepoId, Resolution, ReviewVerdicts,
+    SentBackIssue, SnagInput, SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore,
+    StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
+    UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1071,10 +1071,16 @@ impl StateStore for VerdictLedger {
     fn open_stalls(&self) -> Result<Vec<StalledRun>, Error> {
         Err(unused_ledger_method())
     }
+    fn record_resume_timeout(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
     fn record_resume_failure(&self, _: u64, _: &str) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
     fn record_stall_question(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_sent_back(&self, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
     fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
@@ -1116,6 +1122,9 @@ impl StateStore for VerdictLedger {
         Err(unused_ledger_method())
     }
     fn issues_read_until(&self, _: &RepoId, _: &str) -> Result<Option<u64>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn recorded_open_pull_requests(&self, _: &RepoId) -> Result<Vec<RecordedPullRequest>, Error> {
         Err(unused_ledger_method())
     }
     fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
