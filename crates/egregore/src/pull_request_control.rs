@@ -9,7 +9,7 @@ use std::time::Duration;
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::pull_request_control::{PullRequestAction, PullRequestChangeState, RecentPullRequestChange};
-use egregore_contracts::time::{as_ms, now_ms};
+use egregore_contracts::time::now_ms;
 use egregore_contracts::wire::pull_request_control::write_pull_request_change;
 use egregore_contracts::wire::{list_len, write_list};
 use egregore_factory_ledger::{SqliteLedger, StateReader};
@@ -223,7 +223,7 @@ impl PullRequestControl {
     }
 
     fn undo_time(&self) -> UndoTime {
-        UndoTime { from_ms: now_ms(), length_ms: as_ms((self.sources.swarm.undo_time)()) }
+        UndoTime::starting_now((self.sources.swarm.undo_time)())
     }
 
     /// Returns what `done` holds, or logs its error, which no caller waits for.
