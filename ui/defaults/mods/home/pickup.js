@@ -66,11 +66,15 @@ export function people(pickup) {
   return [...DEFAULT_ASSIGNEES, ...users].map((id) => ({ id, name: PEOPLE[id] ?? id, isUser: !(id in PEOPLE) }));
 }
 
-// The table that takes every issue, or the one that takes none until it gets a condition.
-export function everything(pickup, isOn) {
-  const { assignee } = pickup;
-  return { ...(assignee && { assignee }), ...(isOn && { unfiltered: true }) };
-}
+// The table that takes every issue, or the conditions of `before`, with who an issue is assigned to in `pickup`.
+export const everything = (pickup, isOn, before = {}) =>
+  withKey(isOn ? { unfiltered: true } : before, "assignee", pickup.assignee ?? []);
+
+const SEARCHES = { github: 'milestone:"v2"', gitlab: "milestone=v2", forgejo: "milestones=v2", linear: '{"estimate": {"eq": 3}}' };
+const PROJECTS = { github: "owner/number", linear: "Project name" };
+
+// What the empty text box of a condition shows: a value that the parser takes for this tracker.
+export const exampleOf = (key, tracker) => ({ raw: SEARCHES, project: PROJECTS })[key][tracker] ?? "";
 
 // The labels that a filter can still name. The priorities have a row of their own.
 export function labelsLeft(labels, pickup, priorities) {

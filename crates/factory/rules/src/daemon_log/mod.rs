@@ -40,6 +40,8 @@ pub enum RefusedArchons {
     Kept,
     /// None runs, because the machine config no longer allows the ones from before the change either.
     Stopped,
+    /// None runs, because the daemon never read a valid set, such as from a project that a reload adds.
+    NotStarted,
 }
 
 #[derive(Debug)]

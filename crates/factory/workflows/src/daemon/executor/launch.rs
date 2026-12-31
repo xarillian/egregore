@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentSignature};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{
-    EffectKey, EffectKind, LaunchIntent, MessagePurpose, ReplacedWork, SpecDenial, StackOutcome, WithdrawalCause,
-    issue_subject,
+    EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, ReplacedWork, SpecDenial, StackOutcome,
+    WithdrawalCause, issue_subject,
 };
 use egregore_factory_rules::daemon::reconciler::BoardMail;
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
@@ -36,6 +36,7 @@ use crate::servitor::Servitor;
 impl Executor<'_> {
     pub(super) fn launch_agent(
         &self,
+        intent: &Intent,
         launch: &LaunchIntent,
         snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
@@ -143,10 +144,9 @@ impl Executor<'_> {
         {
             self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: &role })?;
         }
-        if overlay.harnesses_not_starting.contains(&spec.harness) {
-            // A harness that hangs uses up its whole start timeout, so try it once in each pass.
-            let error = Error::Config(format!("{} did not start an earlier agent of this pass in time", spec.harness));
-            return Err(Failure { call: "launch agent", error });
+        // Making the worktree and the prompt can take long enough for the operator to change their mind.
+        if self.is_overruled(intent, overlay)? {
+            return Ok(Applied::Overruled);
         }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
@@ -159,8 +159,11 @@ impl Executor<'_> {
                 return self.cool_down(&spec.harness, &reason, overlay, summary);
             }
             LaunchOutcome::NotStarted { reason } => {
+                // A harness that hangs uses up its whole start timeout, so launch nothing more on it in this pass.
                 overlay.fail_start(&spec.harness);
-                return Err(Failure { call: "launch agent", error: Error::Config(reason) });
+                let error = &Error::Config(reason);
+                self.log(&DaemonEvent::CallFailed { repo: Some(&spec.repo), call: "launch agent", error })?;
+                return Ok(Applied::NotStarted);
             }
             LaunchOutcome::NotResumed { reason, cause } => {
                 return self.follow_failed_resume(launch, &reason, cause, overlay);

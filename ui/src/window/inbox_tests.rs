@@ -1084,6 +1084,43 @@ fn inbox_wheel(cx: &mut gpui::TestAppContext) {
     assert!(pin.top() > px(0.) && drawn(cx, "pin-thr-2").is_none(), "there is no item before the first");
 }
 
+#[test]
+fn a_second_swipe_leaves_a_long_item_while_the_momentum_of_the_first_still_arrives() {
+    with_a_runtime_dir("inbox_second_swipe");
+}
+
+#[gpui::test]
+fn inbox_second_swipe(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    if !running_alone("inbox_second_swipe") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_inbox(cx, long_note_first());
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+    let position = once_drawn(cx, "inbox-item").center();
+    let touch = |cx: &mut gpui::VisualTestContext, touch_phase: TouchPhase, delta: f32| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(delta)));
+        cx.simulate_event(ScrollEvent { position, delta, touch_phase, ..Default::default() });
+        frame_after(cx, 0);
+    };
+
+    // Execute
+    for (touch_phase, delta) in [(TouchPhase::Started, -5000.), (TouchPhase::Ended, 0.), (TouchPhase::Moved, -200.)] {
+        touch(cx, touch_phase, delta);
+    }
+    let after_one = drawn(cx, "pin-thr-2");
+    for (touch_phase, delta) in [(TouchPhase::Started, -200.), (TouchPhase::Ended, 0.)] {
+        touch(cx, touch_phase, delta);
+    }
+    slide_to_rest(cx);
+
+    // Assert
+    assert_eq!(after_one, None);
+    assert!(drawn(cx, "pin-thr-2").is_some());
+}
+
 /// Three notes, of which the first is longer than the page.
 fn long_note_first() -> Vec<FakeThread> {
     let mut threads = three_notes();

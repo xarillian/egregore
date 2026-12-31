@@ -208,7 +208,7 @@ impl Keyed for HarnessPoolEntry {
 impl HarnessPoolEntry {
     /// Returns whether the harness has a slot by day or by night. One without any is turned off.
     #[must_use]
-    pub const fn has_slots(&self) -> bool {
+    pub(crate) const fn has_slots(&self) -> bool {
         crate::roles::has_slots(self.daytime_slots, self.nighttime_slots)
     }
 

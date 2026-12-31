@@ -51,8 +51,10 @@ export default class Config extends SettingsPage {
         const { root, project } = await projectAt(folder);
         this.v.put({ path: this.v.livePlace(null).path, key: ["projects", project, "path"], value: root });
         if (await readTextFile(`${root}/.agents/egregore.toml`) === null) this.v.put({ path: `${root}/.agents/egregore.toml`, text: "" });
-        this.changed(cx);
-        this.go(project, HOME.project);
+        this.savebar.dismiss();
+        // The page can show a project once a preview has read it.
+        await this.savebar.ask();
+        if (this.v.place(project)) this.go(project, HOME.project);
       } catch (error) {
         this.savebar.error = error.message;
       }

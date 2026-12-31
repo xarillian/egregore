@@ -539,7 +539,7 @@ fn the_count_and_the_choices_read_every_page() -> TestResult {
 fn the_choices_hold_each_label_and_creator_of_the_open_issues_once() -> TestResult {
     let expected = [
         (Tracker::GitHub, vec!["agent", "later", "p1"], vec!["Backlog", "Todo", "In progress", "In review"]),
-        (Tracker::GitLab, vec!["agent", "egregore:implementation", "later", "p1"], vec![]),
+        (Tracker::GitLab, vec!["agent", "later", "p1"], vec![]),
         (Tracker::Linear, vec!["agent", "later"], vec!["Todo", "In Progress"]),
     ];
     for (tracker, labels, statuses) in expected {

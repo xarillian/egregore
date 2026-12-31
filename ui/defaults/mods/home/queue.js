@@ -70,11 +70,26 @@ export function emptyText({ tab, find }) {
   return tab === "all" ? "The queue is empty here. Add an issue or widen the filter." : "Nothing here.";
 }
 
-// What the first item of the Inbox says in one paragraph: of its text, or else of what it asks.
-export function firstParagraph(body, attachment) {
+// Returns the parts of a Markdown text between its empty lines. An empty line in a code block does not end a part.
+function paragraphs(body) {
+  const parts = [[]];
+  let fence = null;
+  for (const line of body.split("\n")) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!fence) fence = mark ?? null;
+    else if (mark?.startsWith(fence)) fence = null;
+    if (fence || line.trim()) parts.at(-1).push(line);
+    else parts.push([]);
+  }
+  return parts.map((lines) => lines.join("\n"));
+}
+
+// What the first item of the Inbox says in one paragraph: the question that its buttons answer when its title is another
+// text, or else the start of its body, or else what it asks.
+export function firstParagraph(title, body, attachment) {
+  if (attachment?.kind === "poll" && attachment.question !== title) return attachment.question;
   const withoutHeadings = (part) => part.trim().replace(/^(#{1,6}\s.*(\n|$))+/, "").trim();
-  const paragraph = body.split(/\n\s*\n/).map(withoutHeadings).find(Boolean);
+  const paragraph = paragraphs(body).map(withoutHeadings).find(Boolean);
   if (paragraph) return paragraph;
-  if (!attachment) return "";
-  return attachment.files?.[0]?.reason ?? attachment.question ?? (attachment.kind === "note" ? attachment.text : null) ?? "";
+  return attachment?.files?.[0]?.reason ?? (attachment?.kind === "note" ? attachment.text : "");
 }

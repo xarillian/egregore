@@ -616,6 +616,43 @@ fn config_page_warns_about_the_filter(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_project_that_is_added_is_shown_and_takes_no_filter_until_it_is_saved() {
+    with_a_config_page("config_page_adds_a_project");
+}
+
+#[gpui::test]
+fn config_page_adds_a_project(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_adds_a_project") {
+        return;
+    }
+    // Setup
+    let folder = config_home().join("other");
+    std::fs::create_dir_all(&folder).unwrap();
+    page_git(&folder, &["init", "--quiet"]);
+    page_git(&folder, &["remote", "add", "origin", "https://github.com/acme/other.git"]);
+    let machine = page_file("egregore/config.toml");
+    let mut page = ConfigPage::open(cx, "app");
+    page.press("place-global");
+    // Only a project has protected files, so only a project lists their page.
+    page.until("the page of this computer", |page| page.bounds("page-guard").is_none());
+
+    // Execute
+    page.press("add-project");
+    page.until("the folder dialog", |page| page.cx.did_prompt_for_paths());
+    page.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+
+    // Assert
+    page.until("the tab of the new project", |page| page.bounds("place-acme/other").is_some());
+    page.until("the page of the new project", |page| page.bounds("page-guard").is_some());
+    page.shows("2 changes");
+    page.go("acme/other", "flow");
+    page.until("why it takes no filter", |page| page.bounds("filter-unsaved").is_some());
+    assert!(page.bounds("open-filter").is_none());
+    assert_eq!(page_file("egregore/config.toml"), machine);
+    assert!(!folder.join(".agents").exists());
+}
+
+#[test]
 fn harnesses_take_slots_and_a_second_entry_for_a_role() {
     with_a_config_page("config_page_edits_harnesses");
 }

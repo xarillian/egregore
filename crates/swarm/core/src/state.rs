@@ -974,6 +974,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shared_memory_limit_reads_since_when_agents_are_at_it_until_they_are_below_it() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let before = state.memory_limit_since().expect("before");
+
+        // Execute
+        state.set_memory_limit_since(Some(900)).expect("at the limit");
+        let at_limit = state.memory_limit_since().expect("at the limit");
+        state.set_memory_limit_since(None).expect("below it");
+
+        // Assert
+        assert_eq!((before, at_limit), (None, Some(900)));
+        assert_eq!(state.memory_limit_since().expect("below it"), None);
+    }
+
+    #[test]
     fn a_resume_while_already_polling_changes_the_polling_mark() {
         // Setup
         let state = InMemorySwarmState::new();

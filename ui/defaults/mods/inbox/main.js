@@ -27,6 +27,7 @@ const HISTORY = "history";
 const FEED = "inbox-feed";
 // Where the `undo` mod tells which thread it took a reminder off.
 const REMINDER_UNDONE = "inbox.reminder_undone";
+// As `GESTURE_END` of the `SnapScroll` that holds the feed, so that both take the same events as one gesture.
 const GESTURE_ENDS = 150;
 const TICK = 250;
 const MERGED_ROWS = 14;
@@ -142,7 +143,8 @@ class InboxPage extends AnsweringPage {
     this.readAnswers(now);
     const placed = placeWork(listedThreads(this.threads, this.held), listedWork(this.work));
     this.reminded = remindedThreads(this.threads, this.held);
-    this.follow(placed.map(({ id }) => id), now);
+    // Before the first answer of the daemon, the list is not known to be empty.
+    if (this.ready || this.destination) this.follow(placed.map(({ id }) => id), now);
     this.followReminders(now);
     this.followFeed();
     if (!this.isMoving) this.placeNeighbors(this.nearItems());
@@ -330,11 +332,13 @@ class InboxPage extends AnsweringPage {
     cx.notify();
   }
 
-  // Notes where an item stands before it scrolls. A notch counts by itself, and a gesture as a whole.
+  // Notes where an item stands before it scrolls. A notch counts by itself, and a gesture as a whole. A second swipe can
+  // begin while the momentum of the first still arrives.
   beforeWheel(id, event) {
     const now = Date.now();
     const isNotch = Math.abs(event.delta_lines?.y ?? 0) >= 1;
-    const { atTop, atEnd } = isNotch || now - this.gesture.last >= GESTURE_ENDS ? this.scrollState(id) : this.gesture;
+    const begins = isNotch || event.touch_phase === "started" || now - this.gesture.last >= GESTURE_ENDS;
+    const { atTop, atEnd } = begins ? this.scrollState(id) : this.gesture;
     this.gesture = { last: now, atTop, atEnd };
   }
 

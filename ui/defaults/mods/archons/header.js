@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { archons, daemon, openArchonTerminal, wakeArchon } from "egregore";
 import { notify, panes, run, terminals } from "herdr";
-import { archonMark } from "./list.js";
+import { archonMark, archonsNow } from "./list.js";
 import { approve, needsApproval } from "./rows.js";
 import { isAwake, sessionRefusal, status, terminalOf, wakeRefusal } from "./states.js";
 
@@ -49,7 +49,7 @@ export class Header {
       return [this.button("archon-session", "Open session", () => showTerminal(terminal.address), terminal ? null : "The aeon is not running")];
     }
     if (archon.isNew) return [];
-    const refusal = terminalOf(terminals(), archon) ? null : sessionRefusal(archon, read);
+    const refusal = terminalOf(read.terminals, archon) ? null : sessionRefusal(archon, read);
     const open = cx => cx.spawn(cx => openSession(archon, cx).catch(failed(`Could not open the session of ${archon.name}`)));
     return [
       this.button("archon-wake", "Wake now", () => { wakeArchon(archon.full_name).catch(failed(`Could not wake ${archon.name}`)); }, wakeRefusal(archon, read, pollingNow())),
@@ -75,7 +75,7 @@ export class Header {
 
   draw(archon) {
     const { t, v } = this.page;
-    const read = archons();
+    const read = archonsNow();
     const title = h_flex().w_full().mb(18).items_center().gap(12)
       .when(!archon.isAeon, el => el.child(archonMark(t, isAwake(read, archon))))
       .child(div().text_size(30).line_height(1.1).font_semibold().child(archon.name))

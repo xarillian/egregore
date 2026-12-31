@@ -4,9 +4,10 @@ use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::Step;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon::world::{ISSUE_LABEL, is_busy_status};
+use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::ports::{
-    HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
-    SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
+    HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueState, IssueTriageGate,
+    LedgerStore as _, SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
@@ -252,6 +253,24 @@ fn a_held_pull_request_merges_only_after_the_undo_time_of_its_release() -> TestR
 }
 
 #[test]
+fn a_held_pull_request_does_not_merge_after_its_issue_closes() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MERGES)?;
+    factory.app.open_pull_request(8, 40);
+    factory.app.forge.approve(8);
+    choose(&factory, 40, IssueAction::Hold, 900)?;
+    factory.app.tracker.update(40, IssueState::Closed, 950);
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_100)?;
+
+    // Assert
+    assert_eq!(merges(&factory), 0);
+    Ok(())
+}
+
+#[test]
 fn a_start_waits_while_the_daemon_is_paused_and_says_so_until_play() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
@@ -292,7 +311,7 @@ fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it(
         factory.app.file(42, "Load the manifest");
         factory.app.file(43, "Draw the graph");
         let act = || drop(choose(&factory, 43, action, 900).expect("choose"));
-        let log = ActsOnceDue { is_due: &|| !launched(&factory).is_empty(), act: &act };
+        let log = ActsOnceDue { is_due: &|_| !launched(&factory).is_empty(), act: &act };
         let deps = DaemonDeps { log: &log, ..factory.deps() };
 
         // Execute
@@ -305,6 +324,27 @@ fn a_choice_made_during_a_pass_stops_the_launch_that_the_pass_planned_before_it(
 }
 
 #[test]
+fn a_choice_made_while_the_daemon_prepares_a_launch_keeps_the_agent_from_starting() -> TestResult {
+    for action in [IssueAction::RemoveFromQueue, IssueAction::Pause] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        let is_ready = |event: &DaemonEvent<'_>| matches!(event, DaemonEvent::RoleWithoutContext { .. });
+        let act = || drop(choose(&factory, 42, action, 900).expect("choose"));
+        let log = ActsOnceDue { is_due: &is_ready, act: &act };
+        let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+        // Execute
+        run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+        // Assert
+        assert_eq!(factory.ledger.chosen_issues()?.len(), 1, "the operator chose during the pass");
+        assert_eq!(launched(&factory), Vec::<String>::new(), "{action:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_hold_made_during_a_pass_stops_the_merge_that_the_pass_planned_before_it() -> TestResult {
     // Setup
     let factory = Factory::new("", MERGES)?;
@@ -312,7 +352,7 @@ fn a_hold_made_during_a_pass_stops_the_merge_that_the_pass_planned_before_it() -
     factory.app.forge.approve(8);
     factory.app.file(42, "Load the manifest");
     let act = || drop(choose(&factory, 40, IssueAction::Hold, 900).expect("hold"));
-    let log = ActsOnceDue { is_due: &|| true, act: &act };
+    let log = ActsOnceDue { is_due: &|_| true, act: &act };
     let deps = DaemonDeps { log: &log, ..factory.deps() };
 
     // Execute

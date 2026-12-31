@@ -306,6 +306,76 @@ fn home_opens_thread(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_text_of_an_issue_whose_pull_request_is_held_opens_the_inbox_at_it() {
+    with_a_runtime_dir("home_opens_held");
+}
+
+#[gpui::test]
+fn home_opens_held(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_opens_held") {
+        return;
+    }
+    // Setup
+    let waiting = waiting_with(queued(528, Step::PullRequest), "held_by_review_triage");
+    let (view, daemon, cx) = open_home(cx, vec![waiting], vec![note_thread("thr-1")]);
+    let issue = Some("acme/egregore#528".to_owned());
+    daemon.answers().for_operator = Some(vec![WorkForOperator { issue, ..held_pull_request() }]);
+
+    // Execute
+    click(cx, "queue-thread-acme/egregore#528");
+
+    // Assert
+    once_current(cx, "pr-12");
+    once_tab_named(&view, cx, "Inbox");
+}
+
+#[test]
+fn a_thread_is_answered_while_the_queue_cannot_be_read() {
+    with_a_runtime_dir("home_answers_without_queue");
+}
+
+#[gpui::test]
+fn home_answers_without_queue(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_answers_without_queue") {
+        return;
+    }
+    // Setup: the factory has not read its projects.
+    let daemon = inbox_daemon(vec![note_thread("thr-1")]);
+    let (_view, cx) = open_inbox_page(cx, "Home");
+    once_drawn(cx, "home-error");
+
+    // Execute
+    click_answer(cx, "first-att-thr-1-0");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-1", "ack", None, "")]);
+    assert!(drawn(cx, "queue-empty").is_none());
+}
+
+#[test]
+fn the_first_item_says_why_its_thread_cannot_be_read() {
+    with_a_runtime_dir("home_unread_thread");
+}
+
+#[gpui::test]
+fn home_unread_thread(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_unread_thread") {
+        return;
+    }
+    // Setup
+    let daemon = inbox_daemon(vec![note_thread("thr-1")]);
+    serve_queue(&daemon, two_queued());
+    daemon.answers().unread = Some("it has an unknown attachment".into());
+
+    // Execute
+    let (view, cx) = open_inbox_page(cx, "Home");
+
+    // Assert
+    once_drawn(cx, "first-error");
+    once_shown(&view, cx, "it has an unknown attachment");
+}
+
+#[test]
 fn refusing_a_spec_on_home_asks_for_the_reason_in_the_inbox() {
     with_a_runtime_dir("home_refuses_spec");
 }
@@ -396,17 +466,30 @@ fn home_graph(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let items = vec![queued(528, Step::Queued), queued(530, Step::Queued), of_web(queued(7, Step::Queued))];
-    let (_view, daemon, cx) = open_home(cx, items, Vec::new());
-    daemon.answers().graphs = vec![blocking_graph(), graph_of("acme/web")];
+    let (view, daemon, cx) = open_home(cx, items, Vec::new());
+    daemon.answers().unread = Some("the tracker is down".into());
     click(cx, "queue-tab-review");
     once_drawn(cx, "queue-empty");
 
-    // Execute and assert: the boxes, with a blocker on the left of what it blocks.
+    // Execute and assert: why there is no graph.
     click(cx, "queue-graph");
+    once_shown(&view, cx, "cannot be read: ");
+    once_shown(&view, cx, "the tracker is down");
+
+    // Execute and assert: the boxes, with a blocker on the left of what it blocks, and a short key for another project.
+    let mut graph = blocking_graph();
+    let far = "acme/far#9".to_owned();
+    let membership = NodeMembership::Outside;
+    graph.nodes.push(GraphNode { label: far.clone(), key: far, membership, url: None, ..graph.nodes[0].clone() });
+    graph.edges.push(GraphEdge { from_index: 3, to_index: 2, course: EdgeCourse::Forward });
+    daemon.answers().graphs = vec![graph, graph_of("acme/web")];
+    daemon.answers().unread = None;
     let [outside, blocker, blocked] = ["520", "528", "530"].map(|n| once_drawn(cx, &format!("graph-box-acme/egregore#{n}")));
     assert!(outside.left() < blocker.left() && blocker.left() < blocked.left());
     once_drawn(cx, "graph-loose-acme/web#7");
     assert!(drawn(cx, "home-aeon").is_none());
+    let text = text_of_the_mods(&view, cx);
+    assert!(text.contains("far#9, not in the queue") && !text.contains("acme/far#9, not in the queue"));
 
     // Execute and assert: a blocker outside the queue opens its web page.
     click(cx, "graph-acme/egregore#520");

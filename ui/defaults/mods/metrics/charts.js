@@ -12,6 +12,8 @@ const ROW_HEIGHT = 30;
 const TABLE_HEIGHT = 420;
 const CUT_WIDE = 16;
 const CUT = 10;
+// A grid draws each of its cells, and the page has 50 ms for a draw. The rows hold a range of 30 days.
+const GRID = { rows: 30, columns: 16 };
 // About the width of a character of the page's text, for columns that must be as wide in the head as in the rows.
 const LETTER = 7.6;
 const WIDEST = 380;
@@ -190,14 +192,20 @@ export class Charts {
     const lines = names.length ? names.map(({ hue }, i) => ({ hue, values: list.map(({ parts }) => parts[i]) })) : [{ hue: 0, values: list.map(({ value }) => value) }];
     const axis = scale(Math.max(...lines.flatMap(({ values }) => values)));
     const drawn = lines.map(({ hue, values }) => globalThis.window.paint_path(linePath(values, axis.top), this.color(hue)).absolute().inset_0().size_full());
-    return [...this.legend(chart, names), this.plot(found, list, axis, [...drawn, this.slots(chart, found, list, slot => slot)]).id(`line-${chart.id}`), ...this.more(found, list)];
+    // A value below 0 is under the plot, where the next chart is.
+    const inside = div().absolute().inset_0().overflow_hidden().children(drawn);
+    return [...this.legend(chart, names), this.plot(found, list, axis, [inside, this.slots(chart, found, list, slot => slot)]).id(`line-${chart.id}`), ...this.more(found, list)];
   }
 
   grid(chart, found) {
     const { t, page } = this;
     const { shaped } = found;
-    const used = shaped.names.map((_, i) => i).filter(i => shaped.list.some(({ parts }) => parts[i]));
-    const rows = shaped.list.filter(({ value }) => value);
+    const allUsed = shaped.names.map((_, i) => i).filter(i => shaped.list.some(({ parts }) => parts[i]));
+    const used = allUsed.slice(0, GRID.columns);
+    const allRows = shaped.list.filter(({ value }) => value);
+    const rows = shaped.by === "day" ? allRows.slice(-GRID.rows) : allRows.slice(0, GRID.rows);
+    const hidden = [[allRows.length - rows.length, "row"], [allUsed.length - used.length, "column"]].filter(([count]) => count)
+      .map(([count, unit]) => `${count} more ${unit}${count === 1 ? "" : "s"}`);
     const top = Math.max(...rows.flatMap(({ parts }) => parts), 0);
     const name = key => nameOf(found, key, false);
     const first = widthOf(rows.map(({ key }) => name(key)));
@@ -212,7 +220,8 @@ export class Charts {
     const head = h_flex().w_full().gap(2).items_end().text_size(14).text_color(t.muted).font_medium().child(div().w(first).flex_none())
       .children(used.map(i => column(i).px(8).py(4).text_right().child(shaped.names[i].label)));
     return [div().id(`grid-${chart.id}`).mt(10).w_full().overflow_x_scroll().child(v_flex().w_full().min_w(first + used.reduce((sum, i) => sum + widths[i] + 2, 0)).gap(2).child(head)
-      .children(rows.map(item => h_flex().w_full().gap(2).child(div().w(first).flex_none().py(4).pr(8).truncate().child(name(item.key))).children(used.map(i => cell(item, i))))))];
+      .children(rows.map(item => h_flex().w_full().gap(2).child(div().w(first).flex_none().py(4).pr(8).truncate().child(name(item.key))).children(used.map(i => cell(item, i)))))),
+      ...(hidden.length ? [this.quiet(`${hidden.join(" and ")} in the table`)] : [])];
   }
 
   table(chart, found) {

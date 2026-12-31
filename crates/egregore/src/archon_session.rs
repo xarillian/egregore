@@ -226,8 +226,10 @@ pub(crate) struct WatchedTurn<'a> {
     pub(crate) terminal: Option<&'a ArchonTerminal>,
     pub(crate) fired_at: u64,
     pub(crate) start: WakeStart,
-    /// When the archon's transcript last got an entry.
+    /// When the archon's transcript last got an entry that this daemon read.
     pub(crate) last_entry: Option<u64>,
+    /// When this daemon first looked at the archons. It does not know what happened in the terminal before.
+    pub(crate) watched_since: u64,
     /// How long the archon may do nothing before its turn counts as stalled.
     pub(crate) stall_secs: u64,
 }
@@ -264,7 +266,7 @@ impl WatchedTurn<'_> {
                 return TurnProgress::Ended;
             }
         }
-        let acted_at = state_since.max(self.fired_at).max(self.last_entry.unwrap_or(0));
+        let acted_at = state_since.max(self.fired_at).max(self.last_entry.unwrap_or(0)).max(self.watched_since);
         if terminal.state == "blocked" || now_secs < acted_at.saturating_add(self.stall_secs) {
             return TurnProgress::Running;
         }

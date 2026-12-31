@@ -334,6 +334,26 @@ fn a_restarted_daemon_settles_the_wake_in_the_terminal_it_finds_and_sends_the_ne
 }
 
 #[test]
+fn a_restarted_daemon_gives_a_long_turn_a_whole_stall_time_before_it_counts_as_stalled() {
+    // Setup: the harness stalls after 10 minutes, and a turn after twice that.
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.wake("herald", "a long errand", NOW);
+    herdr.show("herald", ("working", 0, NOW), &prompt_box(""));
+    herdr.runner = runner_in(&herdr.dir, herdr.manual_wakes.clone());
+    herdr.runtime_state = InMemorySwarmState::new();
+    let restarted_at = NOW + 3_600;
+
+    // Execute
+    let at_the_start = herdr.settle(restarted_at);
+    let before_the_limit = herdr.settle(restarted_at + 1_199);
+    let at_the_limit = herdr.settle(restarted_at + 1_200);
+
+    // Assert
+    assert_eq!((settled(&at_the_start), settled(&before_the_limit)), (Vec::new(), Vec::new()));
+    assert!(matches!(settled(&at_the_limit)[..], [("herald", BatchOutcome::Failed, Some(_))]), "{at_the_limit:?}");
+}
+
+#[test]
 fn a_paused_daemon_wakes_its_archons_and_a_stopped_one_only_settles_their_turns() {
     // Setup
     let mut herdr = Terminals::of("[archons.herald]\n");
@@ -755,6 +775,26 @@ fn opening_the_terminal_of_an_archon_starts_one_that_waits_and_later_finds_it() 
     assert!(!start.contains("egregore-wake"), "{start}");
     assert!(herdr.store.recent_batches("herald", 1).expect("batches").is_empty());
     assert_eq!(herdr.store.get_agent("herald").expect("read").expect("herald").state, ArchonState::Sleeping);
+}
+
+#[test]
+fn a_terminal_that_closes_in_a_turn_opens_again_only_once_its_wake_is_settled() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.wake("herald", "errand", NOW);
+    fs::remove_dir_all(herdr.dir.path.join("herald")).expect("close the terminal");
+    let open = |herdr: &mut Terminals, now| {
+        herdr.with_services(|runner, services| runner.open_terminal(services, "herald", now)).expect("open")
+    };
+
+    // Execute
+    let before = open(&mut herdr, NOW + 10);
+    let ended = herdr.settle(NOW + 12);
+    let after = open(&mut herdr, NOW + 12);
+
+    // Assert
+    assert!(matches!(settled(&ended)[..], [("herald", BatchOutcome::Failed, Some(_))]), "{ended:?}");
+    assert_eq!((before, after), (None, Some("herald".to_owned())));
 }
 
 #[test]

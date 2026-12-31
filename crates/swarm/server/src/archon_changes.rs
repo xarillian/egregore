@@ -148,10 +148,10 @@ impl ArchonChanges {
                 off_thread(move || backend.trigger_wake(&change.agent, WAKE_REASON, WakeSource::Exempt)).await
             }
             ArchonAct::Message { .. } => {
-                // The mailbox counts whole seconds, so wait until the message is due before asking for the pass.
+                // The mailbox counts whole seconds, so wait until the message is due.
                 let due_ms = undo.over_at_secs().saturating_mul(1_000);
                 tokio::time::sleep(Duration::from_millis(due_ms.saturating_sub(now_ms()))).await;
-                self.handle.request_pass()
+                (self.handle.wake_due_archons)()
             }
             ArchonAct::Dismiss { .. } => Ok(()),
         }
@@ -165,6 +165,7 @@ pub(crate) async fn off_thread<T: Send + 'static>(call: impl FnOnce() -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -197,6 +198,8 @@ mod tests {
         handle: SwarmHandle,
         database: TempDatabase,
         woken: Arc<Mutex<Vec<(String, String, WakeSource)>>>,
+        /// How often the daemon was asked to look whether an archon is due.
+        looks: Arc<AtomicUsize>,
     }
 
     impl Daemon {
@@ -215,12 +218,18 @@ mod tests {
                     Ok(())
                 }))
                 .with_next_wake_hook(Arc::new(|_| Ok(Some(500))));
+            let looks = Arc::new(AtomicUsize::new(0));
+            let asked = Arc::clone(&looks);
             let handle = SwarmHandle {
                 persistent: Some(Arc::new(backend)),
                 undo_time: Arc::new(move || undo_time),
+                wake_due_archons: Arc::new(move || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
                 ..SwarmHandle::idle()
             };
-            Self { handle, database, woken }
+            Self { handle, database, woken, looks }
         }
 
         fn store(&self) -> SwarmStore {
@@ -303,15 +312,15 @@ mod tests {
         let sent_at = now_ms();
 
         // Execute
-        let (changes, passes) = daemon
+        let (changes, looks) = daemon
             .serve(async |service| {
                 let id = rpc_message_archon(&service, "herald", "Look at CI.").await.expect("message");
                 let changes = rpc_archon_activity(&service).await.expect("activity").1;
                 assert_eq!(changes.iter().map(|change| change.id).collect::<Vec<_>>(), [id]);
-                let early = daemon.handle.state.pass_requested().expect("early");
+                let early = daemon.looks.load(Ordering::SeqCst);
                 after_undo_time().await;
                 assert_too_late(rpc_undo_archon_change(&service, id).await);
-                (changes, [early, daemon.handle.state.pass_requested().expect("due")])
+                (changes, [early, daemon.looks.load(Ordering::SeqCst)])
             })
             .await;
 
@@ -319,7 +328,8 @@ mod tests {
         let undo_ends = changes[0].undo_until_ms;
         assert!(undo_ends >= sent_at + as_ms(UNDO_TIME), "{undo_ends}");
         assert_eq!((changes[0].kind, changes[0].undo_ms), (ArchonChangeKind::Message, 900));
-        assert_eq!(passes, [false, true]);
+        assert_eq!(looks, [0, 1]);
+        assert!(!daemon.handle.state.pass_requested().expect("passes"), "no project is read for a message");
         let mail = daemon.mail();
         assert_eq!((mail.len(), mail[0].title.as_str(), mail[0].body.as_str()), (1, MESSAGE_TITLE, "Look at CI."));
         assert_eq!((mail[0].peer_role, mail[0].priority), (Some(PeerRole::Operator), MailboxPriority::Waking));

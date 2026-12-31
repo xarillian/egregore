@@ -30,7 +30,8 @@ impl IssueStanding<'_> {
         let is_removed = self.chosen.is_some_and(|chosen| chosen.choice.is_removed());
         let has_begun = !matches!(self.step, None | Some(Step::Queued));
         match action {
-            IssueActionKind::Start => has_begun.then_some("egregore already started this issue."),
+            // A person can move an issue to a started stage too.
+            IssueActionKind::Start => has_begun.then_some("Work on this issue has already begun."),
             IssueActionKind::Pause if is_paused => Some("This issue is paused already."),
             IssueActionKind::Pause => {
                 let can_pause = self.agent == AgentPresence::Live || self.step == Some(Step::SpecReview);

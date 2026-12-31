@@ -1,6 +1,7 @@
 use egregore_factory_rules::ports::{
-    IssueAction, IssueChangeState, IssueChoice, IssueChoiceStore as _, IssueId, IssueState, IssueTriageGate, RepoId,
-    SlotGate, StartChoice, StateStore as _, TrackedIssue, UndoTime,
+    ClosedObservation, IssueAction, IssueChangeState, IssueChoice, IssueChoiceStore as _, IssueId, IssueState,
+    IssueTriageGate, PullRequestEnding, PullRequestObservation, RepoId, SlotGate, StartChoice, StateStore as _,
+    TrackedIssue, UndoTime,
 };
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -241,6 +242,10 @@ fn bringing_back_removed_issues_leaves_other_projects_and_each_undo_the_other_is
     assert_eq!(removed, [&(repo(), IssueId::GitHub(7)), &(other, IssueId::GitHub(7))]);
 }
 
+fn tracked(id: IssueId, state: IssueState) -> TrackedIssue {
+    TrackedIssue { id, title: "Fix it".to_owned(), state, opened_at: 100, closed_at: None, updated_at: 200 }
+}
+
 #[test]
 fn choices_survive_a_restart_until_the_issue_closes() {
     // Setup
@@ -252,21 +257,13 @@ fn choices_survive_a_restart_until_the_issue_closes() {
     }
     let ledger = SqliteLedger::open(&path).expect("ledger");
     let after_restart = StateReader::open(&path).expect("reader").chosen_issues().expect("choices");
-    let tracked = |state| TrackedIssue {
-        id: issue(),
-        title: "Fix it".to_owned(),
-        state,
-        opened_at: 100,
-        closed_at: None,
-        updated_at: 200,
-    };
-    ledger.observe_issues(&repo(), "github", &[tracked(IssueState::Open)]).expect("issues");
+    ledger.observe_issues(&repo(), "github", &[tracked(issue(), IssueState::Open)]).expect("issues");
     ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
     let while_open = choice(&ledger, &issue());
     let open = StateReader::open(&path).expect("reader").open_issues().expect("open issues");
 
     // Execute
-    ledger.observe_issues(&repo(), "github", &[tracked(IssueState::Closed)]).expect("issues");
+    ledger.observe_issues(&repo(), "github", &[tracked(issue(), IssueState::Closed)]).expect("issues");
     ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
 
     // Assert
@@ -274,6 +271,44 @@ fn choices_survive_a_restart_until_the_issue_closes() {
     assert!(while_open.added_at().is_some());
     assert_eq!(open, [OpenIssue { repo: repo(), issue: "#7".to_owned(), title: "Fix it".to_owned() }]);
     assert!(ledger.chosen_issues().expect("choices").is_empty());
+}
+
+#[test]
+fn a_hold_on_a_closed_issue_stays_until_its_pull_request_closes_too() {
+    for issue in [IssueId::GitHub(7), IssueId::Linear("OPS-7".to_owned())] {
+        // Setup
+        let ledger = ledger();
+        ledger.change_issue(&repo(), &issue, IssueAction::Hold, NOW).expect("hold");
+        ledger.observe_issues(&repo(), "tracker", &[tracked(issue.clone(), IssueState::Closed)]).expect("issues");
+        let open = PullRequestObservation {
+            number: 51,
+            issue: Some(issue.clone()),
+            title: "Fix it".to_owned(),
+            opened_at: None,
+            head_sha: "abc1234".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        ledger.observe_pull_requests(&repo(), &[open], &[], 300).expect("open pull request");
+
+        // Execute
+        ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
+        let while_open = choice(&ledger, &issue);
+        let merged = ClosedObservation {
+            number: 51,
+            ending: PullRequestEnding::Merged,
+            title: "Fix it".to_owned(),
+            url: "https://github.com/acme/app/pull/51".to_owned(),
+            ended_at: 400,
+        };
+        ledger.observe_pull_requests(&repo(), &[], &[merged], 400).expect("merged pull request");
+        ledger.drop_choices_of_closed_issues(&repo()).expect("drop");
+
+        // Assert
+        assert!(while_open.held_at.is_some(), "{issue}");
+        assert!(ledger.chosen_issues().expect("choices").is_empty(), "{issue}");
+    }
 }
 
 #[test]

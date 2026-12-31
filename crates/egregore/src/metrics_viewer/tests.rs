@@ -347,7 +347,9 @@ async fn an_unknown_name_is_answered_with_the_published_tables() {
     assert!(table.contains("no such table: token"), "{table}");
     assert!(column.contains("no such column: tokens.outputs"), "{column}");
     for refusal in [table, column] {
-        assert!(refusal.contains("\nusage_limits(time, harness, resets)"), "{refusal}");
+        let (reason, names) = refusal.split_once('\n').expect("the tables follow on lines of their own");
+        assert!(!reason.contains("published tables"), "the page shows the first line alone: {reason}");
+        assert!(names.contains("\nusage_limits(time, harness, resets)"), "{refusal}");
     }
     assert!(!function.contains("The published tables are:"), "an error about no name lists none: {function}");
 }

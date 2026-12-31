@@ -89,6 +89,7 @@ export class Editor {
       this.pauses++;
       if (this.sql.value() !== sqlOf(this.menus)) this.sql.set_value(sqlOf(this.menus));
     }
+    this.page.queries.retry();
     this.page.change(cx);
   }
 
