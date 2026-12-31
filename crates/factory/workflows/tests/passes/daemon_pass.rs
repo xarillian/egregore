@@ -204,6 +204,43 @@ fn a_run_ends_at_the_time_its_agent_finished() -> TestResult {
 }
 
 #[test]
+fn the_ledger_names_the_models_that_answered_the_implementing_and_the_repair_agent_of_an_issue() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let implementing = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let fingerprint = factory.herdr.fingerprint(&implementing).ok_or("no fingerprint")?;
+
+    // Execute
+    factory.runtime.answer_with("claude-opus-5-6", &implementing, 1_030);
+    factory.pass(1_060)?;
+    factory.runtime.answer_with("claude-sonnet-5-6", &implementing, 1_090);
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("egregore/issue-42", &fingerprint.marker());
+    factory.app.forge.finish_ci(&red());
+    factory.pass(1_120)?;
+    factory.herdr.close(&implementing);
+    factory.pass(10_000)?;
+    let repairing = factory.herdr.agent("repair").ok_or("no repair agent launched")?;
+    factory.runtime.answer_with("gemini-helium-high", &repairing, 10_030);
+    factory.pass(10_060)?;
+
+    // Assert
+    let models = state.query(
+        "SELECT stage, run_models.model FROM runs JOIN run_models ON run_models.run = runs.id
+         WHERE repo = 'acme/app' AND (issue = '#42' OR pull_request IN (
+             SELECT number FROM pull_requests WHERE pull_requests.repo = runs.repo AND pull_requests.issue = 42))
+         ORDER BY runs.id, run_models.model",
+    )?;
+    let expected =
+        [["implement", "claude-opus-5-6"], ["implement", "claude-sonnet-5-6"], ["repair", "gemini-helium-high"]];
+    assert_eq!(models.rows, expected);
+    Ok(())
+}
+
+#[test]
 fn a_repair_agent_is_launched_for_the_issue_of_the_branch_it_repairs() -> TestResult {
     // Setup
     let (factory, agent) = implementing("")?;

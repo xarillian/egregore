@@ -226,6 +226,9 @@ pub struct AgentReadings {
     pub pressure: BTreeMap<String, Vec<PressureSpan>>,
     /// The session that each agent started in. Subagents run in others.
     pub sessions: BTreeMap<String, AgentSession>,
+    /// The models that answered each agent, by the IDs in its transcripts, with the time of the newest request to each
+    /// (Unix epoch seconds). Those of its subagents are left out.
+    pub models: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// What an agent terminal showed when the daemon last saw the agent act.
