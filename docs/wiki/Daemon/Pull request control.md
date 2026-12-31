@@ -10,7 +10,7 @@ The operator can approve a held pull request, or send it back to its agent, with
 
 | Action | Effect once the undo time ends |
 |---|---|
-| Approve | The daemon posts an approving review on the forge in the operator's name, for the head that the window showed. It also takes the operator's own hold off. The approval counts like one that was made on the forge, so [[triage review\|review triage]] passes the head and the pull request merges as any other |
+| Approve | The daemon posts an approving review on the forge in the operator's name, for the head that the window showed. It also takes the operator's own hold off. The approval counts like one that was made on the forge, so [[triage review\|review triage]] passes the head and the pull request merges as any other. |
 | Send back | An agent gets the pull request, and its issue is at `implementation` until the agent answers. See [[#A pull request that was sent back]] |
 
 Both apply only after the undo time, `undo_secs` in the [[Machine config]]. Until then, nothing is on the forge. The pull request leaves the Inbox and Home at once, and Undo brings it back.
@@ -19,9 +19,11 @@ The daemon refuses a press, and says why, in these cases:
 
 - The pull request no longer waits, or it has another head than the one that the window showed.
 - **Approve:** egregore has no login of the operator, or not the right one. See [[#The operator's login]].
-- **Send back:** no agent can take the pull request, such as one from a fork or one that does not pass the [[Pickup filter]].
+- **Send back:** no agent can take the pull request, such as one from a fork, one that does not pass the [[Pickup filter]], one whose agent stopped on an error, or one that the operator keeps after its agent stalled.
 
 A pull request without an issue can be approved. It can be sent back only when an agent can take it by the rules in [[CI repair#Which pull requests are repaired]].
+
+An approval counts from the moment that the daemon posts it. One that is dismissed on the forge afterwards still counts for that head, until a push.
 
 ## When a change is not applied
 
@@ -36,7 +38,7 @@ An approval counts only when the maintainer makes it, so the daemon posts it wit
 | Forge | Login |
 |---|---|
 | GitHub, with `identity = "servitor"` | The operator's `GH_TOKEN` or `gh` login |
-| GitHub, with `identity = "operator"` | None. Agents use the operator's own login, so the window cannot approve there |
+| GitHub, with `identity = "operator"` | None. Agents use the operator's own login, so the window cannot approve there. **Remove the hold** in the **More** menu still takes off the operator's own hold |
 | GitLab | `GITLAB_OPERATOR_TOKEN` |
 | Forgejo | `FORGEJO_OPERATOR_TOKEN` |
 

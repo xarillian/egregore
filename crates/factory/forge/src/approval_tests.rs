@@ -33,6 +33,7 @@ fn an_approval_names_the_head_that_it_is_for() {
     let sent: Vec<(String, String, Value)> = server
         .requests()
         .into_iter()
+        .filter(|sent| sent.method == "POST")
         .map(|sent| (sent.method, sent.path, serde_json::from_str(&sent.body).expect("JSON body")))
         .collect();
     let post = |path: &str, body| ("POST".to_owned(), path.to_owned(), body);
@@ -67,7 +68,10 @@ fn a_refused_approval_gives_the_reason_of_the_forge_and_no_token() {
 fn a_gitlab_approval_of_a_head_that_moved_is_told_apart_from_a_refusal() {
     // Setup
     let answer = MockResponse::json(409, json!({ "message": "SHA does not match HEAD of source branch" }).to_string());
-    let server = MockHttpServer::with_handler(move |_| answer.clone()).expect("server");
+    let server = MockHttpServer::with_handler(move |request| {
+        if request.method == "GET" { MockResponse::json(200, "{}") } else { answer.clone() }
+    })
+    .expect("server");
     let [_, gitlab, _] = adapters(&server.base_url());
 
     // Execute
@@ -75,4 +79,27 @@ fn a_gitlab_approval_of_a_head_that_moved_is_told_apart_from_a_refusal() {
 
     // Assert
     assert_eq!(approved.expect("answered"), HeadGuarded::HeadMoved);
+}
+
+#[test]
+fn a_gitlab_approval_first_takes_back_the_one_that_the_same_login_gave_an_earlier_head() {
+    for (approved_by, expected) in [("Acme", vec!["unapprove", "approve"]), ("someone-else", vec!["approve"])] {
+        // Setup
+        let approvals = json!({ "approved_by": [{ "user": { "username": approved_by } }] }).to_string();
+        let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+            "/user" => MockResponse::json(200, json!({ "username": "acme" }).to_string()),
+            path if path.ends_with("/approvals") => MockResponse::json(200, approvals.clone()),
+            _ => MockResponse::json(201, "{}"),
+        })
+        .expect("server");
+        let [_, gitlab, _] = adapters(&server.base_url());
+
+        // Execute
+        let approved = gitlab.approve_pull_request(7, "abc").expect("approved");
+
+        // Assert
+        let posted = server.requests().into_iter().filter(|sent| sent.method == "POST");
+        let posted: Vec<_> = posted.filter_map(|sent| Some(sent.path.rsplit_once('/')?.1.to_owned())).collect();
+        assert_eq!((approved, posted), (HeadGuarded::Applied, expected.into_iter().map(str::to_owned).collect()));
+    }
 }

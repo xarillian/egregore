@@ -5,14 +5,23 @@ use crate::daemon::reconciler::judgement_due;
 use crate::daemon::repair_fingerprint::{may_agent_take, repair_fingerprint};
 use crate::daemon::work_state::{Condition, is_held_by_operator};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::ports::{OpenPullRequest, PullRequestChange, StatusVerdict};
+use crate::ports::{OpenPullRequest, PullRequestChange, StalledRun, StatusVerdict};
 
 /// Returns why no agent can take `pr` from the operator, or `None` when one can, or when the tracker did not say whether
 /// its issue passes `[pickup]`.
 #[must_use]
 pub fn send_back_refusal(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Condition> {
-    if let ImplementingAgent::BarredArchon(owned) = world.pr_agent(&project.repo, pr) {
-        return Some(Condition::barred_archon(owned));
+    let blocked = match world.pr_agent(&project.repo, pr) {
+        ImplementingAgent::BarredArchon(owned) => Some(Condition::barred_archon(owned)),
+        ImplementingAgent::Errored(agent) => Some(Condition::agent_errored(world, agent)),
+        ImplementingAgent::Stalled(stalled) => left_to_operator(world, stalled),
+        ImplementingAgent::Busy
+        | ImplementingAgent::Ready(_)
+        | ImplementingAgent::Archon(_)
+        | ImplementingAgent::Absent => None,
+    };
+    if blocked.is_some() {
+        return blocked;
     }
     repair_fingerprint(world, project, pr).err().filter(|refusal| *refusal != Condition::FilterUnread)
 }
@@ -32,8 +41,7 @@ pub(crate) fn operator_sent_back<'a>(
         return Some(change);
     }
     let may_be_taken = may_agent_take(world, project, pr);
-    let is_with_agent = !world.ledger.taken_send_backs.contains(&change.id) || has_working_agent(world, project, pr);
-    (may_be_taken && is_with_agent).then_some(change)
+    (may_be_taken && is_with_agent(world, project, pr, change)).then_some(change)
 }
 
 /// Returns the change by which the operator sent `pr`'s head back, whether or not an agent already took it and left the
@@ -72,17 +80,25 @@ fn is_held_for_operator(world: &WorldView<'_>, project: &ProjectWorld, pr: &Open
     is_held_by_operator(world, project, pr) || (holds_change && !world.is_approved(project, pr))
 }
 
-/// Returns whether the agent of `pr` works, or rests only until someone answers it, resumes its issue, or restarts it.
-fn has_working_agent(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+/// Returns whether an agent has `pr`, or gets it next. One that took `change` keeps it while it works, or rests only until
+/// someone answers it, resumes its issue, or restarts it.
+fn is_with_agent(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    change: &PullRequestChange,
+) -> bool {
+    let is_due = !world.ledger.taken_send_backs.contains(&change.id);
     match world.pr_agent(&project.repo, pr) {
         ImplementingAgent::Busy => true,
-        ImplementingAgent::Ready(terminal) => world.is_waiting(terminal),
-        ImplementingAgent::Stalled(stalled) => {
-            !matches!(world.stall_with_operator(stalled), Some(Condition::LeftToOperator { .. }))
-        }
-        ImplementingAgent::Errored(_)
-        | ImplementingAgent::Archon(_)
-        | ImplementingAgent::BarredArchon(_)
-        | ImplementingAgent::Absent => false,
+        ImplementingAgent::Ready(terminal) => is_due || world.is_waiting(terminal),
+        ImplementingAgent::Stalled(stalled) => left_to_operator(world, stalled).is_none(),
+        ImplementingAgent::Archon(_) | ImplementingAgent::Absent => is_due,
+        ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) => false,
     }
+}
+
+/// Returns the wait of `stalled` once the operator chose to keep its work, which no agent then takes.
+fn left_to_operator(world: &WorldView<'_>, stalled: &StalledRun) -> Option<Condition> {
+    world.stall_with_operator(stalled).filter(|wait| matches!(wait, Condition::LeftToOperator { .. }))
 }

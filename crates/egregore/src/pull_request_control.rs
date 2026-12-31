@@ -29,7 +29,7 @@ use crate::work_viewer::not_read;
 
 /// Why a change that an earlier daemon left behind is not applied.
 const DAEMON_STOPPED: &str = "The daemon stopped before this was done.";
-/// How often a write to the ledger is tried before the daemon gives it up.
+/// How often a write to the ledger is tried before a daemon that starts or stops gives it up.
 const LEDGER_TRIES: u32 = 5;
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -195,19 +195,24 @@ impl PullRequestControl {
         read_state(&self.sources.db_path, StateReader::pull_request_changes).await
     }
 
-    /// Runs `write` until the ledger takes it, at most [`LEDGER_TRIES`] times. Logs each failure.
+    /// Runs `write` until the ledger takes it. Logs each failure. A daemon that starts or stops gives up after
+    /// [`LEDGER_TRIES`], since the next one marks what is unfinished as not applied.
     async fn write<T: Send + 'static>(
         &self,
         call: &str,
         write: impl Fn(&SqliteLedger) -> Result<T> + Clone + Send + 'static,
     ) -> Option<T> {
-        for _ in 1..LEDGER_TRIES {
+        let mut tries = 0_u32;
+        loop {
             if let Some(written) = self.report(call, self.with_ledger(write.clone()).await) {
                 return Some(written);
             }
+            tries = tries.saturating_add(1);
+            if tries >= LEDGER_TRIES && self.taking.get() != Taking::Open {
+                return None;
+            }
             tokio::time::sleep(RETRY).await;
         }
-        self.report(call, self.with_ledger(write).await)
     }
 
     async fn with_ledger<T: Send + 'static>(

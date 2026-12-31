@@ -12,6 +12,7 @@ use egregore_factory_rules::ports::{
     RepoId, ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
+use serde::de::IgnoredAny;
 
 use super::types::*;
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
@@ -127,7 +128,17 @@ impl CodeForge for GitLabAdapter {
     }
 
     fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded> {
-        let path = format!("/projects/{}/merge_requests/{number}/approve", self.encoded_project());
+        let merge_request = format!("/projects/{}/merge_requests/{number}", self.encoded_project());
+        // GitLab refuses a second approval, also while the first is of an earlier head, so take that one back.
+        let approvals: GitLabApprovals = self.rest_get(&format!("{merge_request}/approvals"))?;
+        if !approvals.approved_by.is_empty() {
+            let login = self.authenticated_actor()?.login;
+            if approvals.approved_by.iter().any(|approval| approval.user.username.eq_ignore_ascii_case(&login)) {
+                let path = format!("{merge_request}/unapprove");
+                let IgnoredAny = self.rest_post(&path, &serde_json::json!({}))?;
+            }
+        }
+        let path = format!("{merge_request}/approve");
         let url = format!("{}{path}", self.api_base_url);
         let payload = serde_json::json!({ "sha": head_sha });
         let response = self.apply_headers(self.agent.post(&url)).send_json(&payload).transport()?;

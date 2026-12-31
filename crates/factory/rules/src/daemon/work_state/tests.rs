@@ -8,6 +8,7 @@ use super::{
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, ForgeKind};
 use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose, spec_review_request_key};
+use crate::daemon::operator_send_back::send_back_refusal;
 use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::{CiRepair, Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
@@ -2100,6 +2101,22 @@ fn a_pull_request_that_the_operator_sent_back_is_at_implementation_until_its_age
     // Assert
     let (with_its_agent, with_the_operator) = ((Step::Implementation, 0), (Step::PullRequest, 1));
     assert_eq!(seen, [with_its_agent, with_its_agent, with_the_operator, with_the_operator]);
+}
+
+#[test]
+fn a_pull_request_whose_agent_stopped_on_an_error_cannot_be_sent_back_and_stays_with_the_operator() {
+    // Setup
+    let scene = sent_back_by_operator().agent("implement", "error");
+
+    // Execute
+    let refusal = scene.view_at(NOW, |view| {
+        let project = view.project(&repo()).expect("project");
+        send_back_refusal(view, project, project.open_pull_request(50).expect("pull request"))
+    });
+
+    // Assert
+    assert!(matches!(refusal, Some(Condition::AgentErrored { .. })), "{refusal:?}");
+    assert_eq!((scene.state().step, held(&scene).len()), (Step::PullRequest, 1));
 }
 
 #[test]

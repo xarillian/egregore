@@ -73,7 +73,7 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 | Forge | Request |
 |---|---|
 | GitHub | `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `commit_id` and the event `APPROVE` |
-| GitLab | `POST /projects/{id}/merge_requests/{iid}/approve` with `sha`. Status 409 means that the head moved |
+| GitLab | `POST /projects/{id}/merge_requests/{iid}/approve` with `sha`. Status 409 means that the head moved. GitLab refuses a second approval, so an approval of an earlier head is first taken back with `POST .../unapprove` |
 | Forgejo | `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `commit_id` and the event `APPROVED` |
 
 ## GitHub's hourly GraphQL allowance

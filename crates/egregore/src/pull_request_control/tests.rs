@@ -397,3 +397,29 @@ async fn what_a_daemon_that_died_left_waiting_is_not_applied_and_can_be_sent_aga
     // Assert
     assert_eq!((after_start, sent_again), (not_applied(DAEMON_STOPPED), Some(PullRequestChangeState::Applied)));
 }
+
+#[tokio::test]
+async fn a_change_that_the_ledger_refuses_to_conclude_for_a_while_is_concluded_once_it_can_be() {
+    // Setup
+    let daemon = Daemon::new(UNDO_TIME, WILLING);
+    let ledger = rusqlite::Connection::open(&*daemon.database).expect("database");
+    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON pull_request_changes WHEN NEW.applied_at IS NOT NULL
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    ledger.execute_batch(refuse).expect("trigger");
+
+    // Execute
+    let (refused, applied) = daemon
+        .serve(async |service| {
+            rpc_change_pull_request(&service, HELD, HEAD, PullRequestAction::Approve).await.expect("taken");
+            tokio::time::sleep(super::RETRY * (super::LEDGER_TRIES + 1)).await;
+            let refused = daemon.state();
+            ledger.execute_batch("DROP TRIGGER refuse").expect("no trigger");
+            (refused, daemon.settled().await)
+        })
+        .await;
+
+    // Assert
+    assert_eq!(refused, Some(PullRequestChangeState::Applying));
+    assert_eq!(applied, Some(PullRequestChangeState::Applied));
+    assert_eq!(daemon.reviews().len(), 1);
+}
