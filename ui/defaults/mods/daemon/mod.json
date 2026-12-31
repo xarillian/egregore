@@ -1,0 +1,6 @@
+{
+  "api_version": 1,
+  "place": "none",
+  "focusable": true,
+  "page": { "name": "Daemon", "icon": "mods/daemon/daemon.svg", "order": 25 }
+}
