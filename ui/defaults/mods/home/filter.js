@@ -49,6 +49,12 @@ export class FilterPanel extends drafting(Object) {
     return this.v.places().map(({ project }) => project).filter((project) => project !== null);
   }
 
+  // Why no projects are known. A machine config that does not load still lists them, as long as it is TOML.
+  get unlisted() {
+    if (this.v.error || this.projects.length) return this.v.error;
+    return this.v.livePlace(null)?.error ?? null;
+  }
+
   get pickup() {
     return this.v.table(this.project, PICKUP);
   }
@@ -102,8 +108,7 @@ export class FilterPanel extends drafting(Object) {
     if (isNeeded || !this.projects.length) this.beginDraw();
     else this.fields.begin();
     if (this.projects.includes(open?.project)) this.show(open.project);
-    // A machine config that cannot be read lists no projects.
-    if (!this.v.error && !this.projects.includes(this.project)) this.show(this.projects[0] ?? null);
+    if (!this.unlisted && !this.projects.includes(this.project)) this.show(this.projects[0] ?? null);
   }
 
   finishDraw(cx) {
@@ -116,7 +121,7 @@ export class FilterPanel extends drafting(Object) {
 
   // Why the config files cannot be read. A draft that is refused leaves the rows, so that it can be corrected.
   get error() {
-    return this.v.error ?? this.v.livePlace(this.project)?.error ?? null;
+    return this.unlisted ?? this.v.livePlace(this.project)?.error ?? null;
   }
 
   // ---------- Drawing ----------
