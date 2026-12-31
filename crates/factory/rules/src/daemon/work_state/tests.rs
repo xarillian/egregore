@@ -10,6 +10,7 @@ use crate::config::{AutoMergeMode, ForgeKind};
 use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose, spec_review_request_key};
 use crate::daemon::operator_send_back::send_back_refusal;
 use crate::daemon::overrule::is_overruled;
+use crate::daemon::reconciler::LintHolds;
 use crate::daemon::reconciler::{CiRepair, Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
@@ -2117,6 +2118,22 @@ fn a_pull_request_whose_agent_stopped_on_an_error_cannot_be_sent_back_and_stays_
     // Assert
     assert!(matches!(refusal, Some(Condition::AgentErrored { .. })), "{refusal:?}");
     assert_eq!((scene.state().step, held(&scene).len()), (Step::PullRequest, 1));
+}
+
+#[test]
+fn a_lint_hold_goes_on_the_board_only_while_the_pull_request_is_not_sent_back() {
+    // Setup
+    let with_lint_hold = |mut scene: Scene| {
+        scene.project.lint_reports = Observed::Fresh(BTreeMap::from([(50, None)]));
+        scene.with_head(|pr| pr.lints = Some(held_lints()))
+    };
+    let scenes = [Scene::held_by_triage(), sent_back_by_operator()].map(with_lint_hold);
+
+    // Execute
+    let told = scenes.map(|scene| scene.view_at(NOW, |view| LintHolds.reconcile(view).len()));
+
+    // Assert
+    assert_eq!(told, [1, 0]);
 }
 
 #[test]
