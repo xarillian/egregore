@@ -373,7 +373,7 @@ test("the card lists every limit with its reset time, and each role and archon w
   // Assert
   expect(texts(first)).toEqual([
     "Claude Code", "5 hours", "23%", "Resets 14:05", "Week", "62%", "Resets Thu 14:00", "Last 7 days", "Tokens written",
-    "Spec", "0", "Implementation", "5.1M", "herald", "41k", "reviewer", "2k",
+    "Spec", "0", "Implementation", "5.1M", "herald", "41k", "Adversarial review", "2k",
   ]);
   expect(texts(second)).toEqual([
     "Antigravity", "Gemini Models", "Week", "40%", "Resets Thu 14:00", "5 hours", "0%", "Claude and GPT models", "Week",
