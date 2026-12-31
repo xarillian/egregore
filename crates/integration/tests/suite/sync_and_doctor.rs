@@ -883,11 +883,11 @@ fn a_machine_config_that_still_routes_fails_diagnose_pointing_at_role_pools() ->
 fn a_machine_config_with_an_unknown_role_fails_diagnose_naming_it() -> TestResult {
     let finding = machine_config_finding(
         "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
-         [[role_slots]]\nrole = \"reviewer\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+         [[role_slots]]\nrole = \"critic\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )?;
 
     assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
-    assert!(finding.detail.contains("unknown role `reviewer`"), "{}", finding.detail);
+    assert!(finding.detail.contains("unknown role `critic`"), "{}", finding.detail);
     Ok(())
 }
 

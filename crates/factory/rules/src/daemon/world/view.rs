@@ -12,9 +12,9 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, ChosenIssues,
-    IssueId, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard,
-    SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    IssueId, LaunchRoom, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId,
+    SpecOnBoard, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -258,7 +258,10 @@ impl PassOverlay {
             labels,
             activity: TerminalActivity::default(),
         });
-        self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
+        // A reviewer works in a copy, so the branch stays free for its implementing agent.
+        if spec.room == LaunchRoom::Servitor {
+            self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
+        }
     }
 
     /// Records an aeon terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.

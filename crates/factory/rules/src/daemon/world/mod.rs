@@ -18,8 +18,8 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment, IssueId,
-    OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
+    AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun,
+    ForgeComment, IssueId, OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
@@ -317,6 +317,12 @@ impl WorldSnapshot {
 #[must_use]
 pub fn fingerprint_of(terminal: &TerminalInfo) -> Option<Fingerprint> {
     terminal.labels.get(FINGERPRINT_LABEL).and_then(|label| Fingerprint::parse(label))
+}
+
+/// Returns whether `terminal` is an agent that reviews the change of another agent.
+#[must_use]
+pub fn is_reviewer(terminal: &TerminalInfo) -> bool {
+    terminal.labels.get(STAGE_LABEL).is_some_and(|stage| stage == AgentStage::Review.as_str())
 }
 
 /// Returns whether `terminal` is an agent the daemon launched for `repo`.

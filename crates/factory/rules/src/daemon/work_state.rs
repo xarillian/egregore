@@ -36,7 +36,7 @@ use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerpr
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HandOverState, Reach, Slots, reach};
 use crate::daemon::world::{
-    ISSUE_LABEL, LedgerSnapshot, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of,
+    ISSUE_LABEL, LedgerSnapshot, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of, is_reviewer,
 };
 use crate::daemon::{DispatchForecast, QueuedIssue};
 use crate::fingerprint::Fingerprint;
@@ -310,7 +310,8 @@ impl<'p, 'w> Pass<'p, 'w> {
         };
         // A merged issue has no conditions, whatever its agents asked.
         if step != Step::Merged {
-            let requests = issue_agents(world, repo, issue).filter_map(|agent| request_condition(world, agent));
+            let agents = issue_agents(world, repo, issue).chain(world.agents_on(repo, issue, AgentStage::Review));
+            let requests = agents.filter_map(|agent| request_condition(world, agent));
             waits.extend(requests.map(Wait::Now));
         }
         let resumed = self.resume_work.includes(repo, issue, issues.pull_requests.get(issue).copied());
@@ -661,14 +662,14 @@ fn ordered(conditions: Vec<Condition>) -> Vec<Condition> {
 }
 
 /// Returns the live agents working on `issue`: those carrying its fingerprint or that of a pull request which belongs to
-/// it, and those labelled with it.
+/// it, and those labelled with it. Leaves out a reviewer, which changes nothing.
 fn issue_agents<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> impl Iterator<Item = &'a TerminalInfo> {
     let carries = move |terminal: &TerminalInfo| {
         let carried = fingerprint_of(terminal).and_then(|carried| issue_of_fingerprint(world, repo, &carried));
         carried.as_ref() == Some(issue)
     };
     let labelled: BTreeSet<&str> = world.agents_labelled(repo, issue).map(|t| t.address.as_str()).collect();
-    world.active_terminals().filter(move |t| labelled.contains(t.address.as_str()) || carries(t))
+    world.active_terminals().filter(move |t| !is_reviewer(t) && (labelled.contains(t.address.as_str()) || carries(t)))
 }
 
 fn request_condition(world: &WorldView<'_>, agent: &TerminalInfo) -> Option<Condition> {
