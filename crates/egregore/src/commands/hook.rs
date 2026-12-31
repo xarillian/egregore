@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::{Args, Subcommand, ValueEnum};
 
 use egregore_contracts::{ARCHON_ENV, CiCheck, HookKind, SHARED_TARGET_ENV};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ForgeConfig, ProjectConfig};
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
@@ -550,22 +550,22 @@ fn secrets_verdict(harness: HarnessKind, payload: &serde_json::Value) -> HookVer
         Err(reason) => return HookVerdict::Refuse(unchecked_refusal(&reason)),
     };
     // Only a shell command can reach the project's own forge host, so other calls skip reading the manifest.
-    let project = match call.input {
-        ToolInput::Shell(_) => match enclosing_project(&call.cwd) {
-            Ok(project) => project,
+    let forge = match call.input {
+        ToolInput::Shell(_) => match enclosing_forge(&call.cwd) {
+            Ok(forge) => forge,
             Err(reason) => return HookVerdict::Refuse(unchecked_refusal(&reason)),
         },
         ToolInput::Text(_) => None,
     };
-    run_secrets(&call, project.as_ref().and_then(|p| p.forge.host.as_deref()), &BetterleaksScanner, read_lossily)
+    run_secrets(&call, forge.as_ref().and_then(|forge| forge.host.as_deref()), &BetterleaksScanner, read_lossily)
 }
 
-fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, String> {
+fn enclosing_forge(dir: &Path) -> std::result::Result<Option<ForgeConfig>, String> {
     let Some(root) = project_root(dir) else {
         return Ok(None);
     };
     manifest_defaults(None)
-        .and_then(|defaults| ProjectConfig::load_layered(root, &defaults))
+        .and_then(|defaults| ProjectConfig::load_forge(root, &defaults))
         .map(Some)
         .map_err(|err| format!("cannot read the project manifest: {err}"))
 }

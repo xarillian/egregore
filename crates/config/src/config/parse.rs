@@ -356,6 +356,23 @@ impl ProjectConfig {
         }
     }
 
+    /// Loads only `[forge]` of `.agents/egregore.toml` in `repo_path`, over `defaults`. Passes over every other key, so a
+    /// checkout whose manifest was written for another version of egregore still names its forge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if the file cannot be read, is not TOML, or holds an invalid `[forge]`.
+    pub fn load_forge(repo_path: &Path, defaults: &ManifestDefaults) -> Result<ForgeConfig> {
+        #[derive(Deserialize)]
+        struct ForgeTable {
+            forge: Option<RawForgeConfig>,
+        }
+
+        let manifest: toml::Table = toml::from_str(&read_manifest(repo_path)?).map_err(|err| invalid_manifest(&err))?;
+        let ForgeTable { forge } = reparsed(&defaults.under(manifest))?;
+        parse_forge(forge)
+    }
+
     /// Parses as [`Self::layered`] does. Takes a branch that the manifest does not name from what the checkout at
     /// `repo_path` recorded of its forge, and leaves review triage in CI when the checkout holds a review workflow and its
     /// manifest does not say where triage runs.

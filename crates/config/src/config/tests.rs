@@ -716,6 +716,28 @@ fn load_or_default_reads_present_manifest_returns_defaults_when_absent_and_error
 }
 
 #[test]
+fn the_forge_loads_from_a_manifest_with_a_removed_or_unknown_key_but_not_from_an_invalid_forge_table() {
+    // Setup
+    let root = std::env::temp_dir().join(format!("egregore-config-forge-{}", std::process::id()));
+    let manifest = ProjectConfig::manifest_path(&root);
+    fs::create_dir_all(manifest.parent().expect("agents dir")).expect("agents dir");
+    let forge_of = |text: &str| {
+        fs::write(&manifest, text).expect("manifest");
+        ProjectConfig::load_forge(&root, &ManifestDefaults::default())
+    };
+
+    // Execute
+    let other_version =
+        forge_of("[pickup]\nassignee = \"me\"\n[later]\nkey = 1\n[forge]\nhost = \"git.example.com\"\n");
+    let invalid = [forge_of("[forge]\nhost = \"  \"\n"), forge_of("[forge")];
+    fs::remove_dir_all(&root).expect("cleanup");
+
+    // Assert
+    assert_eq!(other_version.expect("forge").host.as_deref(), Some("git.example.com"));
+    assert!(invalid.iter().all(Result::is_err), "{invalid:?}");
+}
+
+#[test]
 fn linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps() {
     let states =
         ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker.states;
