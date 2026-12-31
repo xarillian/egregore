@@ -192,7 +192,7 @@ impl SpecDenial {
             &[
                 ("repo", &self.repo.to_string()),
                 ("issue_id", &issue_id),
-                ("issue_arg", issue_id.trim_start_matches('#')),
+                ("issue_arg", &self.issue_id.command_arg()),
                 ("by", &self.ruling.by),
                 ("reason", self.reason()),
             ],
@@ -1236,15 +1236,13 @@ const STACK_CLOSED_MESSAGE: &str = include_str!("prompts/stack_closed_message.md
 
 /// Formats the single-line message asking the aeon to review a submitted spec.
 fn format_spec_review_request_message(request: &SpecReviewRequest) -> String {
-    let issue_arg = request.issue_id.to_string();
-    let issue_arg = issue_arg.trim_start_matches('#');
     fill(
         SPEC_REVIEW_REQUEST_MESSAGE,
         &[
             ("repo", &request.repo.to_string()),
             ("issue_id", &request.issue_id.to_string()),
             ("episode", &request.episode.to_string()),
-            ("issue_arg", issue_arg),
+            ("issue_arg", &request.issue_id.command_arg()),
             ("title", &request.title),
         ],
     )

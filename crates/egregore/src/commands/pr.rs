@@ -156,10 +156,10 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
 fn ended_reviews(repo: &str, config: &ProjectConfig) -> Result<Option<String>> {
     let Some(socket) = agent_socket() else { return Ok(None) };
     match ask_reviews_for_pull_request(&socket, repo)? {
-        Some(PullRequestReviews { missing: Some(missing), .. }) => {
+        Some(PullRequestReviews::Open { missing }) => {
             Err(Error::Validation(format!("the pull request cannot open yet: {missing}")))
         }
-        Some(PullRequestReviews { missing: None, section }) => Ok(section),
+        Some(PullRequestReviews::Ended { section }) => Ok(section),
         None if config.adversarial_review.enabled => Err(Error::Config(format!(
             "no daemon answers at {}, so egregore cannot tell whether the reviews of this change have ended. Run the \
              command again later",

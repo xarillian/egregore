@@ -291,16 +291,12 @@ impl Slots {
         entry: &PoolEntry,
     ) -> Result<(), Condition> {
         self.check_launch(world, repo)?;
-        let harness = world
-            .config
-            .harness(&entry.harness)
-            .and_then(|pool| harness_hold(world.config, &self.harnesses, pool, world.snapshot.current_hour));
-        let model = world.model_cooling_until(&entry.harness, &entry.model).map(|until| HoldReason::ModelCooling {
-            harness: entry.harness.clone(),
-            model: entry.model.clone(),
-            until,
-        });
-        later_hold(harness, model).map_or(Ok(()), |reason| {
+        let used = EntryUse {
+            slots: SlotCount::default(),
+            model_cooling_until: world.model_cooling_until(&entry.harness, &entry.model),
+            entry: entry.clone(),
+        };
+        self.entry_hold(world.config, &used, world.snapshot.current_hour).map_or(Ok(()), |reason| {
             let skipped = vec![SkippedEntry { entry: entry.label(), reason }];
             Err(Condition::NoFreeSlot { role: Role::Reviewer, skipped })
         })

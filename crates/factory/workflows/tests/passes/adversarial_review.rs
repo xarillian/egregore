@@ -6,7 +6,8 @@ use egregore_factory_rules::adversarial_review::{
 };
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, ChangeReviewStore as _, IssueId, LaunchRoom, ReviewAnswer, ReviewRequest, StateStore as _,
+    AgentLaunchSpec, ChangeReviewStore as _, CommittedChange, IssueId, LaunchRoom, ReviewAnswer, ReviewRequest,
+    StateStore as _,
 };
 
 use crate::world::{Factory, TestResult, lock, red};
@@ -58,9 +59,11 @@ impl Reviewing {
     fn request(&self, number: u32, commit: &str) -> TestResult {
         let request = ReviewRequest {
             id: ReviewId { change: self.change(), number },
-            branch: "egregore/issue-42".to_owned(),
-            commit: commit.to_owned(),
-            author: AgentModel { harness: "claude".to_owned(), model: None },
+            change: CommittedChange {
+                branch: "egregore/issue-42".to_owned(),
+                commit: commit.to_owned(),
+                author: AgentModel { harness: "claude".to_owned(), model: None },
+            },
         };
         self.factory.ledger.request_review(&request, self.now)?;
         self.factory.herdr.turn(&self.author, "done");

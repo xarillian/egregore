@@ -1,19 +1,17 @@
 //! What a reviewer can reach and write from its sandbox, in a real `bwrap`.
 
-use std::env;
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 use std::process::Output;
 
 use egregore_contracts::WorktreeManager as _;
-use egregore_swarm_runtime::sandbox::{ReviewerRoom, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{ReviewerRoom, Sandbox, SandboxHost, on_path};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_test_support::git::TempRepo;
 
 use crate::isolated;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use crate::support::factory::TestResult;
+use crate::support::git;
 
 const BRANCH: &str = "egregore/issue-7";
 
@@ -97,18 +95,6 @@ const IDENTITY: [(&str, &str); 6] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
 ];
-
-fn git(dir: &std::path::Path, args: &[&str]) -> io::Result<String> {
-    let output = std::process::Command::new("git").args(args).current_dir(dir).envs(IDENTITY).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("git {args:?}: {}", String::from_utf8_lossy(&output.stderr))));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
-}
 
 /// Returns a script that prints the name of each of `attempts` whose command succeeds.
 fn succeeding(attempts: &[(&str, String)]) -> String {

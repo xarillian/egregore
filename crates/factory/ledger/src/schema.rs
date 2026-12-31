@@ -368,6 +368,8 @@ CREATE TABLE IF NOT EXISTS change_reviews (
     closed_at TEXT,
     PRIMARY KEY (repo, issue, episode, number)
 );
+CREATE INDEX IF NOT EXISTS change_reviews_unfinished ON change_reviews (repo, issue, episode)
+    WHERE delivered_at IS NULL OR closed_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS review_findings (
     repo TEXT NOT NULL,

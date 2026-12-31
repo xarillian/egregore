@@ -226,14 +226,12 @@ impl Unrendered<'_> {
         if line.starts_with("<!--") {
             return (!line.contains("-->")).then_some(Unrendered::Comment);
         }
-        fence_of(line)
-            .filter(|fence| fence.starts_with('~') || !line.trim_start_matches('`').contains('`'))
-            .map(Unrendered::Fence)
+        opening_fence(line).map(Unrendered::Fence)
     }
 
     fn is_closed_by(&self, line: &str) -> bool {
         match self {
-            Self::Fence(opening) => fence_of(line).is_some_and(|fence| fence.starts_with(opening) && fence == line),
+            Self::Fence(opening) => closes_fence(line, opening),
             Self::Comment => line.contains("-->"),
         }
     }
@@ -250,6 +248,16 @@ fn without_list_markers(line: &str) -> &str {
         rest = item.trim_start();
     }
     rest
+}
+
+/// Returns the fence that opens a code block on `line`. Backticks after a fence of backticks make the line inline code.
+pub(crate) fn opening_fence(line: &str) -> Option<&str> {
+    fence_of(line).filter(|fence| fence.starts_with('~') || !line.trim_start_matches('`').contains('`'))
+}
+
+/// Returns whether `line` closes the code block that the fence `opening` opened.
+pub(crate) fn closes_fence(line: &str, opening: &str) -> bool {
+    fence_of(line).is_some_and(|fence| fence.starts_with(opening) && fence == line)
 }
 
 /// Returns the run of at least three backticks or tildes that `line` starts with.

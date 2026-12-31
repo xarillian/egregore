@@ -62,17 +62,17 @@ impl ReviewOutcome {
         let Self { review, next } = self;
         let ClaimedChange { repo, issue, .. } = &review.id.change;
         let (repo, issue_id) = (repo.to_string(), issue.to_string());
-        let issue_arg = issue_id.trim_start_matches('#');
+        let issue_arg = issue.command_arg();
         let number = review.id.number.to_string();
         if !review.findings.is_empty() {
             let values = [
                 ("number", number.as_str()),
                 ("repo", &repo),
                 ("issue_id", &issue_id),
-                ("issue_arg", issue_arg),
+                ("issue_arg", &issue_arg),
                 ("reviewer", &reviewed_by(review)),
                 ("commit", &review.commit),
-                ("next_step", &after_answers(issue_arg, *next)),
+                ("next_step", &after_answers(&issue_arg, *next)),
                 ("findings", &render_findings(&review.findings)),
             ];
             return fill(REVIEW_REPORT_MESSAGE, &values);
@@ -88,7 +88,7 @@ impl ReviewOutcome {
         };
         let next_step = next.map_or_else(
             || "Open the pull request with `egregore pr open`.".to_owned(),
-            |number| request_step(issue_arg, number),
+            |number| request_step(&issue_arg, number),
         );
         let values = [
             ("number", number.as_str()),
@@ -126,15 +126,14 @@ pub fn step_after_answers(issue_arg: &str, next: Option<u32>) -> String {
 /// `None` when the change has none or the project no longer asks for any.
 #[must_use]
 pub fn reviews_so_far(settings: &AdversarialReviewConfig, reviews: &[ChangeReview]) -> Option<ReviewsSoFar> {
-    let issue = reviews.first().filter(|_| settings.enabled)?.id.change.issue.to_string();
-    let issue_arg = issue.trim_start_matches('#');
-    let next_step = match reviews_state(reviews, settings.reviews) {
+    let issue_arg = reviews.first().filter(|_| settings.enabled)?.id.change.issue.command_arg();
+    let next_step = match reviews_state(reviews, settings) {
         ReviewsState::AwaitsReport { number } => {
             format!("Review {number} has no report yet. End your turn, and egregore messages you when the review ends.")
         }
-        ReviewsState::AwaitsAnswers { .. } => after_answers(issue_arg, next_review(reviews, settings.reviews)),
+        ReviewsState::AwaitsAnswers { .. } => after_answers(&issue_arg, next_review(reviews, settings)),
         ReviewsState::AwaitsRequest { number } => {
-            format!("Finish and commit the change. {}", request_step(issue_arg, number))
+            format!("Finish and commit the change. {}", request_step(&issue_arg, number))
         }
         ReviewsState::Ended => "The reviews have ended, so finish the change and open its pull request.".to_owned(),
     };
@@ -186,32 +185,27 @@ pub(crate) fn review_inquiry(world: &WorldView<'_>, review: &ChangeReview, case:
     let ClaimedChange { repo, issue, .. } = &review.id.change;
     let number = review.id.number;
     let reviewer = reviewer_name(world, review);
-    let (held, first) = match case {
-        ReviewCase::Stalled => (
-            format!(
-                "{reviewer} stopped making progress. egregore nudged it once, and stopped it when that did not help."
-            ),
-            NEW_REVIEWER,
+    let held = match case {
+        ReviewCase::Stalled => format!(
+            "{reviewer} stopped making progress. egregore nudged it once, and stopped it when that did not help."
         ),
         ReviewCase::ClosedWithoutReport => {
-            (format!("The terminal of {reviewer} closed before it submitted a report."), NEW_REVIEWER)
+            format!("The terminal of {reviewer} closed before it submitted a report.")
         }
-        ReviewCase::DidNotStart => (
-            format!(
-                "{reviewer} did not start in {} passes in a row. The daemon log has the errors.",
-                review.failed_starts
-            ),
-            NEW_REVIEWER,
+        ReviewCase::DidNotStart => format!(
+            "{reviewer} did not start in {} passes in a row. The daemon log has the errors.",
+            review.failed_starts
         ),
         ReviewCase::UsageLimit => {
             let until = limit_ends_at(world, review).map_or_else(String::new, |at| format!(" until {at}"));
-            (format!("{reviewer} is at its usage limit{until}."), WAIT)
+            format!("{reviewer} is at its usage limit{until}.")
         }
         ReviewCase::NoSlots => {
             let missing = without_slots(world, review);
-            (format!("{missing} Give it slots in the machine config, or name another reviewer in the settings."), WAIT)
+            format!("{missing} Give it slots in the machine config, or name another reviewer in the settings.")
         }
     };
+    let first = if case.ends_by_itself() { WAIT } else { NEW_REVIEWER };
     ReviewInquiry {
         id: review.id.clone(),
         case,

@@ -108,6 +108,12 @@ struct AskedIssue {
 }
 
 impl AskedIssue {
+    /// Names `issue` of the repository that the checkout at `repo_path` has as its `origin`.
+    fn in_checkout(repo_path: &Path, issue: &str) -> Result<Self> {
+        let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
+        Ok(Self { repo: repo.to_string(), issue: issue.to_owned() })
+    }
+
     fn read(repo: capnp::text::Reader<'_>, issue: capnp::text::Reader<'_>) -> capnp::Result<Self> {
         Ok(Self { repo: repo.to_string()?, issue: issue.to_string()? })
     }
@@ -279,10 +285,10 @@ impl issue_desk::Server for IssueDeskServer {
         mut results: issue_desk::ReviewStateResults,
     ) -> capnp::Result<()> {
         let repo = params.get()?.get_repo()?.to_string()?;
-        let PullRequestReviews { missing, section } = self.reviews_for_pull_request(repo).await?;
-        let mut answer = results.get();
-        answer.set_missing(missing.as_deref().unwrap_or(""));
-        answer.set_section(section.as_deref().unwrap_or(""));
+        match self.reviews_for_pull_request(repo).await? {
+            PullRequestReviews::Open { missing } => results.get().set_missing(missing),
+            PullRequestReviews::Ended { section } => results.get().set_section(section.as_deref().unwrap_or("")),
+        }
         Ok(())
     }
 }
@@ -300,13 +306,19 @@ pub(crate) fn ask_stop_asked(socket: &Path) -> Result<bool> {
 }
 
 async fn stop_asked(service: &dc::divining_service::Client) -> capnp::Result<bool> {
-    let desk = match service.issue_desk_request().send().promise.await {
-        Ok(response) => response.get()?.get_desk()?,
-        // Only a servitor has a desk, so the daemon asks no other agent to stop.
-        Err(refused) if refused.kind == capnp::ErrorKind::Failed => return Ok(false),
-        Err(err) => return Err(err),
-    };
+    // The daemon asks only servitors to stop.
+    let Some(desk) = desk_of_servitor(service).await? else { return Ok(false) };
     Ok(desk.stop_asked_request().send().promise.await?.get()?.get_asked())
+}
+
+/// Returns the issue desk of the agent behind `service`, or `None` for an agent that is no servitor: the daemon refuses it
+/// one.
+async fn desk_of_servitor(service: &dc::divining_service::Client) -> capnp::Result<Option<issue_desk::Client>> {
+    match service.issue_desk_request().send().promise.await {
+        Ok(response) => Ok(Some(response.get()?.get_desk()?)),
+        Err(refused) if refused.kind == capnp::ErrorKind::Failed => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Asks the daemon at `socket` to run `request` on `issue` of the checkout at `repo_path`, and returns the issue as its
@@ -326,9 +338,7 @@ pub(crate) fn ask_daemon(
     if ledger.is_some() {
         return Err(refused_flag("--ledger", "the database"));
     }
-    let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
-    let asked = AskedIssue { repo: repo.to_string(), issue: issue.to_owned() };
-    ask_within(ANSWER_WITHIN, socket, &asked, request)
+    ask_within(ANSWER_WITHIN, socket, &AskedIssue::in_checkout(repo_path, issue)?, request)
 }
 
 fn ask_within(limit: Duration, socket: &Path, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {

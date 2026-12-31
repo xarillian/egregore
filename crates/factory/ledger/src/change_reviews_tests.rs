@@ -3,7 +3,9 @@ use egregore_factory_rules::adversarial_review::{
     ReviewState,
 };
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::ports::{ChangeReviewStore as _, IssueId, RepoId, ReviewRequest, UnreportedEnd};
+use egregore_factory_rules::ports::{
+    ChangeReviewStore as _, CommittedChange, IssueId, RepoId, ReviewRequest, UnreportedEnd,
+};
 
 use super::SqliteLedger;
 
@@ -22,9 +24,11 @@ fn agent(harness: &str, model: &str) -> AgentModel {
 fn request(id: ReviewId) -> ReviewRequest {
     ReviewRequest {
         id,
-        branch: "egregore/issue-7".to_owned(),
-        commit: "abc123".to_owned(),
-        author: agent("claude", "opus"),
+        change: CommittedChange {
+            branch: "egregore/issue-7".to_owned(),
+            commit: "abc123".to_owned(),
+            author: agent("claude", "opus"),
+        },
     }
 }
 
@@ -100,7 +104,8 @@ fn a_later_answer_replaces_the_first_and_an_unknown_finding_takes_none() {
 fn a_requested_review_is_not_requested_again_until_it_is_withdrawn() {
     // Setup
     let ledger = reviewing();
-    let later = ReviewRequest { commit: "def456".to_owned(), ..request(id(1)) };
+    let mut later = request(id(1));
+    later.change.commit = "def456".to_owned();
     let refused = ledger.request_review(&later, 30).expect_err("an open review").to_string();
     ledger.end_review(&id(1), UnreportedEnd::Withdrawn, 40).expect("withdraw");
 

@@ -6,16 +6,14 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::parse::trimmed_name;
+use super::review_passes::ReviewPasses;
 use crate::error::{Error, Result};
 
 pub(super) const TABLE: &str = "adversarial_review";
 pub(super) const BY: &str = "by";
 pub(super) const MODEL: &str = "model";
 pub(super) const RANDOM: &str = "random";
-const CLAUDE: &str = "claude";
-const ANTIGRAVITY: &str = "antigravity";
-const PI: &str = "pi";
-const HARNESSES: [&str; 3] = [CLAUDE, ANTIGRAVITY, PI];
+const HARNESSES: [&str; 3] = [ReviewPasses::CLAUDE, ReviewPasses::ANTIGRAVITY, ReviewPasses::PI];
 pub(super) const DEFAULT_REVIEWS: u32 = 1;
 
 /// Settings of the step in which another agent reviews a change before its pull request opens.
@@ -55,9 +53,9 @@ impl AdversarialReviewConfig {
     #[must_use]
     pub fn reviewer_of(&self, author: &str) -> Reviewer {
         match author {
-            CLAUDE => self.claude.clone(),
-            ANTIGRAVITY => self.antigravity.clone(),
-            PI => self.pi.clone(),
+            ReviewPasses::CLAUDE => self.claude.clone(),
+            ReviewPasses::ANTIGRAVITY => self.antigravity.clone(),
+            ReviewPasses::PI => self.pi.clone(),
             other => default_reviewer(other),
         }
     }
@@ -70,16 +68,16 @@ impl Default for AdversarialReviewConfig {
             reviews: NonZeroU32::MIN,
             steps: default_steps(),
             random: Vec::new(),
-            claude: default_reviewer(CLAUDE),
-            antigravity: default_reviewer(ANTIGRAVITY),
-            pi: default_reviewer(PI),
+            claude: default_reviewer(ReviewPasses::CLAUDE),
+            antigravity: default_reviewer(ReviewPasses::ANTIGRAVITY),
+            pi: default_reviewer(ReviewPasses::PI),
         }
     }
 }
 
 /// Returns the harness that `[adversarial_review.<author>] by` defaults to.
 pub(super) fn default_by(author: &str) -> &'static str {
-    if author == CLAUDE { ANTIGRAVITY } else { CLAUDE }
+    if author == ReviewPasses::CLAUDE { ReviewPasses::ANTIGRAVITY } else { ReviewPasses::CLAUDE }
 }
 
 fn default_reviewer(author: &str) -> Reviewer {
@@ -125,7 +123,7 @@ pub(super) struct RawAdversarialReview {
 #[serde(deny_unknown_fields)]
 struct RawReviewerOfClaude {
     /// The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review.
-    #[schemars(extend("default" = ANTIGRAVITY))]
+    #[schemars(extend("default" = ReviewPasses::ANTIGRAVITY))]
     by: Option<ReviewedBy>,
     /// The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`.
     model: Option<String>,
@@ -135,7 +133,7 @@ struct RawReviewerOfClaude {
 #[serde(deny_unknown_fields)]
 struct RawReviewer {
     /// The harness that reviews, or `random` to pick one of `adversarial_review.random` for each review.
-    #[schemars(extend("default" = CLAUDE))]
+    #[schemars(extend("default" = ReviewPasses::CLAUDE))]
     by: Option<ReviewedBy>,
     /// The model that reviews. Without it, the reviewing harness's `default_model`. Not allowed with `by = "random"`.
     model: Option<String>,
@@ -164,9 +162,9 @@ pub(super) fn parse_adversarial_review(raw: Option<RawAdversarialReview>) -> Res
         reviews: parse_reviews(raw.reviews)?,
         steps: raw.steps.unwrap_or_else(default_steps),
         random: random.iter().map(|entry| parse_pair(entry)).collect::<Result<_>>()?,
-        claude: parse_reviewer(CLAUDE, raw.claude.map(Into::into))?,
-        antigravity: parse_reviewer(ANTIGRAVITY, raw.antigravity)?,
-        pi: parse_reviewer(PI, raw.pi)?,
+        claude: parse_reviewer(ReviewPasses::CLAUDE, raw.claude.map(Into::into))?,
+        antigravity: parse_reviewer(ReviewPasses::ANTIGRAVITY, raw.antigravity)?,
+        pi: parse_reviewer(ReviewPasses::PI, raw.pi)?,
     })
 }
 
@@ -188,9 +186,9 @@ fn parse_reviewer(author: &str, raw: Option<RawReviewer>) -> Result<Reviewer> {
             )));
         }
         Some(ReviewedBy::Random) => return Ok(Reviewer::Random),
-        Some(ReviewedBy::Claude) => CLAUDE,
-        Some(ReviewedBy::Antigravity) => ANTIGRAVITY,
-        Some(ReviewedBy::Pi) => PI,
+        Some(ReviewedBy::Claude) => ReviewPasses::CLAUDE,
+        Some(ReviewedBy::Antigravity) => ReviewPasses::ANTIGRAVITY,
+        Some(ReviewedBy::Pi) => ReviewPasses::PI,
         None => default_by(author),
     };
     Ok(Reviewer::Pair(ReviewerPair { harness: harness.to_owned(), model }))

@@ -1,5 +1,3 @@
-use std::num::NonZeroU32;
-
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -37,8 +35,9 @@ fn review(number: u32, state: ReviewState, findings: Vec<Finding>) -> ChangeRevi
     }
 }
 
-fn limit(reviews: u32) -> NonZeroU32 {
-    NonZeroU32::new(reviews).expect("a limit from 1")
+/// Returns settings with the step on, in which a change gets at most `reviews` reviews.
+fn at_most(reviews: u32) -> AdversarialReviewConfig {
+    settings(&format!("[adversarial_review]\nenabled = true\nreviews = {reviews}\n"))
 }
 
 fn settings(toml: &str) -> AdversarialReviewConfig {
@@ -149,7 +148,7 @@ fn a_change_waits_for_a_request_then_a_report_then_each_answer_and_then_the_next
     ];
 
     // Execute
-    let states = stages.map(|reviews| reviews_state(&reviews, limit(3)));
+    let states = stages.map(|reviews| reviews_state(&reviews, &at_most(3)));
 
     // Assert
     assert_eq!(
@@ -168,7 +167,7 @@ fn a_change_waits_for_a_request_then_a_report_then_each_answer_and_then_the_next
 #[test]
 fn a_withdrawn_review_uses_up_none_of_the_reviews() {
     // Execute
-    let state = reviews_state(&[review(1, ReviewState::Withdrawn, Vec::new())], limit(1));
+    let state = reviews_state(&[review(1, ReviewState::Withdrawn, Vec::new())], &at_most(1));
 
     // Assert
     assert_eq!(state, ReviewsState::AwaitsRequest { number: 1 });
@@ -181,7 +180,7 @@ fn a_skip_leaves_the_findings_of_an_earlier_report_to_answer() {
     let reviews = [review(1, ReviewState::Reported, vec![finding(1, 1, None)]), skipped];
 
     // Execute
-    let state = reviews_state(&reviews, limit(3));
+    let state = reviews_state(&reviews, &at_most(3));
 
     // Assert
     assert_eq!(state, ReviewsState::AwaitsAnswers { findings: vec![FindingId { review: 1, number: 1 }] });
@@ -282,7 +281,7 @@ proptest! {
         }
 
         // Execute
-        let state = reviews_state(&reviews, limit(most));
+        let state = reviews_state(&reviews, &at_most(most));
 
         // Assert
         let ended = skip || counts.last() == Some(&0) || reports >= most;

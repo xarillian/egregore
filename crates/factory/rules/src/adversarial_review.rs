@@ -2,13 +2,13 @@
 //! have ended.
 
 use std::fmt;
-use std::num::NonZeroU32;
 
 use crate::config::{AdversarialReviewConfig, Reviewer, ReviewerPair};
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::PoolEntry;
 use crate::error::{Error, Result};
 use crate::fingerprint::fnv1a_64;
+use crate::hooks::{closes_fence, opening_fence};
 use crate::ports::{IssueId, RepoId};
 use crate::text::one_line;
 
@@ -181,6 +181,12 @@ impl ChangeReview {
         self.delivered_at.is_none()
     }
 
+    /// Returns whether the reviewer in `terminal` works on this review.
+    #[must_use]
+    pub fn runs_in(&self, terminal: &str) -> bool {
+        self.state == ReviewState::Running && self.terminal.as_deref() == Some(terminal)
+    }
+
     fn unanswered(&self) -> impl Iterator<Item = FindingId> + '_ {
         self.findings.iter().filter(|finding| finding.answer.is_none()).map(|finding| finding.id)
     }
@@ -245,7 +251,7 @@ pub fn parse_report(report: &str) -> Result<Vec<ReportedFinding>> {
         return Err(Error::Validation(format!("the report is larger than {} KiB", MAX_REPORT_BYTES / 1024)));
     }
     let mut findings: Vec<(&str, Vec<&str>)> = Vec::new();
-    let mut fence = None;
+    let mut fence: Option<&str> = None;
     for line in report.lines().map(str::trim_end) {
         match (heading(line).filter(|_| fence.is_none()), findings.last_mut()) {
             (Some(title), _) => findings.push((title, Vec::new())),
@@ -258,7 +264,12 @@ pub fn parse_report(report: &str) -> Result<Vec<ReportedFinding>> {
                 )));
             }
         }
-        fence = fence_after(fence, line);
+        let line = line.trim_start();
+        fence = match fence {
+            Some(opening) if closes_fence(line, opening) => None,
+            Some(opening) => Some(opening),
+            None => opening_fence(line),
+        };
     }
     if findings.is_empty() {
         return Err(Error::Validation(
@@ -271,29 +282,6 @@ pub fn parse_report(report: &str) -> Result<Vec<ReportedFinding>> {
 fn heading(line: &str) -> Option<&str> {
     let title = line.strip_prefix("##")?;
     (title.is_empty() || title.starts_with(char::is_whitespace)).then(|| title.trim())
-}
-
-/// A code block's fence, by its character and length.
-type Fence = (char, usize);
-
-/// Returns the fence that is open after `line`, when `open` was open before it.
-fn fence_after(open: Option<Fence>, line: &str) -> Option<Fence> {
-    let line = line.trim_start();
-    let written = line.chars().next().filter(|mark| ['`', '~'].contains(mark)).map(|mark| {
-        let length = line.chars().take_while(|ch| *ch == mark).count();
-        ((mark, length), line.chars().skip(length).collect::<String>())
-    });
-    let written = written.filter(|((_, length), _)| *length >= 3);
-    match (open, written) {
-        (Some((mark, length)), Some(((closing, closing_length), rest)))
-            if mark == closing && closing_length >= length && rest.trim().is_empty() =>
-        {
-            None
-        }
-        // Backticks after the fence make the line inline code.
-        (None, Some((fence, rest))) if fence.0 == '~' || !rest.contains('`') => Some(fence),
-        (open, _) => open,
-    }
 }
 
 fn reported_finding(title: &str, text: &[&str]) -> Result<ReportedFinding> {
@@ -410,9 +398,9 @@ impl fmt::Display for ReviewsState {
     }
 }
 
-/// Returns what a change with `reviews`, oldest first, still needs when it gets at most `limit` reports.
+/// Returns what a change with `reviews`, oldest first, still needs under `settings`.
 #[must_use]
-pub fn reviews_state(reviews: &[ChangeReview], limit: NonZeroU32) -> ReviewsState {
+pub fn reviews_state(reviews: &[ChangeReview], settings: &AdversarialReviewConfig) -> ReviewsState {
     if let Some(open) = reviews.iter().find(|review| review.state.is_open()) {
         return ReviewsState::AwaitsReport { number: open.id.number };
     }
@@ -420,18 +408,19 @@ pub fn reviews_state(reviews: &[ChangeReview], limit: NonZeroU32) -> ReviewsStat
     if !findings.is_empty() {
         return ReviewsState::AwaitsAnswers { findings };
     }
-    next_review(reviews, limit).map_or(ReviewsState::Ended, |number| ReviewsState::AwaitsRequest { number })
+    next_review(reviews, settings).map_or(ReviewsState::Ended, |number| ReviewsState::AwaitsRequest { number })
 }
 
 /// Returns the number of the review that is due once every review in `reviews` has ended and every finding has an answer, or
-/// `None` when the reviews of the change have ended.
+/// `None` when the reviews of the change have ended or `settings` turn the step off.
 #[must_use]
-pub fn next_review(reviews: &[ChangeReview], limit: NonZeroU32) -> Option<u32> {
+pub fn next_review(reviews: &[ChangeReview], settings: &AdversarialReviewConfig) -> Option<u32> {
     let reports: Vec<&ChangeReview> = reports(reviews).collect();
     let is_skipped = reviews.iter().any(|review| review.state == ReviewState::Skipped);
     let found_nothing = reports.last().is_some_and(|review| review.findings.is_empty());
     let number = u32::try_from(reports.len()).unwrap_or(u32::MAX).saturating_add(1);
-    (!is_skipped && !found_nothing && number <= limit.get()).then_some(number)
+    let is_due = settings.enabled && number <= settings.reviews.get();
+    (is_due && !is_skipped && !found_nothing).then_some(number)
 }
 
 fn reports(reviews: &[ChangeReview]) -> impl Iterator<Item = &ChangeReview> {

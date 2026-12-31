@@ -2,14 +2,16 @@
 
 use std::path::PathBuf;
 
-use egregore_factory_rules::adversarial_review::{AgentModel, ChangeReview, ClaimedChange, ReviewId, ReviewQuestion};
+use egregore_factory_rules::adversarial_review::{
+    AgentModel, ChangeReview, ClaimedChange, ReviewId, ReviewQuestion, ReviewState,
+};
 use egregore_factory_rules::config::AdversarialReviewConfig;
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::daemon::effect::ReviewLaunch;
 use egregore_factory_rules::daemon::review_moves::{Hearing, ReviewMove, ReviewStep, ReviewsSoFar, reviews_so_far};
 use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon_log::DaemonEvent;
-use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, ReviewInquiry, UnreportedEnd};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, ReviewInquiry};
 
 use super::launch::AgentCheckout;
 use super::{Applied, Executor, Outcome, attempt};
@@ -53,18 +55,10 @@ impl Executor<'_> {
                 if *hearing == Hearing::NotNeeded {
                     attempt("settle review", self.deps.ledger.record_review_delivery(id, now))?;
                 }
-                let event = match end {
-                    UnreportedEnd::Skipped => "skipped",
-                    UnreportedEnd::Withdrawn => "withdrawn",
-                };
-                self.log_review(id, event, *why)?;
-                self.close_reviewer(review, snapshot, overlay)?;
-                attempt("record reviewer closed", self.deps.ledger.record_reviewer_closed(id, now))?;
+                self.log_review(id, ReviewState::from(*end).as_str(), *why)?;
+                self.close_ended_reviewer(review, snapshot, overlay)?;
             }
-            ReviewStep::CloseReviewer => {
-                self.close_reviewer(review, snapshot, overlay)?;
-                attempt("record reviewer closed", self.deps.ledger.record_reviewer_closed(id, now))?;
-            }
+            ReviewStep::CloseReviewer => self.close_ended_reviewer(review, snapshot, overlay)?,
             ReviewStep::Settle => attempt("settle review", self.deps.ledger.record_review_delivery(id, now))?,
         }
         Ok(Applied::Done)
@@ -98,6 +92,18 @@ impl Executor<'_> {
         let Some(question) = &review.question else { return Ok(()) };
         let withdrawn = self.deps.board.withdraw_question(&question.thread, why, self.now_epoch_secs);
         attempt("withdraw review question", withdrawn)
+    }
+
+    /// Closes what is left of the reviewer of a review that has ended, and records that nothing is.
+    fn close_ended_reviewer(
+        &self,
+        review: &ChangeReview,
+        snapshot: &WorldSnapshot,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<()> {
+        self.close_reviewer(review, snapshot, overlay)?;
+        let closed = self.deps.ledger.record_reviewer_closed(&review.id, self.now_epoch_secs);
+        attempt("record reviewer closed", closed)
     }
 
     /// Closes the terminal of the reviewer, if it is open, and removes its copy.
@@ -140,12 +146,12 @@ impl Executor<'_> {
         let ReviewLaunch { review, title, entry } = launch;
         let ClaimedChange { repo, issue, .. } = &review.id.change;
         let project = self.project(repo)?;
+        let description = attempt("read issue", project.tracker.get_issue(issue))?.body.unwrap_or_default();
+        let spec = self.stored_spec(repo, issue)?;
         let copy = self.review_copy(&review.id)?;
         let copied =
             self.deps.worktrees.copy_commit(&project.path, &review.commit, &project.config.default_branch, &copy);
         let base = attempt("copy commit for review", copied)?;
-        let description = attempt("read issue", project.tracker.get_issue(issue))?.body.unwrap_or_default();
-        let spec = self.stored_spec(repo, issue)?;
         let prompt = assemble_reviewer_prompt(&ReviewerContext {
             review,
             title,
@@ -198,7 +204,7 @@ impl Executor<'_> {
         issue: &QueuedIssue,
         settings: &AdversarialReviewConfig,
     ) -> Outcome<Option<ReviewsSoFar>> {
-        if !issue.stage.is_claimed() {
+        if !settings.enabled || !issue.stage.is_claimed() {
             return Ok(None);
         }
         let claimed = claim_episode(self.deps.ledger, &issue.repo, &issue.issue_id);

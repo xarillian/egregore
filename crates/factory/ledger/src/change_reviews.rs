@@ -9,7 +9,9 @@ use egregore_factory_rules::adversarial_review::{
 };
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{ChangeReviewStore, IssueId, RepoId, ReviewRequest, UnreportedEnd};
+use egregore_factory_rules::ports::{
+    ChangeReviewStore, CommittedChange, IssueId, RepoId, ReviewRequest, UnreportedEnd,
+};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, sql_to_epoch, write_transaction};
 
@@ -20,7 +22,7 @@ const OF_REVIEW: &str = "repo = ?1 AND issue = ?2 AND episode = ?3 AND number = 
 
 impl ChangeReviewStore for SqliteLedger {
     fn request_review(&self, request: &ReviewRequest, at: u64) -> Result<()> {
-        let ReviewRequest { id, branch, commit, author } = request;
+        let ReviewRequest { id, change: CommittedChange { branch, commit, author } } = request;
         let ClaimedChange { repo, issue, episode } = &id.change;
         let tx = write_transaction(&self.conn)?;
         let withdrawn = format!("DELETE FROM change_reviews WHERE {OF_REVIEW} AND state = 'withdrawn'");
@@ -63,10 +65,9 @@ impl ChangeReviewStore for SqliteLedger {
 
     fn unfinished_reviews(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<ChangeReview>> {
         let query = format!(
-            "SELECT {COLUMNS} FROM change_reviews AS review WHERE repo = ?1 AND EXISTS (
-                 SELECT 1 FROM change_reviews AS open
-                 WHERE open.repo = review.repo AND open.issue = review.issue AND open.episode = review.episode
-                       AND (open.delivered_at IS NULL OR open.closed_at IS NULL)
+            "SELECT {COLUMNS} FROM change_reviews WHERE repo = ?1 AND (issue, episode) IN (
+                 SELECT issue, episode FROM change_reviews
+                 WHERE repo = ?1 AND (delivered_at IS NULL OR closed_at IS NULL)
              ) ORDER BY issue, episode, number"
         );
         let mut stmt = self.conn.prepare(&query).db()?;
@@ -82,23 +83,30 @@ impl ChangeReviewStore for SqliteLedger {
         let set = "state = 'running', reviewer_harness = ?5, reviewer_model = ?6, terminal = ?7, started_at = ?8,
                    failed_starts = 0, answered_case = NULL, closed_at = NULL";
         let AgentModel { harness, model } = reviewer;
-        update(&self.conn, id, set, &[&harness, &model, &terminal, &rfc3339_utc(at)?]).map(drop)
+        update(&self.conn, id, set, &[&harness, &model, &terminal, &rfc3339_utc(at)?])
     }
 
     fn record_failed_reviewer_start(&self, id: &ReviewId) -> Result<()> {
-        update(&self.conn, id, "failed_starts = failed_starts + 1", &[]).map(drop)
+        update(&self.conn, id, "failed_starts = failed_starts + 1", &[])
     }
 
     fn record_report(&self, id: &ReviewId, findings: &[ReportedFinding], at: u64) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
-        let set = "state = 'reported', ended_at = ?5, question_thread = NULL,
-                   question_case = NULL";
-        if state_of(&tx, id)? != Some(ReviewState::Running) {
-            return Err(Error::Validation(format!("review {} of {} is no longer open", id.number, id.change.issue)));
+        let ClaimedChange { repo, issue, episode } = &id.change;
+        let reported = tx
+            .execute(
+                &format!(
+                    "UPDATE change_reviews SET state = 'reported', ended_at = ?5, question_thread = NULL,
+                            question_case = NULL
+                     WHERE {OF_REVIEW} AND state = 'running'"
+                ),
+                params![repo.to_string(), issue.to_string(), epoch_to_sql(*episode)?, id.number, rfc3339_utc(at)?],
+            )
+            .db()?;
+        if reported == 0 {
+            return Err(Error::Validation(format!("review {} of {issue} is no longer open", id.number)));
         }
-        update(&tx, id, set, &[&rfc3339_utc(at)?])?;
         for (number, ReportedFinding { title, text }) in (1_u32..).zip(findings) {
-            let ClaimedChange { repo, issue, episode } = &id.change;
             tx.execute(
                 "INSERT INTO review_findings (repo, issue, episode, review, number, title, text)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -139,35 +147,31 @@ impl ChangeReviewStore for SqliteLedger {
 
     fn record_review_question(&self, id: &ReviewId, question: &ReviewQuestion) -> Result<()> {
         let set = "question_thread = ?5, question_case = ?6";
-        update(&self.conn, id, set, &[&question.thread, &question.case.as_str()]).map(drop)
+        update(&self.conn, id, set, &[&question.thread, &question.case.as_str()])
     }
 
     fn close_review_question(&self, id: &ReviewId, answered: Option<ReviewCase>) -> Result<()> {
         let set = "question_thread = NULL, question_case = NULL, answered_case = ?5";
-        update(&self.conn, id, set, &[&answered.map(ReviewCase::as_str)]).map(drop)
+        update(&self.conn, id, set, &[&answered.map(ReviewCase::as_str)])
     }
 
     fn restart_review(&self, id: &ReviewId) -> Result<()> {
         let set = "state = 'requested', reviewer_harness = NULL, reviewer_model = NULL, terminal = NULL,
                    started_at = NULL, failed_starts = 0, question_thread = NULL, question_case = NULL";
-        update(&self.conn, id, set, &[]).map(drop)
+        update(&self.conn, id, set, &[])
     }
 
     fn end_review(&self, id: &ReviewId, end: UnreportedEnd, at: u64) -> Result<()> {
-        let state = match end {
-            UnreportedEnd::Skipped => ReviewState::Skipped,
-            UnreportedEnd::Withdrawn => ReviewState::Withdrawn,
-        };
         let set = "state = ?5, ended_at = ?6, question_thread = NULL, question_case = NULL";
-        update(&self.conn, id, set, &[&state.as_str(), &rfc3339_utc(at)?]).map(drop)
+        update(&self.conn, id, set, &[&ReviewState::from(end).as_str(), &rfc3339_utc(at)?])
     }
 
     fn record_review_delivery(&self, id: &ReviewId, at: u64) -> Result<()> {
-        update(&self.conn, id, "delivered_at = ?5", &[&rfc3339_utc(at)?]).map(drop)
+        update(&self.conn, id, "delivered_at = ?5", &[&rfc3339_utc(at)?])
     }
 
     fn record_reviewer_closed(&self, id: &ReviewId, at: u64) -> Result<()> {
-        update(&self.conn, id, "closed_at = ?5", &[&rfc3339_utc(at)?]).map(drop)
+        update(&self.conn, id, "closed_at = ?5", &[&rfc3339_utc(at)?])
     }
 }
 
@@ -175,27 +179,13 @@ const ACTED_ON: &str = "acted_on";
 const DECLINED: &str = "declined";
 
 /// Applies `set` to review `id`. The parameters of `set` start at `?5`.
-fn update(conn: &Connection, id: &ReviewId, set: &str, values: &[&dyn rusqlite::ToSql]) -> Result<usize> {
+fn update(conn: &Connection, id: &ReviewId, set: &str, values: &[&dyn rusqlite::ToSql]) -> Result<()> {
     let ClaimedChange { repo, issue, episode } = &id.change;
     let (repo, issue, episode) = (repo.to_string(), issue.to_string(), epoch_to_sql(*episode)?);
     let of_review: [&dyn rusqlite::ToSql; 4] = [&repo, &issue, &episode, &id.number];
     let params = [of_review.as_slice(), values].concat();
-    conn.execute(&format!("UPDATE change_reviews SET {set} WHERE {OF_REVIEW}"), params.as_slice()).db()
-}
-
-fn state_of(conn: &Connection, id: &ReviewId) -> Result<Option<ReviewState>> {
-    use rusqlite::OptionalExtension as _;
-
-    let ClaimedChange { repo, issue, episode } = &id.change;
-    let state: Option<String> = conn
-        .query_row(
-            &format!("SELECT state FROM change_reviews WHERE {OF_REVIEW}"),
-            params![repo.to_string(), issue.to_string(), epoch_to_sql(*episode)?, id.number],
-            |row| row.get(0),
-        )
-        .optional()
-        .db()?;
-    Ok(state.as_deref().and_then(ReviewState::parse))
+    conn.execute(&format!("UPDATE change_reviews SET {set} WHERE {OF_REVIEW}"), params.as_slice()).db()?;
+    Ok(())
 }
 
 impl SqliteLedger {
@@ -233,7 +223,7 @@ impl SqliteLedger {
         let ClaimedChange { repo, issue, episode } = &id.change;
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT number, title, text, answer, reason FROM review_findings
                  WHERE repo = ?1 AND issue = ?2 AND episode = ?3 AND review = ?4 ORDER BY number",
             )

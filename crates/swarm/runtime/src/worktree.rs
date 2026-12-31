@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
-use egregore_contracts::git::CommitMessage;
+use egregore_contracts::git::{CommitMessage, GitInspector as _};
 use egregore_contracts::ids::ISSUE_BRANCH_PREFIX;
 use egregore_contracts::{Checkout, GuardedFiles, WorktreeManager};
 
-use crate::git::{COMMIT_LOG_FORMAT, common_dir, main_checkout_root, parse_commit_log, run_git};
+use crate::git::{COMMIT_LOG_FORMAT, LocalGit, common_dir, main_checkout_root, parse_commit_log, run_git};
 use crate::logged_command::{Exit, run_logged};
 use crate::{guarded_merge, review_copy, xdg_path};
 
@@ -175,8 +175,7 @@ impl WorktreeManager for LocalWorktreeManager {
 
     fn copy_commit(&self, repo_path: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String> {
         review_copy::make(repo_path, commit, copy)?;
-        let base = run_git(repo_path, &["merge-base", &format!("origin/{default_branch}"), commit])?;
-        Ok(base.trim().to_owned())
+        LocalGit::default().merge_base(repo_path, &format!("origin/{default_branch}"), commit)
     }
 
     fn review_copies_dir(&self) -> Result<PathBuf> {

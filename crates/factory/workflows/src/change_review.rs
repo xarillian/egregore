@@ -3,14 +3,14 @@
 use std::fmt;
 
 use egregore_factory_rules::adversarial_review::{
-    AgentModel, ChangeReview, ClaimedChange, FindingAnswer, FindingId, ReviewId, ReviewState, ReviewsState,
-    check_quotable, next_review, parse_report, pull_request_section, reviews_state,
+    ClaimedChange, FindingAnswer, FindingId, ReviewId, ReviewsState, check_quotable, next_review, parse_report,
+    pull_request_section, reviews_state,
 };
 use egregore_factory_rules::config::AdversarialReviewConfig;
 use egregore_factory_rules::daemon::review_moves::{request_step, step_after_answers};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, ReviewRequest};
+use egregore_factory_rules::ports::{CommittedChange, IssueId, LedgerStore, RepoId, ReviewRequest};
 
 use crate::claim::{claim_episode, current_episode};
 
@@ -22,8 +22,8 @@ pub struct ReviewDesk<'a> {
     pub log: &'a dyn DaemonLog,
     /// The settings in the main checkout of the project.
     pub settings: &'a AdversarialReviewConfig,
-    /// Reads the number of the open pull request of the change from the forge.
-    pub open_pull_request: &'a dyn Fn() -> Result<Option<u64>>,
+    /// Reads the number of the open pull request of a branch from the forge.
+    pub open_pull_request: &'a dyn Fn(&str) -> Result<Option<u64>>,
 }
 
 impl fmt::Debug for ReviewDesk<'_> {
@@ -32,21 +32,13 @@ impl fmt::Debug for ReviewDesk<'_> {
     }
 }
 
-/// The commit that an implementing agent has reviewed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedChange {
-    pub branch: String,
-    pub commit: String,
-    pub author: AgentModel,
-}
-
 /// What the reviews of a change mean for its pull request.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PullRequestReviews {
-    /// What the reviews still need before the pull request can open, and how the agent gets it.
-    pub missing: Option<String>,
-    /// The section that the pull request gets.
-    pub section: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestReviews {
+    /// The pull request cannot open yet. `missing` says what the reviews still need, and how the agent gets it.
+    Open { missing: String },
+    /// The pull request can open, and gets `section`. A change without reviews has none.
+    Ended { section: Option<String> },
 }
 
 impl ReviewDesk<'_> {
@@ -70,7 +62,7 @@ impl ReviewDesk<'_> {
             ));
         }
         let change = self.current_change()?;
-        let state = reviews_state(&self.ledger.reviews_of(&change)?, settings.reviews);
+        let state = reviews_state(&self.ledger.reviews_of(&change)?, settings);
         let number = match state {
             ReviewsState::AwaitsRequest { number } => number,
             ReviewsState::AwaitsReport { number } => {
@@ -83,16 +75,17 @@ impl ReviewDesk<'_> {
                 return Err(refused("the reviews have ended. Open the pull request with `egregore pr open`"));
             }
         };
-        if let Some(open) = (self.open_pull_request)()? {
+        let committed = read_change()?;
+        if let Some(open) = (self.open_pull_request)(&committed.branch)? {
             return Err(refused(&format!(
                 "{issue} has pull request #{open}, and a review comes before the pull request"
             )));
         }
-        let CommittedChange { branch, commit, author } = read_change()?;
-        let request = ReviewRequest { id: ReviewId { change, number }, branch, commit, author };
+        let request = ReviewRequest { id: ReviewId { change, number }, change: committed };
         self.ledger.request_review(&request, now_epoch_secs)?;
-        self.record(&request.id, "requested", format!("commit {}", request.commit))?;
-        Ok(format!("Requested review {number} of {issue} at commit {}. {END_TURN}", request.commit))
+        let commit = &request.change.commit;
+        self.record(&request.id, "requested", format!("commit {commit}"))?;
+        Ok(format!("Requested review {number} of {issue} at commit {commit}. {END_TURN}"))
     }
 
     /// Stores what the reviewer in `terminal` found, or that it found nothing when `report` is `None`, and returns what to
@@ -103,10 +96,8 @@ impl ReviewDesk<'_> {
     /// Returns [`Error::Validation`] when the terminal's review is no longer open or [`parse_report`] refuses the report, and
     /// any ledger or log failure.
     pub fn submit(&self, terminal: &str, report: Option<&str>, now_epoch_secs: u64) -> Result<String> {
-        let runs_here = |review: &ChangeReview| {
-            review.state == ReviewState::Running && review.terminal.as_deref() == Some(terminal)
-        };
-        let review = self.reviews()?.into_iter().find(runs_here).ok_or_else(|| {
+        let reviews = self.ledger.reviews_of(&self.current_change()?)?;
+        let review = reviews.into_iter().find(|review| review.runs_in(terminal)).ok_or_else(|| {
             refused(&format!(
                 "the review of {} is no longer open, so no one needs this report. End your turn",
                 self.issue
@@ -141,12 +132,12 @@ impl ReviewDesk<'_> {
         }
         let change = self.current_change()?;
         let reviews = self.ledger.reviews_of(&change)?;
-        let mut findings = reviews.iter().flat_map(|review| &review.findings);
-        let Some(known) = findings.find(|known| known.id == finding) else {
+        let mut findings = reviews.iter().flat_map(|review| review.findings.iter().map(move |known| (review, known)));
+        let Some((review, known)) = findings.find(|(_, known)| known.id == finding) else {
             return Err(refused(&format!("the reviews of {} have no finding {finding}", self.issue)));
         };
         if known.answer.is_some()
-            && let Some(open) = (self.open_pull_request)()?
+            && let Some(open) = (self.open_pull_request)(&review.branch)?
         {
             return Err(refused(&format!("finding {finding} already has the answer that pull request #{open} shows")));
         }
@@ -155,20 +146,21 @@ impl ReviewDesk<'_> {
             FindingAnswer::ActedOn => ("finding acted on", finding.to_string()),
             FindingAnswer::Declined { reason } => ("finding declined", format!("{finding}: {reason}")),
         };
+        let told = self.told_after_answer(&change, finding)?;
         self.record(&ReviewId { change, number: finding.review }, event, why)?;
-        self.told_after_answer(finding)
+        Ok(told)
     }
 
-    fn told_after_answer(&self, finding: FindingId) -> Result<String> {
-        let reviews = self.reviews()?;
-        let next = match reviews_state(&reviews, self.settings.reviews) {
+    fn told_after_answer(&self, change: &ClaimedChange, finding: FindingId) -> Result<String> {
+        let reviews = self.ledger.reviews_of(change)?;
+        let next = match reviews_state(&reviews, self.settings) {
             ReviewsState::AwaitsAnswers { findings } => {
                 let ids: Vec<String> = findings.iter().map(ToString::to_string).collect();
                 format!("Answer the rest too: {}.", ids.join(", "))
             }
             ReviewsState::AwaitsReport { .. } | ReviewsState::AwaitsRequest { .. } | ReviewsState::Ended => {
-                let next = next_review(&reviews, self.settings.reviews).filter(|_| self.settings.enabled);
-                format!("Every finding has an answer now, so {}", step_after_answers(&self.issue_arg(), next))
+                let next = next_review(&reviews, self.settings);
+                format!("Every finding has an answer now, so {}", step_after_answers(&self.issue.command_arg(), next))
             }
         };
         Ok(format!("Stored your answer to finding {finding}. {next}"))
@@ -181,20 +173,23 @@ impl ReviewDesk<'_> {
     ///
     /// Returns any ledger failure.
     pub fn for_pull_request(&self) -> Result<PullRequestReviews> {
-        if !self.settings.enabled || claim_episode(self.ledger, self.repo, self.issue)?.is_none() {
-            return Ok(PullRequestReviews::default());
+        if !self.settings.enabled {
+            return Ok(PullRequestReviews::Ended { section: None });
         }
-        let reviews = self.reviews()?;
-        let state = reviews_state(&reviews, self.settings.reviews);
+        let Some(episode) = claim_episode(self.ledger, self.repo, self.issue)? else {
+            return Ok(PullRequestReviews::Ended { section: None });
+        };
+        let reviews = self.ledger.reviews_of(&self.change_of(episode))?;
+        let state = reviews_state(&reviews, self.settings);
         if state == ReviewsState::Ended {
-            return Ok(PullRequestReviews { missing: None, section: pull_request_section(&reviews) });
+            return Ok(PullRequestReviews::Ended { section: pull_request_section(&reviews) });
         }
-        Ok(PullRequestReviews { missing: Some(self.missing(&state)), section: None })
+        Ok(PullRequestReviews::Open { missing: self.missing(&state) })
     }
 
     /// Says what `state` lacks, and the command that the implementing agent runs for it.
     fn missing(&self, state: &ReviewsState) -> String {
-        let issue = self.issue_arg();
+        let issue = self.issue.command_arg();
         let step = match state {
             ReviewsState::AwaitsRequest { number } => request_step(&issue, *number),
             ReviewsState::AwaitsReport { .. } => END_TURN.to_owned(),
@@ -206,17 +201,12 @@ impl ReviewDesk<'_> {
         format!("{state}. {step}")
     }
 
-    fn issue_arg(&self) -> String {
-        self.issue.to_string().trim_start_matches('#').to_owned()
-    }
-
     fn current_change(&self) -> Result<ClaimedChange> {
-        let episode = current_episode(self.ledger, self.repo, self.issue)?;
-        Ok(ClaimedChange { repo: self.repo.clone(), issue: self.issue.clone(), episode })
+        Ok(self.change_of(current_episode(self.ledger, self.repo, self.issue)?))
     }
 
-    fn reviews(&self) -> Result<Vec<ChangeReview>> {
-        self.ledger.reviews_of(&self.current_change()?)
+    fn change_of(&self, episode: u64) -> ClaimedChange {
+        ClaimedChange { repo: self.repo.clone(), issue: self.issue.clone(), episode }
     }
 
     fn record(&self, id: &ReviewId, event: &str, why: String) -> Result<()> {

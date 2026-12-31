@@ -108,7 +108,11 @@ export function reviewerCells(v, p, author) {
   // Global chose its model for Global's reviewer.
   const isAnother = p !== null && by !== reviewerOf(v, null, author);
   return [
-    s("Reviewed by", key("by"), "menu", REVIEWED_BY[author], { of: [...HARNESSES, ["random", "Random"]] }),
+    s("Reviewed by", key("by"), "menu", REVIEWED_BY[author], {
+      of: [...HARNESSES, ["random", "Random"]],
+      // A model belongs to the harness that it was chosen for.
+      put: value => { v.set(p, key("by"), value); v.set(p, key("model"), null); },
+    }),
     s("Model", key("model"), by === "random" ? "blank" : "model", "", {
       from: by, falls: v.value(null, ["harnesses", by, "default_model"]), as: ({ value, fromGlobal }) => fromGlobal && isAnother ? null : value,
     }),

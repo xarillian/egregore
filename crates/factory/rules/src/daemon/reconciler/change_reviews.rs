@@ -237,8 +237,7 @@ fn tell(world: &WorldView<'_>, project: &ProjectWorld, review: &ChangeReview, sl
 
 /// Returns the number of the review that follows `review`, or `None` when the reviews of its change have ended.
 fn next_after(world: &WorldView<'_>, project: &ProjectWorld, review: &ChangeReview) -> Option<u32> {
-    let settings = &project.adversarial_review;
     let of_change = world.ledger.change_reviews.iter().filter(|other| other.id.change == review.id.change);
     let reviews: Vec<ChangeReview> = of_change.cloned().collect();
-    next_review(&reviews, settings.reviews).filter(|_| settings.enabled)
+    next_review(&reviews, &project.adversarial_review)
 }

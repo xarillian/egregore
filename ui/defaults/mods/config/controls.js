@@ -259,8 +259,13 @@ export class Controls {
     return h_flex().flex_wrap().gap(6).items_center()
       .children(own.map(name => this.chip(`${id}-own-${name}`, name, { held: true, title: "From egregore" })))
       .children(held.map(path => this.chip(`${id}-held-${path}`, baseName(path), { held: true, title: "From Global" })))
-      .children(list.map((path, i) => this.chip(`${id}-${i}`, baseName(path), { title: path, remove: () => set(list.filter((_, j) => j !== i)) })))
-      .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, path => set([...list, path]), { show: label, label })));
+      .children(this.picked(id, list, set, { nameOf: baseName, options, label }));
+  }
+
+  // A chip for each entry of `list`, and a menu that adds one of `options`.
+  picked(id, list, set, { nameOf, options, label }) {
+    const chips = list.map((entry, i) => this.chip(`${id}-${i}`, nameOf(entry), { title: entry, remove: () => set(list.filter((_, j) => j !== i)) }));
+    return options.length ? [...chips, this.select(`${id}-new`, options, null, entry => set([...list, entry]), { show: label, label })] : chips;
   }
 
   // The harnesses and models that `random` picks from, each written as `<harness>:<model>`.
@@ -270,9 +275,7 @@ export class Controls {
       const left = [["", "Default model"], ...models.of(harness).map(model => [model, model])].map(([model, label]) => [`${harness}:${model}`, label]).filter(([pair]) => !list.includes(pair));
       return left.length ? [{ head: name }, ...left] : [];
     });
-    return h_flex().flex_wrap().gap(6).items_center()
-      .children(list.map((pair, i) => this.chip(`${id}-${i}`, pairName(pair), { title: pair, remove: () => set(list.filter((_, j) => j !== i)) })))
-      .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, pair => set([...list, pair]), { show: "Add a model", label: "Add a model" })));
+    return h_flex().flex_wrap().gap(6).items_center().children(this.picked(id, list, set, { nameOf: pairName, options, label: "Add a model" }));
   }
 
   // Who reviews the changes of each harness, and a warning for each reviewer that cannot start.
@@ -561,8 +564,6 @@ export class Controls {
   setting(place, row, value) {
     const { v } = this.page;
     v.set(place, row.key, value);
-    // A model belongs to the harness that it was chosen for.
-    if (row.key[0] === "adversarial_review" && row.key[2] === "by") v.set(place, ["adversarial_review", row.key[1], "model"], null);
     if (row.key[0] !== "harnesses" || value === null) return;
     for (const key of ["daytime_slots", "nighttime_slots"]) if (v.value(null, ["harnesses", row.key[1], key]) === null) v.set(null, ["harnesses", row.key[1], key], 0);
   }

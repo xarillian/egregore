@@ -176,7 +176,7 @@ export interface PromptInfo {
   /** The file in egregore's repository. */
   source: string;
   /** Who reads it: the agents of one role or of several, sessions with a hook, or the decision model. */
-  reader: "implementation" | "reviewer" | "spec" | "both" | "aeon" | "every" | "hook" | "judge" | "skill";
+  reader: "implementation" | "reviewer" | "spec" | "issue" | "aeon" | "every" | "hook" | "judge" | "skill";
   text: string;
   /** When it is sent, and what for. */
   about: string;

@@ -278,12 +278,11 @@ impl Executor<'_> {
             spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
             denial,
             earlier_agent,
-            adversarial_review: if project.config.adversarial_review.enabled {
-                AdversarialReview::On
-            } else {
-                AdversarialReview::Off
+            adversarial_review: match &reviews_so_far {
+                Some(reviews) => AdversarialReview::TakenOver(reviews),
+                None if project.config.adversarial_review.enabled => AdversarialReview::On,
+                None => AdversarialReview::Off,
             },
-            reviews_so_far: reviews_so_far.as_ref(),
             signature: &signature,
         };
         let (work, prompt) = match stage {
@@ -370,11 +369,9 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<()> {
-        overlay.mint(
-            &plan.issue.repo,
-            &plan.issue.issue_id,
-            spec.fingerprint.clone().unwrap_or_else(|| plan.fingerprint.clone()),
-        );
+        if let Some(fingerprint) = &spec.fingerprint {
+            overlay.mint(&plan.issue.repo, &plan.issue.issue_id, fingerprint.clone());
+        }
         overlay.add_agent(spec, terminal_address);
         summary.launched.push(plan.clone());
         Ok(())

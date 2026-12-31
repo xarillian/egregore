@@ -1,6 +1,6 @@
 //! The reviews of changes as a pass sees them: which one an issue waits for, who does it, and what the operator answered.
 
-use crate::adversarial_review::{ChangeReview, ReviewQuestion, ReviewState, choose_reviewer};
+use crate::adversarial_review::{ChangeReview, ReviewQuestion, choose_reviewer};
 use crate::daemon::roles::PoolEntry;
 use crate::ports::{AgentStage, IssueId, RepoId, ReviewAnswer, StalledRun, TerminalInfo};
 
@@ -18,10 +18,7 @@ impl<'a> WorldView<'a> {
 
     /// Returns the review that the reviewer in `terminal` has yet to report on.
     pub(crate) fn review_in(&self, terminal: &str) -> Option<&'a ChangeReview> {
-        self.ledger
-            .change_reviews
-            .iter()
-            .find(|review| review.state == ReviewState::Running && review.terminal.as_deref() == Some(terminal))
+        self.ledger.change_reviews.iter().find(|review| review.runs_in(terminal))
     }
 
     /// Returns the live reviewer of `review`. A terminal without an agent status is a shell and never counts.

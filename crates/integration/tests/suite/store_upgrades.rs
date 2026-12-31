@@ -9,7 +9,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::adversarial_review::{AgentModel, ClaimedChange, ReviewId};
 use egregore_factory_rules::daemon::effect::{AppliedEffect, failed_judgement_key};
 use egregore_factory_rules::ports::{
-    ChangeReviewStore as _, IssueId, LedgerStore, RepoId, ReviewRequest, StateStore, StatusSource,
+    ChangeReviewStore as _, CommittedChange, IssueId, LedgerStore, RepoId, ReviewRequest, StateStore, StatusSource,
 };
 use egregore_swarm_store::SwarmStore;
 use egregore_test_support::temp_socket_dir;
@@ -141,9 +141,11 @@ fn a_ledger_from_before_the_reviews_of_changes_keeps_its_rows_and_stores_reviews
     let change = ClaimedChange { repo, issue: IssueId::GitHub(7), episode: 0 };
     let request = ReviewRequest {
         id: ReviewId { change: change.clone(), number: 1 },
-        branch: "egregore/issue-7".to_owned(),
-        commit: "abc123".to_owned(),
-        author: AgentModel { harness: "claude".to_owned(), model: None },
+        change: CommittedChange {
+            branch: "egregore/issue-7".to_owned(),
+            commit: "abc123".to_owned(),
+            author: AgentModel { harness: "claude".to_owned(), model: None },
+        },
     };
 
     // Execute

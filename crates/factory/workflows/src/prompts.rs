@@ -40,9 +40,12 @@ const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md
 
 /// Whether another agent reviews a change before its pull request opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AdversarialReview {
+pub(crate) enum AdversarialReview<'a> {
     Off,
+    /// The change has no review yet.
     On,
+    /// The agent takes over a change that has these reviews.
+    TakenOver(&'a ReviewsSoFar),
 }
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
@@ -60,24 +63,18 @@ pub(crate) struct KickoffContext<'a> {
     pub denial: Option<&'a SpecDenial>,
     /// The `## Earlier agent` section of an agent that takes over the work of a stalled one.
     pub earlier_agent: Option<&'a str>,
-    pub adversarial_review: AdversarialReview,
-    /// The reviews of the change that the agent takes over.
-    pub reviews_so_far: Option<&'a ReviewsSoFar>,
+    pub adversarial_review: AdversarialReview<'a>,
     /// What the agent ends each forge comment with.
     pub signature: &'a CommentSignature,
 }
 
 impl KickoffContext<'_> {
-    fn issue_arg(&self) -> String {
-        self.issue_id.to_string().trim_start_matches('#').to_owned()
-    }
-
     /// Returns what the agent does once its change is finished and verified.
     fn step_after_self_review(&self) -> &'static str {
-        match (self.reviews_so_far, self.adversarial_review) {
-            (Some(_), _) => "go on as `## Reviews so far` says.",
-            (None, AdversarialReview::On) => "have the change reviewed as `## Adversarial review` says.",
-            (None, AdversarialReview::Off) => "open the pull request.",
+        match self.adversarial_review {
+            AdversarialReview::TakenOver(_) => "go on as `## Reviews so far` says.",
+            AdversarialReview::On => "have the change reviewed as `## Adversarial review` says.",
+            AdversarialReview::Off => "open the pull request.",
         }
     }
 }
@@ -109,7 +106,7 @@ pub(crate) fn assemble_reviewer_prompt(ctx: &ReviewerContext<'_>) -> String {
         &[
             ("number", &ctx.review.id.number.to_string()),
             ("issue_id", &issue_id),
-            ("issue_arg", issue_id.trim_start_matches('#')),
+            ("issue_arg", &issue.command_arg()),
             ("repo", &repo.to_string()),
             ("worktree", &ctx.copy.display().to_string()),
             ("title", ctx.title),
@@ -162,8 +159,8 @@ fn render_review_step(step: &str) -> String {
 pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_KICKOFF_PROMPT_TEMPLATE, ctx);
     let mut extras: Vec<String> = ctx.earlier_agent.map(str::to_owned).into_iter().collect();
-    if let Some(reviews) = ctx.reviews_so_far {
-        extras.push(render_reviews_so_far(&ctx.issue_arg(), reviews));
+    if let AdversarialReview::TakenOver(reviews) = ctx.adversarial_review {
+        extras.push(render_reviews_so_far(&ctx.issue_id.command_arg(), reviews));
     }
     if let Some((spec_ref, text)) = ctx.spec_ref {
         extras.push(render_spec_section(spec_ref, text));
@@ -171,8 +168,8 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     if !ctx.review_passes.is_empty() {
         extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes, ctx.step_after_self_review()));
     }
-    if ctx.adversarial_review == AdversarialReview::On && ctx.reviews_so_far.is_none() {
-        extras.push(fill(KICKOFF_ADVERSARIAL_REVIEW_SECTION, &[("issue_arg", &ctx.issue_arg())]));
+    if ctx.adversarial_review == AdversarialReview::On {
+        extras.push(fill(KICKOFF_ADVERSARIAL_REVIEW_SECTION, &[("issue_arg", &ctx.issue_id.command_arg())]));
     }
     insert_before_issue_description(&mut rendered, &extras);
     rendered
@@ -348,7 +345,6 @@ pub(crate) fn assemble_comment_handover_prompt(
 
 fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
     let issue_id = ctx.issue_id.to_string();
-    let issue_arg = issue_id.trim_start_matches('#');
     fill(
         template,
         &[
@@ -357,7 +353,7 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
             ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &ctx.signature.in_code_block()),
             ("issue_id", &issue_id),
-            ("issue_arg", issue_arg),
+            ("issue_arg", &ctx.issue_id.command_arg()),
             ("repo", &ctx.repo.to_string()),
             ("worktree", &ctx.worktree.display().to_string()),
             ("branch", ctx.branch),
@@ -439,7 +435,6 @@ mod tests {
                 denial: None,
                 earlier_agent: None,
                 adversarial_review: AdversarialReview::Off,
-                reviews_so_far: None,
                 signature: &self.signature,
             }
         }
@@ -796,8 +791,7 @@ mod tests {
         };
         let kickoff = KickoffContext {
             review_passes: &passes,
-            adversarial_review: AdversarialReview::On,
-            reviews_so_far: Some(&reviews),
+            adversarial_review: AdversarialReview::TakenOver(&reviews),
             ..issue.kickoff("Add flag.")
         };
 

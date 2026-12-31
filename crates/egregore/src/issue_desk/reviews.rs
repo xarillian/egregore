@@ -9,12 +9,14 @@ use egregore_factory_rules::adversarial_review::{AgentModel, FindingAnswer, Find
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon_log::LedgerLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{AgentStage, BranchPullRequestState, IssueId, RepoId, WorktreeManager as _};
-use egregore_factory_workflows::change_review::{CommittedChange, PullRequestReviews, ReviewDesk};
-use egregore_swarm_runtime::git::{commit_of, origin_url};
+use egregore_factory_rules::ports::{
+    AgentStage, BranchPullRequestState, CommittedChange, IssueId, WorktreeManager as _,
+};
+use egregore_factory_workflows::change_review::{PullRequestReviews, ReviewDesk};
+use egregore_swarm_runtime::git::commit_of;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use super::{AskedIssue, Assignment, IssueDeskServer, IssueDesks, own_branch};
+use super::{AskedIssue, Assignment, IssueDeskServer, IssueDesks, desk_of_servitor, own_branch};
 use crate::issue_command::IssueCheckout;
 use crate::off_thread::off_thread;
 use crate::rpc::{ANSWER_WITHIN, agent_socket, ask_desk, call_if_live_within};
@@ -57,8 +59,7 @@ impl ReviewCall {
         let socket = agent_socket().ok_or_else(|| {
             Error::Validation("`egregore review` works only in an agent that the daemon launched".to_owned())
         })?;
-        let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
-        let asked = AskedIssue { repo: repo.to_string(), issue: issue.to_owned() };
+        let asked = AskedIssue::in_checkout(repo_path, issue)?;
         let unanswered = "The command may still have taken effect, so running it again can refuse";
         ask_desk(&socket, ANSWER_WITHIN, unanswered, async |service| self.send(&service, &asked).await)
     }
@@ -128,12 +129,14 @@ impl IssueDesks {
     /// for its own issue has reviews.
     fn reviews_for_pull_request(&self, assignment: &Assignment, repo: String) -> Result<PullRequestReviews> {
         let LabelledAgent { repo: own, stage, work, .. } = &assignment.agent;
-        let issue = match work {
-            _ if *stage == AgentStage::Review => {
+        let issue = match (stage, work) {
+            (AgentStage::Review, _) => {
                 return Err(Error::Validation("a reviewer cannot open a pull request".to_owned()));
             }
-            Work::Issue(issue) if *stage == AgentStage::Implement && repo == own.to_string() => issue.clone(),
-            Work::Issue(_) | Work::PullRequest(_) => return Ok(PullRequestReviews::default()),
+            (AgentStage::Implement, Work::Issue(issue)) if repo == own.to_string() => issue.clone(),
+            (AgentStage::Spec | AgentStage::Implement | AgentStage::Repair, Work::Issue(_) | Work::PullRequest(_)) => {
+                return Ok(PullRequestReviews::Ended { section: None });
+            }
         };
         let machine = self.machine.current();
         let checkout = IssueCheckout::read(assignment.project_checkout(&machine)?, &machine.defaults)?;
@@ -155,9 +158,9 @@ impl IssueDesks {
             ledger: &ledger,
             log: &LedgerLog::new(&ledger, &*self.log, now_epoch_secs()),
             settings: &checkout.config.adversarial_review,
-            open_pull_request: &|| {
+            open_pull_request: &|branch| {
                 let forge = build_forge_with_machine(&checkout.repo, &checkout.config, Some(&machine))?;
-                let on_branch = forge.pull_request_for_branch(&own_branch(checkout, issue)?)?;
+                let on_branch = forge.pull_request_for_branch(branch)?;
                 Ok(on_branch.filter(|found| found.state == BranchPullRequestState::Open).map(|found| found.number))
             },
         })
@@ -197,18 +200,17 @@ async fn reviews_for_pull_request(
     service: &dc::divining_service::Client,
     repo: &str,
 ) -> capnp::Result<PullRequestReviews> {
-    let desk = match service.issue_desk_request().send().promise.await {
-        Ok(response) => response.get()?.get_desk()?,
-        Err(refused) if refused.kind == capnp::ErrorKind::Failed => return Ok(PullRequestReviews::default()),
-        Err(err) => return Err(err),
+    let Some(desk) = desk_of_servitor(service).await? else {
+        return Ok(PullRequestReviews::Ended { section: None });
     };
     let mut call = desk.review_state_request();
     call.get().set_repo(repo);
     let answered = call.send().promise.await?;
     let answer = answered.get()?;
     let written = |text: String| (!text.is_empty()).then_some(text);
-    Ok(PullRequestReviews {
-        missing: written(answer.get_missing()?.to_string()?),
-        section: written(answer.get_section()?.to_string()?),
+    let section = written(answer.get_section()?.to_string()?);
+    Ok(match written(answer.get_missing()?.to_string()?) {
+        Some(missing) => PullRequestReviews::Open { missing },
+        None => PullRequestReviews::Ended { section },
     })
 }

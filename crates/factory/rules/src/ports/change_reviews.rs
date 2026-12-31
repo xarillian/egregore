@@ -2,7 +2,7 @@
 
 use crate::adversarial_review::{
     AgentModel, ChangeReview, ClaimedChange, FindingAnswer, FindingId, ReportedFinding, ReviewCase, ReviewId,
-    ReviewQuestion,
+    ReviewQuestion, ReviewState,
 };
 use crate::config::TrackerKind;
 use crate::error::Result;
@@ -13,6 +13,12 @@ use super::RepoId;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRequest {
     pub id: ReviewId,
+    pub change: CommittedChange,
+}
+
+/// The commit that an implementing agent has reviewed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedChange {
     pub branch: String,
     pub commit: String,
     pub author: AgentModel,
@@ -23,6 +29,15 @@ pub struct ReviewRequest {
 pub enum UnreportedEnd {
     Skipped,
     Withdrawn,
+}
+
+impl From<UnreportedEnd> for ReviewState {
+    fn from(end: UnreportedEnd) -> Self {
+        match end {
+            UnreportedEnd::Skipped => Self::Skipped,
+            UnreportedEnd::Withdrawn => Self::Withdrawn,
+        }
+    }
 }
 
 /// Stores the reviews of each change with their findings. Times are Unix epoch seconds.
