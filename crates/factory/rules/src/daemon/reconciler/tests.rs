@@ -841,7 +841,9 @@ fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_t
             | LaunchIntent::Comments { .. }
             | LaunchIntent::ConflictRepair { .. }
             | LaunchIntent::Resume { .. }
-            | LaunchIntent::Replace(_)) => {
+            | LaunchIntent::Replace(_)
+            | LaunchIntent::Review(_)
+            | LaunchIntent::AfterReview { .. }) => {
                 panic!("dispatch launched {other:?}")
             }
         })

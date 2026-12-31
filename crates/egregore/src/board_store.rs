@@ -9,10 +9,12 @@ use egregore_divining_domain::{
     Urgency, VerdictKind, mentions,
 };
 use egregore_divining_store::DiviningStore;
+use egregore_factory_rules::adversarial_review::{ClaimedChange, SKIP_REVIEW};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     AgentWork, AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter,
-    LintHold, Mention, OpenIssueQuestion, OpenRequest, RepoId, RequestKind, SpecOnBoard, StallAnswer, StallQuestion,
+    LintHold, Mention, OpenIssueQuestion, OpenRequest, RepoId, RequestKind, ReviewAnswer, ReviewInquiry, SpecOnBoard,
+    StallAnswer, StallQuestion,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -76,20 +78,24 @@ impl BoardStore for DiviningSpecStore {
     }
 
     fn ask_about_stall(&self, question: &StallQuestion, at: u64) -> Result<String> {
-        self.with_store(|store| {
-            let thread = stall_question_thread(question, at)?;
-            let open = open_of_factory(store, &thread.board_id, &thread.title)?;
-            match open.iter().find(|earlier| earlier.unresolved_attachments > 0) {
-                Some(earlier) => Ok(earlier.id.to_string()),
-                None => Ok(store.post_thread(&thread)?.summary.id.to_string()),
-            }
-        })
+        self.with_store(|store| ask_or_reuse(store, &stall_question_thread(question, at)?))
     }
 
     fn stall_answer(&self, thread: &str) -> Result<StallAnswer> {
         self.with_store(|store| {
             let gone = StallAnswer::HandBack { note: String::new(), at: 0 };
             Ok(store.get_thread(&ThreadId::parse(thread)?)?.map_or(gone, |thread| stall_answer_on(&thread)))
+        })
+    }
+
+    fn ask_about_review(&self, inquiry: &ReviewInquiry, at: u64) -> Result<String> {
+        self.with_store(|store| ask_or_reuse(store, &review_question_thread(inquiry, at)?))
+    }
+
+    fn review_answer(&self, thread: &str) -> Result<ReviewAnswer> {
+        self.with_store(|store| {
+            let asked = store.get_thread(&ThreadId::parse(thread)?)?;
+            Ok(asked.map_or(ReviewAnswer::Withdrawn, |thread| review_answer_on(&thread)))
         })
     }
 
@@ -274,6 +280,40 @@ fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread>
         options: [START, SEND_BACK],
     };
     poll.into_thread(at)
+}
+
+/// Posts the question in `thread` and returns where it stands, or the open thread of the factory that already asks it.
+fn ask_or_reuse(store: &DiviningStore, thread: &NewThread) -> Result<String> {
+    let open = open_of_factory(store, &thread.board_id, &thread.title)?;
+    match open.iter().find(|earlier| earlier.unresolved_attachments > 0) {
+        Some(earlier) => Ok(earlier.id.to_string()),
+        None => Ok(store.post_thread(thread)?.summary.id.to_string()),
+    }
+}
+
+/// Builds the board thread that asks the operator how a review goes on.
+fn review_question_thread(inquiry: &ReviewInquiry, at: u64) -> Result<NewThread> {
+    let ClaimedChange { repo, issue, .. } = &inquiry.id.change;
+    let poll = FactoryPoll {
+        repo,
+        parent: ParentRef::issue(repo, issue),
+        title: inquiry.title.clone(),
+        body: inquiry.body.clone(),
+        question: "How does this review go on?".to_owned(),
+        options: [inquiry.case.first_option(), SKIP_REVIEW],
+    };
+    poll.into_thread(at)
+}
+
+/// Returns what the operator answered on the review question in `thread`. Only [`SKIP_REVIEW`] skips.
+fn review_answer_on(thread: &ThreadDetail) -> ReviewAnswer {
+    match thread.attachments.iter().find_map(|attachment| attachment.verdict.as_ref()) {
+        None if thread.summary.status == ThreadStatus::Open => ReviewAnswer::Unanswered,
+        Some(verdict) if verdict.actor_role == AuthorRole::Operator => {
+            if verdict.choice.as_deref() == Some(SKIP_REVIEW) { ReviewAnswer::Skip } else { ReviewAnswer::GoOn }
+        }
+        None | Some(_) => ReviewAnswer::Withdrawn,
+    }
 }
 
 /// Builds the board thread that asks the operator what becomes of a stalled agent's work.
@@ -526,9 +566,10 @@ mod tests {
         ThreadFilter, ThreadId, ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_divining_store::UndoPeriod;
+    use egregore_factory_rules::adversarial_review::{ClaimedChange, ReviewCase, ReviewId};
     use egregore_factory_rules::ports::{
         AgentWork, BlockingRequest, BoardStore as _, IssueAnswer, IssueId, IssueQuestion, LintHold, NewStoredSpec,
-        OpenIssueQuestion, RepoId, SpecReview, SpecStore as _, StallAnswer, StallQuestion,
+        OpenIssueQuestion, RepoId, ReviewAnswer, ReviewInquiry, SpecReview, SpecStore as _, StallAnswer, StallQuestion,
     };
 
     use crate::divining_adapter::DiviningSpecStore;
@@ -683,6 +724,54 @@ mod tests {
             ]
         );
         assert_eq!(specs.open_issue_questions().expect("issue questions"), [], "a stall question is none");
+    }
+
+    /// Asks how review 1 of the change for acme/app#`number` goes on and returns the thread.
+    fn ask_about_review(specs: &DiviningSpecStore, number: u64) -> String {
+        let change = ClaimedChange {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue: IssueId::GitHub(number),
+            episode: 0,
+        };
+        let inquiry = ReviewInquiry {
+            id: ReviewId { change, number: 1 },
+            case: ReviewCase::Stalled,
+            title: format!("Review 1 of acme/app#{number} cannot go on"),
+            body: "The reviewer stalled.".to_owned(),
+        };
+        specs.ask_about_review(&inquiry, 100).expect("ask")
+    }
+
+    #[test]
+    fn only_the_skip_option_of_the_operator_skips_a_review() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let [skipped, restarted, own_words, acknowledged, by_aeon, withdrawn, waiting] =
+            [1, 2, 3, 4, 5, 6, 7].map(|number| ask_about_review(&specs, number));
+        let posted = specs.with_store(|store| store.get_thread(&ThreadId::parse(&acknowledged)?));
+
+        // Execute
+        answer(&specs, &skipped, AuthorRole::Operator, "Skip the review", "");
+        answer(&specs, &restarted, AuthorRole::Operator, "Start a new reviewer", "");
+        answer(&specs, &own_words, AuthorRole::Operator, "Do not skip the review", "Wait for it.");
+        rule(&specs, &posted.expect("read").expect("posted"), VerdictKind::Ack, "Skip the review");
+        answer(&specs, &by_aeon, AuthorRole::Aeon, "Skip the review", "");
+        specs.withdraw_question(&withdrawn, "The reviewer goes on.", 200).expect("withdraw");
+        let threads = [&skipped, &restarted, &own_words, &acknowledged, &by_aeon, &withdrawn, &waiting];
+        let answers = threads.map(|thread| specs.review_answer(thread).expect("answer"));
+
+        // Assert
+        let expected = [
+            ReviewAnswer::Skip,
+            ReviewAnswer::GoOn,
+            ReviewAnswer::GoOn,
+            ReviewAnswer::GoOn,
+            ReviewAnswer::Withdrawn,
+            ReviewAnswer::Withdrawn,
+            ReviewAnswer::Unanswered,
+        ];
+        assert_eq!(answers, expected);
+        assert_eq!(specs.open_issue_questions().expect("issue questions"), [], "a review question is none");
     }
 
     #[test]

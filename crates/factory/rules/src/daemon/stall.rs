@@ -119,6 +119,8 @@ pub enum Stall {
     DeniedSpec { episode: u64, revision: u32 },
     /// An implementing agent rests with no open pull request on its branch.
     NoPullRequest,
+    /// A reviewer rests with no report submitted for this review of the change.
+    NoReport { number: u32 },
     /// A CI repair agent rests while CI still fails on the head the daemon gave it.
     RedCi { pr_number: u64, head_sha: String },
     /// A working agent keeps one status message and foreground command, and its transcript gets no entry.
@@ -252,7 +254,11 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             Some(Stall::NoSpec { episode: *episode })
         }
         (AgentStage::Implement, _) => {
-            observation.claimed_issue()?;
+            let issue = observation.claimed_issue()?;
+            if world.pending_review(&agent.repo, issue).is_some() {
+                // The agent ended its turn to wait for the reviewer, and hears from the daemon how the review ends.
+                return None;
+            }
             let branch = observation.branch.as_ref()?;
             branch.pull_request.is_none().then_some(Stall::NoPullRequest)
         }
@@ -265,7 +271,11 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             (handed_out && !failure.has_newer_run)
                 .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
         }
-        (AgentStage::Review, _) | (AgentStage::Repair, Work::Issue(_)) => None,
+        (AgentStage::Review, _) => {
+            let review = world.review_in(&agent.terminal)?;
+            Some(Stall::NoReport { number: review.id.number })
+        }
+        (AgentStage::Repair, Work::Issue(_)) => None,
     }
 }
 
@@ -392,6 +402,7 @@ impl Stall {
                 format!("no spec after denied revision {revision} in episode {episode}")
             }
             Self::NoPullRequest => "no pull request".to_owned(),
+            Self::NoReport { number } => format!("no report for review {number}"),
             Self::RedCi { head_sha, .. } => format!("red CI at {head_sha}"),
             Self::SameStatus => format!("same status since {}", observation.quiet_since),
         }

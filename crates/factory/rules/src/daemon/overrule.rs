@@ -1,8 +1,22 @@
 //! Whether the operator's choices since a pass read them forbid an effect that the pass planned.
 
 use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose, ReplacedWork};
+use crate::daemon::review_moves::{Hearing, ReviewStep};
 use crate::daemon::world::{LedgerSnapshot, WorldView};
 use crate::ports::{ChosenIssues, IssueId};
+
+/// Returns whether `step` waits until the operator resumes the issue. The end of a review that no agent waits for, and what
+/// follows a review that ended, do not.
+const fn waits_out_pause(step: &ReviewStep) -> bool {
+    match step {
+        ReviewStep::Ask(_)
+        | ReviewStep::WithdrawQuestion { .. }
+        | ReviewStep::KeepWaiting(_)
+        | ReviewStep::Restart
+        | ReviewStep::End { hearing: Hearing::Owed, .. } => true,
+        ReviewStep::End { hearing: Hearing::NotNeeded, .. } | ReviewStep::CloseReviewer | ReviewStep::Settle => false,
+    }
+}
 
 /// Returns whether `chosen_now` forbids `intent`, which a reconciler planned from the choices in `world`.
 ///
@@ -26,6 +40,8 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
             LaunchIntent::ConflictRepair { conflict, .. } => conflict.issue.as_ref().is_some_and(is_paused),
             LaunchIntent::Comments { batch, .. } => now.is_paused_work(&batch.fingerprint),
             LaunchIntent::Resume { issue, .. } => issue.as_ref().is_some_and(is_paused),
+            LaunchIntent::Review(launch) => is_paused(&launch.review.id.change.issue),
+            LaunchIntent::AfterReview { plan, .. } => is_paused(&plan.issue.issue_id),
             LaunchIntent::Replace(replacement) => match &replacement.work {
                 ReplacedWork::Issue { plan, .. } => is_paused(&plan.issue.issue_id),
                 ReplacedWork::PullRequest { issue, .. } => issue.as_ref().is_some_and(is_paused),
@@ -38,6 +54,7 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
             let mut live = world.active_terminals();
             live.find(|live| live.address == *terminal).is_some_and(|live| now.is_paused_agent(live))
         }
+        Effect::AdvanceReview(moved) => waits_out_pause(&moved.step) && is_paused(&moved.review.id.change.issue),
         Effect::MailArchon { owned, .. } => now.is_paused_work(&owned.fingerprint),
         Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
             let project = world.project(repo);
@@ -69,6 +86,7 @@ pub fn is_overruled(world: &WorldView<'_>, chosen_now: &ChosenIssues, intent: &I
         | Effect::StopAgent(_)
         | Effect::AskAboutStall { .. }
         | Effect::EndStall(_)
+        | Effect::CloseStrayReviewer { .. }
         | Effect::SendBackStalled { .. }
         | Effect::RecordUsageLimit(_) => false,
     }

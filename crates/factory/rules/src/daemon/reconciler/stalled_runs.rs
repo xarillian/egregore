@@ -17,6 +17,8 @@ use super::{Reconciler, denial};
 /// Resumes the session of each agent that was stopped for a stall, starts a new agent where the session cannot go on, and
 /// asks the operator once the session stalled `max_session_stalls` times. The issue stays claimed throughout.
 ///
+/// Leaves the stalls of reviewers to [`super::ChangeReviews`].
+///
 /// A stall recorded in this pass is not in the ledger that the pass read, so the next pass follows it up.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StalledRuns;
@@ -28,7 +30,8 @@ impl Reconciler for StalledRuns {
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let mut slots = Slots::from_world(world);
-        world.open_stalls().filter_map(|stalled| advance(world, &mut slots, stalled)).collect()
+        let stalls = world.open_stalls().filter(|stalled| stalled.run.stage != AgentStage::Review);
+        stalls.filter_map(|stalled| advance(world, &mut slots, stalled)).collect()
     }
 }
 

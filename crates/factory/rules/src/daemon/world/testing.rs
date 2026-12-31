@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{FINGERPRINT_LABEL, LedgerSnapshot, LintRequirement, Observed, ProjectWorld, WorldSnapshot};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
+use crate::config::{
+    AdversarialReviewConfig, AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail,
+};
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::{QueuedIssue, Stage};
@@ -22,6 +24,7 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         comment_signature: COMMENT_SIGNATURE.shipped().to_owned(),
         spec_enabled: false,
         spec_approval: SpecApproval::default(),
+        adversarial_review: AdversarialReviewConfig::default(),
         ci: CiConfig::default(),
         auto_merge: AutoMergeMode::Off,
         default_branch: "main".to_owned(),

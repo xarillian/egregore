@@ -794,13 +794,21 @@ pub trait WorktreeManager: Sync {
     /// [`crate::error::Error::Validation`] when a file cannot be written.
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
 
-    /// Checks `commit` of `repo_path` out into a repository of its own at `copy`, in place of what is there.
+    /// Checks `commit` of `repo_path` out into a repository of its own at `copy`, in place of what is there. Returns the
+    /// commit at which its history left `origin/<default_branch>`.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::Git`] when `repo_path` does not hold `commit`, and
+    /// Returns [`crate::error::Error::Git`] when `repo_path` does not hold `commit` or the default branch, and
     /// [`crate::error::Error::Io`] when `copy` cannot be written.
-    fn copy_commit(&self, repo_path: &Path, commit: &str, copy: &Path) -> Result<()>;
+    fn copy_commit(&self, repo_path: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String>;
+
+    /// Returns the folder that holds the copy of each commit under review.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Config`] when the machine has no state directory.
+    fn review_copies_dir(&self) -> Result<PathBuf>;
 
     /// Removes the repository at `copy`, if there is one.
     ///

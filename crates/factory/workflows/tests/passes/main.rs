@@ -1,5 +1,6 @@
 //! Daemon passes and spec reviews over a factory whose tracker, forge, terminals, and worktrees live in memory.
 
+mod adversarial_review;
 mod archon_pull_requests;
 mod ci_repair_delay;
 mod conflict;

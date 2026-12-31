@@ -1347,9 +1347,12 @@ impl WorktreeManager for Worktrees {
         lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));
         lock(&self.guarded).pop_front().unwrap_or_else(|| Ok(GuardedFiles::Brought(Vec::new())))
     }
-    fn copy_commit(&self, _: &Path, commit: &str, copy: &Path) -> Result<()> {
+    fn copy_commit(&self, _: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String> {
         lock(&self.journal).push(format!("copy {commit} to {}", copy.display()));
-        Ok(())
+        Ok(format!("base-on-{default_branch}"))
+    }
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        Ok(PathBuf::from("/reviews"))
     }
     fn remove_copy(&self, copy: &Path) -> Result<()> {
         lock(&self.journal).push(format!("remove {}", copy.display()));
@@ -1507,8 +1510,8 @@ impl SwarmRuntimeState for Runtime {
     fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
         unused()
     }
-    fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
-        Ok(lock(&self.cooling).clone())
+    fn cooldowns(&self, now: u64) -> Result<Vec<Cooldown>> {
+        Ok(lock(&self.cooling).iter().filter(|cooldown| cooldown.until > now).cloned().collect())
     }
     fn end_cooldowns(&self, _: &str, _: u64) -> Result<Vec<Cooldown>> {
         unused()

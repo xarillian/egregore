@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::adversarial_review::{ChangeReview, ReviewId};
 use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{
     CommentBatch, CommentSignature, SkipReason, comment_key, format_comment_message,
@@ -10,6 +11,7 @@ use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
+use crate::daemon::review_moves::{ReviewMove, ReviewOutcome};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
@@ -255,6 +257,19 @@ pub enum LaunchIntent {
     },
     /// New agent at the stage of a stalled one, which continues from the stalled agent's worktree and branch.
     Replace(Box<Replacement>),
+    /// Reviewer of a change, in a copy of the reviewed commit.
+    Review(Box<ReviewLaunch>),
+    /// Implementing agent that goes on after `review`, because the agent that asked for the review is gone.
+    AfterReview { plan: DispatchPlan, review: ReviewId },
+}
+
+/// Reviewer that starts on `review`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewLaunch {
+    pub review: ChangeReview,
+    /// The title of the issue.
+    pub title: String,
+    pub entry: PoolEntry,
 }
 
 /// New agent that takes over the work of a stalled one.
@@ -307,6 +322,8 @@ pub enum MessagePurpose {
     BoardMail(Box<BoardMail>),
     /// The agent was asked to stop, and the daemon polls again.
     Continue(Box<LabelledAgent>),
+    /// The review that the agent asked for has ended.
+    ReviewOutcome(Box<ReviewOutcome>),
 }
 
 impl MessagePurpose {
@@ -325,6 +342,7 @@ impl MessagePurpose {
             Self::Verdict(notice) => format_verdict_message(notice),
             Self::BoardMail(mail) => mail.message(),
             Self::Continue(_) => CONTINUE_MESSAGE.to_owned(),
+            Self::ReviewOutcome(outcome) => outcome.message(),
         }
     }
 
@@ -343,6 +361,7 @@ impl MessagePurpose {
             Self::Verdict(notice) => &notice.repo,
             Self::BoardMail(mail) => &mail.repo,
             Self::Continue(agent) => &agent.repo,
+            Self::ReviewOutcome(outcome) => &outcome.review.id.change.repo,
         }
     }
 
@@ -356,13 +375,19 @@ impl MessagePurpose {
             Self::BranchUpdated(notice) => Some(notice.pr_number),
             Self::Conflict(conflict) => Some(conflict.pr_number),
             Self::Verdict(notice) => Some(notice.pr_number),
-            Self::Nudge(_) | Self::SpecReview(_) | Self::SpecDenied(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+            Self::Nudge(_)
+            | Self::SpecReview(_)
+            | Self::SpecDenied(_)
+            | Self::BoardMail(_)
+            | Self::Continue(_)
+            | Self::ReviewOutcome(_) => None,
         }
     }
 
     /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
     /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last
-    /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
+    /// verdict handed over per head, nor the request to continue, because the executor removes the stop request, nor the end
+    /// of a review, because the ledger keeps who heard of it.
     fn key(&self) -> Option<EffectKey> {
         match self {
             Self::CiRepair { candidate, .. } => Some(repair_effect_key(candidate)),
@@ -374,7 +399,7 @@ impl MessagePurpose {
             Self::SpecReview(request) => Some(request.key()),
             Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
 
-            Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+            Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) | Self::ReviewOutcome(_) => None,
         }
     }
 
@@ -399,7 +424,8 @@ impl MessagePurpose {
             | Self::SpecReview(_)
             | Self::SpecDenied(_)
             | Self::BoardMail(_)
-            | Self::Continue(_) => self.key().map_or_else(
+            | Self::Continue(_)
+            | Self::ReviewOutcome(_) => self.key().map_or_else(
                 || self.describe(),
                 |EffectKey { kind, subject, event }| format!("{kind:?} {subject} {event}"),
             ),
@@ -445,6 +471,7 @@ impl MessagePurpose {
             }
             Self::BoardMail(mail) => mail.describe(),
             Self::Continue(_) => "the request to continue".to_owned(),
+            Self::ReviewOutcome(outcome) => format!("the end of {}", outcome.review.id),
         }
     }
 }
@@ -634,6 +661,12 @@ pub enum Effect {
         issue_id: IssueId,
         note: String,
     },
+    /// Takes a review of a change one step further.
+    AdvanceReview(Box<ReviewMove>),
+    /// Closes the reviewer in `terminal`, which no review names.
+    CloseStrayReviewer {
+        terminal: String,
+    },
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
     RecordUsageLimit(Box<UsageLimitPause>),
 }
@@ -713,6 +746,26 @@ impl Intent {
     /// how far each stall got.
     pub(crate) fn follow_stall(stalled: &StalledRun, effect: Effect) -> Self {
         Self { repo: stalled.run.repo.clone(), key: None, effect }
+    }
+
+    /// Constructs the intent that takes a review one step further. It carries no key, because the ledger keeps where each
+    /// review stands.
+    #[must_use]
+    pub fn advance_review(step: ReviewMove) -> Self {
+        Self { repo: step.review.id.change.repo.clone(), key: None, effect: Effect::AdvanceReview(Box::new(step)) }
+    }
+
+    /// Constructs the intent starting a reviewer, unkeyed as [`Self::advance_review`] is.
+    #[must_use]
+    pub fn launch_reviewer(launch: ReviewLaunch) -> Self {
+        let repo = launch.review.id.change.repo.clone();
+        Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(LaunchIntent::Review(Box::new(launch)))) }
+    }
+
+    /// Constructs the intent closing the reviewer in `terminal`, which no review names.
+    #[must_use]
+    pub fn close_stray_reviewer(repo: RepoId, terminal: String) -> Self {
+        Self { repo, key: None, effect: Effect::CloseStrayReviewer { terminal } }
     }
 
     /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.

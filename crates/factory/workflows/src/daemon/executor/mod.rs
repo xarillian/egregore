@@ -14,6 +14,7 @@ use egregore_factory_rules::ports::{LintHold, RepoId};
 
 use super::{DaemonDeps, Failure, ObservedPass, Outcome, PassSummary, ProjectHandle, attempt};
 
+mod adversarial_review_effects;
 mod forge_effects;
 mod launch;
 mod review_effects;
@@ -217,6 +218,11 @@ impl Executor<'_> {
             }
             Effect::PostReviewVerdict { pr_number, head_sha, verdict } => {
                 self.post_review_verdict(&intent.repo, *pr_number, head_sha, verdict)?
+            }
+            Effect::AdvanceReview(moved) => self.advance_review(moved, snapshot, overlay)?,
+            Effect::CloseStrayReviewer { terminal } => {
+                self.close_reviewer_terminal(terminal, overlay)?;
+                Applied::Done
             }
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {

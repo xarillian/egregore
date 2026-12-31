@@ -45,7 +45,7 @@ impl Review {
         git(&worktree, &["commit", "--quiet", "--all", "-m", "feat: change it"])?;
         let commit = git(&worktree, &["rev-parse", "HEAD"])?;
         let copy = dir.path.join("state/reviews/app-7-1");
-        LocalWorktreeManager.copy_commit(&app, &commit, &copy)?;
+        LocalWorktreeManager.copy_commit(&app, &commit, "main", &copy)?;
         Ok(Self { dir, worktree, copy, commit })
     }
 

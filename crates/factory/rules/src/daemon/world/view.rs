@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::adversarial_review::{ChangeReview, ReviewId};
 use crate::aeon::{AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
@@ -13,8 +14,8 @@ use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, ChosenIssues,
     IssueId, LaunchRoom, Letter, Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId,
-    SpecOnBoard, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict,
-    StopRequest, TerminalActivity, TerminalInfo,
+    ReviewAnswer, SpecOnBoard, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -101,6 +102,11 @@ pub struct LedgerSnapshot {
     pub stalled_runs: Vec<StalledRun>,
     /// Where the question about each of `stalled_runs` stands, by board thread.
     pub stall_answers: BTreeMap<String, StallAnswer>,
+    /// Every review of the changes that have one whose end the implementing agent has not heard or whose reviewer is not
+    /// closed, oldest first in each change.
+    pub change_reviews: Vec<ChangeReview>,
+    /// Where the open question about each of `change_reviews` stands, by board thread.
+    pub review_answers: BTreeMap<String, ReviewAnswer>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
     /// Usage-limit pauses recorded with a reset time, by stall subject.
@@ -195,6 +201,10 @@ pub struct PassOverlay {
     pub harnesses_not_starting: BTreeSet<String>,
     /// Runs whose session this pass gave up.
     pub lost_sessions: BTreeSet<u64>,
+    /// Reviews that this pass started, moved on, or ended, so that the ledger it read no longer says where they stand.
+    pub advanced_reviews: BTreeSet<ReviewId>,
+    /// Board threads on which this pass asked the operator about a review.
+    pub asked_reviews: BTreeMap<ReviewId, String>,
 }
 
 /// What holds the work of an agent that the daemon stopped for a stall.
@@ -383,6 +393,16 @@ impl PassOverlay {
     /// Records that this pass gave up the session of `run`.
     pub fn lose_session(&mut self, run: u64) {
         self.lost_sessions.insert(run);
+    }
+
+    /// Records that this pass started, moved on, or ended review `id`.
+    pub fn advance_review(&mut self, id: &ReviewId) {
+        self.advanced_reviews.insert(id.clone());
+    }
+
+    /// Records that this pass asked the operator in `thread` about review `id`.
+    pub fn ask_about_review(&mut self, id: &ReviewId, thread: String) {
+        self.asked_reviews.insert(id.clone(), thread);
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.

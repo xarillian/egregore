@@ -41,12 +41,28 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
+        let launched = self.start_agent(launch, snapshot, overlay, summary);
+        if let (Err(_), LaunchIntent::Review(launch)) = (&launched, launch) {
+            self.record_failed_reviewer_start(launch, overlay)?;
+        }
+        launched
+    }
+
+    fn start_agent(
+        &self,
+        launch: &LaunchIntent,
+        snapshot: &WorldSnapshot,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
         let spec = match launch {
             LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, None, None, snapshot, overlay)?,
             LaunchIntent::Respec { plan, denial } => {
                 self.issue_agent(plan, AgentStage::Spec, Some(denial), None, snapshot, overlay)?
             }
-            LaunchIntent::Implement(plan) => {
+            LaunchIntent::Review(launch) if self.has_moved_on(&launch.review)? => return Ok(Applied::Deferred),
+            LaunchIntent::Review(launch) => self.reviewer(launch, snapshot, overlay)?,
+            LaunchIntent::Implement(plan) | LaunchIntent::AfterReview { plan, .. } => {
                 self.issue_agent(plan, AgentStage::Implement, None, None, snapshot, overlay)?
             }
             LaunchIntent::HandOver { plan, spec_agents } => {
@@ -153,7 +169,7 @@ impl Executor<'_> {
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
             LaunchOutcome::RateLimited { reason } => {
-                if matches!(launch, LaunchIntent::Replace(_)) {
+                if matches!(launch, LaunchIntent::Replace(_) | LaunchIntent::Review(_)) {
                     self.close_refused(&spec.name)?;
                 }
                 return self.cool_down(&spec.harness, &reason, overlay, summary);
@@ -186,6 +202,14 @@ impl Executor<'_> {
                 overlay.add_agent(&spec, terminal_address);
             }
             LaunchIntent::ConflictRepair { .. } => overlay.add_agent(&spec, terminal_address),
+            LaunchIntent::Review(launch) => {
+                self.record_reviewer_start(launch, &terminal_address, overlay)?;
+                overlay.add_agent(&spec, terminal_address);
+            }
+            LaunchIntent::AfterReview { plan, review } => {
+                self.record_issue_run(plan, &spec, terminal_address, overlay, summary)?;
+                self.record_review_delivery(review, overlay)?;
+            }
             LaunchIntent::Resume { stalled, .. } => {
                 overlay.add_agent(&spec, terminal_address);
                 self.end_stall(stalled, StallOutcome::Resumed, overlay)?;
@@ -233,10 +257,10 @@ impl Executor<'_> {
         let spec_ref = match stage {
             AgentStage::Spec if denial.is_none() => None,
             AgentStage::Spec | AgentStage::Implement | AgentStage::Review | AgentStage::Repair => {
-                attempt("read stored spec", self.deps.specs.latest_spec(&issue.repo, &issue.issue_id, None))?
-                    .map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body))
+                self.stored_spec(&issue.repo, &issue.issue_id)?
             }
         };
+        let reviews_so_far = self.reviews_so_far(issue, &project.config.adversarial_review)?;
         let signature = sign_as(snapshot, project, &plan.entry, AgentMarker::for_issue(&issue.issue_id));
         let kickoff = KickoffContext {
             repo: &issue.repo,
@@ -250,6 +274,7 @@ impl Executor<'_> {
             spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
             denial,
             earlier_agent,
+            reviews_so_far: reviews_so_far.as_ref(),
             signature: &signature,
         };
         let (work, prompt) = match stage {
@@ -262,6 +287,12 @@ impl Executor<'_> {
         let checkout =
             AgentCheckout { worktree, branch, fingerprint: Some(fingerprint), issue: Some(issue.issue_id.to_string()) };
         self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout)
+    }
+
+    /// Returns the reference and the text of the latest spec for `issue_id`.
+    pub(super) fn stored_spec(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<Option<(String, String)>> {
+        let latest = attempt("read stored spec", self.deps.specs.latest_spec(repo, issue_id, None))?;
+        Ok(latest.map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body)))
     }
 
     /// Posts `issue_id`'s latest spec on the board for the operator to rule on.
@@ -420,6 +451,9 @@ impl Executor<'_> {
                     verdict: &notice.status.verdict,
                 })?;
             }
+            MessagePurpose::ReviewOutcome(outcome) => {
+                self.log(&DaemonEvent::ReviewOutcomeMessaged { id: &outcome.review.id, terminal })?;
+            }
             MessagePurpose::BoardMail(mail) => self.record_letters(mail, terminal)?,
             // Remove the request rather than mark it resumed, so a stop that lands now asks the agent again.
             MessagePurpose::Continue(agent) => {
@@ -501,6 +535,7 @@ impl Executor<'_> {
             }
             MessagePurpose::Comments { batch, .. } => self.record_comments(batch, overlay),
             MessagePurpose::Verdict(notice) => self.record_handed_over_verdict(notice),
+            MessagePurpose::ReviewOutcome(outcome) => self.record_review_delivery(&outcome.review.id, overlay),
             MessagePurpose::Nudge(_)
             | MessagePurpose::StackSettled(_)
             | MessagePurpose::BranchUpdated(_)
@@ -698,7 +733,11 @@ impl Executor<'_> {
     ) -> Outcome<AgentLaunchSpec> {
         let AgentCheckout { worktree, branch, fingerprint, issue } = checkout;
         let role = Role::of_stage(work.stage());
-        let room = if role == Role::Reviewer { LaunchRoom::Reviewer } else { LaunchRoom::Servitor };
+        let (room, shared_target_dir) = if role == Role::Reviewer {
+            (LaunchRoom::Reviewer, None)
+        } else {
+            (LaunchRoom::Servitor, self.shared_target_dir(project)?)
+        };
         let environment =
             AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
         Ok(AgentLaunchSpec {
@@ -715,7 +754,7 @@ impl Executor<'_> {
             environment: environment.to_environment_bundle(),
             worktree,
             branch,
-            shared_target_dir: self.shared_target_dir(project)?,
+            shared_target_dir,
             fingerprint,
             issue,
             resume: None,

@@ -33,6 +33,7 @@ pub mod merge_queue;
 pub mod overrule;
 pub mod reconciler;
 pub mod repair_fingerprint;
+pub mod review_moves;
 pub mod slots;
 pub mod stall;
 pub mod triage_runs;

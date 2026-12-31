@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use super::{
     EndedCooldown, RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess,
 };
+use crate::adversarial_review::{AgentModel, ChangeReview, ClaimedChange, ReviewId, ReviewState};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, queued_issue};
@@ -379,6 +380,40 @@ fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_t
     assert!(message.contains("open the pull request"), "{message}");
     assert!(!message.contains("{{"), "{message}");
     assert!(Scene::implementing_agent("error").quiet_for(29).intents().is_empty());
+}
+
+#[test]
+fn the_implementing_agent_is_not_stalled_while_its_change_waits_for_a_review() {
+    let waits_for = |state, delivered_at| {
+        // Setup
+        let mut scene = Scene::implementing_agent("idle").quiet_for(600);
+        let change = ClaimedChange { repo: repo(), issue: IssueId::GitHub(21), episode: 0 };
+        scene.ledger.claim_episodes.insert((repo(), IssueId::GitHub(21)), 1);
+        scene.ledger.change_reviews.push(ChangeReview {
+            id: ReviewId { change, number: 1 },
+            branch: BRANCH.to_owned(),
+            commit: "abc1234".to_owned(),
+            author: AgentModel { harness: "claude".to_owned(), model: None },
+            reviewer: None,
+            terminal: None,
+            state,
+            failed_starts: 0,
+            question: None,
+            answered_case: None,
+            delivered_at,
+            closed_at: None,
+            findings: Vec::new(),
+        });
+
+        // Execute
+        scene.verdict()
+    };
+
+    // Assert
+    for state in [ReviewState::Requested, ReviewState::Running, ReviewState::Reported, ReviewState::Skipped] {
+        assert_eq!(waits_for(state, None), Some(Verdict::Waiting), "{state:?}");
+        assert_eq!(waits_for(state, Some(NOW)), Some(Verdict::Stalled(Stall::NoPullRequest)), "{state:?}, delivered");
+    }
 }
 
 #[test]

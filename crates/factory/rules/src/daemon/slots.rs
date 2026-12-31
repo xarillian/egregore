@@ -260,6 +260,49 @@ impl Slots {
         Ok(entry)
     }
 
+    /// Holds a slot on the harness of `entry` for a reviewer in `repo`. Reviewers have no role pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the reviewer waits, as [`Slots::take`] does. Nothing is taken then.
+    pub(crate) fn take_for_reviewer(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+        entry: &PoolEntry,
+    ) -> Result<(), Condition> {
+        self.check_reviewer(world, repo, entry)?;
+        self.hold(SlotClaim::Held, &entry.harness, None, Some(repo));
+        Ok(())
+    }
+
+    /// Checks that [`Slots::take_for_reviewer`] would hold a slot, taking nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the reviewer waits.
+    pub(crate) fn check_reviewer(
+        &self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+        entry: &PoolEntry,
+    ) -> Result<(), Condition> {
+        self.check_launch(world, repo)?;
+        let harness = world
+            .config
+            .harness(&entry.harness)
+            .and_then(|pool| harness_hold(world.config, &self.harnesses, pool, world.snapshot.current_hour));
+        let model = world.model_cooling_until(&entry.harness, &entry.model).map(|until| HoldReason::ModelCooling {
+            harness: entry.harness.clone(),
+            model: entry.model.clone(),
+            until,
+        });
+        later_hold(harness, model).map_or(Ok(()), |reason| {
+            let skipped = vec![SkippedEntry { entry: entry.label(), reason }];
+            Err(Condition::NoFreeSlot { role: Role::Reviewer, skipped })
+        })
+    }
+
     /// Holds a slot for the session of `stalled` on its own harness, on the entry that runs its model where the pool still
     /// has one. A session never moves to another harness.
     ///

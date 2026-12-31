@@ -19,6 +19,7 @@ const NUDGE: &str = include_str!("prompts/nudge.md").trim_ascii_end();
 const RESUME: &str = include_str!("prompts/resume.md").trim_ascii_end();
 const NUDGE_NO_SPEC: &str = include_str!("prompts/nudge_no_spec.md").trim_ascii_end();
 const NUDGE_NO_PULL_REQUEST: &str = include_str!("prompts/nudge_no_pull_request.md").trim_ascii_end();
+const NUDGE_NO_REPORT: &str = include_str!("prompts/nudge_no_report.md").trim_ascii_end();
 const NUDGE_RED_CI: &str = include_str!("prompts/nudge_red_ci.md").trim_ascii_end();
 const NUDGE_SAME_STATUS: &str = include_str!("prompts/nudge_same_status.md").trim_ascii_end();
 
@@ -211,6 +212,7 @@ impl Stall {
                 format!("{state} {quiet} with no new spec since revision {revision} was denied")
             }
             Self::NoPullRequest => format!("{state} {quiet} with no open pull request"),
+            Self::NoReport { number } => format!("{state} {quiet} with no report for review {number}"),
             Self::RedCi { pr_number, head_sha } => {
                 format!("{state} {quiet} while CI still fails on pull request #{pr_number} at {head_sha}")
             }
@@ -299,13 +301,8 @@ fn last_seen(observation: &Observation, stall: &Stall) -> String {
 
 fn next_step(observation: &Observation, stall: &Stall) -> String {
     match stall {
-        Stall::NoSpec { .. } | Stall::DeniedSpec { .. } => {
-            let issue = match &observation.agent.work {
-                Work::Issue(issue) => issue.trim_start_matches('#'),
-                Work::PullRequest(_) => "",
-            };
-            fill(NUDGE_NO_SPEC, &[("issue", issue)])
-        }
+        Stall::NoSpec { .. } | Stall::DeniedSpec { .. } => fill(NUDGE_NO_SPEC, &[("issue", issue_arg(observation))]),
+        Stall::NoReport { .. } => fill(NUDGE_NO_REPORT, &[("issue", issue_arg(observation))]),
         Stall::NoPullRequest => NUDGE_NO_PULL_REQUEST.to_owned(),
         Stall::RedCi { head_sha, .. } => {
             let branch = observation
@@ -315,6 +312,14 @@ fn next_step(observation: &Observation, stall: &Stall) -> String {
             fill(NUDGE_RED_CI, &[("head_sha", head_sha), ("branch", &branch)])
         }
         Stall::SameStatus => NUDGE_SAME_STATUS.to_owned(),
+    }
+}
+
+/// Returns the agent's issue as a command takes it, or an empty string for an agent on a pull request.
+fn issue_arg(observation: &Observation) -> &str {
+    match &observation.agent.work {
+        Work::Issue(issue) => issue.trim_start_matches('#'),
+        Work::PullRequest(_) => "",
     }
 }
 

@@ -87,6 +87,9 @@ impl ResumeWork {
             | Effect::StopAgent(_)
             | Effect::AskAboutStall { .. }
             | Effect::EndStall(_)
+            // The step of the issue reads where its review stands, see `Pass::open_review_wait`.
+            | Effect::AdvanceReview(_)
+            | Effect::CloseStrayReviewer { .. }
             | Effect::SendBackStalled { .. }
             | Effect::RecordUsageLimit(_) => {}
         }
@@ -112,6 +115,7 @@ impl ResumeWork {
             | MessagePurpose::Nudge(_)
             | MessagePurpose::BranchUpdated(_)
             | MessagePurpose::Verdict(_)
+            | MessagePurpose::ReviewOutcome(_)
             // An agent asked to stop is read from its stop request, see `Pass::work_wait`.
             | MessagePurpose::Continue(_) => {}
         }

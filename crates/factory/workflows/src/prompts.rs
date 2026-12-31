@@ -2,10 +2,12 @@
 
 use std::path::Path;
 
+use egregore_factory_rules::adversarial_review::{ChangeReview, ClaimedChange};
 use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
+use egregore_factory_rules::daemon::review_moves::ReviewsSoFar;
 use egregore_factory_rules::daemon::stall::earlier_agent_report;
 use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
 use egregore_factory_rules::ports::{IssueId, JobLog, OpenPullRequest, RepoId, StalledRun};
@@ -27,6 +29,9 @@ const STALLED_AGENT_SECTION: &str = include_str!("prompts/stalled_agent_section.
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
 const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md").trim_ascii_end();
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
+const KICKOFF_REVIEWS_SO_FAR_SECTION: &str = include_str!("prompts/kickoff_reviews_so_far_section.md").trim_ascii_end();
+const REVIEWER_PROMPT_TEMPLATE: &str = include_str!("prompts/reviewer_prompt.md");
+const REVIEWER_SPEC_SECTION: &str = include_str!("prompts/reviewer_spec_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
 const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
@@ -46,8 +51,56 @@ pub(crate) struct KickoffContext<'a> {
     pub denial: Option<&'a SpecDenial>,
     /// The `## Earlier agent` section of an agent that takes over the work of a stalled one.
     pub earlier_agent: Option<&'a str>,
+    /// The reviews of the change that the agent takes over.
+    pub reviews_so_far: Option<&'a ReviewsSoFar>,
     /// What the agent ends each forge comment with.
     pub signature: &'a CommentSignature,
+}
+
+/// Inputs for rendering the prompt of a reviewer.
+pub(crate) struct ReviewerContext<'a> {
+    pub review: &'a ChangeReview,
+    pub title: &'a str,
+    pub description: &'a str,
+    /// The copy of the reviewed commit.
+    pub copy: &'a Path,
+    /// The commit at which the change left the default branch.
+    pub base: &'a str,
+    /// The instructions of the project for its reviewers.
+    pub steps: &'a [String],
+    pub spec_ref: Option<(&'a str, &'a str)>,
+}
+
+/// Assembles the prompt of a reviewer from `ctx`.
+#[must_use]
+pub(crate) fn assemble_reviewer_prompt(ctx: &ReviewerContext<'_>) -> String {
+    let ClaimedChange { repo, issue, .. } = &ctx.review.id.change;
+    let issue_id = issue.to_string();
+    let spec = ctx.spec_ref.map_or_else(String::new, |(spec_ref, spec)| {
+        format!("{}\n\n", fill(REVIEWER_SPEC_SECTION, &[("spec_ref", spec_ref), ("spec", spec.trim())]))
+    });
+    fill(
+        REVIEWER_PROMPT_TEMPLATE,
+        &[
+            ("number", &ctx.review.id.number.to_string()),
+            ("issue_id", &issue_id),
+            ("issue_arg", issue_id.trim_start_matches('#')),
+            ("repo", &repo.to_string()),
+            ("worktree", &ctx.copy.display().to_string()),
+            ("title", ctx.title),
+            ("base", ctx.base),
+            ("commit", &ctx.review.commit),
+            ("steps", &render_steps(ctx.steps)),
+            ("spec", &spec),
+            ("description", ctx.description.trim()),
+        ],
+    )
+}
+
+/// Renders the `## Reviews so far` section for the agent that takes over the change for `issue_arg`.
+fn render_reviews_so_far(issue_arg: &str, reviews: &ReviewsSoFar) -> String {
+    let values = [("issue_arg", issue_arg), ("next_step", &reviews.next_step), ("findings", &reviews.findings)];
+    fill(KICKOFF_REVIEWS_SO_FAR_SECTION, &values)
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
@@ -66,11 +119,14 @@ fn render_denied_spec_section(spec_ref: &str, spec: &str, denial: &SpecDenial) -
 /// Renders the `## Self-review` section for the steps in `passes`, done on the change against `default_branch`.
 #[must_use]
 pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[String]) -> String {
-    let list = passes.iter().map(|step| render_review_step(step)).collect::<Vec<_>>().join("\n");
-    fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &list)])
+    fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &render_steps(passes))])
 }
 
-/// Renders one self-review step as a list item, with a slash command in code font and an instruction in words as it is.
+fn render_steps(steps: &[String]) -> String {
+    steps.iter().map(|step| render_review_step(step)).collect::<Vec<_>>().join("\n")
+}
+
+/// Renders one step of a review as a list item, with a slash command in code font and an instruction in words as it is.
 fn render_review_step(step: &str) -> String {
     if is_slash_command(step) { format!("- `{step}`") } else { format!("- {step}") }
 }
@@ -80,6 +136,9 @@ fn render_review_step(step: &str) -> String {
 pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_KICKOFF_PROMPT_TEMPLATE, ctx);
     let mut extras: Vec<String> = ctx.earlier_agent.map(str::to_owned).into_iter().collect();
+    if let Some(reviews) = ctx.reviews_so_far {
+        extras.push(render_reviews_so_far(ctx.issue_id.to_string().trim_start_matches('#'), reviews));
+    }
     if let Some((spec_ref, text)) = ctx.spec_ref {
         extras.push(render_spec_section(spec_ref, text));
     }
@@ -349,6 +408,7 @@ mod tests {
                 spec_ref: None,
                 denial: None,
                 earlier_agent: None,
+                reviews_so_far: None,
                 signature: &self.signature,
             }
         }

@@ -23,14 +23,15 @@ pub use egregore_contracts::work::{PullRequestHold, Step};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::adversarial_review::{ChangeReview, ReviewState};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, branch_issue, sort_comments};
 use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::reconciler::{
-    DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
-    judgement_due, pickup_hold, review_hold, sent_back, unheard_verdict,
+    DenialRoute, OpenReviewStep, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint,
+    is_triage_due, judgement_due, next_of_open, pickup_hold, review_hold, sent_back, unheard_verdict,
 };
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
@@ -330,7 +331,12 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
     fn agent_waits(&self, issues: &ProjectIssues<'_>, issue: &IssueId, working: Condition) -> Vec<Wait> {
         let world = self.world;
-        if let Some(wait) = self.issue_stall_wait(&issues.project.repo, issue) {
+        let stall = self.issue_stall_wait(&issues.project.repo, issue);
+        let waits: Vec<Wait> = self.open_review_wait(issues.project, issue).into_iter().chain(stall).collect();
+        if !waits.is_empty() {
+            return waits;
+        }
+        if let Some(wait) = self.review_outcome_wait(&issues.project.repo, issue, &working) {
             return vec![wait];
         }
         let agents = issue_agents(world, &issues.project.repo, issue);
@@ -352,6 +358,46 @@ impl<'p, 'w> Pass<'p, 'w> {
                 vec![if due { self.delivery_wait(agent, working) } else { Wait::Now(working) }]
             }
         }
+    }
+
+    /// Returns the wait for the implementing agent to hear how the review of its change ended and go on with `working`.
+    /// `None` when it has heard, or still works.
+    fn review_outcome_wait(&self, repo: &RepoId, issue: &IssueId, working: &Condition) -> Option<Wait> {
+        let review = self.world.pending_review(repo, issue).filter(|review| !review.state.is_open())?;
+        let fingerprint = self.world.issue_fingerprint(repo, issue)?;
+        match self.slots.hand_over_state(self.world, repo, fingerprint, &review.branch) {
+            HandOverState::Underway => None,
+            HandOverState::Due => Some(Wait::Due(Some(working.clone()))),
+            HandOverState::Held(hold) => Some(Wait::Now(hold)),
+        }
+    }
+
+    /// Returns the wait of a change for its open review.
+    fn open_review_wait(&self, project: &ProjectWorld, issue: &IssueId) -> Option<Wait> {
+        let world = self.world;
+        let review = world.pending_review(&project.repo, issue).filter(|review| review.state.is_open())?;
+        let reviewing = Condition::ReviewingChange;
+        if !world.was_review_advanced(review)
+            && let Some(next) = next_of_open(world, project, review)
+        {
+            return Some(match next {
+                OpenReviewStep::Move(_) => Wait::Due(Some(reviewing)),
+                OpenReviewStep::Start => Wait::unless_held(self.reviewer_hold(project, review), Some(reviewing)),
+            });
+        }
+        if let Some(thread) = world.review_thread(review) {
+            return Some(Wait::Now(Condition::ReviewWithOperator { thread: thread.to_owned() }));
+        }
+        if review.state == ReviewState::Requested && !world.was_review_advanced(review) {
+            return Some(Wait::Now(self.reviewer_hold(project, review).unwrap_or(reviewing)));
+        }
+        Some(self.work_wait(world.reviewer_of(review), reviewing))
+    }
+
+    /// Returns what keeps a reviewer from starting on `review`.
+    fn reviewer_hold(&self, project: &ProjectWorld, review: &ChangeReview) -> Option<Condition> {
+        let entry = self.world.chosen_reviewer(review)?;
+        self.slots.check_reviewer(self.world, &project.repo, &entry).err()
     }
 
     fn issue_stall_wait(&self, repo: &RepoId, issue: &IssueId) -> Option<Wait> {

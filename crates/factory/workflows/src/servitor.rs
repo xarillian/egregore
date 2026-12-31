@@ -35,14 +35,26 @@ impl Servitor {
             heading: format!("(PR #{number}) {title}"),
         }
     }
+
+    /// Returns the servitor for review `number` of the change for `issue_id`, avoiding the names in `taken`.
+    #[must_use]
+    pub fn for_review(issue_id: &IssueId, number: u32, title: &str, taken: &BTreeSet<String>) -> Self {
+        Self {
+            name: numbered_name(&format!("{}-review-{number}", issue_id.worktree_slug()), taken),
+            title: format!("{issue_id} review {number}: {title}"),
+            heading: format!("({issue_id} review {number}) {title}"),
+        }
+    }
 }
 
 fn unique_name(title: &str, fallback: &str, taken: &BTreeSet<String>) -> String {
-    let mut base = sigil(title);
-    if base.is_empty() {
-        fallback.clone_into(&mut base);
-    }
-    let mut name = base.clone();
+    let base = sigil(title);
+    numbered_name(if base.is_empty() { fallback } else { &base }, taken)
+}
+
+/// Returns `base`, with the first number that makes it free when it is in `taken`.
+fn numbered_name(base: &str, taken: &BTreeSet<String>) -> String {
+    let mut name = base.to_owned();
     let mut suffix = 1_u32;
     while taken.contains(&name) {
         suffix = suffix.saturating_add(1);

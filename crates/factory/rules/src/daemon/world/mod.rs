@@ -2,6 +2,7 @@
 
 mod choices;
 mod diff;
+mod reviews;
 mod view;
 
 #[cfg(test)]
@@ -14,7 +15,9 @@ pub use view::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
+use crate::config::{
+    AdversarialReviewConfig, AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail,
+};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
@@ -202,6 +205,8 @@ pub struct ProjectWorld {
     /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
     /// machine's `[aeon]` to it.
     pub spec_approval: SpecApproval,
+    /// Who reviews a change before its pull request opens, from the manifest's `[adversarial_review]`.
+    pub adversarial_review: AdversarialReviewConfig,
     /// When and how often the daemon hands a pull request to an agent for repair, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.

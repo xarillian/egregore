@@ -2,6 +2,7 @@
 
 use egregore_contracts::{AEON_TERMINAL_NAME, LogTone};
 
+use crate::adversarial_review::ClaimedChange;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
@@ -393,6 +394,15 @@ impl DaemonEvent<'_> {
                     StallOutcome::Withdrawn => ("ended", "the work no longer needs the agent"),
                 };
                 agent_change(agent, agent_in, "stall", event, why.to_owned())
+            }
+            Self::ReviewMoved { id, event, why } => {
+                let ClaimedChange { repo, issue, .. } = &id.change;
+                let moved = format!("{} {event}", id.number);
+                change(repo, issue.to_string(), "review", moved, Some(one_line(why)).filter(|why| !why.is_empty()))
+            }
+            Self::ReviewOutcomeMessaged { id, terminal } => {
+                let ClaimedChange { repo, issue, .. } = &id.change;
+                change(repo, issue.to_string(), "told", agent_in(terminal), Some(format!("review {} ended", id.number)))
             }
             Self::AgentAskedToStop { agent } => agent_change(
                 agent,

@@ -2,16 +2,18 @@
 
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::Step;
+use egregore_factory_rules::adversarial_review::ReviewCase;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon::world::{ISSUE_LABEL, is_busy_status};
 use egregore_factory_rules::ports::{
     HarnessLauncher as _, IssueAction, IssueChange, IssueChoiceStore as _, IssueId, IssueTriageGate, LedgerStore as _,
-    SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
+    ReviewAnswer, SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
 use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 
+use crate::adversarial_review::{MINUTE, Reviewing};
 use crate::daemon_loop::driven_with;
 use crate::published::Published;
 use crate::world::{ActsOnceDue, Factory, Inhibitor, TestResult};
@@ -437,5 +439,150 @@ fn the_registry_locates_an_issue_only_in_a_published_project() -> TestResult {
     assert_eq!(elsewhere, Some(None));
     assert!(trackers.contains_key(repo), "{trackers:?}");
     assert!(WorkRegistry::new().locate("elsewhere/app#42").is_none());
+    Ok(())
+}
+
+/// Pauses issue 42 and its agents, as the operator does.
+fn pause(reviewing: &Reviewing) -> TestResult {
+    let Reviewing { factory, now, .. } = reviewing;
+    let deps = factory.deps();
+    choose(factory, 42, IssueAction::Pause, 900)?;
+    Ok(pause_issue(deps.launcher, deps.ledger, deps.log, &agents_on(factory, 42, None), *now)?)
+}
+
+/// Resumes issue 42 and its agents, as the operator does.
+fn resume(reviewing: &Reviewing) -> TestResult {
+    let Reviewing { factory, now, .. } = reviewing;
+    let deps = factory.deps();
+    choose(factory, 42, IssueAction::Resume, 900)?;
+    Ok(resume_issue(deps.launcher, deps.ledger, deps.log, &agents_on(factory, 42, None), *now, *now)?)
+}
+
+#[test]
+fn a_pause_on_the_issue_asks_its_reviewer_to_stop_and_holds_the_report_until_a_resume() -> TestResult {
+    // Setup
+    let mut reviewing = Reviewing::started()?;
+    let reviewer = reviewing.reviewer()?;
+
+    // Execute
+    pause(&reviewing)?;
+    let asked = reviewing.factory.herdr.take_sent(&reviewer);
+    for _ in 0..3 {
+        reviewing.pass_after(40 * MINUTE)?;
+    }
+    let is_kept = reviewing.reviewer()? == reviewer;
+    reviewing.report(1, &["The empty manifest panics"])?;
+    reviewing.pass()?;
+    reviewing.pass()?;
+    let while_paused = (reviewing.questions()?, reviewing.told_author());
+    resume(&reviewing)?;
+    reviewing.pass()?;
+    reviewing.pass()?;
+
+    // Assert
+    assert_eq!(asked, [STOP_REQUEST_MESSAGE]);
+    assert!(is_kept, "the stall watch leaves a paused reviewer alone");
+    assert_eq!(while_paused, (Vec::new(), Vec::new()));
+    assert!(reviewing.told_author().iter().any(|message| message.contains("The empty manifest panics")));
+    Ok(())
+}
+
+#[test]
+fn an_answer_about_a_review_of_a_paused_issue_takes_effect_after_the_resume() -> TestResult {
+    // Setup
+    let mut reviewing = Reviewing::started()?;
+    reviewing.factory.herdr.close(&reviewing.reviewer()?);
+    reviewing.pass()?;
+    pause(&reviewing)?;
+    reviewing.factory.specs.answer_review_questions(ReviewAnswer::GoOn)?;
+
+    // Execute
+    reviewing.pass()?;
+    reviewing.pass()?;
+    let while_paused = reviewing.launched_reviewers().len();
+    resume(&reviewing)?;
+    for _ in 0..3 {
+        reviewing.pass()?;
+    }
+
+    // Assert
+    assert_eq!((while_paused, reviewing.launched_reviewers().len()), (1, 2));
+    assert_eq!(reviewing.questions()?, [(ReviewCase::ClosedWithoutReport, ReviewAnswer::GoOn)]);
+    Ok(())
+}
+
+#[test]
+fn a_resume_continues_the_reviewer_or_starts_another_for_the_same_commit_when_it_is_gone() -> TestResult {
+    for is_gone in [false, true] {
+        // Setup
+        let mut reviewing = Reviewing::started()?;
+        let reviewer = reviewing.reviewer()?;
+        pause(&reviewing)?;
+        reviewing.factory.herdr.take_sent(&reviewer);
+        if is_gone {
+            reviewing.factory.herdr.close(&reviewer);
+        } else {
+            reviewing.factory.herdr.turn(&reviewer, "done");
+        }
+        reviewing.pass()?;
+
+        // Execute
+        resume(&reviewing)?;
+        for _ in 0..3 {
+            reviewing.pass()?;
+        }
+
+        // Assert
+        let continued: &[&str] = if is_gone { &[] } else { &[CONTINUE_MESSAGE] };
+        assert_eq!(reviewing.factory.herdr.take_sent(&reviewer), continued);
+        let prompts = reviewing.launched_reviewers().into_iter().map(|launch| launch.prompt);
+        let of_commit = prompts.filter(|prompt| prompt.contains("base-on-main c1")).count();
+        assert_eq!(of_commit, if is_gone { 2 } else { 1 });
+        assert_eq!(reviewing.questions()?, [], "neither a pause nor a closed terminal asks anything");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pause_or_a_stop_of_the_daemon_sends_no_report_until_play_and_only_a_stop_reaches_the_reviewer() -> TestResult {
+    for (standby, expected) in [
+        (DaemonPollingState::Paused, Vec::new()),
+        (DaemonPollingState::Stopped, vec![STOP_REQUEST_MESSAGE.to_owned(), CONTINUE_MESSAGE.to_owned()]),
+    ] {
+        // Setup
+        let reviewing = Reviewing::started()?;
+        let reviewer = reviewing.reviewer()?;
+        let ledger = &reviewing.factory.ledger;
+        let mut told_on_standby = Vec::new();
+
+        // Execute
+        let mut outcome = Ok(());
+        driven_with(&reviewing.factory, &PassContext::default(), |controller| {
+            outcome = (|| -> TestResult {
+                ledger.set_daemon_polling_state(standby, reviewing.now)?;
+                controller.polling_changed(standby, &mut Inhibitor::default());
+                controller.stand_by();
+                controller.stand_by();
+                if standby == DaemonPollingState::Paused {
+                    reviewing.report(1, &[])?;
+                }
+                reviewing.factory.herdr.turn(&reviewer, "done");
+                ledger.set_daemon_polling_state(DaemonPollingState::Polling, reviewing.now)?;
+                controller.polling_changed(DaemonPollingState::Polling, &mut Inhibitor::default());
+                told_on_standby = reviewing.told_author();
+                controller.tick(&mut Inhibitor::default());
+                Ok(())
+            })();
+        })?;
+        outcome?;
+        let sent_to_reviewer = reviewing.factory.herdr.take_sent(&reviewer);
+        let reports = reviewing.told_author().len();
+
+        // Assert
+        assert_eq!(told_on_standby, Vec::<String>::new(), "{standby:?}");
+        assert_eq!(sent_to_reviewer, expected, "{standby:?}");
+        assert_eq!(reports, usize::from(standby == DaemonPollingState::Paused), "{standby:?}");
+        assert_eq!((reviewing.launched_reviewers().len(), reviewing.questions()?), (1, Vec::new()), "{standby:?}");
+    }
     Ok(())
 }

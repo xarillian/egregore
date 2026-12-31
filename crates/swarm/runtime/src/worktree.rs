@@ -173,8 +173,14 @@ impl WorktreeManager for LocalWorktreeManager {
         guarded_merge::bring_guarded_files(&state_dir, worktree, default_branch, tip)
     }
 
-    fn copy_commit(&self, repo_path: &Path, commit: &str, copy: &Path) -> Result<()> {
-        review_copy::make(repo_path, commit, copy)
+    fn copy_commit(&self, repo_path: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String> {
+        review_copy::make(repo_path, commit, copy)?;
+        let base = run_git(repo_path, &["merge-base", &format!("origin/{default_branch}"), commit])?;
+        Ok(base.trim().to_owned())
+    }
+
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        crate::review_copies_dir()
     }
 
     fn remove_copy(&self, copy: &Path) -> Result<()> {

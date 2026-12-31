@@ -7,6 +7,7 @@ const SERVITORS: &[Role] = &[Role::Spec, Role::Implementation];
 const ISSUE_AGENTS: &[Role] = &[Role::Spec, Role::Implementation, Role::Reviewer];
 const SPEC: &[Role] = &[Role::Spec];
 const IMPLEMENTATION: &[Role] = &[Role::Implementation];
+const REVIEWER: &[Role] = &[Role::Reviewer];
 const AEON: &[Role] = &[Role::Aeon];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,32 @@ pub const PROMPTS: &[Prompt] = &[
         "The part of daemon_kickoff_prompt that lists the project's review passes, such as /simplify and \
          /code-review. egregore leaves it out if the project lists none. The agent runs each pass on its branch and \
          fixes what it finds before it opens the pull request."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/kickoff_reviews_so_far_section.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the kickoff prompt, when the agent takes over a change that has reviews",
+        "Hands over the findings with their answers, and says what the reviews wait for",
+        Some("daemon_kickoff_prompt"),
+        "The part of daemon_kickoff_prompt that holds the findings of the adversarial review. egregore adds it if the \
+         agent that asked for the review is gone, so that the new agent answers the findings that have no answer yet."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/reviewer_prompt.md",
+        Reader::Roles(REVIEWER),
+        "The daemon launches a reviewer for a change",
+        "Asks for the defects of the change and the criteria it does not meet",
+        None,
+        "Starts a reviewer on a change, before its pull request opens. The reviewer reads the issue, the approved spec, \
+         and the commits, follows the steps from the settings, and submits a report. The report can be empty."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/reviewer_spec_section.md",
+        Reader::Roles(REVIEWER),
+        "In the reviewer's prompt, when the issue has a spec",
+        "Holds the spec that the author worked from",
+        Some("reviewer_prompt"),
+        "The part of reviewer_prompt that holds the approved spec. egregore leaves it out if the issue has no spec."
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/decisions_prompt.md",
@@ -311,6 +338,24 @@ pub const PROMPTS: &[Prompt] = &[
          and submits it again."
     ),
     prompt!(
+        "crates/factory/rules/src/daemon/prompts/review_report_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "A review of the agent's change has findings",
+        "Gives the findings, and asks for an answer to each one",
+        None,
+        "Tells the implementing agent what the adversarial review of its change found. The agent decides which findings \
+         it acts on, and records a reason for each one that it declines. The findings are advice and block nothing."
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/review_over_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "A review of the agent's change ends without findings",
+        "Says how the review ended, and asks for the pull request or the next review",
+        None,
+        "Tells the implementing agent that the adversarial review of its change found nothing, that you skipped it, or \
+         that the settings no longer ask for it. The agent then opens its pull request."
+    ),
+    prompt!(
         "crates/factory/rules/src/daemon/prompts/stop_request_message.md",
         Reader::Roles(ISSUE_AGENTS),
         "The operator presses Stop while the agent works",
@@ -375,6 +420,15 @@ pub const PROMPTS: &[Prompt] = &[
         Some("nudge"),
         "The next step in nudge for a spec agent that stopped without submitting a spec. Gives the command that \
          submits the spec, and the command that sends the issue back."
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/stall/prompts/nudge_no_report.md",
+        Reader::Roles(REVIEWER),
+        "In the nudge, when a reviewer submitted no report",
+        "Gives the commands that submit a report or say that there are no findings",
+        Some("nudge"),
+        "The next step in nudge for a reviewer that stopped without a report. Gives the command that submits the \
+         report, and the command for a review that found nothing."
     ),
     prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge_no_pull_request.md",
@@ -533,8 +587,10 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("agent_marker", "The comment signature, and then a hidden tag that tells egregore which agent wrote the comment."),
     ("agent_wakes_per_day", "The number of times a day that other agents can wake the archon."),
     ("allowed_projects", "The projects that the archon can change, from its implement_in setting."),
+    ("base", "The commit at which the change left the main branch."),
     ("branch", "The branch that the agent works on, such as egregore/issue-12."),
     ("by", "Who denied the spec."),
+    ("commit", "The commit that the review covers."),
     ("comments", "The new comments, oldest first, as their authors wrote them."),
     ("context_limit", "The number of tokens at which the archon starts a new session."),
     ("cores", "The number of CPU cores that all agents on this computer share."),
@@ -551,7 +607,11 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
     ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
     ("failure", "The text of ci_repair_workflow_failure, ci_repair_lint_failure, or ci_repair_sent_back."),
-    ("findings", "What each failed lint found, or each rule of review triage that sent the change back."),
+    (
+        "findings",
+        "What each failed lint found, each rule of review triage that sent the change back, or each finding of the \
+         adversarial review.",
+    ),
     ("head_ref", "The branch of the pull request."),
     ("head_sha", "The newest commit on the pull request's branch."),
     ("id", "The ID of the question, such as q-3."),
@@ -566,10 +626,16 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("new_base", "The branch that the stacked pull request now targets."),
     ("new_head_sha", "The newest commit on the branch after the update."),
     ("next_stall", "What egregore does if the session stalls again: it resumes the session, or it asks you."),
-    ("next_step", "The step that the stalled agent should take now. It is the text of one of the other nudge prompts."),
+    (
+        "next_step",
+        "The step that the agent should take now. In nudge, it is the text of one of the other nudge prompts. After a \
+         review, it says whether another one follows.",
+    ),
     ("note", "What you wrote to the new agent when you answered. Empty if you wrote nothing."),
     ("old_head_sha", "The newest commit on the branch before the update."),
+    ("number", "The number of the review within its change, starting at 1."),
     ("open_pull_requests", "The number of pull requests that the archon can have open at the same time."),
+    ("outcome", "How the review ended: without findings, skipped by you, or dropped in the settings."),
     ("own_scope", "The archon's own part of the CPU and memory. Empty if it has none."),
     ("passes", "The steps of self-review, as a list."),
     ("pr_number", "The number of the pull request, without #."),
@@ -585,12 +651,14 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("recorded_base", "The branch that the stacked pull request still targets."),
     ("repo", "The repository, such as xarillian/egregore."),
     ("report", "When and why the earlier agent stalled, and its last message."),
+    ("reviewer", "The harness and model that reviewed the change, such as antigravity/gemini-pro."),
     ("role", "The kind of agent: spec agent, implementing agent, or CI repair agent."),
     ("run_url", "The link to the failed CI run."),
     ("spec", "The full text of the spec."),
     ("spec_landing", "The text of spec_landing, which says where egregore stores the spec."),
     ("spec_ref", "The ID of the stored spec."),
     ("stall", "What egregore saw when the agent stalled, such as idle 31m with no open pull request."),
+    ("steps", "The instructions for the reviewer from the settings, as a list."),
     ("state", "The result of review triage, such as success or failure."),
     ("state_json", "The issue or the change that the judge reads, as JSON."),
     ("target", "The pull request or issue that has the new comments."),

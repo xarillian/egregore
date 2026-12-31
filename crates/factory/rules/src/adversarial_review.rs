@@ -92,6 +92,9 @@ impl ReviewState {
     }
 }
 
+/// The answer with which the operator skips a review and every later one of its change.
+pub const SKIP_REVIEW: &str = "Skip the review";
+
 /// Why a review cannot go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewCase {
@@ -121,6 +124,16 @@ impl ReviewCase {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|case| case.as_str() == text)
+    }
+
+    /// Returns the answer that lets the review go on. The other one is [`SKIP_REVIEW`].
+    #[must_use]
+    pub const fn first_option(self) -> &'static str {
+        match self {
+            Self::Stalled | Self::ClosedWithoutReport | Self::DidNotStart => "Start a new reviewer",
+            Self::UsageLimit => "Wait for the reset",
+            Self::NoSlots => "Keep waiting",
+        }
     }
 
     /// Returns whether the review goes on by itself once the case is over.
@@ -407,15 +420,18 @@ pub fn reviews_state(reviews: &[ChangeReview], limit: NonZeroU32) -> ReviewsStat
     if !findings.is_empty() {
         return ReviewsState::AwaitsAnswers { findings };
     }
+    next_review(reviews, limit).map_or(ReviewsState::Ended, |number| ReviewsState::AwaitsRequest { number })
+}
+
+/// Returns the number of the review that is due once every review in `reviews` has ended and every finding has an answer, or
+/// `None` when the reviews of the change have ended.
+#[must_use]
+pub fn next_review(reviews: &[ChangeReview], limit: NonZeroU32) -> Option<u32> {
     let reports: Vec<&ChangeReview> = reports(reviews).collect();
     let is_skipped = reviews.iter().any(|review| review.state == ReviewState::Skipped);
     let found_nothing = reports.last().is_some_and(|review| review.findings.is_empty());
     let number = u32::try_from(reports.len()).unwrap_or(u32::MAX).saturating_add(1);
-    if is_skipped || found_nothing || number > limit.get() {
-        ReviewsState::Ended
-    } else {
-        ReviewsState::AwaitsRequest { number }
-    }
+    (!is_skipped && !found_nothing && number <= limit.get()).then_some(number)
 }
 
 fn reports(reviews: &[ChangeReview]) -> impl Iterator<Item = &ChangeReview> {
