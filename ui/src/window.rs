@@ -3040,7 +3040,6 @@ impl AppWindow {
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
                 || self.closing_terminals.contains_key(addr)
-                || runs_daemon(record)
             {
                 continue;
             }
@@ -3456,7 +3455,8 @@ impl AppWindow {
 
     /// Runs egregore's daemon (argv) in a terminal that no pane shows, and returns that terminal, or the one of the
     /// daemon that runs already. Its space is the one on this computer made for `folder`, else the shown one or the
-    /// first. The agents that the daemon starts appear there.
+    /// first. The agents that the daemon starts appear there. A `herdr.space` label would have Herdr, or another window
+    /// of this layout, show the daemon in a tab.
     fn start_daemon(&mut self, argv: Vec<String>, folder: String, window: &Window) -> Result<Value, String> {
         self.require_document(None)?;
         let (running, ended): (Vec<_>, Vec<_>) = self
@@ -3474,7 +3474,7 @@ impl AppWindow {
             .or_else(|| self.model.active_space().filter(|space| space.machine.is_none()))
             .or_else(|| local().next())
             .ok_or("no space on this computer yet: make one first (space.new)")?;
-        let labels = json!({ "egregore.role": DAEMON, "herdr.space": space.id });
+        let labels = json!({ "egregore.role": DAEMON, "egregore.agents-space": space.id });
         let display = crate::terminal::initial_display(window);
         let terminal = self
             .core

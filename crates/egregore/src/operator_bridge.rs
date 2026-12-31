@@ -59,6 +59,12 @@ fn waiting_since(threads: Vec<ThreadSummary>, since: u64) -> Vec<ThreadSummary> 
     threads.into_iter().filter(|thread| thread.unresolved_attachments > 0 && thread.created_at >= since).collect()
 }
 
+/// Moves the cursor to `now`, so no pass announces a thread of before.
+async fn pass_over_waiting(store: &StoreHandle, now: u64) -> Result<()> {
+    let (bridge, channel) = ANNOUNCED;
+    store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), now.to_string()).await
+}
+
 /// Runs one pass of the channel in force, or leaves the cursor where it is without one.
 async fn round(bridge: &Live<Option<OperatorBridge>>, store: &StoreHandle, now: u64) -> Result<()> {
     match bridge.current().as_ref() {
@@ -93,6 +99,11 @@ impl BridgeThread {
                     Err(err) => return report("start the operator bridge", &Error::Io(err)),
                 };
                 runtime.block_on(async {
+                    // The window opens on Home, which shows the aeon and the Inbox, so what came in while the daemon was
+                    // off does not take the window off it.
+                    if let Err(err) = pass_over_waiting(&store, now_epoch_secs()).await {
+                        report("announce new board threads", &err);
+                    }
                     let mut tick = tokio::time::interval(BRIDGE_EVERY);
                     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
@@ -140,7 +151,7 @@ mod tests {
     use egregore_divining_store::DiviningStore;
     use egregore_test_support::write_executable;
 
-    use super::{ANNOUNCED, OperatorBridge, round, waiting_since};
+    use super::{ANNOUNCED, OperatorBridge, pass_over_waiting, round, waiting_since};
     use crate::live_machine::Live;
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
@@ -264,6 +275,24 @@ mod tests {
         // Assert
         assert!(!focused_on_first_pass);
         assert_eq!(fs::read_to_string(&calls).expect("calls"), "do agent.focus --terminal t9\n");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_starts_announces_no_thread_that_came_in_while_it_was_off() {
+        // Setup
+        let dir = scratch_dir("came-in-while-off");
+        let (bridge, calls) = recording_herdr(&dir, 0);
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        bridge.pass(&store, 100).await.expect("the last pass before the daemon ended");
+        store.post_thread(file_request(120)).await.expect("post while it was off");
+
+        // Execute
+        pass_over_waiting(&store, 160).await.expect("start");
+        bridge.pass(&store, 161).await.expect("first pass after the start");
+
+        // Assert
+        assert!(!calls.exists());
         drop(fs::remove_dir_all(&dir));
     }
 

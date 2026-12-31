@@ -247,7 +247,7 @@ fn start_daemon_unseen(cx: &mut gpui::TestAppContext) {
     });
     accept_layout_changes(&view, core, cx);
     start_again(&view, &two_saved_tabs(), cx);
-    let daemon = |state: &str| json!({ "state": state, "labels": { "egregore.role": "daemon", "herdr.space": "space" } });
+    let daemon = |state: &str| json!({ "state": state, "labels": { "egregore.role": "daemon", "egregore.agents-space": "space" } });
     view.update(cx, |this, _| this.live.insert("t-ended".into(), daemon("ended")));
     let start = |cx: &mut gpui::VisualTestContext| {
         let args = json!({ "argv": ["egregore", "daemon", "serve"], "folder": "/elsewhere" });
@@ -271,7 +271,7 @@ fn start_daemon_unseen(cx: &mut gpui::TestAppContext) {
     assert_eq!(again["terminal"], "t-daemon", "{again}");
     let [(run, params), (kill, ended)] = &made[..] else { panic!("{made:?}") };
     assert_eq!((run.as_str(), &params["argv"]), ("terminal.run", &json!(["egregore", "daemon", "serve"])));
-    assert_eq!(params["labels"], json!({ "egregore.role": "daemon", "herdr.space": "space" }));
+    assert_eq!(params["labels"], json!({ "egregore.role": "daemon", "egregore.agents-space": "space" }));
     assert_eq!((kill.as_str(), &ended["terminal"]), ("terminal.kill", &json!("t-ended")));
     assert!(!calls.lock().unwrap().iter().any(|(method, _)| method == "terminal.run"), "the second start runs nothing");
     let pane = view.update(cx, |this, _| this.model.pane_of("t-daemon"));

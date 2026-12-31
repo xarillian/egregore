@@ -488,3 +488,28 @@ fn a_closed_issue_that_kept_the_triage_label_is_outside_the_triage_stage() {
     assert_eq!(opened.readiness_state, IssueReadinessState::ReadyForTriage);
     assert_eq!(closed.readiness_state, IssueReadinessState::OutsideTriageStage("is closed".to_owned()));
 }
+
+#[test]
+fn a_new_stage_takes_off_only_the_labels_of_the_other_stages_that_the_issue_has() {
+    // Setup
+    use egregore_factory_rules::ports::{IssueId, IssueTracker as _, IssueTransition, RepoId, Stage};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let issue = serde_json::json!({
+        "iid": 5,
+        "title": "Add the flag",
+        "labels": ["egregore:triage", "egregore:under-specified", "bug"],
+        "created_at": "2026-12-04T00:00:00Z",
+    });
+    let server = MockHttpServer::with_handler(move |_| MockResponse::json(200, issue.to_string())).expect("server");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter = super::GitLabAdapter::with_api_base(repo, server.base_url(), "tok");
+
+    // Execute
+    let change = adapter.set_stage(&IssueId::GitLab(5), Stage::UnderSpecified).expect("stage");
+
+    // Assert
+    let [removed, added] =
+        [["egregore:triage"], ["egregore:under-specified"]].map(|names| names.map(String::from).to_vec());
+    assert_eq!(change, IssueTransition::Labels { removed, added });
+}

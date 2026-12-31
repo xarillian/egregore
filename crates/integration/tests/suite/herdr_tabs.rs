@@ -16,8 +16,8 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-/// Fake `hc`: lists `terminals.json`, records each run, and reports every terminal as working in Herdr space
-/// `sp-test`.
+/// Fake `hc`: lists `terminals.json`, records each run, and reports every terminal as working, with agents that
+/// join Herdr space `sp-test`.
 const FAKE_HC: &str = r#"#!/usr/bin/env sh
 set -eu
 dir=$(dirname "$0")
@@ -25,7 +25,7 @@ cmd=$1
 shift
 case "$cmd" in
   ls) if [ -f "$dir/terminals.json" ]; then cat "$dir/terminals.json"; else echo '{"terminals":[]}'; fi ;;
-  get) echo '{"address":"t42","parent":null,"status":{"state":"working","msg":"active"},"labels":{"herdr.space":"sp-test"}}' ;;
+  get) echo '{"address":"t42","parent":null,"status":{"state":"working","msg":"active"},"labels":{"egregore.agents-space":"sp-test"}}' ;;
   run) printf '%s\n' "$@" end-of-run >> "$dir/hc_runs" ;;
 esac
 "#;
