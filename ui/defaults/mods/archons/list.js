@@ -2,6 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { archons } from "egregore";
+import { terminals } from "herdr";
 import { icon, mark } from "./controls.js";
 import { partsOf, projects } from "./rows.js";
 import { about, found, isAwake, refusedName } from "./states.js";
@@ -57,9 +58,9 @@ export class List {
     const line = controls.press(`archon-${archon.full_name}`, () => this.page.open(archon.full_name)).aria_selected(isOpen)
       .w_full().pl(16).pr(14).py(8).flex().items_start().gap(12).hover(s => s.bg(t.hover))
       .child(div().mt(6).flex_none().child(archonMark(t, archon.isAeon || isAwake(read, archon))))
-      .child(v_flex().flex_1().min_w(0).child(div().when(isOpen, el => el.font_semibold()).when(!isOpen, el => el.font_medium()).child(archon.name))
+      .child(v_flex().flex_1().min_w(0).child(div().font_medium().child(archon.name))
         .child(div().text_size(14).line_height(1.35).text_color(t.muted).truncate().child(about(v, archon))))
-      .when(mail > 0, el => el.child(div().id(`mail-count-${archon.full_name}`).tooltip("In its mailbox").flex_none().text_size(14).child(String(mail))))
+      .when(mail > 0, el => el.child(div().id(`mail-count-${archon.full_name}`).tooltip("In its mailbox").flex_none().text_size(14).when(isOpen, el => el.font_semibold()).child(String(mail))))
       .when(!isOpen && v.isArchonChanged(archon), el => el.child(div().mt(6).child(this.dot(true))));
     return v_flex().w_full().child(line).children(isOpen ? partsOf(archon).map(part => this.part(archon, part)) : []);
   }
@@ -74,7 +75,7 @@ export class List {
 
   draw() {
     const { t, v, controls } = this.page;
-    const read = archons();
+    const read = { ...archons(), terminals: terminals() };
     const group = ({ project }) => {
       const placed = v.archons(project);
       const name = project === null ? "Global" : v.shortName(project);

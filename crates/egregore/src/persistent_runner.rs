@@ -159,6 +159,8 @@ pub(crate) struct PersistentRunner {
     specs: Vec<ArchonSpec>,
     /// By archon.
     unsent: BTreeMap<String, UnsentWake>,
+    /// When the runner first looked at the archons.
+    watched_since: Option<u64>,
     /// The configured archons when no other archon had a terminal any more.
     tidied_for: Option<BTreeSet<String>>,
     /// The newest event of the board, and the configured archons, when the board was last read for their mail.
@@ -186,6 +188,7 @@ impl PersistentRunner {
             tz,
             specs: Vec::new(),
             unsent: BTreeMap::new(),
+            watched_since: None,
             tidied_for: None,
             board_read: None,
             held: BTreeMap::new(),
@@ -219,6 +222,7 @@ impl PersistentRunner {
         services: ArchonServices<'_>,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
+        self.watched_since.get_or_insert(now_secs);
         if self.specs.is_empty() {
             self.sync_specs(services, now_secs)?;
         }
@@ -460,7 +464,8 @@ impl PersistentRunner {
     }
 
     /// Returns the address of the terminal of `archon`. Without a live one, it starts one that resumes the archon's session
-    /// and waits. Returns `None` while the server of the archon's model starts. The caller asks again.
+    /// and waits. Returns `None` while the server of the archon's model starts, or while the wake of a closed terminal is
+    /// not settled. The caller asks again.
     ///
     /// # Errors
     ///
@@ -476,6 +481,10 @@ impl PersistentRunner {
         let configured = configured.ok_or_else(|| Error::Validation(format!("the config has no archon `{archon}`")))?;
         if let Some(live) = self.site.machine.current().herdr.live_archon_terminal(archon)? {
             return Ok(Some(live.address));
+        }
+        // A new terminal would hide that the one of this wake closed.
+        if running_wake(store, archon)?.is_some_and(|batch| batch.start.is_some()) {
+            return Ok(None);
         }
         let hour = regina_hour(now_secs);
         let candidate = match select_persistent_candidate(config, archon, hour, runtime_state, now_secs)? {
@@ -553,6 +562,7 @@ impl PersistentRunner {
             fired_at: batch.fired_at,
             start,
             last_entry: runtime_state.agent_readings()?.last_entries.get(archon).copied(),
+            watched_since: self.watched_since.unwrap_or(now_secs),
             stall_secs: stall_minutes.saturating_mul(60),
         };
         let progress = turn.progress(now_secs);

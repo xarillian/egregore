@@ -18,8 +18,8 @@ export function refusedName(v, project, name) {
   return [...placed, ...v.archons(project)].some(archon => archon.name === name) ? "This name is taken." : null;
 }
 
-// What the daemon says of one archon: `activity` is null when it does not run the archon. A daemon that ended leaves its
-// last answer, which says nothing of now.
+// What the daemon says of one archon in `read`, which is its `archons()` with the window's `terminals()`: `activity` is
+// null when it does not run the archon. A daemon that ended leaves its last answer, which says nothing of now.
 export function found(read, archon) {
   if (!read.running) return { activity: null, isWaking: false };
   const activity = read.archons.find(({ name }) => name === archon.full_name) ?? null;
@@ -27,13 +27,16 @@ export function found(read, archon) {
   return { activity, isWaking: waits("wake") };
 }
 
-const isWorking = ({ activity, isWaking }) => isWaking || ["starting", "working"].includes(activity?.state);
-
-export const isAwake = (read, archon) => isWorking(found(read, archon));
-
 // The terminal that the session of an archon is open in. Its label tells it from every other.
 export const terminalOf = (terminals, archon) =>
   terminals.find(({ state, labels }) => state === "live" && labels?.["egregore.archon"] === archon.full_name);
+
+// Whether an archon works, for a wake of the daemon or for what you typed in its terminal, which the daemon does not know.
+export function isAwake(read, archon) {
+  const { activity, isWaking } = found(read, archon);
+  const inTerminal = terminalOf(read.terminals, archon)?.status;
+  return isWaking || ["starting", "working"].includes(activity?.state) || ["working", "blocked"].includes(inTerminal);
+}
 
 const clock = at => {
   const date = new Date(at);
@@ -43,12 +46,12 @@ const clock = at => {
 // What an archon does now. `polling` is the state of the daemon, or null when none runs.
 export function status(archon, read, polling, now = Date.now()) {
   if (archon.isNew) return "Not saved";
-  const seen = found(read, archon);
-  if (isWorking(seen)) return "Working";
+  if (isAwake(read, archon)) return "Working";
   if (polling !== "polling" && polling !== "paused") return "Asleep until the daemon starts";
   if (archon.error) return "Off";
-  if (!seen.activity) return "Starts in a few seconds";
-  const at = seen.activity.next_wake_at;
+  const { activity } = found(read, archon);
+  if (!activity) return polling === "paused" ? "Starts after Play" : "Starts with the daemon's next pass";
+  const at = activity.next_wake_at;
   if (at !== null) {
     const minutes = Math.max(1, Math.ceil((at - now) / MINUTE));
     return minutes < 60 ? `Wakes in ${minutes} min` : `Wakes at ${clock(at)}`;
@@ -60,7 +63,8 @@ export function status(archon, read, polling, now = Date.now()) {
 export function wakeRefusal(archon, read, polling) {
   if (isAwake(read, archon)) return "It is already awake";
   if (polling === "stopped") return "The daemon is stopped";
-  return polling !== null && found(read, archon).activity ? null : "The daemon is not running";
+  if (polling === null) return "The daemon is not running";
+  return found(read, archon).activity ? null : "It has not started yet";
 }
 
 // Why the session of an archon without a terminal cannot be opened now, or null.

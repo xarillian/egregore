@@ -7,7 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use egregore_contracts::{
-    HarnessLauncher, LogRecord, LogTone, StructuredLog, TerminalInfo, is_aeon_terminal, is_busy_status,
+    DaemonPollingState, HarnessLauncher, LogRecord, LogTone, StructuredLog, TerminalInfo, is_aeon_terminal,
+    is_busy_status,
 };
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -103,15 +104,16 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         });
     }
 
-    /// Tells each agent in `stopped` about the processes it has not heard of. While polling is paused or stopped it
-    /// tells no one, and the agents hear in the first round after a resume.
+    /// Tells each agent in `stopped` about the processes it has not heard of. While polling is paused it tells only the
+    /// archons, which go on working, and while polling is stopped no one. The others hear in the first round after a resume.
     ///
     /// # Errors
     ///
     /// Returns the first error once every agent has had its turn. A message that was not delivered is not recorded, so
     /// the next round sends it again.
     fn round(&self, stopped: &[StoppedProcesses], now: u64) -> Result<()> {
-        if stopped.is_empty() || self.ledger.daemon_polling_state()?.stands_by() {
+        let polling = self.ledger.daemon_polling_state()?;
+        if stopped.is_empty() || polling == DaemonPollingState::Stopped {
             return Ok(());
         }
         let unheard = self.unheard(stopped)?;
@@ -122,7 +124,9 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         let config = self.config.current();
         // Give every agent its turn before the round reports a failure.
         let told = unheard.iter().map(|scope| {
-            Recipient::of(scope.unit, &terminals, &config).map_or(Ok(()), |recipient| self.tell(recipient, scope, now))
+            let recipient = Recipient::of(scope.unit, &terminals, &config);
+            let hears = |recipient: &Recipient<'_>| !polling.stands_by() || matches!(recipient, Recipient::Archon(_));
+            recipient.filter(hears).map_or(Ok(()), |recipient| self.tell(recipient, scope, now))
         });
         told.fold(Ok(()), Result::and)
     }

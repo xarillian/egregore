@@ -11,7 +11,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_core::{BatchOutcome, InMemorySwarmState};
 use egregore_swarm_daemon::RouteOutcome;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::OpenTerminalHook;
+use egregore_swarm_server::{DueArchonsHook, OpenTerminalHook};
 use egregore_swarm_store::SwarmStore;
 
 use crate::divining_adapter::DiviningSpecStore;
@@ -54,6 +54,13 @@ pub(crate) fn terminal_hook(requests: Sender<ArchonRequest>) -> OpenTerminalHook
         answer
             .recv_timeout(OPEN_TERMINAL_TIMEOUT)
             .map_err(|err| Error::Config(format!("no answer about the terminal of {archon}: {err}")))?
+    })
+}
+
+/// Returns the hook that has the archons' thread look now whether an archon is due.
+pub(crate) fn due_archons_hook(requests: Sender<ArchonRequest>) -> DueArchonsHook {
+    Arc::new(move || {
+        requests.send(ArchonRequest::Wake).map_err(|_closed| Error::Config("the daemon is ending".to_owned()))
     })
 }
 

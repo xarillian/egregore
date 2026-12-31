@@ -32,6 +32,8 @@ pub type ResumeHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 pub type EndCooldownHook = Arc<dyn Fn(&str) -> Result<bool> + Send + Sync>;
 /// Callback returning how long the operator can undo a change of the polling state.
 pub type UndoTime = Arc<dyn Fn() -> Duration + Send + Sync>;
+/// Callback having the daemon look now whether an archon is due.
+pub type DueArchonsHook = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 /// Callback logging a failure that no caller waits for, after the name of the call that failed.
 pub type FailureLog = Arc<dyn Fn(&str, &Error) + Send + Sync>;
 /// Clock returning the current Unix epoch second.
@@ -53,6 +55,7 @@ pub struct SwarmHandle {
     pub is_paused_agent: PausedAgentCheck,
     pub end_cooldown: Option<EndCooldownHook>,
     pub undo_time: UndoTime,
+    pub wake_due_archons: DueArchonsHook,
     pub log_failure: FailureLog,
     pub now_epoch_secs: Clock,
     /// Optional archon backend powering `MailboxIngress` and `ArchonControl`.
@@ -77,6 +80,7 @@ impl SwarmHandle {
             is_paused_agent: Arc::new(|_| Ok(false)),
             end_cooldown: None,
             undo_time: Arc::new(|| Duration::from_secs(8)),
+            wake_due_archons: Arc::new(|| Ok(())),
             log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 100),
             persistent: None,
