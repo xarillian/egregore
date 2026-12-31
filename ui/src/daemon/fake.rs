@@ -131,9 +131,11 @@ pub(crate) struct FakeHeld {
 }
 
 impl FakeHeld {
+    const UNDO_MS: u64 = 3_600_000;
+
     /// Holds `action` with an hour left to undo it.
     pub(crate) fn waiting(id: u64, action: HeldAction) -> Self {
-        let undo_until_ms = crate::model::now_ms() + 3_600_000;
+        let undo_until_ms = crate::model::now_ms() + Self::UNDO_MS;
         Self { id, action, state: HeldState::Waiting, reason: String::new(), undo_until_ms }
     }
 }
@@ -1101,7 +1103,7 @@ fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads
     });
     answer.set_reason(held.reason.as_str());
     answer.set_undo_until_ms(held.undo_until_ms);
-    answer.set_undo_ms(8000);
+    answer.set_undo_ms(FakeHeld::UNDO_MS);
     Ok(())
 }
 

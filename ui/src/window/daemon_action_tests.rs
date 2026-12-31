@@ -128,7 +128,7 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
         json!({
             "id": "2", "thread": "thr-1", "title": "Add a dependency?", "attachment": "att-1", "action": "approve",
             "choice": null, "text": "go", "state": "waiting", "reason": null, "undo_until": undo_until,
-            "undo_ms": 8000,
+            "undo_ms": 3_600_000,
         })
     );
 }
