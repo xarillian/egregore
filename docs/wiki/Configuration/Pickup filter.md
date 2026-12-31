@@ -4,7 +4,7 @@ tags: [egregore/configuration]
 ---
 # Pickup filter
 
-The `[pickup]` section of `.agents/egregore.toml` says which unclaimed issues the daemon may list. The daemon acts only on listed issues: the stage guard, issue triage, claims and dispatch never see an issue the filter leaves out, so the filter is the one place to narrow what the daemon takes.
+The `[pickup]` section of `.agents/egregore.toml` says which unclaimed issues the daemon may list. The operator can [[Issue control|add or remove a single issue]] in spite of it. The daemon acts only on listed issues: the stage guard, issue triage, claims and dispatch never see an issue the filter leaves out, so the filter is the one place to narrow what the daemon takes as a rule.
 
 ```toml
 [pickup]
@@ -41,6 +41,12 @@ The manifest refuses `status` and `project` on GitLab and Forgejo: their REST is
 ## Claimed issues stay listed
 
 Each tracker lists claimed issues (In progress and In review on GitHub, `egregore:in-progress` on GitLab, the claimed state on Linear) without the filter, and unclaimed issues with it. Work in flight stays in view when its assignee or labels change.
+
+## Issues that the operator added or removed
+
+The queue is what the filter matches and what the operator adds by hand. An added issue stays listed after a restart and after a change of the filter, until it closes or the operator removes it. A removed issue stays out while it is unclaimed, although the filter matches it. Neither one changes the manifest. See [[Issue control]].
+
+Each pass reads the added issues that the filtered listing leaves out from the tracker, by their numbers.
 
 ## Pull requests that need a repair
 

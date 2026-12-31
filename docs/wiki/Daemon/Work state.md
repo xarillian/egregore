@@ -14,7 +14,7 @@ The first rule that matches an issue gives its step.
 
 | Order | Rule | Step |
 |---|---|---|
-| 1 | The tracker lists the issue, no one has claimed it, it has no open factory pull request, and issue triage did not find it outside the triage stage in this pass | `queued` |
+| 1 | The tracker lists the issue, the operator did not [[Issue control\|remove it from the queue]], no one has claimed it, it has no open factory pull request, and issue triage did not find it outside the triage stage in this pass | `queued` |
 | 2 | An open pull request belongs to the issue | `pull request` |
 | 3 | The issue's pull request merged, no agent with its fingerprint is busy, and its claim waits for no spec | `merged` |
 | 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
@@ -51,7 +51,11 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `from_fork` | Operator | Its pull request needs a repair and comes from a fork |
 | `checked_out_elsewhere` | Operator | Its branch is checked out in a directory without its fingerprint |
 | `worktree_carries_other` | Operator | Its worktree carries the fingerprint of other work |
-| `not_ready` | Operator | It is listed at a stage that dispatch does not pick up |
+| `not_ready` | Operator | It is listed at a stage that dispatch does not pick up, or the operator added it and no pass has moved it to the triage stage |
+| `under_specified` | Operator | It is listed, and issue triage found it under-specified |
+| `starts_on_play` | Operator | The operator started it, and the daemon is paused or stopped |
+| `paused_by_operator` | Operator | The operator paused it. It asks the operator for nothing, so the window shows it in no red |
+| `held_by_operator` | Operator or egregore | The operator holds its pull request, and nothing else keeps it from merging. It waits on egregore while a release can still be undone |
 | `untrusted_ready` | Operator | Someone other than the maintainer marked it ready |
 | `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds or a lint fails |
 | `merge_by_hand` | Operator | Its pull request passed, and `auto_merge` is off |
@@ -70,6 +74,8 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |
 | `fingerprint_live` | Agent | An agent that has not errored already carries its fingerprint |
 | `open_blockers` | egregore | It has an open blocker |
+| `starting` | egregore | The operator started it, and the undo time runs or the next pass starts it |
+| `just_added` | egregore | The operator added it to the queue, and can still undo that |
 | `filter_unread` | egregore | Its pull request needs a repair, and the tracker did not say whether the issue passes the [[Pickup filter]] |
 | `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
 | `project_full` | egregore | The project runs its `max_concurrent` |
@@ -85,7 +91,15 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 
 The aeon takes `agent_errored` and `no_agent` while it is live, and the operator takes them otherwise. When an errored agent and a live one carry the fingerprint that a launch or a spec hand-over needs, the issue has `agent_errored` and not `fingerprint_live`.
 
-Two conditions can carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
+Some conditions carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `starting`, `just_added`, and `held_by_operator` give the end of the undo time while it runs. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
+
+## What the operator chose
+
+`UnchosenState` is the state of an issue before the operator's [[Issue control|choices]] about it, and `UnchosenState::under` applies them. `WorkViewer` reads the choices from `egregore.db` at each read, so a choice shows at once, without a pass.
+
+- A start takes away the conditions that it skips. A blocker or a cooldown still shows.
+- A pause leaves only the conditions that end without an agent, and adds `paused_by_operator`.
+- A hold replaces `merge` with `held_by_operator`. The conditions that come before the merge stay.
 
 ## While the daemon stands by
 
@@ -101,6 +115,8 @@ The state of a paused or stopped daemon's issue has the same step and the same h
 - a new base for a pull request stacked on a merged one, or the news of it for a resting agent
 - the request to continue, for a resting agent that was asked to stop
 
+An issue that the operator started has `starts_on_play` in place of `polling_paused`.
+
 For the comments, the board news, and the last three, the work state asks the reconcilers of the [[Daemon pass]] what they would do, so the two cannot disagree.
 
 An issue that something else holds, or whose agent works, does not have it. Putting a lint hold on the board only tells the operator of it, so a pull request that only the lints hold does not have `polling_paused`.
@@ -109,7 +125,7 @@ On Play, the daemon tells each agent with an open stop request to continue (see 
 
 ## Where states appear
 
-- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
+- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row, and none for `starting` or `just_added`, which end within a pass or two.
 - **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
 - **Mods:** each pass, and each observation of a paused or stopped daemon, publishes both lists of conditions to `WorkViewer` on `factory.sock`, which serves the list for the current polling state. A pause, a stop, or a resume therefore shows at the next read. `WorkViewer.item` also serves the `step_changes` of an issue, which head its history on [[Desktop window#The page of one issue]].
 - **Inbox:** `WorkViewer.forOperator` serves the pull requests and issues in [[#What waits for the operator]].
@@ -123,7 +139,7 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 
 | Item | Listed while | Reasons it shows |
 |---|---|---|
-| A pull request | It is open, its CI passed, and review triage holds its head, or egregore updated it after the operator approved it | The verdict in `egregore.db`, or the description of the `Review triage` status when triage runs in CI |
+| A pull request | It is open, its CI passed, and review triage holds its head, egregore updated it after the operator approved it, or the operator [[Issue control\|holds]] it | The verdict in `egregore.db`, or the description of the `Review triage` status when triage runs in CI |
 | An issue | The tracker marks it under-specified, issue triage sent it back, and no agent started it | The verdict in `egregore.db`, or a newer comment of triage in a project whose issue triage runs in CI |
 
 - The daemon reads the issues from the [[graph|dependency graph]], because `list_open_issues` leaves out those in Backlog. When the graph cannot be read, the issues that it listed last stay.
@@ -144,6 +160,7 @@ A pull request from an outside contributor that is behind the default branch sho
 
 - [[Daemon pass]]
 - [[Daemon reconcilers]]
+- [[Issue control]]
 - [[Harness slots]]
 - [[state]]
 - [[status]]
