@@ -22,6 +22,7 @@ include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 mod api_version;
 mod deprecations;
 mod embedded_terminals;
+mod snap_scroll;
 use api_version::MOD_API_VERSION;
 pub(crate) use embedded_terminals::{embedded_terminals, set_embedded_view};
 #[cfg(test)]
@@ -686,6 +687,8 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
+    /// Draws a view again after a `SnapScroll` in it moved, and the mods that read where it is.
+    AreaMoved(gpui::EntityId),
     /// The egregore config that applies to a folder, after a change to its files.
     ConfigChanged {
         folder: PathBuf,
@@ -1330,9 +1333,10 @@ fn want_what_copies_read() {
     daemon::want(keys);
 }
 
-/// Drops what an unloaded copy read, the clearance it set, and the terminals it drew.
+/// Drops what an unloaded copy read, the clearance it set, and the terminals and the snap scroll areas it drew.
 pub(crate) fn forget_copy(copy: u64) {
     embedded_terminals::forget_embedded(copy);
+    snap_scroll::forget_areas(copy);
     FLOAT_CLEARANCES.with_borrow_mut(|clearances| clearances.remove(&copy));
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
         stop_unread_places();
@@ -1938,7 +1942,7 @@ fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModul
 }
 
 fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
-    HostModule::new("egregore")
+    let module = HostModule::new("egregore")
         .function("apiVersion", |_| Ok(to_host(&json!(MOD_API_VERSION))))
         .function("resolvedConfig", {
             let reads = reads.clone();
@@ -1984,7 +1988,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
         .function("workForOperator", daemon_reader(reads.clone(), machine.clone(), daemon::Key::ForOperator))
         .function("mentionNames", daemon_reader(reads.clone(), machine.clone(), daemon::Key::MentionNames))
-        .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
+        .function("usage", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",
             daemon_action(machine.clone(), |a| {
@@ -2076,7 +2080,8 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
-        .declarations(EGREGORE_DECLARATIONS)
+        .declarations(EGREGORE_DECLARATIONS);
+    snap_scroll::with_snap_scroll(module, copy, reads)
 }
 
 fn herdr_module(inst: Instance, copy: u64, reads: Rc<RefCell<LiveReads>>) -> HostModule {

@@ -219,6 +219,8 @@ those files or the generated guide. The app rewrites them on start.
   home and from `mods/<mod>/dashboards/`, and shows a saved file at once. The
   person's copy of a mod's dashboard is in `dashboards/<mod>/`. The format is
   in the installed guide.
+- `SnapScroll` from `egregore` slides between children one at a time, as the
+  Inbox does. `snapBy`, `snapTo` and `snapPosition` move it and say where it is.
 - A mod reads egregore's metrics with `queryMetrics(sql, {since, project})` from
   `egregore`: one `select` on the tables that `MetricsTables` in `egregore.d.ts`
   lists. A query stops after 5 seconds.

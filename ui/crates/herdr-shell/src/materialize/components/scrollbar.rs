@@ -116,10 +116,12 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     }
     let mut element = element;
     let handle = if let Some(owned) = owned {
-        if let Some(index) = owned.pending.take() {
-            let requested = owned.handle.clone();
-            // Native scrolling needs the viewport and overflow from a completed layout.
+        if owned.pending.get().is_some() {
+            let (requested, pending) = (owned.handle.clone(), owned.pending.clone());
+            // Native scrolling needs the viewport and overflow from a completed layout. Take the request here: an area
+            // can be laid out in a frame that does not draw it.
             element = element.on_prepaint(move |_, window, _| {
+                let Some(index) = pending.take() else { return };
                 window.on_next_frame(move |window, _| {
                     requested.scroll_to_item(index);
                     window.refresh();

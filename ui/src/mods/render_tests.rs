@@ -242,7 +242,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         "id": "acme/app#7", "project": "acme/app", "issue": "#7", "unique_key": true, "title": "Load the manifest", "step": "queued",
         "conditions": [], "labels": [], "url": "https://github.com/acme/app/issues/7",
     });
-    HostModule::new("egregore")
+    let module = HostModule::new("egregore")
         .function("inbox", move |_| Ok(to_host(&inbox)))
         .function("thread", move |arguments| {
             let id = arguments.string(0)?;
@@ -304,7 +304,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("queryMetrics", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
-        .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))));
+    super::snap_scroll::with_snap_scroll(module, 0, Rc::default())
 }
 
 fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {

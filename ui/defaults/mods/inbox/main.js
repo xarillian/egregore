@@ -5,7 +5,8 @@ import { View, div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
   inbox, mergedPullRequests, react, reactToWork, recordEngagement, remind, removeReaction, removeReminder,
-  removeWorkReaction, setFloatClearance, setPageCount, waitingAnswers, workForOperator,
+  removeWorkReaction, setFloatClearance, setPageCount, SnapScroll, snapBy, snapPosition, snapTo, waitingAnswers,
+  workForOperator,
 } from "egregore";
 import { checking, focused, nextCommand, panes, props, shared, theme, window } from "herdr";
 import { AnsweringPage, LISTED_WITHIN, minuteOf, zoomed } from "./answering.js";
@@ -23,6 +24,7 @@ import { workBar, workPage } from "./work.js";
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
 const HISTORY = "history";
+const FEED = "inbox-feed";
 // Where the `undo` mod tells which thread it took a reminder off.
 const REMINDER_UNDONE = "inbox.reminder_undone";
 const GESTURE_ENDS = 150;
@@ -60,7 +62,6 @@ class PageCount {
 class InboxPage extends AnsweringPage {
   constructor(cx) {
     super(cx);
-    this.itemScroll = ScrollHandle.new();
     this.listScroll = ScrollHandle.new();
     this.engagement = new Engagement((events) => {
       // Events the daemon does not take are dropped: they only tune the ranking.
@@ -71,20 +72,29 @@ class InboxPage extends AnsweringPage {
     this.overRemindButton = false;
     // When the undo bar last took back a reminder. It is kept across restarts, so an earlier one counts as seen.
     this.undoneAt = shared(REMINDER_UNDONE)?.at ?? 0;
-    // The thread that becomes the item once it is listed again.
+    // The thread that the feed goes to once it is listed again.
     this.returning = null;
     this.order = [];
     // The item that another page asked for, until the page shows it.
     this.opening = null;
     this.work = [];
     this.merged = [];
+    // The item in the middle of the feed, and the one that the feed comes to rest on.
     this.current = null;
+    this.destination = null;
+    // An item to go to once the feed has it.
+    this.next = null;
+    // What each item keeps while it is on screen or can be next: its `ScrollHandle`, the place that `mark` has it reveal,
+    // and the end that the page put it at last.
+    this.scrolls = new Map();
+    // Where the destination starts: at its "top", or at its "end" after a step back.
+    this.arrivesAt = "top";
+    this.leavesField = false;
+    this.bars = new Map();
     this.mergedCount = MERGED_ROWS;
     this.width = 0;
-    this.barHeight = ONE_ROW_BAR;
-    this.wheelAt = 0;
-    // The top of the mark that a scroll reveals, in the item's content.
-    this.markTop = 0;
+    // The last notch or gesture: when it went on, and whether the item under the pointer stood at an end before it.
+    this.gesture = { last: 0, atTop: false, atEnd: false };
     if (checking()) return;
     cx.timer.every(TICK, (cx) => {
       this.afterDraw(cx);
@@ -116,7 +126,7 @@ class InboxPage extends AnsweringPage {
   }
 
   reveal(listed, cx) {
-    if (this.current !== listed.id) this.choose({ id: listed.id, thread: listed }, cx);
+    if (this.destination !== listed.id) this.choose({ id: listed.id, thread: listed }, cx, "instant");
   }
 
   // ---------- What there is ----------
@@ -134,21 +144,42 @@ class InboxPage extends AnsweringPage {
     this.reminded = remindedThreads(this.threads, this.held);
     this.follow(placed.map(({ id }) => id), now);
     this.followReminders(now);
+    this.followFeed();
+    if (!this.isMoving) this.placeNeighbors(this.nearItems());
     this.items = placed.map(({ thread, work }) => (thread ? this.itemOf(thread) : this.workItemOf(work)));
     this.followQuestions(now);
     this.followOpen();
-    this.listNames(this.item?.thread && this.item);
+    const shown = this.itemAt(this.destination);
+    this.listNames(shown?.thread && shown);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
-  // Keeps the current item while the list changes around it.
+  // Keeps the feed on its item while the list changes around it.
   follow(ids, now) {
     if (this.order.some((id) => !ids.includes(id))) this.pauseAnswers(now);
-    const wasEmpty = this.order.length === 0;
-    if (this.current === HISTORY ? wasEmpty && ids.length > 0 : !ids.includes(this.current)) {
-      this.show(replacementOf(this.current, this.order, ids) ?? ids[0] ?? HISTORY);
-    }
+    const before = this.order;
     this.order = ids;
+    if (this.destination === HISTORY ? before.length === 0 && ids.length > 0 : !ids.includes(this.destination)) {
+      const id = replacementOf(this.destination, before, ids) ?? ids[0] ?? HISTORY;
+      // The feed has the items of the last draw, and none before the first one.
+      if (!this.destination || id === HISTORY || before.includes(id)) this.goTo(id, "instant");
+      else this.next = id;
+    }
+  }
+
+  // Follows the feed, which the wheel and a touchpad move without the page.
+  followFeed() {
+    const places = this.places;
+    const { at, to } = snapPosition(FEED);
+    if (!this.next && places.includes(to) && to !== this.destination) {
+      this.engagement.step();
+      const back = places.indexOf(to) < places.indexOf(this.destination);
+      this.leaveFor(to);
+      this.arriveAt(back ? "end" : "top");
+    }
+    const current = places.includes(at) ? at : this.destination;
+    if (current !== this.current) this.revealRow = this.order.includes(current);
+    this.current = current;
   }
 
   // Makes a thread the item when its reminder was undone, here or in the undo bar.
@@ -163,7 +194,7 @@ class InboxPage extends AnsweringPage {
     if (listed) {
       // An answer pressed now is meant for the item before.
       this.pauseAnswers(now);
-      this.show(this.returning.thread);
+      this.next = this.returning.thread;
     }
     if (listed || now >= this.returning.until) this.returning = null;
   }
@@ -184,12 +215,12 @@ class InboxPage extends AnsweringPage {
   showOpening(cx) {
     const { thread, refuse, isShown } = this.opening ?? {};
     const item = this.items?.find(({ id }) => id === thread);
-    if (!item || (isShown && this.current !== thread)) {
+    if (!item || (isShown && this.destination !== thread)) {
       this.opening = null;
       return;
     }
     if (!isShown) {
-      this.choose(item, cx);
+      this.choose(item, cx, "instant");
       this.opening.isShown = true;
     }
     if (refuse && !item.info) return;
@@ -199,73 +230,118 @@ class InboxPage extends AnsweringPage {
     cx.notify();
   }
 
-  show(id) {
+  goTo(id, behavior) {
+    this.leaveFor(id);
+    // A press on the title of the current item takes it back to its top.
+    const scroll = this.scrolls.get(id);
+    if (scroll) scroll.standsAt = null;
+    this.arriveAt("top");
+    snapTo(FEED, id, behavior);
+  }
+
+  // Closes what belongs to the item before the destination `id`.
+  leaveFor(id) {
+    if (this.destination === id) return;
     if (this.menu && this.menu.thread !== id) {
       this.closeMenu();
       // The next draw gives the page the keyboard of the closed menu.
       this.hasPane = false;
     }
     // The button of the item before goes without a hover event.
-    if (this.current !== id) this.overRemindButton = false;
+    this.overRemindButton = false;
     if (this.refusing?.thread !== id) this.refusing = null;
-    this.current = id;
-    this.scrollTo(0);
-    const row = this.order.indexOf(id);
-    if (row >= 0) this.revealRow = true;
+    this.picker.close();
+    this.leavesField = true;
+    const left = this.scrolls.get(this.destination);
+    if (left) left.standsAt = null;
+    this.destination = id;
+  }
+
+  itemAt(id) {
+    return this.items.find((item) => item.id === id);
   }
 
   get item() {
-    return this.items.find(({ id }) => id === this.current);
+    return this.itemAt(this.current);
+  }
+
+  // What the feed shows, in order.
+  get places() {
+    return [...this.order, HISTORY];
+  }
+
+  // The items from the one before what the feed shows to the one after where it goes.
+  nearItems() {
+    const places = this.places;
+    const shown = [this.current, this.destination].map((id) => places.indexOf(id)).filter((at) => at >= 0);
+    return places.slice(Math.max(0, Math.min(...shown) - 1), Math.max(...shown) + 2);
+  }
+
+  get isMoving() {
+    return snapPosition(FEED).moving;
   }
 
   // ---------- Stepping and scrolling ----------
 
-  scrollTo(top) {
-    this.picker.close();
-    this.markTop = Math.max(0, top);
-    this.itemScroll.scroll_to_item(0);
+  // Scrolls an item until the px `mark` of its content is in view, or its "end".
+  scrollTo(id, mark) {
+    const scroll = this.scrolls.get(id);
+    if (!scroll) return;
+    scroll.mark = mark;
+    scroll.handle.scroll_to_item(0);
   }
 
-  scrollState() {
-    const top = this.itemScroll.offset().y;
-    const view = this.itemScroll.viewport_size().height;
-    const left = this.itemScroll.content_size().height - top - view;
-    return { top, view, left, atTop: top <= 1, atEnd: left <= 1 };
+  // Puts an item at its "top" or its "end", unless the page did so last.
+  standAt(id, end) {
+    const scroll = this.scrolls.get(id);
+    if (!scroll || scroll.standsAt === end) return;
+    scroll.standsAt = end;
+    this.scrollTo(id, end === "end" ? "end" : 0);
   }
 
-  placeAfter(direction) {
-    const places = [...this.order, HISTORY];
-    return direction ? places[places.indexOf(this.current) + direction] : undefined;
+  arriveAt(end) {
+    this.arrivesAt = end;
+    this.standAt(this.destination, end);
   }
 
-  step(direction, cx) {
-    const next = this.placeAfter(direction);
-    if (!next) return;
-    this.engagement.step();
-    this.show(next);
-    cx.notify();
+  scrollState(id) {
+    const handle = this.scrolls.get(id)?.handle;
+    if (!handle) return { top: 0, view: 0, height: 0, left: Infinity, atTop: true, atEnd: true };
+    const top = handle.offset().y;
+    const view = handle.viewport_size().height;
+    const height = handle.content_size().height;
+    const left = height - top - view;
+    return { top, view, height, left, atTop: top <= 1, atEnd: left <= 1 };
+  }
+
+  step(direction) {
+    if (snapBy(FEED, direction)) this.followFeed();
   }
 
   pageBy(direction, cx) {
-    const { top, view, atTop, atEnd } = this.scrollState();
-    if (direction > 0 ? atEnd : atTop) return this.step(direction, cx);
-    const bottom = this.itemScroll.content_size().height - 1;
-    this.scrollTo(direction > 0 ? Math.min(bottom, top + view * 1.9) : top - view * 0.9);
+    const { top, view, height, atTop, atEnd } = this.scrollState(this.destination);
+    // An item on its way in is only known to stand where a step enters it. A key held on would pass it unread.
+    const isEntering = this.isMoving || !view;
+    const isBack = direction < 0 === (this.arrivesAt === "top");
+    if (isEntering ? isBack : direction > 0 ? atEnd : atTop) return this.step(direction);
+    if (isEntering) return;
+    this.picker.close();
+    this.scrollTo(this.destination, Math.max(0, direction > 0 ? Math.min(height - 1, top + view * 1.9) : top - view * 0.9));
     cx.notify();
   }
 
-  // Steps once in a gesture, and only when the item stood at that end as the gesture began.
-  wheel(event, cx) {
-    this.closeNames(cx);
+  // Notes where an item stands before it scrolls. A notch counts by itself, and a gesture as a whole.
+  beforeWheel(id, event) {
     const now = Date.now();
-    if (now - this.wheelAt >= GESTURE_ENDS) this.gesture = { ...this.scrollState(), stepped: false };
-    this.wheelAt = now;
-    if (this.gesture.stepped) return cx.stop_propagation();
-    const direction = -Math.sign(event.delta.y);
-    if (!this.placeAfter(direction) || !(direction > 0 ? this.gesture.atEnd : this.gesture.atTop)) return;
-    this.gesture.stepped = true;
-    cx.stop_propagation();
-    this.step(direction, cx);
+    const isNotch = Math.abs(event.delta_lines?.y ?? 0) >= 1;
+    const { atTop, atEnd } = isNotch || now - this.gesture.last >= GESTURE_ENDS ? this.scrollState(id) : this.gesture;
+    this.gesture = { last: now, atTop, atEnd };
+  }
+
+  // Gives the feed only a notch or a gesture that began at that end of the item.
+  afterWheel(event, cx) {
+    this.closeNames(cx);
+    if (!(event.delta.y > 0 ? this.gesture.atTop : this.gesture.atEnd)) cx.stop_propagation();
   }
 
   // ---------- Reminders ----------
@@ -355,9 +431,9 @@ class InboxPage extends AnsweringPage {
     if (row) this.undo(row, cx);
   }
 
-  choose({ id, thread }, cx) {
-    if (this.current !== id) this.engagement.step();
-    this.show(id);
+  choose({ id, thread }, cx, behavior = "smooth") {
+    if (this.destination !== id) this.engagement.step();
+    this.goTo(id, behavior);
     this.handle.focus();
     this.engagement.show([], thread ?? null, Date.now());
     if (thread) this.engagement.open(thread);
@@ -385,10 +461,10 @@ class InboxPage extends AnsweringPage {
     // Space on a button presses the button.
     if (key === "space" && !this.handle.is_focused()) return null;
     return {
-      j: () => this.step(1, cx),
-      down: () => this.step(1, cx),
-      k: () => this.step(-1, cx),
-      up: () => this.step(-1, cx),
+      j: () => this.step(1),
+      down: () => this.step(1),
+      k: () => this.step(-1),
+      up: () => this.step(-1),
       pagedown: () => this.pageBy(1, cx),
       space: () => this.pageBy(1, cx),
       pageup: () => this.pageBy(-1, cx),
@@ -398,7 +474,7 @@ class InboxPage extends AnsweringPage {
   actOf(key, cx) {
     if (key === "z") return () => this.undoNewest(cx);
     const item = this.item;
-    if (!item) return null;
+    if (!item || this.isMoving) return null;
     if (item.work) return this.workActOf(key, item.work, cx);
     return this.answerOfKey(key, item, cx) ?? {
       t: () => this.type(item.thread.id, this.fieldOf(item.thread.id, cx).reply),
@@ -429,10 +505,12 @@ class InboxPage extends AnsweringPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
+    this.goToNext(cx);
     this.showOpening(cx);
-    const current = this.item?.thread ?? null;
-    if (current) this.fieldOf(current.id, cx);
+    this.leaveOtherField();
+    this.prepareNear(cx);
     this.releaseFields();
+    const current = this.itemAt(this.destination)?.thread ?? null;
     this.clearFloats();
     if (pane && this.ready) this.engagement.show(this.items.flatMap(({ thread }) => thread ?? []), current, now);
     else this.engagement.hide();
@@ -455,13 +533,60 @@ class InboxPage extends AnsweringPage {
     this.hasPane = has;
   }
 
+  goToNext(cx) {
+    const id = this.next;
+    if (!id) return;
+    this.next = null;
+    // The thread can have left again since it was listed.
+    if (this.places.includes(id)) this.goTo(id, "instant");
+    cx.notify();
+  }
+
+  // Takes the keyboard from a field or a button of the item before, which would keep the keys while it is off screen.
+  leaveOtherField() {
+    if (!this.leavesField) return;
+    if (this.hasPane && !this.menu && this.typing !== this.destination) this.handle.focus();
+    // A press during the slide can give the keyboard to that item again.
+    this.leavesField = this.isMoving;
+  }
+
+  // Gives the items that can be on screen next what a draw cannot create, and takes it from the others.
+  prepareNear(cx) {
+    const near = this.nearItems();
+    for (const id of near) {
+      if (this.itemAt(id)?.thread) this.fieldOf(id, cx);
+      if (this.scrolls.has(id)) continue;
+      this.scrolls.set(id, { handle: ScrollHandle.new(), mark: 0, standsAt: "top" });
+      this.standAt(id, this.entersAt(id, near));
+      cx.notify();
+    }
+    for (const [id, { handle }] of this.scrolls) {
+      if (near.includes(id)) continue;
+      handle.release();
+      this.scrolls.delete(id);
+      this.bars.delete(id);
+    }
+  }
+
+  // The end of an item that a step enters it at.
+  entersAt(id, near) {
+    if (id === this.destination) return this.arrivesAt;
+    return near.indexOf(id) < near.indexOf(this.destination) ? "end" : "top";
+  }
+
+  placeNeighbors(near) {
+    for (const id of near) if (id !== this.destination) this.standAt(id, this.entersAt(id, near));
+  }
+
   clearFloats() {
+    const barHeight = this.bars.get(this.destination) ?? ONE_ROW_BAR;
     const list = this.narrow ? { right: 0, bottom: LIST_HEIGHT } : { right: this.listWidth, bottom: 0 };
-    setFloatClearance({ right: list.right, bottom: list.bottom + this.barHeight - EXTRA_FLOAT_GAP });
+    setFloatClearance({ right: list.right, bottom: list.bottom + barHeight - EXTRA_FLOAT_GAP });
   }
 
   readMoreMerged(cx) {
-    if (!this.ready || this.item || this.merged.length < this.mergedCount || this.scrollState().left > 500) return;
+    if (!this.ready || this.current !== HISTORY || this.isMoving || this.merged.length < this.mergedCount) return;
+    if (this.scrollState(HISTORY).left > 500) return;
     this.mergedCount += MERGED_ROWS;
     cx.notify();
   }
@@ -490,21 +615,34 @@ class InboxPage extends AnsweringPage {
   }
 
   feed(t) {
-    const item = this.item;
+    const near = this.nearItems();
+    const pages = this.places.map((id) => (near.includes(id) ? this.page(t, id) : div()));
+    return v_flex().relative().flex_1().min_w(0).min_h(0)
+      .child(SnapScroll.new(FEED, { items: this.places }).children(pages));
+  }
+
+  // One item with its answer bar, or the merged pull requests.
+  page(t, id) {
+    const item = this.itemAt(id);
+    const scroll = this.scrolls.get(id);
+    const mark = scroll?.mark ?? 0;
     const [drawPage, drawBar] = item?.work ? [workPage, workBar] : [itemPage, answerBar];
     const content = item
       ? drawPage(t, item, this)
       : historyPage(t, this.merged, this, { empty: this.order.length === 0 && !this.failure });
-    return v_flex().relative().flex_1().min_w(0).min_h(0)
-      .child(div().id("inbox-item").w_full().flex_1().min_h(0).child(v_flex().id("inbox-scroll").size_full()
-        .overflow_y_scrollbar().mode("hover").track_scroll(this.itemScroll)
-        .child(div().absolute().top(this.markTop).left(0).size(1))
-        .child(v_flex().id("inbox-content").w_full().flex_1().on_scroll_wheel((event, cx) => this.wheel(event, cx))
-          .child(v_flex().w_full().max_w(820).mx_auto()
-            .px(this.narrow ? 20 : 32).pt(this.narrow ? 22 : 30).pb(this.narrow ? 22 : 36)
-            .children(content)))))
+    return v_flex().size_full().on_scroll_wheel((event, cx) => this.afterWheel(event, cx))
+      .child(div().id("inbox-item").w_full().flex_1().min_h(0)
+        .child(v_flex().id("inbox-scroll").size_full().overflow_y_scrollbar().mode("hover")
+          .when(Boolean(scroll), (el) => el.track_scroll(scroll.handle))
+          .child(div().absolute().left(0).size(1)
+            .when(mark === "end", (el) => el.bottom(0)).when(mark !== "end", (el) => el.top(mark)))
+          .child(v_flex().id("inbox-content").w_full().flex_1().on_scroll_wheel((event) => this.beforeWheel(id, event))
+            .child(v_flex().w_full().max_w(820).mx_auto()
+              .px(this.narrow ? 20 : 32).pt(this.narrow ? 22 : 30).pb(this.narrow ? 22 : 36)
+              .children(content)))))
       .when(Boolean(item), (el) => el.child(div().id("inbox-answer").w_full().flex_none()
-        .on_size_change(({ height }) => { this.barHeight = zoomed(height); })
+        .on_scroll_wheel((event) => this.beforeWheel(id, event))
+        .on_size_change(({ height }) => { this.bars.set(id, zoomed(height)); })
         .child(drawBar(t, item, this))));
   }
 
