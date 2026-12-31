@@ -7,8 +7,8 @@ use egregore_config::aeon::{AEON_TERMINAL_NAME, due_watch, is_aeon_terminal};
 use egregore_config::environment::AgentEnvironment;
 use egregore_config::roles::Role;
 use egregore_contracts::{
-    AEON_HARNESS_LABEL, AeonLaunchSpec, Error, HarnessLauncher, LaunchOutcome, MODEL_LABEL, PromptSection, RepoId,
-    Result, SwarmRuntimeState, TabNaming, TerminalInfo,
+    AEON_HARNESS_LABEL, AeonLaunchSpec, DaemonPollingState, Error, HarnessLauncher, LaunchOutcome, MODEL_LABEL,
+    PromptSection, RepoId, Result, SwarmRuntimeState, TabNaming, TerminalInfo,
 };
 use egregore_swarm_core::{AgentLifecycle, AgentScheduleState, ArchonState, compose_standing_prompt};
 use egregore_swarm_store::{SessionBinding, SwarmStore};
@@ -201,7 +201,8 @@ fn launch_failed(
 /// Sends the live `aeon` a scheduled watch prompt once each `[aeon].watch_minutes` boundary passes,
 /// persisting schedule watermarks in `services.store`'s `archon_schedules` table.
 ///
-/// Returns `Ok(Some(address))` when a watch prompt was delivered.
+/// Returns `Ok(Some(address))` when a watch prompt was delivered. A daemon that stands by sends none, and one prompt covers
+/// the watches that fell due until it polls again.
 ///
 /// # Errors
 ///
@@ -210,6 +211,7 @@ pub fn prompt_aeon_watch(
     config: &DaemonConfig,
     services: &AeonServices<'_>,
     aeon: Option<&TerminalInfo>,
+    polling: DaemonPollingState,
     now_epoch_secs: u64,
     watch_prompt: &str,
     on_event: &mut dyn FnMut(&AeonEvent<'_>) -> Result<()>,
@@ -225,7 +227,7 @@ pub fn prompt_aeon_watch(
     let Some(watch) = due_watch(schedule.launched_at, now_epoch_secs, settings.watch_minutes) else {
         return Ok(None);
     };
-    if watch <= schedule.last_boundary {
+    if polling.stands_by() || watch <= schedule.last_boundary {
         return Ok(None);
     }
     if let Err(err) = services.launcher.send(address, watch_prompt) {
@@ -317,8 +319,8 @@ mod tests {
 
     use egregore_config::DaemonConfig;
     use egregore_contracts::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, Error, HarnessLauncher,
-        LaunchOutcome, NamedTab, Result, TerminalActivity, TerminalInfo,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, DaemonPollingState, Error,
+        HarnessLauncher, LaunchOutcome, NamedTab, Result, TerminalActivity, TerminalInfo,
     };
     use egregore_swarm_core::InMemorySwarmState;
     use egregore_swarm_store::SwarmStore;
@@ -380,10 +382,18 @@ mod tests {
         let mut ignore = |_: &super::AeonEvent<'_>| Ok(());
 
         // Execute
-        let seeded = prompt_aeon_watch(&cfg, &services, Some(&aeon), 1_000, "watch", &mut ignore).expect("seed");
-        let early = prompt_aeon_watch(&cfg, &services, Some(&aeon), 1_899, "watch", &mut ignore).expect("early");
-        let due = prompt_aeon_watch(&cfg, &services, Some(&aeon), 1_900, "watch", &mut ignore).expect("due");
-        let dup = prompt_aeon_watch(&cfg, &services, Some(&aeon), 1_960, "watch", &mut ignore).expect("dup");
+        let seeded =
+            prompt_aeon_watch(&cfg, &services, Some(&aeon), DaemonPollingState::Polling, 1_000, "watch", &mut ignore)
+                .expect("seed");
+        let early =
+            prompt_aeon_watch(&cfg, &services, Some(&aeon), DaemonPollingState::Polling, 1_899, "watch", &mut ignore)
+                .expect("early");
+        let due =
+            prompt_aeon_watch(&cfg, &services, Some(&aeon), DaemonPollingState::Polling, 1_900, "watch", &mut ignore)
+                .expect("due");
+        let dup =
+            prompt_aeon_watch(&cfg, &services, Some(&aeon), DaemonPollingState::Polling, 1_960, "watch", &mut ignore)
+                .expect("dup");
         let schedule = store.get_schedule("aeon").expect("schedule").expect("present");
 
         // Assert
@@ -395,6 +405,41 @@ mod tests {
         assert_eq!(schedule.last_boundary, 1);
         assert_eq!(schedule.last_fired_at, Some(1_900));
         assert_eq!(schedule.next_due_at, Some(2_800));
+    }
+
+    #[test]
+    fn a_paused_daemon_sends_no_watch_prompt_and_one_prompt_covers_the_pause_after_the_resume() {
+        // Setup
+        let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let runtime_state = InMemorySwarmState::new();
+        let launcher = RecordingLauncher { sent: Mutex::new(Vec::new()) };
+        let services = AeonServices { store: &store, runtime_state: &runtime_state, launcher: &launcher };
+        let aeon = TerminalInfo {
+            address: "t-aeon".to_owned(),
+            name: Some("aeon".to_owned()),
+            cwd: PathBuf::from("/"),
+            status_state: "idle".to_owned(),
+            labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+            activity: TerminalActivity::default(),
+        };
+        let checks = [
+            (DaemonPollingState::Polling, 1_000),
+            (DaemonPollingState::Paused, 1_900),
+            (DaemonPollingState::Paused, 2_800),
+            (DaemonPollingState::Polling, 2_830),
+            (DaemonPollingState::Polling, 2_860),
+        ];
+
+        // Execute
+        let sent = checks.map(|(polling, now)| {
+            prompt_aeon_watch(&cfg, &services, Some(&aeon), polling, now, "watch", &mut |_| Ok(()))
+                .expect("watch")
+                .is_some()
+        });
+
+        // Assert
+        assert_eq!(sent, [false, false, false, true, false]);
     }
 
     #[test]
@@ -464,7 +509,10 @@ nighttime_slots = 1
             activity: TerminalActivity::default(),
         };
         let mut noop = |_: &super::AeonEvent<'_>| Ok(());
-        drop(prompt_aeon_watch(&cfg, &services, Some(&aeon_term), 1_000, "w", &mut noop).expect("seed zero"));
+        drop(
+            prompt_aeon_watch(&cfg, &services, Some(&aeon_term), DaemonPollingState::Polling, 1_000, "w", &mut noop)
+                .expect("seed zero"),
+        );
         let zero_sched = store.get_schedule("aeon").expect("sched").expect("present");
 
         // Assert

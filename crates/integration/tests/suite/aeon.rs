@@ -140,7 +140,8 @@ fn supervise_aeon_for_test(
     )?;
     if launched.is_none() {
         let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
-        let _sent = prompt_aeon_watch(cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+        let polling = deps.ledger.daemon_polling_state()?;
+        let _sent = prompt_aeon_watch(cfg, &services, aeon, polling, now, factory_aeon_watch_prompt(), &mut record)?;
     }
     Ok(())
 }

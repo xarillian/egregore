@@ -44,7 +44,7 @@ It runs no reconciler and no effect, sends no servitor a message, and holds no s
 - No fault is cleared, and failed triage runs are not logged.
 - Comment hand-overs and returns of issues whose pull requests closed unmerged happen after a resume. An observation does not advance the comment or closed pull request cursor, so that pass still reads from where the last pass stopped. As at any start, a daemon that has run no pass yet hands over no earlier comment.
 
-Every 30 seconds, a paused daemon looks whether the aeon runs and whether a watch prompt is due. A thread of its own wakes the archons.
+Every 30 seconds, a paused daemon looks whether the aeon runs. It sends no watch prompt. A thread of its own wakes the archons.
 
 A question, reply, or verdict on the board starts neither a pass nor an early observation. Resuming starts a full pass at once.
 
