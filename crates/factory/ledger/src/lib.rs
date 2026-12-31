@@ -6,6 +6,7 @@ mod change_reviews;
 mod daemon_state;
 mod issue_choices;
 mod metrics;
+mod pull_request_changes;
 mod query;
 mod runs;
 mod schema;
@@ -19,6 +20,8 @@ mod triage;
 mod change_reviews_tests;
 #[cfg(test)]
 mod issue_choices_tests;
+#[cfg(test)]
+mod pull_request_changes_tests;
 #[cfg(test)]
 mod stalls_tests;
 #[cfg(test)]

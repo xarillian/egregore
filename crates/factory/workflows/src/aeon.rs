@@ -265,7 +265,7 @@ watch_minutes = 15
             "every 15 minutes",
             "egregore config show manifest.review",
             "Follow `issue-authoring`",
-            "**No approving pull requests.**",
+            "**No approving pull requests, and no sending them back.**",
             "**No merging or pushing to factory branches.**",
             "**No editing servitor worktrees.**",
         ] {

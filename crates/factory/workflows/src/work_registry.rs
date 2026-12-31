@@ -16,10 +16,12 @@ use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectW
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::issue_control::{AgentPresence, IssueStanding};
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{ChosenIssues, DaemonPollingState, IssueId, RepoId, TerminalInfo};
+use egregore_factory_rules::ports::{
+    ChosenIssues, DaemonPollingState, IssueId, PullRequestChanges, RepoId, TerminalInfo, newer_change,
+};
 
 use crate::daemon::{ProjectHandle, is_read_in_full};
-use crate::operator_work::{OperatorWork, OperatorWorkSource, VerdictSource};
+use crate::operator_work::{HeldForOperator, OperatorWork, OperatorWorkSource, VerdictSource};
 
 /// The last published work of each polled project. The pass thread writes it and the RPC thread reads it, and every
 /// clone shares it.
@@ -35,6 +37,8 @@ type Published = BTreeMap<RepoId, PublishedProject>;
 #[derive(Debug, Clone)]
 struct PublishedProject {
     tracker: TrackerKind,
+    /// When the pass that read the project began (Unix epoch seconds).
+    read_at: u64,
     issues: Vec<PublishedIssue>,
     for_operator: OperatorWork,
     /// The names of the agents that work on a pull request of no issue.
@@ -43,7 +47,13 @@ struct PublishedProject {
 
 impl PublishedProject {
     fn unread(tracker: TrackerKind) -> Self {
-        Self { tracker, issues: Vec::new(), for_operator: OperatorWork::default(), pull_request_agents: Vec::new() }
+        Self {
+            tracker,
+            read_at: 0,
+            issues: Vec::new(),
+            for_operator: OperatorWork::default(),
+            pull_request_agents: Vec::new(),
+        }
     }
 }
 
@@ -53,6 +63,7 @@ impl PublishedProject {
 pub struct Reading<'a> {
     pub polling: DaemonPollingState,
     pub chosen: &'a ChosenIssues,
+    pub changes: &'a PullRequestChanges,
     pub now_epoch_secs: u64,
 }
 
@@ -81,11 +92,14 @@ enum Listing {
 
 impl PublishedIssue {
     /// Returns the issue under `reading`, or `None` when the operator removed it from the queue.
-    fn issue(&self, repo: &RepoId, reading: &Reading<'_>) -> Option<WorkIssue> {
+    fn issue(&self, repo: &RepoId, read_at: u64, reading: &Reading<'_>) -> Option<WorkIssue> {
         let chosen = reading.chosen.get(&(repo.clone(), self.issue_id.clone()));
-        let state = self.state.under(chosen, reading.now_epoch_secs)?;
+        let pull_request = self.state.pull_request.as_ref();
+        let change = pull_request.and_then(|head| newer_change(reading.changes, repo, head.number, read_at));
+        let state = self.state.under(chosen, change, reading.now_epoch_secs)?;
         let standing = IssueStanding { step: Some(state.step), agent: self.agent_presence(), chosen };
         Some(WorkIssue {
+            step: state.step,
             conditions: conditions(&state, reading.polling),
             actions: standing.allowed_actions(),
             ..self.summary.clone()
@@ -129,7 +143,8 @@ impl WorkRegistry {
     #[must_use]
     pub fn issues(&self, reading: &Reading<'_>) -> Option<Vec<WorkIssue>> {
         self.read(|published| {
-            in_dispatch_order(published).into_iter().filter_map(|(repo, issue)| issue.issue(repo, reading)).collect()
+            let issues = in_dispatch_order(published).into_iter();
+            issues.filter_map(|(repo, issue)| issue.issue(repo, published.get(repo)?.read_at, reading)).collect()
         })
     }
 
@@ -194,7 +209,7 @@ impl WorkRegistry {
             Some(FoundWork {
                 repo: repo.clone(),
                 issue_id: found.issue_id.clone(),
-                issue: found.issue(repo, reading)?,
+                issue: found.issue(repo, published.get(repo)?.read_at, reading)?,
                 pull_request: found.pull_request.clone(),
                 agents: found.agents.clone(),
             })
@@ -202,13 +217,29 @@ impl WorkRegistry {
     }
 
     /// Returns what waits for the operator, held pull requests before issues and each by project and number, or `None`
-    /// before the first publication. The operator's reactions are not in it.
+    /// before the first publication. Leaves out a pull request that `changes` took from the operator since. The
+    /// operator's reactions are not in it.
     #[must_use]
-    pub fn for_operator(&self) -> Option<Vec<WorkForOperator>> {
+    pub fn for_operator(&self, changes: &PullRequestChanges) -> Option<Vec<WorkForOperator>> {
         self.read(|published| {
-            let projects = || published.values().map(|project| &project.for_operator);
-            let pull_requests = projects().flat_map(|work| &work.pull_requests);
-            pull_requests.chain(projects().flat_map(|work| &work.issues)).cloned().collect()
+            let still_held = published.iter().flat_map(|(repo, project)| {
+                let is_held = move |held: &&HeldForOperator| {
+                    let change = newer_change(changes, repo, held.shown.number, project.read_at);
+                    change.is_none_or(|change| change.pull_request.head_sha != held.shown.head_sha)
+                };
+                project.for_operator.pull_requests.iter().filter(is_held).map(|held| &held.work)
+            });
+            still_held.chain(published.values().flat_map(|project| &project.for_operator.issues)).cloned().collect()
+        })
+    }
+
+    /// Returns the held pull request that [`WorkRegistry::for_operator`] lists under `id`, whatever the operator did to it
+    /// since. `Some(None)` when no pull request with this ID is held, and `None` before the first publication.
+    #[must_use]
+    pub fn held_pull_request(&self, id: &str) -> Option<Option<HeldForOperator>> {
+        self.read(|published| {
+            let mut held = published.values().flat_map(|project| &project.for_operator.pull_requests);
+            held.find(|held| held.work.id == id).cloned()
         })
     }
 
@@ -273,7 +304,13 @@ impl WorkRegistry {
                 .collect();
             next.insert(
                 handle.repo.clone(),
-                PublishedProject { tracker, issues, for_operator, pull_request_agents: source.pull_request_agents() },
+                PublishedProject {
+                    tracker,
+                    read_at: view.snapshot.now_epoch_secs,
+                    issues,
+                    for_operator,
+                    pull_request_agents: source.pull_request_agents(),
+                },
             );
         }
         *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
@@ -298,7 +335,8 @@ impl ProjectSource<'_> {
         let listed = self.project.listed_issue(issue_id);
         let pull_request = state
             .pull_request
-            .map(|number| WorkPullRequest { number, url: self.handle.forge.pull_request_url(number) });
+            .as_ref()
+            .map(|head| WorkPullRequest { number: head.number, url: self.handle.forge.pull_request_url(head.number) });
         let summary = self.summary(issue_id, listed, state.step);
         let work = MentionedWork::Issue(self.handle.repo.clone(), issue_id.clone());
         let title = summary.title.clone().unwrap_or_else(|| summary.issue.clone());
@@ -401,6 +439,13 @@ pub fn work_id(repo: &RepoId, issue: &IssueId) -> String {
         Some(_) => format!("{repo}{issue}"),
         None => format!("{repo}/{issue}"),
     }
+}
+
+/// Returns what identifies pull request `number` among what waits for the operator, such as `pull_request:acme/app#12`. An
+/// issue and a merge request of a GitLab project can share a number.
+#[must_use]
+pub fn pull_request_work_id(repo: &RepoId, number: u64) -> String {
+    format!("pull_request:{repo}#{number}")
 }
 
 /// Returns the issue of `repo` that [`work_id`] writes as `id`, or `None` when `id` is not one of that project.

@@ -844,6 +844,46 @@ export interface IssueChange {
  *  takes the place of the one before it. Mods re-render when the list changes. */
 export function issueChanges(): DaemonRead & { changes: IssueChange[] };
 
+/** Approves a held pull request of `workForOperator()` with a review on the forge in the operator's name, for the head that
+ *  its `revision` names. Nothing is on the forge before the undo time ends. It rejects a pull request that no longer waits
+ *  or has a new head, and it rejects when egregore has no login of the operator. It resolves with the id that `undo`
+ *  takes. */
+export function approvePullRequest(work: { id: string; revision: string }): Promise<string>;
+
+/** Hands a held pull request of `workForOperator()` back to its agent when the undo time ends. It rejects a pull request
+ *  that no longer waits or has a new head, and one that no agent can take back. It resolves with the id that `undo`
+ *  takes. */
+export function sendBackPullRequest(work: { id: string; revision: string }): Promise<string>;
+
+/** The last change of a held pull request. */
+export interface PullRequestChange {
+  id: string;
+  /** The `id` that it had in `workForOperator()`. */
+  work: string;
+  /** The project's owner/repo. */
+  project: string;
+  /** Such as "#12". */
+  pull_request: string;
+  /** The key of its issue, such as "#7", or null when it has none. */
+  issue: string | null;
+  /** The function that made it. */
+  action: "approvePullRequest" | "sendBackPullRequest";
+  /** `waiting`: it takes effect when the undo time ends. `applying`: the undo time ended, and the daemon applies it.
+   *  `applied`: it has taken effect. `not_applied`: nothing was approved or sent back, and only `sendAgain` tries it
+   *  again. */
+  state: "waiting" | "applying" | "applied" | "not_applied";
+  /** Why it was not applied, such as what the forge said, or null in any other state. */
+  reason: string | null;
+  /** When the undo time ends, in milliseconds since the epoch. */
+  undo_until: number;
+  /** The full undo time, in milliseconds. */
+  undo_ms: number;
+}
+
+/** The changes of held pull requests that `undo` can take back or that the daemon applies now, and those not applied,
+ *  oldest first. Mods re-render when the list changes. */
+export function pullRequestChanges(): DaemonRead & { changes: PullRequestChange[] };
+
 /** At most 40 open issues that the queue does not list, those the operator removed first. The key and the title of each
  *  contain every word of `query`, whatever their case. They are as fresh as the last pass of the daemon. It reads once, so
  *  call it from an event, and never on each render. */

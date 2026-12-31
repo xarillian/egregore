@@ -1,13 +1,13 @@
 //! What mods read of the daemon, with `daemon()`, `archons()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`,
-//! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `issueChanges()`, `mentionNames()`,
-//! and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
+//! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `issueChanges()`,
+//! `pullRequestChanges()`, `mentionNames()`, and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
 //! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
 //! `openArchonTerminal`, `messageArchon`, `dismissMail`, `start`, `pause`, `resume`, `hold`, `release`, `addToQueue`,
-//! `removeFromQueue`, and `bringBackRemoved`.
+//! `removeFromQueue`, `bringBackRemoved`, `approvePullRequest`, and `sendBackPullRequest`.
 //! `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `issuesOutsideQueue` read too, but resolve once like an
 //! action, because no mod reads the same question again and again.
 use crate::mods::to_host;
-use egregore_contracts::issue_control::IssueActionKind;
+use egregore_contracts::{issue_control::IssueActionKind, pull_request_control::PullRequestAction};
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
 
@@ -55,6 +55,7 @@ pub(crate) enum Act {
     StartIssue { id: String, options: Value },
     ChangeIssue { id: String, action: IssueActionKind },
     BringBackRemoved { project: String },
+    ChangePullRequest { work: Value, action: PullRequestAction },
     IssuesOutsideQueue { query: String },
     PickupChoices { project: String },
     CountPassingPickup { project: String, pickup: Value },
@@ -102,6 +103,7 @@ pub(crate) enum Key {
     Merged(u32),
     ForOperator,
     IssueChanges,
+    PullRequestChanges,
     MentionNames,
     Usage,
 }
@@ -129,6 +131,7 @@ impl Key {
             Self::Merged(_) => "mergedPullRequests",
             Self::ForOperator => "workForOperator",
             Self::IssueChanges => "issueChanges",
+            Self::PullRequestChanges => "pullRequestChanges",
             Self::MentionNames => "mentionNames",
             Self::Usage => "usage",
         }
@@ -147,7 +150,7 @@ impl Key {
             Self::Graph(_) => Some("graph"),
             Self::Merged(_) => Some("pull_requests"),
             Self::ForOperator => Some("work"),
-            Self::IssueChanges => Some("changes"),
+            Self::IssueChanges | Self::PullRequestChanges => Some("changes"),
             Self::MentionNames => Some("names"),
             Self::Usage => Some("harnesses"),
         }
@@ -164,6 +167,7 @@ impl Key {
             | Self::Merged(_)
             | Self::ForOperator
             | Self::IssueChanges
+            | Self::PullRequestChanges
             | Self::MentionNames
             | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,

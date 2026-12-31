@@ -4,12 +4,13 @@
 //! A pull request is in the project's filter when its issue is. An issue whose fingerprint is stored passed `[pickup]`
 //! when the daemon claimed it. The tracker answers for every other issue on each pass.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::conflict_handover::conflicts_with_default_branch;
 use crate::daemon::reconciler::has_repair_cause;
-use crate::daemon::work_state::{Condition, issue_of_pull_request};
+use crate::daemon::work_state::{Condition, issue_of_pull_request, pull_requests_held_for_operator};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{IssueId, OpenPullRequest, PullRequestOrigin};
@@ -61,21 +62,29 @@ pub(crate) fn repair_fingerprint(
 }
 
 /// Returns the issues in `project` the tracker is asked about: those of the open pull requests that need a repair which
-/// only `[pickup]` decides.
+/// only `[pickup]` decides, or that the operator can send back to an agent.
 #[must_use]
 pub fn issues_to_check(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+    // Reading what is held can copy the ledger, so read it only for a pull request that needs it.
+    let held: LazyCell<BTreeSet<u64>, _> = LazyCell::new(|| {
+        pull_requests_held_for_operator(world, project).iter().map(|held| held.pull_request.number).collect()
+    });
     let open_prs = project.open_prs.as_ref().into_iter().flatten();
     open_prs
-        .filter(|pr| needs_repair(world, project, pr))
         .filter(|pr| matches!(pickup_check(world, project, pr), Ok(PickupCheck::Due(_))))
+        .filter(|pr| needs_repair(world, project, pr) || held.contains(&pr.number))
         .filter_map(|pr| issue_of_pull_request(world, project, pr))
         .collect()
 }
 
 /// Returns whether `pr` needs a repair that an agent may take. An unread filter rules no agent out.
 pub(crate) fn may_be_repaired(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    needs_repair(world, project, pr)
-        && matches!(repair_fingerprint(world, project, pr), Ok(_) | Err(Condition::FilterUnread))
+    needs_repair(world, project, pr) && may_agent_take(world, project, pr)
+}
+
+/// Returns whether nothing keeps an agent from `pr`. An unread filter rules no agent out.
+pub(crate) fn may_agent_take(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    matches!(repair_fingerprint(world, project, pr), Ok(_) | Err(Condition::FilterUnread))
 }
 
 fn needs_repair(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {

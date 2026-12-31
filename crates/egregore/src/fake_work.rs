@@ -15,7 +15,10 @@ use egregore_factory_rules::daemon::world::{
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{IssueId, RepoId, Stage};
+use egregore_factory_rules::ports::{
+    Approval, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, Stage, StatusSource,
+    StatusVerdict,
+};
 use egregore_factory_workflows::daemon::ProjectHandle;
 use egregore_factory_workflows::operator_work::VerdictSource;
 use egregore_factory_workflows::work_registry::WorkRegistry;
@@ -112,5 +115,31 @@ pub(crate) fn listing(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         mentioned_issues: Observed::Skipped,
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Skipped,
+    }
+}
+
+/// Returns the open pull request `number`, which review triage held at `head_sha`.
+pub(crate) fn held_pull_request(number: u64, head_sha: &str, origin: PullRequestOrigin) -> OpenPullRequest {
+    OpenPullRequest {
+        lints: None,
+        number,
+        title: "Load the plugins".to_owned(),
+        opened_at: None,
+        head_sha: head_sha.to_owned(),
+        head_ref: "plugins".to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Passed,
+        review_triage: Some(StatusVerdict {
+            state: "failure".to_owned(),
+            description: "Classifier held diff".to_owned(),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
+        }),
+        body: String::new(),
+        label_actors: Vec::new(),
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        origin,
+        unresolved_threads: false,
     }
 }

@@ -4,8 +4,8 @@ use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::{LinesChanged, OperatorAsk, PullRequestHold, WorkForOperator};
 use egregore_factory_rules::ports::{
     FeedbackVerdict, HeadCi, IssueAction, IssueChoiceStore as _, IssueId, IssueReadiness, IssueTriageGate,
-    LedgerStore as _, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource, StatusVerdict, TriageFeedback,
-    TriageVerdict, TriageVerdictRecord, UndoTime,
+    LedgerStore as _, PullRequestChanges, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource,
+    StatusVerdict, TriageFeedback, TriageVerdict, TriageVerdictRecord, UndoTime,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -17,7 +17,7 @@ use crate::world::{Factory, Inhibitor, TestResult, lock};
 const SIZE: LinesChanged = LinesChanged { added: 1_204, removed: 86 };
 
 fn listed(published: &Published) -> TestResult<Vec<WorkForOperator>> {
-    Ok(published.work.for_operator().ok_or("nothing was published")?)
+    Ok(published.work.for_operator(&PullRequestChanges::new()).ok_or("nothing was published")?)
 }
 
 fn listed_ids(published: &Published) -> TestResult<Vec<String>> {
@@ -476,6 +476,30 @@ fn a_project_that_cannot_be_read_in_full_keeps_what_waits_for_the_operator() -> 
 
     // Assert
     assert_eq!(listed_ids(&published)?, ["pull_request:acme/app#7"]);
+    Ok(())
+}
+
+#[test]
+fn a_held_pull_request_is_found_by_its_id_among_several_once_a_pass_published_them() -> TestResult {
+    // Setup
+    let factory = sent_back()?;
+    for number in [12, 9] {
+        factory.other().open_pull_request(number, number);
+        hold(&factory, &factory.other().repo, number, &["Classifier held diff"])?;
+    }
+    factory.other().forge.finish_ci(&HeadCi::Passed);
+    let published = Published::new("ask-found");
+    let ids =
+        ["pull_request:acme/other#9", "pull_request:acme/other#12", "pull_request:acme/other#7", "issue:acme/app#42"];
+    let find = || ids.map(|id| published.work.held_pull_request(id).map(|held| held.map(|held| held.shown.number)));
+
+    // Execute
+    let unread = find();
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    assert_eq!(unread, [None; 4]);
+    assert_eq!(find(), [Some(Some(9)), Some(Some(12)), Some(None), Some(None)]);
     Ok(())
 }
 

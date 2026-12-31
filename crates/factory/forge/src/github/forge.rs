@@ -114,6 +114,13 @@ impl CodeForge for GitHubAdapter {
         Ok(raw.into_iter().map(|r| PrReview { author: r.user.login, state: r.state, commit_id: r.commit_id }).collect())
     }
 
+    fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/reviews", self.repo_path());
+        let payload = serde_json::json!({ "commit_id": head_sha, "event": "APPROVE" });
+        let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
+        Ok(HeadGuarded::Applied)
+    }
+
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
         let path = format!("{}/issues/{number}/events?per_page=100", self.repo_path());
         let raw: Vec<RestIssueEvent> = self.rest_get(&path)?;

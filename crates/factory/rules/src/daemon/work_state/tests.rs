@@ -2,12 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{
-    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, blocking_requests, issue_of_agent,
+    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, WorkStates, blocking_requests, issue_of_agent,
     pull_requests_held_for_operator, state_of, work_states,
 };
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, ForgeKind};
-use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
+use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose, spec_review_request_key};
+use crate::daemon::operator_send_back::send_back_refusal;
+use crate::daemon::overrule::is_overruled;
+use crate::daemon::reconciler::LintHolds;
 use crate::daemon::reconciler::{CiRepair, Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
@@ -22,10 +25,11 @@ use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BlockingRequest, BranchPullRequest, BranchPullRequestState,
-    BranchUpdate, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment,
-    HeadCi, IssueId, Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState,
-    PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    BranchUpdate, Checkout, ChosenIssue, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus,
+    ForgeComment, HeadCi, IssueAction, IssueChoice, IssueId, Letter, Mergeability, OpenIssueQuestion, OpenPullRequest,
+    OpenRequest, PullRequestAction, PullRequestBranchState, PullRequestChange, PullRequestChangeState,
+    PullRequestOrigin, RepoId, RequestKind, ShownPullRequest, SpecReview, SpecRuling, SpecVerdict, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -2062,4 +2066,304 @@ fn a_reviewer_is_not_taken_for_the_implementing_agent_of_its_issue() {
 
     // Assert
     assert_eq!(agents, [0, 0]);
+}
+
+/// What the operator did to the head `sha-50` of pull request #50, applied at `applied_at` or still waiting.
+fn operator_change(action: PullRequestAction, applied_at: Option<u64>) -> PullRequestChange {
+    PullRequestChange {
+        id: 7,
+        pull_request: ShownPullRequest {
+            repo: repo(),
+            number: 50,
+            head_sha: "sha-50".to_owned(),
+            issue: Some(IssueId::GitHub(5)),
+        },
+        action,
+        undo_until_ms: 10_004_500,
+        undo_ms: 10_000,
+        applied_at,
+        state: applied_at.map_or(PullRequestChangeState::Waiting, |_| PullRequestChangeState::Applied),
+    }
+}
+
+impl Scene {
+    fn changed(mut self, action: PullRequestAction, applied_at: Option<u64>) -> Self {
+        self.ledger.pull_request_changes.insert((repo(), 50), operator_change(action, applied_at));
+        self
+    }
+
+    /// Records that an agent took the operator's change.
+    fn taken(mut self) -> Self {
+        self.ledger.taken_send_backs.insert(7);
+        self
+    }
+
+    fn chosen(mut self, action: IssueAction) -> Self {
+        let chosen = ChosenIssue { choice: IssueChoice::default().after(action, 900), change: None };
+        self.ledger.issue_choices.insert((repo(), IssueId::GitHub(5)), chosen);
+        self
+    }
+
+    fn with_head(mut self, edit: impl Fn(&mut OpenPullRequest)) -> Self {
+        let mut open_prs = self.project.open_prs.as_ref().expect("read").clone();
+        open_prs.iter_mut().for_each(edit);
+        self.project.open_prs = Observed::Fresh(open_prs);
+        self
+    }
+
+    fn repairs(&self) -> Vec<Intent> {
+        self.view_at(NOW, |view| CiRepair.reconcile(view))
+    }
+}
+
+/// Pull request #50, which review triage held and which the operator sent back before the pass.
+fn sent_back_by_operator() -> Scene {
+    Scene::held_by_triage().changed(PullRequestAction::SendBack, Some(9_000))
+}
+
+/// The state of issue #5 while its agent has the pull request that the operator sent back.
+fn implementing() -> WorkState {
+    WorkState { pull_request: Some(50), ..at(Step::Implementation, [Condition::Implementing]) }
+}
+
+#[test]
+fn a_pull_request_that_the_operator_sent_back_is_at_implementation_until_its_agent_pushes_or_rests() {
+    // Setup
+    let with_agent = |status| sent_back_by_operator().taken().agent("implement", status);
+    let due = sent_back_by_operator().agent("implement", "idle");
+    let pushed = with_agent("working").with_head(|pr| pr.head_sha = "sha-51".to_owned());
+    let scenes = [due, with_agent("working"), pushed, with_agent("idle")];
+
+    // Execute
+    let seen = scenes.map(|scene| (scene.state().step, held(&scene).len()));
+
+    // Assert
+    let (with_its_agent, with_the_operator) = ((Step::Implementation, 0), (Step::PullRequest, 1));
+    assert_eq!(seen, [with_its_agent, with_its_agent, with_the_operator, with_the_operator]);
+}
+
+#[test]
+fn a_pull_request_whose_agent_stopped_on_an_error_cannot_be_sent_back_and_stays_with_the_operator() {
+    // Setup
+    let scene = sent_back_by_operator().agent("implement", "error");
+
+    // Execute
+    let refusal = scene.view_at(NOW, |view| {
+        let project = view.project(&repo()).expect("project");
+        send_back_refusal(view, project, project.open_pull_request(50).expect("pull request"))
+    });
+
+    // Assert
+    assert!(matches!(refusal, Some(Condition::AgentErrored { .. })), "{refusal:?}");
+    assert_eq!((scene.state().step, held(&scene).len()), (Step::PullRequest, 1));
+}
+
+#[test]
+fn a_lint_hold_goes_on_the_board_only_while_the_pull_request_is_not_sent_back() {
+    // Setup
+    let with_lint_hold = |mut scene: Scene| {
+        scene.project.lint_reports = Observed::Fresh(BTreeMap::from([(50, None)]));
+        scene.with_head(|pr| pr.lints = Some(held_lints()))
+    };
+    let scenes = [Scene::held_by_triage(), sent_back_by_operator()].map(with_lint_hold);
+
+    // Execute
+    let told = scenes.map(|scene| scene.view_at(NOW, |view| LintHolds.reconcile(view).len()));
+
+    // Assert
+    assert_eq!(told, [1, 0]);
+}
+
+#[test]
+fn a_sent_back_pull_request_stays_with_an_agent_that_waits_for_an_answer_or_whose_issue_is_paused() {
+    // Setup
+    let resting = || sent_back_by_operator().taken().agent("implement", "idle");
+    let asking = resting().ask(question(AnswerFrom::Operator));
+    let paused = resting().chosen(IssueAction::Pause);
+
+    // Execute
+    let states = [asking.state(), paused.state()];
+
+    // Assert
+    let asked = Condition::Question { id: "q-3".to_owned(), with: AnswerFrom::Operator };
+    assert_eq!(states[0], WorkState { conditions: vec![asked, Condition::Implementing], ..implementing() });
+    assert_eq!(states[1], WorkState { conditions: vec![Condition::PausedByOperator], ..implementing() });
+    assert_eq!([held(&asking), held(&paused)], [vec![], vec![]]);
+    assert!(asking.repairs().is_empty(), "the agent has it already");
+}
+
+#[test]
+fn an_approval_on_the_forge_ends_the_send_back_of_a_triage_hold_and_not_that_of_the_operators_own_hold() {
+    // Setup
+    let approve = |pr: &mut OpenPullRequest| pr.approval = Approval::Maintainer;
+    let held_by_triage = sent_back_by_operator().with_head(approve);
+    let held_by_operator =
+        Scene::with_pull_request(approve).changed(PullRequestAction::SendBack, Some(9_000)).chosen(IssueAction::Hold);
+
+    // Execute
+    let states = [held_by_triage.state(), held_by_operator.state()];
+
+    // Assert
+    assert_eq!(states, [at(Step::PullRequest, [Condition::Merge]), implementing()]);
+}
+
+#[test]
+fn a_send_back_goes_once_to_a_resting_agent_an_archon_or_a_new_agent_after_every_repair_attempt_is_spent() {
+    // Setup
+    let mut of_archon = sent_back_by_operator();
+    of_archon.config = config(&format!(
+        "[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\nimplement_in = [\"acme/app\"]\n{TWO_SLOTS}"
+    ));
+    of_archon.ledger.archon_worktrees.push(ArchonWorktree {
+        repo: repo(),
+        branch: BRANCH.to_owned(),
+        archon: "herald".to_owned(),
+        path: PathBuf::from(WORKTREE),
+        fingerprint: fingerprint(),
+    });
+    let scenes = [sent_back_by_operator().agent("implement", "idle"), of_archon, sent_back_by_operator()];
+
+    for mut scene in scenes {
+        let limit = scene.project.ci.max_repair_attempts;
+        scene.ledger.ci_repair_attempts.insert((repo(), 50, "sha-50".to_owned()), limit);
+        scene.ledger.sent_back_heads.insert((repo(), 50), (0..limit).map(|head| format!("old-{head}")).collect());
+
+        // Execute
+        let sent = scene.repairs();
+        let sent_again = scene.taken().repairs();
+
+        // Assert
+        let [intent] = sent.as_slice() else { panic!("one hand-over: {sent:?}") };
+        let key = intent.key.as_ref().expect("a key");
+        assert_eq!((key.kind, key.event.as_str()), (EffectKind::OperatorSendBack, "7"));
+        assert!(sent_again.is_empty(), "{sent_again:?}");
+    }
+}
+
+#[test]
+fn an_agent_told_of_a_send_back_reads_what_review_triage_said_and_signs_its_comments() {
+    // Setup
+    let of_triage = sent_back_by_operator().agent("implement", "idle");
+    let of_operator = Scene::with_pull_request(|_| {})
+        .changed(PullRequestAction::SendBack, Some(9_000))
+        .chosen(IssueAction::Hold)
+        .agent("implement", "idle");
+
+    // Execute
+    let messages = [of_triage, of_operator].map(|scene| match scene.repairs().as_slice() {
+        [Intent { effect: Effect::MessageAgent { purpose: purpose @ MessagePurpose::CiRepair { .. }, .. }, .. }] => {
+            purpose.message()
+        }
+        other => panic!("one message to the agent: {other:?}"),
+    });
+
+    // Assert
+    assert!(messages[0].contains("back to you at sha-50"), "{}", messages[0]);
+    assert!(messages[0].contains("said about this version: Classifier held diff."), "{}", messages[0]);
+    assert!(messages[0].ends_with("<!-- egregore:agent issue-5 -->\n```"), "{}", messages[0]);
+    assert!(messages[1].contains("said about this version: nothing against it."), "{}", messages[1]);
+}
+
+#[test]
+fn what_the_operator_did_since_the_pass_shows_in_place_of_the_hold() {
+    // Setup
+    let scenes = [Scene::held_by_triage(), Scene::with_pull_request(|_| {}).chosen(IssueAction::Hold)];
+    let key = (repo(), IssueId::GitHub(5));
+
+    for scene in scenes {
+        let published = scene.view_at(NOW, |view| WorkStates::read(view, &forecast_dispatch(view)).unchosen);
+        let changed = |action, applied_at| {
+            let change = operator_change(action, applied_at);
+            let state = published[&key].under(scene.ledger.issue_choices.get(&key), Some(&change), NOW);
+            let state = state.expect("issue #5 has a state");
+            (state.step, state.conditions, state.standby_conditions)
+        };
+
+        // Execute
+        let approved = [None, Some(NOW)].map(|applied_at| changed(PullRequestAction::Approve, applied_at));
+        let sent_back = [None, Some(NOW)].map(|applied_at| changed(PullRequestAction::SendBack, applied_at));
+
+        // Assert
+        let approving = |until| {
+            let conditions = vec![Condition::Approving { until }];
+            (Step::PullRequest, conditions.clone(), conditions)
+        };
+        assert_eq!(approved, [approving(Some(10_005)), approving(None)]);
+        let implementing = (Step::Implementation, vec![Condition::Implementing], vec![Condition::PollingPaused]);
+        assert_eq!(sent_back, [implementing.clone(), implementing]);
+    }
+}
+
+#[test]
+fn a_change_of_another_head_or_one_that_was_not_applied_leaves_the_pull_request_with_the_operator() {
+    // Setup
+    let refused = PullRequestChangeState::NotApplied { reason: "HTTP 422".to_owned() };
+    let mut not_applied = Scene::held_by_triage();
+    let change = PullRequestChange { state: refused, ..operator_change(PullRequestAction::Approve, None) };
+    not_applied.ledger.pull_request_changes.insert((repo(), 50), change);
+    let of_another_head = PullRequestAction::ALL.map(|action| {
+        Scene::held_by_triage().changed(action, Some(NOW)).with_head(|pr| pr.head_sha = "sha-51".to_owned())
+    });
+    let scenes = of_another_head.into_iter().chain([not_applied]);
+
+    for scene in scenes {
+        // Execute
+        let state = scene.state();
+
+        // Assert
+        let reason = "Classifier held diff".to_owned();
+        assert_eq!(state, at(Step::PullRequest, [Condition::HeldByReviewTriage { reason }]));
+        assert_eq!(held(&scene), [(50, PullRequestHold::ReviewTriage)]);
+    }
+}
+
+#[test]
+fn a_head_that_the_operator_approved_through_the_window_waits_for_review_triage_and_not_for_the_operator() {
+    // Setup
+    let mut updated = Scene::held_by_triage();
+    updated.ledger.reapproval_heads.insert((repo(), 50, "sha-50".to_owned()));
+    let scenes = [Scene::held_by_triage(), updated];
+
+    // Execute
+    let seen = scenes.map(|scene| {
+        let scene = scene.changed(PullRequestAction::Approve, Some(9_000));
+        (scene.state(), held(&scene))
+    });
+
+    // Assert
+    let waits = (at(Step::PullRequest, [Condition::ReviewTriage]), vec![]);
+    assert_eq!(seen, [waits.clone(), waits]);
+}
+
+#[test]
+fn a_send_back_reaches_its_agent_unless_the_operator_replaced_it_during_the_pass() {
+    // Setup
+    let scenes = [sent_back_by_operator().agent("implement", "idle"), sent_back_by_operator()];
+    let mut approved = scenes[0].ledger.pull_request_changes.clone();
+    let approval = PullRequestChange { id: 8, ..operator_change(PullRequestAction::Approve, None) };
+    approved.insert((repo(), 50), approval.clone());
+    let mut approved_another = scenes[0].ledger.pull_request_changes.clone();
+    approved_another.insert((repo(), 51), approval);
+
+    for scene in scenes {
+        // Execute
+        let overruled = [&approved_another, &approved].map(|changes_now| {
+            scene.view_at(NOW, |view| {
+                let intents = CiRepair.reconcile(view);
+                let is_overruled = |intent| is_overruled(view, &view.ledger.issue_choices, changes_now, intent);
+                intents.iter().map(is_overruled).collect::<Vec<_>>()
+            })
+        });
+
+        // Assert
+        assert_eq!(overruled, [[false], [true]]);
+    }
+}
+
+#[test]
+fn a_send_back_from_a_fork_reaches_no_agent_and_stays_with_the_operator() {
+    let scene = sent_back_by_operator().with_head(|pr| pr.origin = PullRequestOrigin::Fork);
+
+    assert!(scene.repairs().is_empty());
+    assert_eq!(held(&scene), [(50, PullRequestHold::ReviewTriage)]);
 }

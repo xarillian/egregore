@@ -34,12 +34,14 @@ Each caller receives only the capability its role requires. Operations outside t
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
-| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo), `SwarmObserver` (the counts of stopping agents), and `ArchonControl` (what the archons do) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer` (one `select` on the [[Published tables]]), `PickupViewer` (questions about a [[Pickup filter]]), and `IssueControl` on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. It acts on an archon only through `ArchonControl.wakeArchon`, `messageArchon`, `dismissMail`, and `undoArchonChange`, and changes a single issue only through `IssueControl`. The sockets are the operator's, so nothing attenuates them |
+| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo), `SwarmObserver` (the counts of stopping agents), and `ArchonControl` (what the archons do) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer` (one `select` on the [[Published tables]]), `PickupViewer` (questions about a [[Pickup filter]]), `IssueControl`, and `PullRequestControl` on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. It acts on an archon only through `ArchonControl.wakeArchon`, `messageArchon`, `dismissMail`, and `undoArchonChange`, changes a single issue only through `IssueControl`, and approves or sends back a held pull request only through `PullRequestControl`. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
 `ArchonControl` has five methods that only the operator can call: `archonActivity`, `wakeArchon`, `messageArchon`, `dismissMail`, and `undoArchonChange`. An agent's socket refuses them whatever its grants are.
 
 `IssueControl` is what the operator does to single issues ([[Issue control]]). Only `factory.sock` hands it out, and no agent socket serves a `FactoryService`.
+
+`PullRequestControl` (`crates/egregore/src/pull_request_control.rs`) approves a held pull request with the operator's login, or sends it back ([[Pull request control]]). `factory.sock` hands it out like `IssueControl`. The daemon keeps the login to itself, and no method returns it.
 
 `PickupViewer` (`crates/egregore/src/pickup_viewer.rs`) has the methods `choices` and `countPassing`. `countPassing` takes a `[pickup]` table that need not be saved, and never a whole manifest: a manifest could name another host and have the daemon send its credentials there. The daemon reads the rest of the manifest from the checkout. It stops waiting for the tracker after 30 seconds, although the request itself can run on for up to 60.
 
@@ -50,7 +52,7 @@ Each caller receives only the capability its role requires. Operations outside t
 - `divining.sock` (`DiviningService`, pinning unpinned caller writes to `(operator_name(), AuthorRole::Operator)`)
 - `swarm.sock` (`SwarmService`)
 - `agents/aeon/swarm.sock` and per-agent `agents/<name>/swarm.sock` (attenuated `SwarmService` sockets enforcing `SwarmGrants`)
-- `factory.sock` (`FactoryService`, which hands out `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer`, `PickupViewer`, and `IssueControl`)
+- `factory.sock` (`FactoryService`, which hands out `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer`, `PickupViewer`, `IssueControl`, and `PullRequestControl`)
 
 `keys.sock` (`KeyDesk`) is served by a thread of its own, `egregore-keys` (`crates/egregore/src/key_desk/server.rs`). The daemon opens it before it reads its secrets, because the window answers for the operator during that step (see [[Secrets#Unlocking in the window]]). It is a socket of its own because a password passes through it: servitors' sandboxes mount `broker.sock`, and the aeon's `swarm.sock` hands out every `SwarmService` capability.
 
@@ -62,6 +64,7 @@ The `egregore-rpc` thread also runs these tasks:
 - The approval writer, which writes approved files into the worktrees of servitors and archons. See [[Servitor sandbox]].
 - A task that applies each held answer to the board once its undo time ends. When the daemon stops, the answers that still wait are applied before the other tasks stop. See [[divining#Held answers]].
 - A task for each change of an issue, which applies a start or a resume once its undo time ends. A daemon that stops applies those that still wait. See [[Issue control#Undo]].
+- A task for each change of a held pull request, which applies it once its undo time ends, one after another. See [[Pull request control]].
 - A watcher that starts a daemon pass when someone asks, answers, or rules on the board. See [[Divining bridges]].
 
 Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.

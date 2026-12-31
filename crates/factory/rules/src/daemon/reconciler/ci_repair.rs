@@ -6,13 +6,13 @@ use crate::daemon::comment_handover::{BranchWork, CommentSignature};
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::failure_streak::repair_starts_at;
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::lint_gate::maintainer_approved;
+use crate::daemon::operator_send_back::{failed_verdict, operator_sent_back, send_back_of};
 use crate::daemon::repair_fingerprint::repair_fingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
 use crate::daemon::world::{MODEL_LABEL, ProjectWorld, WorldView};
-use crate::daemon::{CiRepairCandidate, FailedCheck, FailedLints, RepairCause};
+use crate::daemon::{CiRepairCandidate, FailedCheck, FailedLints, OperatorSendBack, RepairCause};
 use crate::ports::{CiFailure, CommitStatus, HeadCi, OpenPullRequest, RepoId, StatusVerdict};
 use crate::triage::lints::{LINTS, is_lint_failure};
 use crate::triage::review_rules::is_sent_back;
@@ -154,7 +154,9 @@ fn delayed_checks<'a>(
         let cause = repair_cause(world, project, pr)?.ok()?;
         match (repair_of(world, project, pr, Ok(cause.clone()), &busy), cause) {
             (Err(Condition::CiRepairDelay { starts_at }), RepairCause::Check(failed)) => Some((pr, failed, starts_at)),
-            (Ok(_) | Err(_), RepairCause::Check(_) | RepairCause::SentBack(_)) => None,
+            (Ok(_) | Err(_), RepairCause::Check(_) | RepairCause::SentBack(_) | RepairCause::SentBackByOperator(_)) => {
+                None
+            }
         }
     };
     project.open_prs.as_ref().into_iter().flatten().filter_map(delayed).collect()
@@ -165,7 +167,8 @@ fn delayed_checks<'a>(
 ///
 /// A repair is due once the check kept failing for the project's repair delay with no newer run, no agent works on the
 /// branch, and the head has attempts left, which failed lints and failed CI share. A change that review triage sent back
-/// waits for no delay, goes to an agent once per head, and counts its attempts over every head of the pull request.
+/// waits for no delay, goes to an agent once per head, and counts its attempts over every head of the pull request. One that
+/// the operator sent back waits for no delay either, and goes to an agent once each time.
 pub(crate) fn ci_repair(
     world: &WorldView<'_>,
     project: &ProjectWorld,
@@ -179,11 +182,12 @@ pub(crate) fn ci_repair(
 /// Returns whether `pr`'s head has failed lints, failed CI, or a sent-back change that a repair takes, now or once a
 /// newer run ends.
 pub(crate) fn has_repair_cause(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    repair_cause(world, project, pr).is_some()
+    // Count a send-back that no agent may take yet, since the tracker is asked about `[pickup]` only for a cause.
+    send_back_of(world, project, pr).is_some() || repair_cause(world, project, pr).is_some()
 }
 
-/// Returns why an agent has to change `pr`'s head, failed lints before failed CI before a sent-back change, or what keeps
-/// a failed check from repair.
+/// Returns why an agent has to change `pr`'s head, or what keeps a failed check from repair. Failed lints come before
+/// failed CI, then a change that the operator sent back, then one that review triage sent back.
 ///
 /// Failed lints are left to the maintainer on a head that awaits reapproval, since an earlier approval cleared them. A
 /// GitLab pipeline that the lints keep from passing is left alone.
@@ -199,8 +203,18 @@ fn repair_cause(
         Some(_) | None if project.lints_hold_pipeline(pr) => None,
         Some(_) | None => failed_run(project, pr)
             .map(|failed| failed.map(RepairCause::Check))
+            .or_else(|| sent_back_by_operator(world, project, pr).map(|sent| Ok(RepairCause::SentBackByOperator(sent))))
             .or_else(|| sent_back(world, project, pr).map(|verdict| Ok(RepairCause::SentBack(verdict.clone())))),
     }
+}
+
+fn sent_back_by_operator(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Option<OperatorSendBack> {
+    let change = operator_sent_back(world, project, pr)?.id;
+    Some(OperatorSendBack { change, verdict: failed_verdict(project, pr).cloned() })
 }
 
 /// Returns the verdict of review triage that sends `pr`'s head back to its agent. A head whose CI has yet to pass, that
@@ -214,7 +228,7 @@ pub(crate) fn sent_back<'a>(
     let returned = pr.ci == HeadCi::Passed
         && is_sent_back(verdict)
         && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
-        && !maintainer_approved(pr, project.forge, &project.maintainer)
+        && !world.is_approved(project, pr)
         && !world.awaits_reapproval(&project.repo, pr);
     returned.then_some(verdict)
 }
@@ -264,6 +278,11 @@ fn repair_of(
     let attempts = match &cause {
         RepairCause::Check(failed) => check_attempts(world, project, pr, failed)?,
         RepairCause::SentBack(verdict) => send_back_attempts(world, project, pr, verdict)?,
+        // The operator asked for this one, so it counts against no limit.
+        RepairCause::SentBackByOperator(sent) if world.ledger.taken_send_backs.contains(&sent.change) => {
+            return Err(cause.working());
+        }
+        RepairCause::SentBackByOperator(_) => 0,
     };
     Ok(CiRepairCandidate {
         repo: project.repo.clone(),

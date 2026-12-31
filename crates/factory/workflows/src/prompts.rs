@@ -22,6 +22,7 @@ const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/ci_repair_prompt.m
 const WORKFLOW_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_workflow_failure.md").trim_ascii_end();
 const LINT_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_lint_failure.md").trim_ascii_end();
 const SENT_BACK: &str = include_str!("prompts/ci_repair_sent_back.md").trim_ascii_end();
+const OPERATOR_SENT_BACK: &str = include_str!("prompts/ci_repair_operator_sent_back.md").trim_ascii_end();
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
 const STALLED_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/stalled_repair_prompt.md");
@@ -217,6 +218,11 @@ pub(crate) fn assemble_ci_repair_prompt(
                 ],
             ),
             "Read each rule that sent the change back",
+        ),
+        RepairCause::SentBackByOperator(sent) => (
+            "Answer the Operator",
+            fill(OPERATOR_SENT_BACK, &[("head_sha", &candidate.head_sha), ("findings", sent.findings())]),
+            "Read the reviews and comments on the pull request",
         ),
     };
     fill(

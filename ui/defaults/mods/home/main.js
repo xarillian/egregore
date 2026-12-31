@@ -46,6 +46,9 @@ class HomePage extends AnsweringPage {
     this.issues = [];
     this.isRead = false;
     this.items = [];
+    // An open row answers an item that the operator dismissed too, which `work` leaves out.
+    this.answerable = [];
+    this.work = [];
     this.lastAsked = null;
     this.width = 0;
     this.height = 0;
@@ -77,7 +80,8 @@ class HomePage extends AnsweringPage {
     const listed = inbox();
     const queue = work();
     this.threads = listed.threads;
-    this.work = listedWork(workForOperator().work);
+    this.answerable = workForOperator().work;
+    this.work = listedWork(this.answerable);
     this.issues = queue.issues;
     this.isRead = this.isRead || (queue.running && !queue.error);
     // The operator can answer the board while the queue cannot be read.

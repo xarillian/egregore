@@ -20,7 +20,7 @@ use egregore_divining_server::StoreHandle;
 use egregore_factory_ledger::StateReader;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
-use egregore_factory_rules::ports::{Change, IssueId, RepoId};
+use egregore_factory_rules::ports::{Change, ChosenIssues, IssueId, PullRequestChanges, RepoId};
 use egregore_factory_workflows::work_registry::{FoundWork, Reading, WorkRegistry};
 use egregore_swarm_core::InMemorySwarmState;
 
@@ -64,8 +64,8 @@ impl fc::work_viewer::Server for WorkViewerServer {
         mut results: fc::work_viewer::WorkResults,
     ) -> capnp::Result<()> {
         let polling = self.sources.state.polling_state()?;
-        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
-        let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
+        let (chosen, changes) = self.sources.operator_changes().await?;
+        let reading = Reading { polling, chosen: &chosen, changes: &changes, now_epoch_secs: now_epoch_secs() };
         let issues = self.sources.registry.issues(&reading).ok_or_else(not_read)?;
         write_list(results.get().init_issues(list_len(issues.len())), &issues, write_issue);
         Ok(())
@@ -78,8 +78,8 @@ impl fc::work_viewer::Server for WorkViewerServer {
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id()?.to_str()?;
         let polling = self.sources.state.polling_state()?;
-        let chosen = read_state(&self.sources.db_path, StateReader::chosen_issues).await?;
-        let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
+        let (chosen, changes) = self.sources.operator_changes().await?;
+        let reading = Reading { polling, chosen: &chosen, changes: &changes, now_epoch_secs: now_epoch_secs() };
         match self.sources.registry.find(id, &reading).ok_or_else(not_read)? {
             Some(found) => {
                 let item = self.sources.complete(found).await?;
@@ -117,7 +117,8 @@ impl fc::work_viewer::Server for WorkViewerServer {
         _params: fc::work_viewer::ForOperatorParams,
         mut results: fc::work_viewer::ForOperatorResults,
     ) -> capnp::Result<()> {
-        let mut work = self.sources.registry.for_operator().ok_or_else(not_read)?;
+        let changes = read_state(&self.sources.db_path, StateReader::pull_request_changes).await?;
+        let mut work = self.sources.registry.for_operator(&changes).ok_or_else(not_read)?;
         if work.is_empty() {
             results.get().init_work(0);
             return Ok(());
@@ -155,6 +156,11 @@ fn reactions_to(item: &WorkForOperator, stored: &[WorkReaction], now_ms: u64) ->
 }
 
 impl WorkSources {
+    /// Returns what the operator chose about issues, and what they did to pull requests.
+    async fn operator_changes(&self) -> Result<(ChosenIssues, PullRequestChanges)> {
+        read_state(&self.db_path, |state| Ok((state.chosen_issues()?, state.pull_request_changes()?))).await
+    }
+
     /// Returns the item of `found` with what the registry does not hold.
     async fn complete(&self, found: FoundWork) -> Result<WorkItem> {
         let FoundWork { repo, issue_id, issue: published, pull_request, agents } = found;
@@ -264,9 +270,8 @@ mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::daemon::world::{Observed, ProjectWorld};
     use egregore_factory_rules::ports::{
-        Approval, ChangeEntry, ClosedObservation, HeadCi, Mergeability, OpenPullRequest, PullRequestEnding,
-        PullRequestObservation, PullRequestOrigin, RepoId, Stage, StateStore as _, StatusSource, StatusVerdict,
-        StepObservation,
+        ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation, PullRequestOrigin, RepoId, Stage,
+        StateStore as _, StepObservation,
     };
     use egregore_factory_workflows::work_registry::WorkRegistry;
     use egregore_ipc::rpc::connect_uds;
@@ -287,36 +292,17 @@ mod tests {
 
     impl fc::issue_control::Server for NoIssueControl {}
 
+    /// A `PullRequestControl` that answers no call.
+    struct NoPullRequestControl;
+
+    impl fc::pull_request_control::Server for NoPullRequestControl {}
+
     /// Publishes `acme/app` with the one queued issue `#4` and pull request `#9`, which review triage held at `head_sha`.
     fn publish(registry: &WorkRegistry, repo: &RepoId, head_sha: &str) {
         let listing = fake_work::listing(repo, vec![fake_work::issue(repo, 4, Stage::Triage)]);
-        let project = ProjectWorld { open_prs: Observed::Fresh(vec![held(head_sha)]), ..listing };
+        let held = fake_work::held_pull_request(9, head_sha, PullRequestOrigin::SameRepository);
+        let project = ProjectWorld { open_prs: Observed::Fresh(vec![held]), ..listing };
         fake_work::publish(registry, project, Vec::new());
-    }
-
-    fn held(head_sha: &str) -> OpenPullRequest {
-        OpenPullRequest {
-            lints: None,
-            number: 9,
-            title: "Load the plugins".to_owned(),
-            opened_at: None,
-            head_sha: head_sha.to_owned(),
-            head_ref: "plugins".to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict {
-                state: "failure".to_owned(),
-                description: "Classifier held diff".to_owned(),
-                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            approval: Approval::None,
-            origin: PullRequestOrigin::SameRepository,
-            unresolved_threads: false,
-        }
     }
 
     fn ruling() -> SpecRuling {
@@ -445,6 +431,7 @@ mod tests {
                     metrics,
                     pickup,
                     issues: capnp_rpc::new_client(NoIssueControl),
+                    pull_requests: capnp_rpc::new_client(NoPullRequestControl),
                 };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
@@ -502,6 +489,7 @@ mod tests {
         // Setup
         let dir = temp_socket_dir("work-for-operator");
         let (socket, db_path) = (dir.join("factory.sock"), dir.join("egregore.db"));
+        SqliteLedger::open(&db_path).expect("ledger");
         let registry = WorkRegistry::new();
         let state = InMemorySwarmState::new();
         let repo = RepoId::parse("acme/app").expect("repo");
@@ -534,6 +522,7 @@ mod tests {
                     metrics,
                     pickup,
                     issues: capnp_rpc::new_client(NoIssueControl),
+                    pull_requests: capnp_rpc::new_client(NoPullRequestControl),
                 };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");

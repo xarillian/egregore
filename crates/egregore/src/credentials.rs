@@ -366,10 +366,10 @@ fn no_github_app() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon::{DaemonConfig, Identity};
     use egregore_factory_rules::error::Error;
     use egregore_factory_rules::ports::RepoId;
-    use egregore_factory_rules::secrets::{PasswordManager, Secret};
+    use egregore_factory_rules::secrets::{Credential, PasswordManager, Secret};
     use egregore_swarm_runtime::secrets::{LockedManager, WhyUnread};
 
     use super::{LocalCredentials, explain_unread, served_or_local, served_or_own, unlock_question};
@@ -388,6 +388,18 @@ mod tests {
         // Assert
         assert!(servitor.is_err_and(|err| err.to_string().contains("/no/such/app.pem")));
         assert!(operator.is_ok());
+    }
+
+    #[test]
+    fn a_servitors_agent_gets_the_token_of_the_app_or_none_but_never_the_operators() {
+        // Setup
+        let servitor = LocalCredentials { identity: Identity::Servitor, github_app: None };
+
+        // Execute
+        let issued = servitor.issue(Credential::GitHub);
+
+        // Assert
+        assert_eq!(issued.expect_err("no app").to_string(), super::no_github_app().to_string());
     }
 
     #[test]

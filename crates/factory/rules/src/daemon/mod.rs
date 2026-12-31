@@ -20,6 +20,7 @@ use crate::roles::PoolEntry;
 use crate::roles::Role;
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
+use crate::triage::review_rules::sent_back_findings;
 
 pub mod comment_handover;
 pub mod conflict_handover;
@@ -30,6 +31,7 @@ pub mod issue_triage;
 pub mod lint_gate;
 pub mod mentions;
 pub mod merge_queue;
+pub mod operator_send_back;
 pub mod overrule;
 pub mod reconciler;
 pub mod repair_fingerprint;
@@ -134,6 +136,24 @@ pub enum RepairCause {
     Check(FailedCheck),
     /// Review triage sent the change back with this verdict.
     SentBack(StatusVerdict),
+    SentBackByOperator(OperatorSendBack),
+}
+
+/// A change that the operator sent back through the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSendBack {
+    /// The ID of the operator's change. A second send-back of the same head has another.
+    pub change: u64,
+    /// The verdict of review triage on the head, unless it passed.
+    pub verdict: Option<StatusVerdict>,
+}
+
+impl OperatorSendBack {
+    /// Returns what review triage said about the head, for the agent that takes it.
+    #[must_use]
+    pub fn findings(&self) -> &str {
+        self.verdict.as_ref().map_or("nothing against it", sent_back_findings)
+    }
 }
 
 impl RepairCause {
@@ -142,6 +162,7 @@ impl RepairCause {
         match self {
             Self::Check(_) => Condition::FixingCi,
             Self::SentBack(_) => Condition::AnsweringReview,
+            Self::SentBackByOperator(_) => Condition::Implementing,
         }
     }
 }

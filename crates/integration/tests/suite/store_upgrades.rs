@@ -116,7 +116,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 12), ("ledger", 12), ("swarm", 4)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 12), ("ledger", 13), ("swarm", 4)].map(|(k, v)| (k.to_owned(), v)))
     );
     drop(std::fs::remove_dir_all(&dir));
 }
@@ -132,11 +132,11 @@ fn a_ledger_from_before_the_reviews_of_changes_keeps_its_rows_and_stores_reviews
         .and_then(|old| {
             old.execute_batch(
                 "DROP TABLE review_findings; DROP TABLE change_reviews;
-                 DELETE FROM schema_migrations WHERE component = 'ledger' AND version > 11;
+                 DELETE FROM schema_migrations WHERE component = 'ledger' AND version > 12;
                  INSERT INTO stop_requests (terminal, agent, asked_at) VALUES ('t1', 'sigil', 100);",
             )
         })
-        .expect("version 11");
+        .expect("version 12");
     let repo = RepoId::parse("acme/app").expect("repo");
     let change = ClaimedChange { repo, issue: IssueId::GitHub(7), episode: 0 };
     let request = ReviewRequest {

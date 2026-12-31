@@ -11,6 +11,7 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_factory_rules::secrets::Secret;
 
 use crate::credentials::{github_secrets, linear_secrets, missing_secret};
+use crate::operator_login::operator_secret;
 use crate::wiring::LoadedProject;
 
 /// A secret that a polled project needs.
@@ -31,14 +32,16 @@ pub(crate) enum Without {
     GhLoginOrNoSnags,
     NoSnags,
     NoTriage,
+    GhLoginOrNoApprovals,
+    NoApprovals,
 }
 
 impl Without {
     /// Returns whether egregore runs without the secret, and nothing else can stand in for it.
     const fn is_worth_a_warning(self) -> bool {
         match self {
-            Self::NoSnags | Self::NoTriage => true,
-            Self::NoAgents | Self::GhLoginOrNoAgents | Self::GhLoginOrNoSnags => false,
+            Self::NoSnags | Self::NoTriage | Self::NoApprovals => true,
+            Self::NoAgents | Self::GhLoginOrNoAgents | Self::GhLoginOrNoSnags | Self::GhLoginOrNoApprovals => false,
         }
     }
 
@@ -48,6 +51,7 @@ impl Without {
             Self::NoAgents | Self::GhLoginOrNoAgents => KeyLoss::Agents,
             Self::GhLoginOrNoSnags | Self::NoSnags => KeyLoss::Snags,
             Self::NoTriage => KeyLoss::Triage,
+            Self::GhLoginOrNoApprovals | Self::NoApprovals => KeyLoss::Approvals,
         }
     }
 }
@@ -60,6 +64,8 @@ impl fmt::Display for Without {
             Self::GhLoginOrNoSnags => "its agents' snags are not filed unless `gh` is logged in",
             Self::NoSnags => "its agents' snags are not filed",
             Self::NoTriage => "its triage will fail",
+            Self::GhLoginOrNoApprovals => "you cannot approve its pull requests in the window unless `gh` is logged in",
+            Self::NoApprovals => "you cannot approve its pull requests in the window",
         })
     }
 }
@@ -87,6 +93,7 @@ impl<'p> ProjectNeeds<'p> {
         needs.add_forge();
         needs.add_tracker();
         needs.add_snags();
+        needs.add_operator_login();
         if triages_in_daemon(project) && decides_with_jev(daemon_cfg, project) {
             needs.add(&[Secret::TypesafeApiKey], "triages with Jev", Without::NoTriage);
         }
@@ -123,6 +130,15 @@ impl<'p> ProjectNeeds<'p> {
                 self.add(linear_secrets(self.identity), "files snags in Linear", Without::NoSnags)
             }
         }
+    }
+
+    /// Adds the token that approves in the name of the operator. A machine that acts as the operator on GitHub has none
+    /// that its agents do not use too.
+    fn add_operator_login(&mut self) {
+        let Some(secret) = operator_secret(self.project.config.forge.kind, self.identity) else { return };
+        let is_github = secret == Secret::GitHubToken;
+        let without = if is_github { Without::GhLoginOrNoApprovals } else { Without::NoApprovals };
+        self.add(&[secret], "holds pull requests for your approval", without);
     }
 
     fn add(&mut self, secrets: &[Secret], does: &str, without: Without) {
@@ -217,8 +233,12 @@ mod tests {
             .collect()
     }
 
+    fn only_of(prefix: &str, needs: Vec<String>) -> Vec<String> {
+        needs.into_iter().filter(|need| need.starts_with(prefix)).collect()
+    }
+
     #[test]
-    fn a_github_project_needs_only_the_github_token_and_only_as_the_operator() {
+    fn a_github_project_needs_only_the_github_token_which_the_servitor_needs_only_for_approvals() {
         // Execute
         let operator = needs_of(&machine(""), "");
         let servitor = needs_of(&machine(SERVITOR), "");
@@ -229,16 +249,19 @@ mod tests {
             ["GH_TOKEN: acme/widgets is on GitHub; egregore uses the `gh` login, and agents cannot work on it if \
                  there is none"]
         );
-        assert_eq!(servitor, Vec::<String>::new());
+        assert_eq!(
+            servitor,
+            [
+                "GH_TOKEN: acme/widgets holds pull requests for your approval; you cannot approve its pull requests in the \
+              window unless `gh` is logged in"
+            ]
+        );
     }
 
     #[test]
-    fn a_project_on_gitlab_or_forgejo_needs_that_hosts_token_once_under_either_identity() {
+    fn a_project_on_gitlab_or_forgejo_needs_that_hosts_token_and_the_operators_once_under_either_identity() {
         for identity in ["", SERVITOR] {
-            for (kind, need) in [
-                ("gitlab", "GITLAB_TOKEN: acme/widgets is on GitLab; agents cannot work on it"),
-                ("forgejo", "FORGEJO_TOKEN: acme/widgets is on Forgejo; agents cannot work on it"),
-            ] {
+            for (kind, host, name) in [("gitlab", "GitLab", "GITLAB"), ("forgejo", "Forgejo", "FORGEJO")] {
                 // Setup
                 let manifest = format!(
                     "[forge]\nkind = \"{kind}\"\nhost = \"https://git.example.com\"\n[tracker]\nkind = \"{kind}\"\n"
@@ -248,7 +271,14 @@ mod tests {
                 let needs = needs_of(&machine(identity), &manifest);
 
                 // Assert
-                assert_eq!(needs, [need], "{identity}");
+                let expected = [
+                    format!("{name}_TOKEN: acme/widgets is on {host}; agents cannot work on it"),
+                    format!(
+                        "{name}_OPERATOR_TOKEN: acme/widgets holds pull requests for your approval; you cannot approve \
+                         its pull requests in the window"
+                    ),
+                ];
+                assert_eq!(needs, expected, "{identity}");
             }
         }
     }
@@ -263,7 +293,7 @@ mod tests {
         // Execute
         let [tracked, tracked_as_servitor, filed, filed_as_servitor] =
             [("", &tracker), (SERVITOR, &tracker), ("", &snags), (SERVITOR, &snags)]
-                .map(|(identity, manifest)| needs_of(&machine(identity), manifest).split_off(1));
+                .map(|(identity, manifest)| only_of("LINEAR", needs_of(&machine(identity), manifest)));
 
         // Assert
         assert_eq!(tracked, ["LINEAR_API_KEY: acme/widgets tracks issues in Linear; agents cannot work on it"]);
@@ -291,8 +321,8 @@ mod tests {
                         repo = \"acme/snags\"\n";
 
         // Execute
-        let operator = needs_of(&machine(""), manifest).split_off(1);
-        let servitor = needs_of(&machine(SERVITOR), manifest).split_off(1);
+        let operator = only_of("GH_", needs_of(&machine(""), manifest));
+        let servitor = only_of("GH_", needs_of(&machine(SERVITOR), manifest));
 
         // Assert
         assert_eq!(
@@ -375,11 +405,12 @@ mod tests {
 
         // Execute
         let without_token = why_it_waits(&needs, lacks(Secret::ForgejoToken));
-        let without_jev = why_it_waits(&needs, lacks(Secret::TypesafeApiKey));
+        let without_optional = [Secret::TypesafeApiKey, Secret::ForgejoOperatorToken]
+            .map(|optional| why_it_waits(&needs, lacks(optional)));
 
         // Assert
         assert_eq!(without_token.as_deref(), Some("FORGEJO_TOKEN is not set"));
-        assert_eq!(without_jev, None);
+        assert_eq!(without_optional, [None, None]);
     }
 
     #[test]

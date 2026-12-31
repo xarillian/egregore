@@ -764,7 +764,7 @@ mod tests {
         // Execute
         let intents = seen(&allowed, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
         let overruled = seen(&allowed, &snapshot, &ledger, |view| {
-            intents.iter().map(|intent| is_overruled(view, &paused, intent)).collect::<Vec<_>>()
+            intents.iter().map(|intent| is_overruled(view, &paused, &BTreeMap::new(), intent)).collect::<Vec<_>>()
         });
         let barred = seen(project, &snapshot, &ledger, |view| BoardMailDelivery.reconcile(view));
         let barred_reception = seen(project, &snapshot, &ledger, |view| described(view, &naming(&[]), "pr-7"));

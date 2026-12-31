@@ -67,8 +67,8 @@ use crate::credentials::{LocalCredentials, hold_secrets, secret, serve_credentia
 use crate::divining_adapter::DiviningSpecStore;
 use crate::github_token::{TokenSource, github_token_source};
 use crate::interface::{
-    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, IssueReach, LoopErrors, Paths, Steps,
-    Unlocker, feed, subscribe_logs,
+    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, OperatorReach, Paths,
+    Steps, Unlocker, feed, subscribe_logs,
 };
 use crate::issue_command::command_log;
 use crate::issue_control::{IssueStates, PausedAgents};
@@ -80,6 +80,7 @@ use crate::memory_pressure::MemoryPressureWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
+use crate::operator_login::operator_logins_in;
 use crate::persistent_runner::{ArchonSite, ManualWakeQueue, NextWakes, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
@@ -88,7 +89,7 @@ use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
     build_local_git, build_tracker_with_machine, connect_polled, daemon_config_path, load_daemon_config_with_projects,
-    load_runnable_projects, now_epoch_secs, open_ledger, resolve_ledger_path,
+    load_runnable_projects, now_epoch_secs, open_ledger, project_config, resolve_ledger_path,
 };
 
 /// How long a project's `review_rules_cmd` may hold up a pass.
@@ -231,10 +232,7 @@ fn resume_in_terminal(ledger_path: Option<&Path>, log: &dyn DaemonLog, agent: &s
 fn issue_states_in(machine: Live<DaemonConfig>, ledger_path: PathBuf) -> IssueStates {
     Arc::new(move |repo, issues| {
         let machine = machine.current();
-        let name = repo.to_string();
-        let entry = machine.projects.iter().find(|project| project.repo == name);
-        let entry = entry.ok_or_else(|| Error::Config(format!("the machine config has no project {repo}")))?;
-        let config = ProjectConfig::load_layered(&entry.path, &machine.defaults)?;
+        let config = project_config(&machine, repo)?;
         build_tracker_with_machine(repo, &config, Some(&machine), Some(&ledger_path))?.issue_states_among(issues)
     })
 }
@@ -525,7 +523,11 @@ fn run_foreground(
         bridge.clone(),
         swarm_handle,
         FactoryReadings { graphs: graph_registry.clone(), work: work_registry.clone(), output: recent_output.clone() },
-        IssueReach { issue_states: issue_states_in(issue_config.clone(), db_path.clone()), agents },
+        OperatorReach {
+            issue_states: issue_states_in(issue_config.clone(), db_path.clone()),
+            agents,
+            logins: operator_logins_in(issue_config.clone()),
+        },
         &shared_log,
     )?;
     startup.finish("ledger", &db_path.display().to_string())?;

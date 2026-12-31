@@ -159,7 +159,8 @@ impl Executor<'_> {
     /// Returns whether the operator chose something since the pass began that forbids `intent`.
     fn is_overruled(&self, intent: &Intent, overlay: &PassOverlay) -> Outcome<bool> {
         let chosen_now = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
-        Ok(is_overruled(&self.view(overlay), &chosen_now, intent))
+        let changes_now = attempt("read changes of pull requests", self.deps.ledger.pull_request_changes())?;
+        Ok(is_overruled(&self.view(overlay), &chosen_now, &changes_now, intent))
     }
 
     fn apply_intent(&self, intent: &Intent, overlay: &mut PassOverlay, summary: &mut PassSummary) -> Outcome<Applied> {

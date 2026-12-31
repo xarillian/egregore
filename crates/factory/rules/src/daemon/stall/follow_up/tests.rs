@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -8,6 +8,7 @@ use proptest::sample::select;
 use super::{StallFollowUp, StalledWork, follow_up};
 use crate::config::TrackerKind;
 use crate::daemon::effect::{Effect, LaunchIntent, ReplacedWork};
+use crate::daemon::operator_send_back::send_back_refusal;
 use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::{Reconciler as _, StalledRuns};
 use crate::daemon::stall::{earlier_agent_report, resume_message, send_back_comment, stall_question};
@@ -268,7 +269,9 @@ fn a_pause_during_a_pass_overrules_the_question_about_its_own_stalled_agent_and_
     // Execute
     let overruled = scene.look(|world, _| {
         let questions = StalledRuns.reconcile(world);
-        [21, 22].map(|number| questions.iter().map(|ask| is_overruled(world, &paused(number), ask)).collect::<Vec<_>>())
+        [21, 22].map(|number| {
+            questions.iter().map(|ask| is_overruled(world, &paused(number), &BTreeMap::new(), ask)).collect::<Vec<_>>()
+        })
     });
 
     // Assert
@@ -331,6 +334,30 @@ fn a_session_waits_for_its_own_harness_while_another_has_a_free_slot() {
     // Assert
     assert_eq!((launched, held), (Some("claude".to_owned()), None));
     assert!(matches!(conditions.as_slice(), [Condition::NoFreeSlot { .. }]), "{conditions:?}");
+}
+
+#[test]
+fn a_pull_request_whose_stalled_work_the_operator_keeps_cannot_be_sent_back_to_an_agent() {
+    // Setup
+    let kept = StallAnswer::HandBack { note: String::new(), at: 600 };
+    let scenes = [kept, StallAnswer::Unanswered].map(|answer| {
+        let mut scene = Scene::on_pull_request().answered(answer);
+        scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(21)), fingerprint());
+        let marked = OpenPullRequest { body: fingerprint().marker(), ..passed_pr(7, "egregore/issue-21") };
+        scene.project.open_prs = Observed::Fresh(vec![marked]);
+        scene
+    });
+
+    // Execute
+    let refusals = scenes.map(|scene| {
+        scene.look(|world, _| {
+            let project = world.project(&repo()).expect("project");
+            send_back_refusal(world, project, project.open_pull_request(7).expect("pull request"))
+        })
+    });
+
+    // Assert
+    assert_eq!(refusals, [Some(Condition::LeftToOperator { until: KeptUntil::PullRequestChange }), None]);
 }
 
 #[test]

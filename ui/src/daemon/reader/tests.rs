@@ -31,19 +31,21 @@ fn the_next_round_comes_once_the_undo_time_of_a_change_that_has_one_ends() {
 }
 
 #[test]
-fn only_a_start_and_an_addition_may_wait_for_the_tracker_and_only_a_search_changes_no_issue() {
+fn only_what_may_ask_the_tracker_or_the_forge_waits_for_it_and_only_a_search_changes_no_work() {
     // Setup
     let work = || "acme/app#7".to_owned();
     let requests = [
-        IssueRequest::Start(work(), IssueTriageGate::Respected, SlotGate::Respected),
-        IssueRequest::Change(work(), IssueActionKind::AddToQueue),
-        IssueRequest::Change(work(), IssueActionKind::Hold),
-        IssueRequest::FindOutsideQueue("tags".into()),
+        WorkRequest::Start(work(), IssueTriageGate::Respected, SlotGate::Respected),
+        WorkRequest::Change(work(), IssueActionKind::AddToQueue),
+        WorkRequest::Change(work(), IssueActionKind::Hold),
+        WorkRequest::FindOutsideQueue("tags".into()),
+        WorkRequest::SendPullRequestAgain(1),
+        WorkRequest::UndoPullRequest(1),
     ];
 
     // Execute
-    let answers = requests.map(|request| (request.may_ask_tracker(), request.changes_issues()));
+    let answers = requests.map(|request| (request.may_ask_tracker(), request.changes_work()));
 
     // Assert
-    assert_eq!(answers, [(true, true), (true, true), (false, true), (false, false)]);
+    assert_eq!(answers, [(true, true), (true, true), (false, true), (false, false), (true, true), (false, true)]);
 }

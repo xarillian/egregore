@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffNote, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  newestUndo, openAttachments, openCount, openText, pagesFor, placeWork, reasonList, remindedThreads, replacementOf, returnTime,
+  newestUndo, openAttachments, openCount, pagesFor, placeWork, reasonList, remindedThreads, replacementOf, returnTime,
   sizeText, subjectOf, workText,
 } from "../defaults/mods/inbox/items.js";
 import { firstPick, markMentions, matching, projectOf, typedAt, withName } from "../defaults/mods/inbox/mentions.js";
@@ -294,7 +294,7 @@ test("the count adds each item of work that is not dismissed", () => {
   expect(countOf([], held(), [work("gone", { dismissed: true })])).toBe(0);
 });
 
-test("each kind of work says why it waits and what its button opens", () => {
+test("each kind of work says why it waits", () => {
   const issue = { kind: "under_specified_issue", hold: null };
 
   expect(workText(work("pr"))).toBe("Review triage held this change for you. CI passes.");
@@ -302,7 +302,6 @@ test("each kind of work says why it waits and what its button opens", () => {
     .toBe("egregore updated this change after you approved it, so it needs your approval again. CI passes.");
   expect(workText(work("pr", { hold: "operator" }))).toBe("You held this change for review. CI passes.");
   expect(workText(issue)).toBe("Issue triage marked this issue under-specified, so no agent started on it.");
-  expect([openText(work("pr")), openText(issue)]).toEqual(["Open pull request", "Open issue"]);
 });
 
 test("a size groups its thousands, and a reason of several lines stays one entry", () => {

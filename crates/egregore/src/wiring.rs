@@ -198,6 +198,11 @@ pub(crate) fn load_project(entry: &ProjectEntry, defaults: &ManifestDefaults) ->
     })
 }
 
+/// Returns the manifest of `repo` over the defaults of `machine`.
+pub(crate) fn project_config(machine: &DaemonConfig, repo: &RepoId) -> Result<ProjectConfig> {
+    Ok(load_project(machine.known_project(&repo.to_string())?, &machine.defaults)?.config)
+}
+
 pub(crate) fn connect_projects(
     loaded: Vec<LoadedProject>,
     daemon_cfg: &DaemonConfig,
@@ -526,7 +531,7 @@ fn stage_store(ledger_path: Option<&Path>) -> Result<Arc<dyn StageStore>> {
 }
 
 /// Returns the Forgejo API base URL a project names, requiring `host` in `[forge]` or `[tracker]`.
-fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
+pub(crate) fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
     config
         .forge
         .host

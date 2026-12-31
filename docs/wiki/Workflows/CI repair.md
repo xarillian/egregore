@@ -31,6 +31,10 @@ When a classifier's result is `fix` and none holds the change, review triage sen
 - **No delay:** `repair_delay_minutes` does not apply.
 - **Approval:** the maintainer's approval of the head stops it.
 
+## A change that the operator sends back
+
+The operator can [[Pull request control#A pull request that was sent back|send a held pull request back]] in the window. The daemon gives it to an agent in the same way, once for each time, and no attempt is counted. Failed lints and a failed workflow on the head go first. The filter, fork, and fingerprint rules below apply.
+
 ## A held head on GitLab
 
 GitLab fails a head's pipeline when a commit status on that head fails, so a hold that the daemon posts turns the pipeline red after its jobs passed. When the newest finished pipeline failed, the daemon lists what failed it with `GET /projects/{id}/repository/commits/{sha}/statuses?pipeline_id={pipeline}`. The list has the pipeline's jobs and the commit statuses posted on it. The daemon reads the same list when the newest finished pipeline passed, because GitLab passes a pipeline whose cancelled job has `allow_failure`.

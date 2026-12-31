@@ -108,6 +108,12 @@ impl CodeForge for ForgejoAdapter {
         Ok(self.reviews(number)?.into_iter().map(ForgejoReview::into_pr_review).collect())
     }
 
+    fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/reviews", self.encoded_repo());
+        let payload = serde_json::json!({ "commit_id": head_sha, "event": "APPROVED" });
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &payload)?, None)
+    }
+
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
         let path = format!("{}/issues/{number}/timeline", self.encoded_repo());
         let timeline: Vec<ForgejoTimeline> = self.rest_pages(&path)?;

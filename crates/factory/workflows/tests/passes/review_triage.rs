@@ -327,6 +327,38 @@ fn the_maintainers_approval_after_a_hold_passes_the_head_without_the_model_even_
 }
 
 #[test]
+fn a_change_that_the_operator_approved_in_the_window_merges_once_triage_read_the_review() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("window-approval", Answer::Holds)?;
+    bench.pass(&factory, 1_000)?;
+    bench.pass(&factory, 1_030)?;
+    let shown = ShownPullRequest {
+        repo: factory.app.repo.clone(),
+        number: 7,
+        head_sha: HEAD.to_owned(),
+        issue: Some(IssueId::GitLab(42)),
+    };
+    let undo = UndoTime { from_ms: 1_031_000, length_ms: 0 };
+
+    // Execute
+    let change = factory.ledger.change_pull_request(&shown, PullRequestAction::Approve, undo)?;
+    bench.pass(&factory, 1_035)?;
+    let while_undoable = merges_asked(&factory);
+    factory.ledger.take_up_pull_request_change(change.id)?;
+    factory.app.forge.review_as(MAINTAINER, HEAD);
+    factory.ledger.conclude_pull_request_change(change.id, 1_040)?;
+    for now in [1_060, 1_120] {
+        bench.pass(&factory, now)?;
+    }
+
+    // Assert
+    assert_eq!((while_undoable, merges_asked(&factory)), (0, 1), "{:?}", factory.writes());
+    assert_eq!(stored(&factory, HEAD)?.map(|(passed, _)| passed), Some(true));
+    Ok(())
+}
+
+#[test]
 fn a_fork_head_is_judged_after_the_maintainers_label_and_after_nobody_elses() -> TestResult {
     // Setup
     let factory = open_for_review()?;

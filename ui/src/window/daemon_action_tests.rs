@@ -1,5 +1,6 @@
 /// Makes the calls its `calls` prop names, one after another, and shares what each one gave as `acted`. Shares what the
-/// daemon holds as `waiting`, its state as `daemon`, its archons as `archons`, and its changes of issues as `issues`. As the `toast` of a layout, it shares the notice as `notice`.
+/// daemon holds as `waiting`, its state as `daemon`, its archons as `archons`, its changes of issues as `issues`, and
+/// those of held pull requests as `pull_requests`. As the `toast` of a layout, it shares the notice as `notice`.
 const ACTION_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
     import * as egregore from "egregore";
@@ -19,6 +20,7 @@ const ACTION_PROBE: &str = r#"
         setShared("daemon", egregore.daemon());
         setShared("archons", egregore.archons());
         setShared("issues", egregore.issueChanges());
+        setShared("pull_requests", egregore.pullRequestChanges());
         return div();
       }
       async ask() {
@@ -59,6 +61,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
                 "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage"
                 | "wake_archon" | "open_terminal" | "message_archon"
                 | "start_issue" | "change_issue" | "bring_back_removed" | "undo_issue_change" | "send_issue_change_again"
+                | "approve_pull_request" | "send_back_pull_request" | "undo_pull_request_change" | "send_pull_request_change_again"
                 | "dismiss_mail" | "undo_archon_change" | "react_to_work" | "undo_work_reaction" | "remove_work_reaction",
                 _,
             ) => Some(serde_json::json!(asked)),
@@ -125,7 +128,7 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
         json!({
             "id": "2", "thread": "thr-1", "title": "Add a dependency?", "attachment": "att-1", "action": "approve",
             "choice": null, "text": "go", "state": "waiting", "reason": null, "undo_until": undo_until,
-            "undo_ms": 8000,
+            "undo_ms": 3_600_000,
         })
     );
 }
@@ -466,11 +469,15 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["bringBackRemoved", "acme/app"],
             ["undo", "issue-1"],
             ["sendAgain", "issue-1"],
+            ["approvePullRequest", { "id": "pr-12", "revision": "1" }],
+            ["sendBackPullRequest", { "id": "pr-12", "revision": "1" }],
+            ["undo", "pull-request-1"],
+            ["sendAgain", "pull-request-1"],
             ["issuesOutsideQueue", ""],
         ]),
     );
 
-    let acted = acted(cx, 29);
+    let acted = acted(cx, 33);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -515,11 +522,13 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["addToQueue", "acme/app#4"],
         ["removeFromQueue", "acme/app#4"],
         ["bringBackRemoved", "acme/app"],
+        ["approvePullRequest", { "id": "pr-12", "revision": "1" }],
+        ["sendBackPullRequest", { "id": "pr-12", "revision": "1" }],
         ["issuesOutsideQueue", ""],
         ["pickupChoices", "acme/app"],
         ["countPassingPickup", "acme/app", { "labels": ["agent"] }],
     ] }));
-    let acted = acted(cx, 23);
+    let acted = acted(cx, 25);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -898,9 +907,11 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["addToQueue", "acme/app#4"],
             ["removeFromQueue", "acme/app#4"],
             ["bringBackRemoved", "acme/app"],
+            ["approvePullRequest", { "id": "pr-12", "revision": "1" }],
+            ["sendBackPullRequest", { "id": "pr-12", "revision": "1" }],
         ]),
     );
-    let acted = acted(cx, 22);
+    let acted = acted(cx, 24);
 
     // Assert
     for acted in &acted {
@@ -1202,6 +1213,70 @@ fn undo_bar_sends_start(cx: &mut gpui::TestAppContext) {
     // Assert
     until(cx, "issues", "/changes/0/state", json!("waiting"));
     assert_eq!(changes(&daemon), ["send_issue_change_again 1"]);
+}
+
+#[test]
+fn a_held_pull_request_is_approved_and_sent_back_at_the_revision_that_the_mod_gives_and_both_can_be_undone() {
+    with_a_runtime_dir("mod_changes_pull_requests");
+}
+
+#[gpui::test]
+fn mod_changes_pull_requests(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_changes_pull_requests") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let sent_back = WorkForOperator { id: "pr-13".into(), key: "#13".into(), issue: None, ..held_pull_request() };
+    daemon.answers().for_operator = Some(vec![held_pull_request(), sent_back]);
+
+    // Execute
+    let calls = json!([
+        ["approvePullRequest", { "id": "pr-12", "revision": "1", "title": "More than it takes" }],
+        ["sendBackPullRequest", { "id": "pr-13", "revision": "2" }],
+        ["undo", "pull-request-1"],
+        ["sendBackPullRequest", { "id": "pr-13", "revision": "2" }],
+        ["approvePullRequest", { "id": "pr-12" }],
+    ]);
+    let (_view, cx) = open_action_probe(cx, calls);
+    let acted = acted(cx, 5);
+    let read = until(cx, "pull_requests", "/changes/0/id", json!("pull-request-2"));
+
+    // Assert
+    let expected = [json!({ "value": "pull-request-1" }), json!({ "value": "pull-request-2" }), json!({ "value": null })];
+    assert_eq!(acted[..3], expected);
+    let errors = [&acted[3]["error"], &acted[4]["error"]].map(|error| error.as_str().unwrap());
+    assert!(errors[0].ends_with("It no longer waits for you.") && errors[1].contains("work: missing field `revision`"), "{errors:?}");
+    let asked = ["approve_pull_request pr-12 1", "send_back_pull_request pr-13 2", "undo_pull_request_change 1", "send_back_pull_request pr-13 2"];
+    assert_eq!(changes(&daemon), asked);
+    let change = &read["changes"][0];
+    assert_eq!((&change["pull_request"], &change["issue"], &change["state"]), (&json!("#13"), &json!(null), &json!("waiting")));
+}
+
+#[test]
+fn an_approval_that_the_forge_refused_shows_why_in_the_undo_bar_and_is_sent_again() {
+    with_a_runtime_dir("undo_bar_sends_approval");
+}
+
+#[gpui::test]
+fn undo_bar_sends_approval(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("undo_bar_sends_approval") {
+        return;
+    }
+    // Setup: the reason is longer than the bar is wide.
+    let daemon = daemon_with(&[]);
+    daemon.refuse_approval(&held_pull_request(), &"The forge refused the review. ".repeat(20));
+    let (_view, bar, cx) = open_undo_bar(cx, json!([]), 283.);
+
+    // Execute
+    cx.simulate_click(point(bar.right() - px(130.), bar.center().y - px(6.)), gpui::Modifiers::default());
+
+    // Assert
+    until(cx, "pull_requests", "/changes/0/state", json!("waiting"));
+    assert_eq!(changes(&daemon), ["send_pull_request_change_again 1"]);
 }
 
 fn metrics_queries(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
