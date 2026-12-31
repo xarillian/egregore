@@ -23,7 +23,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 
 ## Keys
 
-- `assignee` lists who may hold the issue. `"@daemon"` is the account the daemon logs in to the tracker as, `"@maintainer"` is the maintainer (`[tracker] maintainer`, or the repository owner), and `"@none"` is nobody. Any other entry names a user: a login on GitHub and GitLab, or an email, name or display name on Linear. Without the key the daemon takes issues assigned to `@daemon`, `@maintainer` or nobody, so it never picks up an issue someone else holds unless `assignee` names them.
+- `assignee` lists who may hold the issue. `"@daemon"` is the account the daemon logs in to the tracker as, `"@maintainer"` is the maintainer (`[tracker] maintainer`, which the daemon requires), and `"@none"` is nobody. Any other entry names a user: a login on GitHub and GitLab, or an email, name or display name on Linear. Without the key the daemon takes issues assigned to `@daemon`, `@maintainer` or nobody, so it never picks up an issue someone else holds unless `assignee` names them.
 - `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
 - `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
 - `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore issue creates, such as snags with `target = "tracker"`, join the same project.
@@ -53,6 +53,8 @@ The total beside it is every open issue of the project, whatever the filter says
 ## Claimed issues stay listed
 
 Each tracker lists claimed issues (In progress and In review on GitHub, `egregore:in-progress` on GitLab, the claimed state on Linear) without the filter, and unclaimed issues with it. Work in flight stays in view when its assignee or labels change.
+
+The claimed stage does not show who claimed an issue, because a person can move an issue there. [[status]] therefore asks the tracker which of the claimed issues that egregore did not dispatch pass the filter, and leaves out the others.
 
 ## Issues that the operator added or removed
 

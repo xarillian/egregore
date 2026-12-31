@@ -21,7 +21,7 @@ use egregore_factory_forge::linear::LinearAdapter;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_MAINTAINER, ManifestDefaults, ProjectConfig,
     TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, Identity, ProjectEntry};
@@ -311,7 +311,7 @@ pub(crate) fn reload_projects(
 
 fn require_runnable(loaded: &[LoadedProject]) -> Result<()> {
     require_pickup_sections(loaded)?;
-    require_linear_maintainers(loaded)
+    require_maintainers(loaded)
 }
 
 fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
@@ -330,10 +330,10 @@ fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
     )))
 }
 
-fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
+fn require_maintainers(loaded: &[LoadedProject]) -> Result<()> {
     for project in loaded {
-        if project.config.tracker.missing_required_maintainer() {
-            return Err(Error::Config(format!("{}: {MISSING_LINEAR_MAINTAINER}", project.repo)));
+        if project.config.tracker.is_missing_maintainer() {
+            return Err(Error::Config(format!("{}: {MISSING_MAINTAINER}", project.repo)));
         }
     }
     Ok(())

@@ -122,7 +122,7 @@ fn write_project(path: &Path, kind: &str) -> io::Result<()> {
     fs::write(
         path.join(".agents/egregore.toml"),
         format!(
-            "default_branch = \"main\"\n[forge]\n{host}[tracker]\nkind = \"{kind}\"\n[pickup]\nunfiltered = true\n\
+            "default_branch = \"main\"\n[forge]\n{host}[tracker]\nkind = \"{kind}\"\nmaintainer = \"austin\"\n[pickup]\nunfiltered = true\n\
              [classifier]\nbackend = \"harness\"\n"
         ),
     )

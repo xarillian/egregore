@@ -338,10 +338,9 @@ impl Default for LinearStates {
     }
 }
 
-/// Explains why a Linear tracker without `[tracker] maintainer` is refused.
-pub const MISSING_LINEAR_MAINTAINER: &str = "tracker.maintainer is required when tracker.kind = \"linear\": set it to \
-                                             the maintainer's Linear email or name, since only the maintainer's moves \
-                                             to ready stand";
+/// Explains why a project without `[tracker] maintainer` is refused.
+pub const MISSING_MAINTAINER: &str = "tracker.maintainer is required: set it to your username on the tracker, or your \
+                                      email or name on Linear, so that egregore can tell your issues from other people's";
 
 /// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -351,7 +350,7 @@ pub struct TrackerConfig {
     pub host: Option<String>,
     pub team_key: Option<String>,
     /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
-    /// (such as Linear workspaces or GitLab groups). Required on Linear; defaults to `repo.owner` elsewhere.
+    /// (such as Linear workspaces or GitLab groups). The daemon requires it; other commands fall back to `repo.owner`.
     pub maintainer: Option<String>,
     pub states: LinearStates,
 }
@@ -359,17 +358,17 @@ pub struct TrackerConfig {
 impl TrackerConfig {
     /// Returns the configured maintainer identifier, falling back to `repo.owner`.
     ///
-    /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::missing_required_maintainer`]).
+    /// The daemon refuses to run a project without `maintainer` (see [`Self::is_missing_maintainer`]).
     #[must_use]
     pub fn effective_maintainer<'a>(&'a self, repo: &'a RepoId) -> &'a str {
         self.maintainer.as_deref().unwrap_or(&repo.owner)
     }
 
-    /// Returns whether this is a Linear tracker without `maintainer`, which the daemon refuses to run, since only the
-    /// maintainer's moves to ready stand.
+    /// Returns whether `maintainer` is unset. The daemon refuses such a project, since the repository owner can be an
+    /// organization, and then no issue is the operator's.
     #[must_use]
-    pub fn missing_required_maintainer(&self) -> bool {
-        self.kind == TrackerKind::Linear && self.maintainer.is_none()
+    pub const fn is_missing_maintainer(&self) -> bool {
+        self.maintainer.is_none()
     }
 }
 

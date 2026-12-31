@@ -315,8 +315,10 @@ fn doctor_passes_a_linear_tracker_with_a_maintainer() {
 }
 
 #[test]
-fn doctor_reports_no_tracker_maintainer_on_github() {
-    assert_eq!(tracker_finding("tracker:maintainer", "kind = \"github\"\n"), None);
+fn doctor_fails_a_github_tracker_without_a_maintainer() {
+    let maintainer = tracker_finding("tracker:maintainer", "kind = \"github\"\n").expect("maintainer finding");
+
+    assert_eq!(maintainer.status, CheckStatus::Fail);
 }
 
 fn write_lint(repo: &TempRepo, yaml: &str) -> io::Result<()> {

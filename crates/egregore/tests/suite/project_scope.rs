@@ -14,8 +14,8 @@ use egregore_test_support::write_executable;
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// Points the forge and tracker at a closed local port so no pass reaches a real network.
-const GITLAB_MANIFEST: &str = "[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\n\
-                               [pickup]\nunfiltered = true\n";
+const GITLAB_MANIFEST: &str = "[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\
+                               maintainer = \"austin\"\n\n[pickup]\nunfiltered = true\n";
 
 /// Holds a scratch directory unique to one test, with a failing `hc` on `PATH`, and removes it on drop.
 struct Scratch(PathBuf);

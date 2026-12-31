@@ -15,7 +15,7 @@ use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_MAINTAINER, ManifestDefaults, ProjectConfig,
     ReviewConfig, ReviewRuns, SpecConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::comment_handover::AGENT_TAG;
@@ -141,7 +141,7 @@ pub fn run_doctor(
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
-            findings.extend(check_tracker_maintainer(&cfg.tracker));
+            findings.push(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
         (Err(err), _) | (_, Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
@@ -242,15 +242,12 @@ fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     DoctorFinding::pass("spec", format!("{stage}, with specs stored in egregore.db"))
 }
 
-/// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
-fn check_tracker_maintainer(tracker: &TrackerConfig) -> Option<DoctorFinding> {
-    if tracker.kind != TrackerKind::Linear || tracker.team_key.is_none() {
-        return None;
-    }
-    Some(match tracker.maintainer.as_deref() {
+/// Checks that the tracker names its maintainer.
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
+    match tracker.maintainer.as_deref() {
         Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
-        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
-    })
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_MAINTAINER),
+    }
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {

@@ -746,20 +746,24 @@ fn pickup_is_checked_against_the_tracker_kind() {
 }
 
 #[test]
-fn a_linear_tracker_without_a_maintainer_misses_its_required_maintainer() {
-    let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
-
-    assert!(tracker.missing_required_maintainer());
-}
-
-#[test]
-fn a_named_linear_maintainer_or_another_tracker_kind_misses_nothing() {
-    let named = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"";
-    let manifests = [named, "[tracker]\nkind = \"github\"", "[tracker]\nkind = \"gitlab\""];
+fn a_manifest_without_a_maintainer_misses_it_on_every_tracker() {
+    let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"";
+    let manifests = ["", linear, "[tracker]\nkind = \"github\"", "[tracker]\nkind = \"gitlab\""];
 
     for manifest in manifests {
         let tracker = ProjectConfig::parse(manifest).expect("manifest").tracker;
-        assert!(!tracker.missing_required_maintainer(), "{manifest}");
+        assert!(tracker.is_missing_maintainer(), "{manifest}");
+    }
+}
+
+#[test]
+fn a_manifest_that_names_the_maintainer_misses_nothing() {
+    let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"";
+    let manifests = [linear, "[tracker]\nmaintainer = \"austin\""];
+
+    for manifest in manifests {
+        let tracker = ProjectConfig::parse(manifest).expect("manifest").tracker;
+        assert!(!tracker.is_missing_maintainer(), "{manifest}");
     }
 }
 
