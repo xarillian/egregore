@@ -49,6 +49,11 @@ export class Queries {
     this.stale = new Set(this.answers.keys());
   }
 
+  // Asks again for the answers that failed, because a change by the person can need them.
+  retry() {
+    for (const [key, { error }] of this.answers) if (error !== undefined) this.stale.add(key);
+  }
+
   // Asks for what is wanted, one query at a time. Calls `answered` after each new answer, which can want more.
   async run(answered) {
     if (this.asking !== null) return;

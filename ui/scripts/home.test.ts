@@ -98,6 +98,7 @@ test("a key names its project only where the queue shows several", () => {
 
   expect([issue(1), web, linear].map(keyWriter(projectNames([issue(1), web])))).toEqual(["app#1", "web#2", "web OPS-7"]);
   expect([web, linear].map(keyWriter(projectNames([web])))).toEqual(["#2", "OPS-7"]);
+  expect([issue(1), web].map(keyWriter(projectNames([issue(1)])))).toEqual(["#1", "web#2"]);
 });
 
 test("a remembered view that is missing, broken, or from another version starts over where it is unknown", () => {
@@ -202,13 +203,28 @@ test("a title is cut to two lines between words", () => {
 
 test("the first item says its first paragraph, or else what it asks", () => {
   const request = { kind: "file_request", files: [{ path: "a", reason: "Run it faster" }] };
+  const said = (body: string, attachment?: any) => firstParagraph("Title", body, attachment);
 
-  expect(firstParagraph("# Title\n\nOne\ntwo\n\nthree", request)).toBe("One\ntwo");
-  expect(firstParagraph("## Title\nOne\n\ntwo", request)).toBe("One");
-  expect(firstParagraph("#953 needs more tests.\n\nDetails follow.", request)).toBe("#953 needs more tests.");
-  expect(firstParagraph("", request)).toBe("Run it faster");
-  expect(firstParagraph("# Title", { kind: "poll", question: "Which?" })).toBe("Which?");
-  expect(firstParagraph("", { kind: "note", text: "Found nothing" })).toBe("Found nothing");
-  expect(firstParagraph("", { kind: "spec_draft", text: "# Spec" })).toBe("");
-  expect(firstParagraph("", undefined)).toBe("");
+  expect(said("# Title\n\nOne\ntwo\n\nthree", request)).toBe("One\ntwo");
+  expect(said("## Title\nOne\n\ntwo", request)).toBe("One");
+  expect(said("#953 needs more tests.\n\nDetails follow.", request)).toBe("#953 needs more tests.");
+  expect(said("", request)).toBe("Run it faster");
+  expect(said("", { kind: "note", text: "Found nothing" })).toBe("Found nothing");
+  expect(said("", { kind: "spec_draft", text: "# Spec" })).toBe("");
+  expect(said("")).toBe("");
+});
+
+test("the first item says the question that its buttons answer, unless the title is that question", () => {
+  const poll = { kind: "poll", question: "May an agent recreate it?" };
+
+  expect(firstParagraph("Guarded files", "Main deleted one.", poll)).toBe(poll.question);
+  expect(firstParagraph(poll.question, "Main deleted one.", poll)).toBe("Main deleted one.");
+  expect(firstParagraph(poll.question, "", poll)).toBe("");
+});
+
+test("a code block with an empty line in it is one paragraph", () => {
+  for (const fence of ["```", "~~~~"]) {
+    const code = `${fence}rust\nlet a = 1;\n\nlet b = 2;\n${fence}`;
+    expect(firstParagraph("Title", `# Heading\n\n${code}\n\nAfter it.`, undefined)).toBe(code);
+  }
 });

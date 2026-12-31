@@ -9,7 +9,7 @@ import { pressable } from "./item.js";
 import { Matches } from "./matches.js";
 import { flag, iconButton } from "./menus.js";
 import {
-  assignees, everything, flipped, hasFilter, labelsLeft, leftToAdd, people, shownRows, withAssignee, withKey,
+  assignees, everything, exampleOf, flipped, hasFilter, labelsLeft, leftToAdd, people, shownRows, withAssignee, withKey,
 } from "./pickup.js";
 import { Removed } from "./removed.js";
 import { issuePriorities, tracker } from "./settings.js";
@@ -28,6 +28,8 @@ export class FilterPanel extends drafting(Object) {
     this.project = null;
     // The condition that was added last. Its row shows before it has a value.
     this.added = null;
+    // The conditions that Everything took the place of, for when it is turned off again.
+    this.before = {};
     this.matches = new Matches();
     this.removed = new Removed();
     this.startDrafting(cx);
@@ -45,6 +47,12 @@ export class FilterPanel extends drafting(Object) {
 
   get projects() {
     return this.v.places().map(({ project }) => project).filter((project) => project !== null);
+  }
+
+  // Why no projects are known. A machine config that does not load still lists them, as long as it is TOML.
+  get unlisted() {
+    if (this.v.error || this.projects.length) return this.v.error;
+    return this.v.livePlace(null)?.error ?? null;
   }
 
   get pickup() {
@@ -76,10 +84,18 @@ export class FilterPanel extends drafting(Object) {
     this.put(withAssignee(this.pickup, flipped(assignees(this.pickup), id, this.saved.assignee), this.saved));
   }
 
+  flipEverything() {
+    const { pickup } = this;
+    const isOn = !pickup.unfiltered;
+    if (isOn) this.before = pickup;
+    this.put(everything(pickup, isOn, this.before));
+  }
+
   show(project) {
     if (project === this.project) return;
     this.project = project;
     this.added = null;
+    this.before = {};
   }
 
   // ---------- Reading ----------
@@ -92,7 +108,7 @@ export class FilterPanel extends drafting(Object) {
     if (isNeeded || !this.projects.length) this.beginDraw();
     else this.fields.begin();
     if (this.projects.includes(open?.project)) this.show(open.project);
-    if (!this.projects.includes(this.project)) this.show(this.projects[0] ?? null);
+    if (!this.unlisted && !this.projects.includes(this.project)) this.show(this.projects[0] ?? null);
   }
 
   finishDraw(cx) {
@@ -103,9 +119,9 @@ export class FilterPanel extends drafting(Object) {
     else this.removed.forget();
   }
 
-  // Why the manifest cannot be read. A draft that is refused leaves the rows, so that it can be corrected.
+  // Why the config files cannot be read. A draft that is refused leaves the rows, so that it can be corrected.
   get error() {
-    return this.v.livePlace(this.project)?.error ?? null;
+    return this.unlisted ?? this.v.livePlace(this.project)?.error ?? null;
   }
 
   // ---------- Drawing ----------
@@ -190,7 +206,8 @@ export class FilterPanel extends drafting(Object) {
       : this.chip(`assignee-${id}`, name, picked.includes(id), () => this.flipAssignee(id)));
   }
 
-  text(key, label, placeholder) {
+  text(key, label) {
+    const placeholder = exampleOf(key, tracker(this.v, this.project));
     return [this.box(key, { label, value: this.pickup[key] ?? "", placeholder, commit: (text) => this.set(key, text.trim()) })];
   }
 
@@ -208,8 +225,8 @@ export class FilterPanel extends drafting(Object) {
       status: () => this.status(),
       creator: () => this.creator(),
       assignee: () => this.assignee(),
-      raw: () => this.text("raw", "Tracker search", 'milestone:"v2"'),
-      project: () => this.text("project", "Project", "owner/number"),
+      raw: () => this.text("raw", "Tracker search"),
+      project: () => this.text("project", "Project"),
     };
     return h_flex().id(`filter-row-${key}`).w_full().items_center()
       .child(div().w(84).flex_none().text_color(this.t.muted).child(name))
@@ -238,7 +255,7 @@ export class FilterPanel extends drafting(Object) {
     const adding = { id: "filter-add", options: left, choose: (key, cx) => this.press(() => { this.added = key; }, cx) };
     return h_flex().w_full().items_center().gap(8)
       .child(div().id("filter-matches").flex_1().min_w(0).text_color(t.muted).when(isPending, (el) => el.opacity(PENDING)).child(text))
-      .child(this.chip("everything", "Everything", isOn, () => this.put(everything(pickup, !isOn))))
+      .child(this.chip("everything", "Everything", isOn, () => this.flipEverything()))
       .when(left.length > 0, (el) => el.child(this.page.menu.under(t, add, adding, "top_right")));
   }
 

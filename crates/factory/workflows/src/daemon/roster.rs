@@ -423,13 +423,17 @@ impl<'a> MachineRoster<'a> {
                 }
                 Err(error) => error,
             };
-            let earlier = self.valid_archons.get(&checkout).cloned().unwrap_or_default();
-            let archons = match merged.add(project, &earlier, &self.path) {
-                Ok(()) => RefusedArchons::Kept,
-                Err(_) => RefusedArchons::Stopped,
+            let archons = match self.valid_archons.get(&checkout) {
+                Some(earlier) => {
+                    // Keep them for when the machine config allows them again.
+                    merged.valid_archons.insert(checkout.clone(), earlier.clone());
+                    match merged.add(project, earlier, &self.path) {
+                        Ok(()) => RefusedArchons::Kept,
+                        Err(_) => RefusedArchons::Stopped,
+                    }
+                }
+                None => RefusedArchons::NotStarted,
             };
-            // Keep them for when the machine config allows them again.
-            merged.valid_archons.insert(checkout.clone(), earlier);
             let refusal = (archons, error.to_string());
             if self.archon_refusals.get(&checkout) != Some(&refusal) {
                 record(&DaemonEvent::ProjectArchonsRefused { repo: &project.repo, error: &error, archons });
@@ -1174,6 +1178,27 @@ mod tests {
         assert_eq!((added, both.len()), (&vec![machine.reloaded()], 2), "the refusal stands, so it is not repeated");
         assert_eq!(*mended, [machine.archons_reloaded()]);
         assert_eq!(*last, ["docs high", "acme__app__docs max"]);
+    }
+
+    #[test]
+    fn a_project_that_a_reload_adds_with_a_broken_archon_starts_none_until_the_file_loads() {
+        // Setup
+        let machine = Machine::new();
+        machine.write_archon(PROJECT_FOLDER, Some("moddel = \"opus\"\n"));
+
+        // Execute
+        let reloads = machine.archon_reloads(&[&|| machine.write(&machine.config_with_project()), &|| {}, &|| {
+            machine.write_archon(PROJECT_FOLDER, Some("effort = \"low\"\n"))
+        }]);
+
+        // Assert
+        let [(added, none), (unchanged, _), (mended, last)] = &reloads[..] else { panic!("{reloads:?}") };
+        let refused = |line: &String| line.starts_with("Started no archon of acme/app, because ");
+        assert_eq!(added.iter().filter(|line| refused(line)).count(), 1, "{added:?}");
+        assert!(none.is_empty(), "{none:?}");
+        assert!(unchanged.is_empty(), "the refusal stands, so it is not repeated: {unchanged:?}");
+        assert_eq!(*mended, [machine.archons_reloaded()]);
+        assert_eq!(*last, ["acme__app__docs low"]);
     }
 
     #[test]

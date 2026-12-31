@@ -11,8 +11,8 @@ use crate::daemon::{QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusSource,
-    StatusVerdict,
+    Approval, Checkout, ChosenIssue, ChosenIssues, HeadCi, IssueAction, IssueChoice, IssueId, Mergeability,
+    OpenPullRequest, PullRequestOrigin, RepoId, StatusSource, StatusVerdict,
 };
 use crate::templates::COMMENT_SIGNATURE;
 
@@ -52,6 +52,12 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Fresh(BTreeMap::new()),
     }
+}
+
+/// Returns the choices of an operator who paused `issue` in `repo`, and chose nothing else.
+pub(crate) fn paused_issue(repo: RepoId, issue: IssueId) -> ChosenIssues {
+    let choice = IssueChoice::default().after(IssueAction::Pause, 900);
+    ChosenIssues::from([((repo, issue), ChosenIssue { choice, change: None })])
 }
 
 /// Returns an unblocked issue without a priority or a label.

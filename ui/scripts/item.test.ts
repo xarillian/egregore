@@ -206,6 +206,7 @@ test("what the operator chose about an issue reads in a word or two", () => {
 
   expect(chosen.map((name) => conditionText({ name, reason: "why", waits_on: "operator" })))
     .toEqual(["Starting", "Starts on Play", "Added", "Paused", "Held for you", "Under-specified"]);
+  expect(conditionText({ name: "held_by_operator", reason: "why", waits_on: "egregore" })).toBe("Approving");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #77", waits_on: "egregore" })).toBe("Blocked by #77");
 });
 

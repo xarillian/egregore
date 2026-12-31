@@ -276,8 +276,14 @@ pub(super) struct GitLabOfferedIssue {
 }
 
 impl GitLabOfferedIssue {
+    /// Returns what the issue offers a filter, without the label of its stage: egregore moves that label, so a filter on it
+    /// passes no issue at another stage.
     pub(super) fn offered(self) -> OfferedIssue {
-        OfferedIssue { labels: self.labels, creator: self.author.map(|author| author.username) }
+        let is_stage = |label: &String| EgregoreLabel::STAGE_LABELS.iter().any(|stage| stage.name() == label);
+        OfferedIssue {
+            labels: self.labels.into_iter().filter(|label| !is_stage(label)).collect(),
+            creator: self.author.map(|author| author.username),
+        }
     }
 }
 

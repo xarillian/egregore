@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  assignees, everything, flipped, hasFilter, KEYS, labelsLeft, leftToAdd, matchText, people, shownRows, withAssignee, withKey,
+  assignees, everything, exampleOf, flipped, hasFilter, KEYS, labelsLeft, leftToAdd, matchText, people, shownRows, withAssignee, withKey,
 } from "../defaults/mods/home/pickup.js";
 import { load, schema } from "./test-support";
 
@@ -39,6 +39,23 @@ test("everything leaves only who an issue is assigned to", () => {
   expect(keysOf(leftToAdd({ unfiltered: true }, "github", null))).toEqual(["assignee"]);
   expect(everything(on, false)).toEqual({ assignee: ["alice"] });
   expect(everything({ unfiltered: true }, false)).toEqual({});
+});
+
+test("everything turned off again brings back the conditions from before, with the assignees as they are now", () => {
+  const before = { labels: ["agent"], priority: ["p0"], assignee: ["alice"] };
+  const on = everything(before, true);
+
+  expect(everything(on, false, before)).toEqual(before);
+  expect(everything({ ...on, assignee: ["bob"] }, false, before)).toEqual({ ...before, assignee: ["bob"] });
+  expect(everything({ unfiltered: true }, false, before)).toEqual({ labels: ["agent"], priority: ["p0"] });
+});
+
+test("each tracker that takes a search or a project has an example of its own", () => {
+  const examples = ["github", "gitlab", "forgejo", "linear"].map(tracker => exampleOf("raw", tracker));
+
+  expect(new Set(examples).size).toBe(4);
+  expect(examples).not.toContain("");
+  expect(["github", "linear"].map(tracker => exampleOf("project", tracker))).toEqual(["owner/number", "Project name"]);
 });
 
 test("a condition with an empty value is no condition", () => {

@@ -338,7 +338,8 @@ pub trait IssueChoiceStore {
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn take_start(&self, repo: &RepoId, issue: &IssueId) -> Result<()>;
 
-    /// Forgets the choices about the issues of `repo` that the ledger has as closed.
+    /// Forgets the choices about the issues of `repo` that the ledger has as closed. A choice stays while a pull request of
+    /// the issue is open, so that a hold keeps it from merging.
     ///
     /// # Errors
     ///

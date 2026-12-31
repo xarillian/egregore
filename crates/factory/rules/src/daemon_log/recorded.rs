@@ -224,6 +224,7 @@ impl DaemonEvent<'_> {
                 let line = match archons {
                     RefusedArchons::Kept => format!("Kept the last valid archons of {repo}, because {error}"),
                     RefusedArchons::Stopped => format!("Stopped the archons of {repo}, because {error}"),
+                    RefusedArchons::NotStarted => format!("Started no archon of {repo}, because {error}"),
                 };
                 notice("config", LogTone::Warning, line)
             }

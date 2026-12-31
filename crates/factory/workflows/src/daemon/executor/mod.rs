@@ -33,7 +33,7 @@ pub(super) struct Executor<'p> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Round {
     Settled,
-    /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
+    /// A launch hit a rate limit or did not start in time, so the reconciler plans again without its harness.
     Replan,
     /// An issue left the queue in issue triage, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
@@ -46,6 +46,8 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
+    /// The harness did not start the agent in time.
+    NotStarted,
     /// Issue triage sent the issue back, asked the operator about it, or found it outside the triage stage.
     LeftQueue,
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
@@ -113,7 +115,7 @@ impl Executor<'_> {
                 return Ok(Round::Settled);
             }
             match self.apply_intent(intent, overlay, summary) {
-                Ok(Applied::RateLimited) => return Ok(Round::Replan),
+                Ok(Applied::RateLimited | Applied::NotStarted) => return Ok(Round::Replan),
                 // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
                 // slots of issues that already passed.
                 Ok(Applied::LeftQueue) => return Ok(Round::SlotFreed),
@@ -154,14 +156,19 @@ impl Executor<'_> {
         self.deps.log.record(&DaemonEvent::ReconcilerSkipped { reconciler, repo: Some(repo), call, error })
     }
 
+    /// Returns whether the operator chose something since the pass began that forbids `intent`.
+    fn is_overruled(&self, intent: &Intent, overlay: &PassOverlay) -> Outcome<bool> {
+        let chosen_now = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
+        Ok(is_overruled(&self.view(overlay), &chosen_now, intent))
+    }
+
     fn apply_intent(&self, intent: &Intent, overlay: &mut PassOverlay, summary: &mut PassSummary) -> Outcome<Applied> {
         if let Some(key) = &intent.key
             && attempt("read applied effects", self.deps.ledger.is_effect_applied(key))?
         {
             return Ok(Applied::Duplicate);
         }
-        let chosen_now = attempt("read issue choices", self.deps.ledger.chosen_issues())?;
-        if is_overruled(&self.view(overlay), &chosen_now, intent) {
+        if self.is_overruled(intent, overlay)? {
             return Ok(Applied::Overruled);
         }
         let snapshot = &self.observed.snapshot;
@@ -180,13 +187,13 @@ impl Executor<'_> {
                 };
                 self.post_lint_hold(&hold)?
             }
-            Effect::MailLetter { archon, letter } => self.mail_letter(&intent.repo, archon, letter)?,
+            Effect::MailLetter { owned, letter } => self.mail_letter(&intent.repo, &owned.archon, letter)?,
             Effect::PostMentionNotice(notice) => self.post_mention_notice(notice)?,
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
                 Applied::Done
             }
-            Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
+            Effect::LaunchAgent(launch) => self.launch_agent(intent, launch, snapshot, overlay, summary)?,
             Effect::MessageAgent { terminal, purpose } => self.message_agent(terminal, purpose, overlay, summary)?,
             Effect::MailArchon { owned, purpose } => self.mail_archon(owned, purpose, overlay, summary)?,
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,

@@ -179,7 +179,7 @@ pub struct PoolEntry {
 impl PoolEntry {
     /// Returns whether the entry has a slot by day or by night.
     #[must_use]
-    pub const fn has_slots(&self) -> bool {
+    pub(crate) const fn has_slots(&self) -> bool {
         has_slots(self.daytime_slots, self.nighttime_slots)
     }
 

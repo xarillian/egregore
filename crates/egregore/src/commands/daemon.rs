@@ -61,7 +61,7 @@ use oneironautics::log::default_db_path;
 
 use crate::archon_mailbox::MachineArchons;
 use crate::archon_session::WakeClaims;
-use crate::archon_watch::{ArchonWatch, terminal_hook};
+use crate::archon_watch::{ArchonWatch, due_archons_hook, terminal_hook};
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, hold_secrets, secret, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
@@ -465,7 +465,7 @@ fn run_foreground(
         SwarmStoreBackend::new(SwarmStore::open(&db_path)?)
             .with_wake_hook(manual_wakes.hook(ask_archons.clone()))
             .with_next_wake_hook(next_wakes.hook())
-            .with_terminal_hook(terminal_hook(ask_archons)),
+            .with_terminal_hook(terminal_hook(ask_archons.clone())),
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
@@ -494,6 +494,7 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
         undo_time: Arc::new(move || undo_config.current().undo_secs.as_duration()),
+        wake_due_archons: due_archons_hook(ask_archons),
         log_failure: Arc::new(move |call, error| {
             // A log that cannot record has nowhere left to report to.
             drop(polling_log.record(&DaemonEvent::CallFailed { repo: None, call, error }));

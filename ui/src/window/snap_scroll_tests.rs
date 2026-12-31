@@ -185,6 +185,40 @@ fn snap_wheel(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_swipe_with_momentum_goes_one_item_on_and_the_next_swipe_does_not_wait_for_its_end() {
+    in_own_process("snap_momentum");
+}
+
+#[gpui::test]
+fn snap_momentum(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, TouchPhase, point, px};
+    if !running_alone("snap_momentum") {
+        return;
+    }
+    // Setup
+    let (_view, cx) = open_snap_probe(cx, &["a", "b", "c", "d", "e"]);
+    let touch = |cx: &mut gpui::VisualTestContext, touch_phase: TouchPhase, y: f32| {
+        scroll_over_area(cx, ScrollDelta::Pixels(point(px(0.), px(y))), touch_phase);
+        frame_after(cx, 16);
+    };
+    let swipe = |cx: &mut gpui::VisualTestContext| {
+        touch(cx, TouchPhase::Started, -20.);
+        touch(cx, TouchPhase::Moved, -150.);
+        touch(cx, TouchPhase::Ended, 0.);
+        for _ in 0..20 {
+            touch(cx, TouchPhase::Moved, -100.);
+        }
+        last_snap_position()
+    };
+
+    // Execute
+    let resting = [swipe(cx), swipe(cx)];
+
+    // Assert
+    assert_eq!(resting, ["b", "c"].map(resting_on));
+}
+
+#[test]
 fn tab_reaches_no_button_of_an_item_that_is_off_screen() {
     in_own_process("snap_tab_stops");
 }

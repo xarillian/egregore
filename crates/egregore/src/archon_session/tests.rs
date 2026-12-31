@@ -199,6 +199,7 @@ fn turn_in(terminal: &ArchonTerminal) -> WatchedTurn<'_> {
         fired_at: FIRED_AT,
         start: WakeStart { turns: 2, cost_microusd: 0 },
         last_entry: None,
+        watched_since: 0,
         stall_secs: 100,
     }
 }

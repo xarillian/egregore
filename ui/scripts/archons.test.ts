@@ -400,8 +400,8 @@ test("the first plain line of a prompt says what its archon is for, also before 
   expect(about(v, v.aeon())).toBe("Talks with you and watches every agent");
 });
 
-const read = (activity: object | null = null, changes: object[] = []) => ({
-  running: true, archons: activity ? [{ name: "triage", state: "sleeping", next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
+const read = (activity: object | null = null, changes: object[] = [], terminals: object[] = []) => ({
+  terminals, running: true, archons: activity ? [{ name: "triage", state: "sleeping", next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
 });
 
 test("the status of an archon follows its state, the daemon, its next wake, and its events", () => {
@@ -410,11 +410,17 @@ test("the status of an archon follows its state, the daemon, its next wake, and 
   const watches = { ...triage, settings: { "watch.factory.events": file(["pr_merged"]) } };
   const at = new Date(2026, 0, 2, 9, 5).getTime();
   const wake = { kind: "wake", archon: "triage" };
+  const inTerminal = (status: string) => [{ address: "t1", state: "live", status, labels: { "egregore.archon": "triage" } }];
   for (const [of, seen, polling, shown] of [
     [{ ...triage, isNew: true }, read(), "polling", "Not saved"],
     [triage, read({ state: "working" }), "polling", "Working"],
     [triage, read({ state: "starting" }), "polling", "Working"],
     [triage, read({}, [wake]), "polling", "Working"],
+    [triage, read({}, [], inTerminal("working")), "polling", "Working"],
+    [triage, read({}, [], inTerminal("blocked")), "paused", "Working"],
+    [triage, read({}, [], inTerminal("done")), "polling", "Asleep until you message it"],
+    [triage, read(), "polling", "Starts with the daemon's next pass"],
+    [triage, read(), "paused", "Starts after Play"],
     [triage, read(), null, "Asleep until the daemon starts"],
     [triage, { ...read({ state: "working" }, [wake]), running: false }, null, "Asleep until the daemon starts"],
     [triage, read({}), "stopped", "Asleep until the daemon starts"],
@@ -435,6 +441,7 @@ test("an archon is not woken while it works or the daemon holds its wakes back",
   expect(wakeRefusal(triage, read({}), "paused")).toBe(null);
   expect(wakeRefusal(triage, read({ state: "working" }), "polling")).toBe("It is already awake");
   expect(wakeRefusal(triage, read(), null)).toBe("The daemon is not running");
+  expect(wakeRefusal(triage, read(), "polling")).toBe("It has not started yet");
   expect(wakeRefusal(triage, read({}), "stopped")).toBe("The daemon is stopped");
 });
 

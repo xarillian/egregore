@@ -8,10 +8,11 @@ use proptest::sample::select;
 use super::{StallFollowUp, StalledWork, follow_up};
 use crate::config::TrackerKind;
 use crate::daemon::effect::{Effect, LaunchIntent, ReplacedWork};
+use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::{Reconciler as _, StalledRuns};
 use crate::daemon::stall::{earlier_agent_report, resume_message, send_back_comment, stall_question};
 use crate::daemon::work_state::{Condition, KeptUntil, state_of};
-use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
+use crate::daemon::world::testing::{empty_project, passed_pr, paused_issue, queued_issue};
 use crate::daemon::world::{
     LedgerSnapshot, Observed, PassOverlay, ProjectWorld, STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff,
     WorldSnapshot, WorldView,
@@ -255,6 +256,23 @@ fn a_new_agent_starts_when_the_session_the_harness_or_the_worktree_is_gone_or_th
 
     // Assert
     assert_eq!(next, [Some("replace"); 4]);
+}
+
+#[test]
+fn a_pause_during_a_pass_overrules_the_question_about_its_own_stalled_agent_and_about_no_other() {
+    // Setup
+    let mut scene = Scene::new();
+    scene.config.max_session_stalls = NonZeroU32::MIN;
+    let paused = |number| paused_issue(repo(), IssueId::GitHub(number));
+
+    // Execute
+    let overruled = scene.look(|world, _| {
+        let questions = StalledRuns.reconcile(world);
+        [21, 22].map(|number| questions.iter().map(|ask| is_overruled(world, &paused(number), ask)).collect::<Vec<_>>())
+    });
+
+    // Assert
+    assert_eq!(overruled, [[true], [false]]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Harness and role pool slots: which daemon agents hold one, which wait on something outside their control, and the
 //! grant a message needs before it wakes an idle agent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,8 @@ pub struct Slots {
     pub(crate) repo_counts: BTreeMap<RepoId, usize>,
     /// Whether agents are at their shared memory limit, so that no slot is given whatever is free.
     at_memory_limit: bool,
+    /// Harnesses on which a new agent did not start in time in this pass, so that no launch gets a slot there.
+    harnesses_not_starting: BTreeSet<String>,
 }
 
 /// Slots of one harness or role pool entry in use, by what uses them.
@@ -128,6 +130,7 @@ impl Slots {
             entries,
             repo_counts: world.active_runs_by_repo(),
             at_memory_limit: world.agents_at_memory_limit(),
+            harnesses_not_starting: world.overlay.harnesses_not_starting.clone(),
         }
     }
 
@@ -439,9 +442,13 @@ impl Slots {
         later_hold(self.pool_hold(config, used, hour), used.hold(config, hour))
     }
 
-    /// Returns why the harness of `used` takes no more work at `hour`.
+    /// Returns why the harness of `used` takes no more launches at `hour`.
     fn pool_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
-        harness_hold(config, &self.harnesses, config.harness(&used.entry.harness)?, hour)
+        let harness = &used.entry.harness;
+        if self.harnesses_not_starting.contains(harness) {
+            return Some(HoldReason::HarnessNotStarting { harness: harness.clone() });
+        }
+        harness_hold(config, &self.harnesses, config.harness(harness)?, hour)
     }
 
     /// Counts one more slot under `claim` on `harness` and on the entry at `entry`, and one more run in `repo`.
@@ -584,6 +591,10 @@ pub enum HoldReason {
         harness: String,
         until: u64,
     },
+    /// A new agent on the harness did not start in time in this pass.
+    HarnessNotStarting {
+        harness: String,
+    },
     RoleFull {
         role: Role,
         entry: String,
@@ -602,21 +613,26 @@ pub enum HoldReason {
 }
 
 impl HoldReason {
-    /// Returns when the hold ends (Unix epoch seconds): a cooldown's end, or `None` for a full pool or project
-    /// and for the memory limit.
+    /// Returns when the hold ends (Unix epoch seconds): a cooldown's end, or `None` for every other hold.
     #[must_use]
     pub const fn until(&self) -> Option<u64> {
         match self {
             Self::HarnessCooling { until, .. } | Self::ModelCooling { until, .. } => Some(*until),
-            Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } | Self::AtMemoryLimit => None,
+            Self::HarnessFull { .. }
+            | Self::HarnessNotStarting { .. }
+            | Self::RoleFull { .. }
+            | Self::ProjectFull { .. }
+            | Self::AtMemoryLimit => None,
         }
     }
 
-    /// Returns whether agents hold every slot, and no cooldown or limit holds the work.
+    /// Returns whether agents hold every slot, and nothing else holds the work. A pool with a limit of zero is turned off
+    /// and not full.
     pub(crate) const fn is_full_pool(&self) -> bool {
         match self {
-            Self::HarnessFull { .. } | Self::RoleFull { .. } => true,
+            Self::HarnessFull { slots, .. } | Self::RoleFull { slots, .. } => slots.limit > 0,
             Self::HarnessCooling { .. }
+            | Self::HarnessNotStarting { .. }
             | Self::ModelCooling { .. }
             | Self::ProjectFull { .. }
             | Self::AtMemoryLimit => false,
@@ -629,6 +645,7 @@ impl fmt::Display for HoldReason {
         match self {
             Self::HarnessFull { harness, slots } => write!(f, "no free {harness} slot ({slots})"),
             Self::HarnessCooling { harness, .. } => write!(f, "{harness} is cooling down after a rate limit"),
+            Self::HarnessNotStarting { harness } => write!(f, "{harness} did not start an agent in time in this pass"),
             Self::RoleFull { role, entry, slots } => write!(f, "no free {role} slot on {entry} ({slots})"),
             Self::ModelCooling { harness, model, .. } => {
                 write!(f, "{harness}/{model} is cooling down after a rate limit")
@@ -655,6 +672,7 @@ impl fmt::Display for SkippedEntry {
             | HoldReason::HarnessCooling { .. }
             | HoldReason::ModelCooling { .. }
             | HoldReason::ProjectFull { .. }
+            | HoldReason::HarnessNotStarting { .. }
             | HoldReason::AtMemoryLimit) => write!(f, "{} ({reason})", self.entry),
         }
     }
@@ -1328,6 +1346,23 @@ nighttime_slots = 1
 
         let launched: Vec<String> = forecast.dispatched.iter().map(|plan| plan.entry.label()).collect();
         assert_eq!(launched, ["pi/qwen"]);
+    }
+
+    #[test]
+    fn a_launch_that_skips_slots_takes_a_full_harness_and_never_one_that_is_turned_off() {
+        // Setup
+        let off_then_full = "[harnesses.claude]\ndaytime_slots = 0\nnighttime_slots = 0\n\
+                             [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n";
+        let working = on_entry("t1", "implement", "pi", "qwen", "working");
+        let world = World::new(pools(off_then_full), Vec::new(), vec![working]);
+        let slots = Slots::from_world(&world.view());
+        let pick = |gate| slots.pick(&world.config, &Role::Implementation, 14, gate).ok().map(|entry| entry.harness);
+
+        // Execute
+        let picked = [SlotGate::Respected, SlotGate::Skipped].map(pick);
+
+        // Assert
+        assert_eq!(picked, [None, Some("pi".to_owned())]);
     }
 
     #[test]

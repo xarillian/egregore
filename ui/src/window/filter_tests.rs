@@ -135,11 +135,43 @@ fn filter_saves(cx: &mut gpui::TestAppContext) {
     let saved = page_file("app/.agents/egregore.toml");
     click(cx, "config-undo");
     once_drawn(cx, "config-discard");
+    let restored = page_file("app/.agents/egregore.toml");
+    save_filter(cx);
+    click(cx, "queue-filter");
+    once_gone(cx, "config-undo");
 
     // Assert
     let written = FILTER_MANIFEST.replace("[\"agent\"]\n", "[\"agent\", \"later\"]\ncreator = \"bob\"\n");
     assert_eq!(saved, written);
-    assert_eq!(page_file("app/.agents/egregore.toml"), FILTER_MANIFEST);
+    assert_eq!(restored, FILTER_MANIFEST);
+    assert_eq!(page_file("app/.agents/egregore.toml"), written);
+}
+
+#[test]
+fn the_panel_stays_on_its_project_while_the_machine_config_cannot_be_read() {
+    with_two_projects("filter_keeps_project");
+}
+
+#[gpui::test]
+fn filter_keeps_project(cx: &mut gpui::TestAppContext) {
+    if !running_alone("filter_keeps_project") {
+        return;
+    }
+    // Setup
+    let _daemon = counting_daemon(&[8, 0]);
+    let (_view, cx) = open_filter(cx);
+    click(cx, "filter-project-acme/web");
+    once_gone(cx, "filter-row-labels");
+    let machine = page_file("egregore/config.toml");
+
+    // Execute and assert: the reason stands in the panel.
+    std::fs::write(config_home().join("egregore/config.toml"), "[projects").unwrap();
+    once_drawn(cx, "filter-error");
+
+    // Execute and assert: the same project, which has no label, once the file is repaired.
+    std::fs::write(config_home().join("egregore/config.toml"), machine).unwrap();
+    once_drawn(cx, "filter-row-priority");
+    assert!(drawn(cx, "filter-row-labels").is_none());
 }
 
 #[test]
@@ -202,7 +234,7 @@ fn filter_starts_a_project(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn everything_takes_the_place_of_the_other_conditions_until_it_is_discarded() {
+fn everything_takes_the_place_of_the_other_conditions_until_it_is_pressed_again() {
     with_two_projects("filter_takes_everything");
 }
 
@@ -220,11 +252,12 @@ fn filter_takes_everything(cx: &mut gpui::TestAppContext) {
     click(cx, "filter-everything");
     once_shown(&view, cx, "20 of 20 issues match");
     let has_rows = drawn(cx, "filter-row-priority").is_some() || drawn(cx, "filter-row-labels").is_some();
-    click(cx, "config-discard");
+    click(cx, "filter-everything");
     once_drawn(cx, "filter-labels-agent");
 
     // Assert
     assert!(!has_rows);
+    assert!(drawn(cx, "config-discard").is_none(), "the filter is the one of the file again");
     assert_eq!(pickup_questions(&daemon)[2], r#"count_passing acme/app {"unfiltered":true}"#);
 }
 

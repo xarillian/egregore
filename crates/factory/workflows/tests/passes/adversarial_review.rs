@@ -264,7 +264,7 @@ fn a_new_reviewer_reads_the_same_commit_once_the_operator_asks_for_one() -> Test
 fn a_reviewer_that_does_not_start_in_two_passes_leaves_the_review_to_the_operator() -> TestResult {
     // Setup
     let mut reviewing = Reviewing::requested(ANTIGRAVITY, 1)?;
-    reviewing.factory.herdr.hang_at_start(Some("no prompt after 60s"));
+    reviewing.factory.herdr.hang_at_start(&["antigravity"]);
 
     // Execute
     reviewing.pass()?;

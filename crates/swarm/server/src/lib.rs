@@ -14,8 +14,8 @@ pub use capabilities::{
     spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use handle::{
-    Clock, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PausedAgentCheck, PollingHook, ResumeHook, SendHook,
-    StopRequestLister, SwarmHandle, TerminalLister, UndoTime,
+    Clock, DueArchonsHook, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PausedAgentCheck, PollingHook,
+    ResumeHook, SendHook, StopRequestLister, SwarmHandle, TerminalLister, UndoTime,
 };
 pub use persistent::{ArchonSwarmBackend, NextWakeHook, OpenTerminalHook, SwarmStoreBackend, WakeTriggerHook};
 

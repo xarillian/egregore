@@ -3,6 +3,7 @@ import { PathBuilder, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { pathOf, titleLines } from "./blockers.js";
 import { pressable } from "./item.js";
+import { lastPart } from "./keys.js";
 import { iconButton } from "./menus.js";
 
 const BOX = { width: 240, height: 76 };
@@ -41,7 +42,7 @@ function box(t, shown, page, { isLit, isFaded }) {
   const { id, key, project, title, state } = shown;
   const { x, y } = cornerOf(shown);
   const frame = FRAMES[state]?.(t, isLit);
-  const name = project ? page.keyOf({ project, issue: key }) : key;
+  const name = project ? page.keyOf({ project, issue: key }) : lastPart(key);
   return div().id(`graph-box-${id}`).absolute().left(x).top(y).w(BOX.width).h(BOX.height)
     .when(isFaded, (el) => el.opacity(FADED))
     .on_hover((isOver, cx) => page.trace(id, isOver, cx))
@@ -89,14 +90,17 @@ function looseIssues(t, issues, page) {
   ];
 }
 
-// `graph` is what `queueGraph` returns, and `unread` names the projects whose graph has not been read.
+const unreadText = ({ name, error }) =>
+  (error ? `The graph of ${name} cannot be read: ${error}` : `The graph of ${name} is not read yet.`);
+
+// `graph` is what `queueGraph` returns, and `unread` has the projects whose graph has not been read.
 export function graphPage(t, { graph, unread }, page) {
   const { boxes, loose } = graph;
   const quiet = (text) => div().text_color(t.muted).child(text);
   return v_flex().id("home-graph").size_full().overflow_y_scrollbar().mode("hover")
     .child(v_flex().w_full().px(PADDING).py(26)
       .child(h_flex().mb(18).child(iconButton(t, "graph-back", { icon: "back", label: "Back", fill: t.background }, (cx) => page.showQueue(cx)).p(3)))
-      .children(unread.map((name) => quiet(`The graph of ${name} is not read yet.`)))
+      .children(unread.map((project) => quiet(unreadText(project))))
       .when(boxes.length > 0, (el) => el.child(drawing(t, graph, page)))
       .when(!boxes.length && !unread.length, (el) => el.child(quiet("Nothing in the queue blocks anything else.")))
       .when(loose.length > 0, (el) => el.children(looseIssues(t, loose, page))));

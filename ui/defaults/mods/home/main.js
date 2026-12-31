@@ -77,19 +77,22 @@ class HomePage extends AnsweringPage {
     const listed = inbox();
     const queue = work();
     this.threads = listed.threads;
+    this.work = listedWork(workForOperator().work);
     this.issues = queue.issues;
-    this.isRead = this.isRead || queue.running;
-    this.failure = listed.error ?? queue.error;
+    this.isRead = this.isRead || (queue.running && !queue.error);
+    // The operator can answer the board while the queue cannot be read.
+    this.failure = listed.error;
+    this.queueFailure = queue.error;
     this.isRunning = queue.running;
     this.ready = listed.running && queue.running;
     this.readAnswers(this.now);
-    this.names = projectNames(this.issues);
+    this.names = projectNames(this.issues.filter(inQueue));
     this.keyOf = keyWriter(this.names);
     this.readFirst();
   }
 
   readFirst() {
-    const placed = placeWork(listedThreads(this.threads, this.held), listedWork(workForOperator().work));
+    const placed = placeWork(listedThreads(this.threads, this.held), this.work);
     const first = placed.find(({ thread, work }) => work || openCount(thread, this.held) > 0);
     this.items = first ? [first.work ? this.workItemOf(first.work) : this.itemOf(first.thread)] : [];
     this.followAsked(first?.work?.id ?? this.items[0]?.open[0]?.id ?? null);
@@ -102,10 +105,12 @@ class HomePage extends AnsweringPage {
     this.lastAsked = asked;
   }
 
-  // The first thread that waits for the operator on this issue.
-  threadOf(issue) {
+  // The item of the Inbox that waits for the operator on this issue: the first thread, or else the issue itself or its
+  // pull request.
+  askingFor(issue) {
     const { item } = needsOperator(issue) ? workItem(issue.id) : { item: null };
-    return item ? needsOf(item, this.threads, this.held, infoOf)[0] ?? null : null;
+    const [thread] = item ? needsOf(item, this.threads, this.held, infoOf) : [];
+    return thread ?? this.work.find((work) => work.issue === issue.id) ?? null;
   }
 
   // The running aeon of this computer. The address of a terminal on another machine starts with the machine.
@@ -137,7 +142,11 @@ class HomePage extends AnsweringPage {
 
   togglePanel(panel, cx) {
     this.handle.focus();
-    this.filter.press(() => { this.panel = this.panel === panel ? null : panel; }, cx);
+    this.filter.press(() => {
+      // The bar of a finished save goes with the panel. One with a draft stays.
+      if (this.panel === "filter") this.filter.savebar.dismiss();
+      this.panel = this.panel === panel ? null : panel;
+    }, cx);
   }
 
   // Shows a panel that another part of the window asked for. The graph takes the place of the queue and its panels.
@@ -184,10 +193,10 @@ class HomePage extends AnsweringPage {
 
   readGraphs() {
     const projects = [...new Set(this.issues.filter(inQueue).map(({ project }) => project))];
-    const read = projects.map((project) => ({ project, graph: graph(project).graph }));
+    const read = projects.map((project) => ({ ...graph(project), name: this.names.get(project) }));
     return {
       graph: queueGraph(this.issues, read.map(({ graph }) => graph).filter(Boolean)),
-      unread: read.filter(({ graph }) => !graph).map(({ project }) => this.names.get(project)),
+      unread: read.filter(({ graph }) => !graph),
     };
   }
 
@@ -230,7 +239,7 @@ class HomePage extends AnsweringPage {
     return h_flex().w_full().px(14).pb(10).items_stretch().gap(6)
       .child(h_flex().id("queue-find").flex_1().min_w(0).px(10).items_center().bg(t.raised)
         .when(Boolean(this.find), (el) => el.child(Input.new(this.find).w_full().min_w(0).accessibility_label("Find in queue"))))
-      .when(this.filter.projects.length > 0, (el) => el.child(this.panelButton(t, "filter", "Filter")))
+      .when(this.filter.projects.length > 0 || this.panel === "filter", (el) => el.child(this.panelButton(t, "filter", "Filter")))
       .child(this.menu.under(t, sort, sorts, "top_right"))
       .child(this.panelButton(t, "view", "View"));
   }
@@ -273,9 +282,9 @@ class HomePage extends AnsweringPage {
   first(t) {
     const [item] = this.items;
     if (!item) return [];
-    const { id, thread, work, info, open: [attachment] } = item;
+    const { id, thread, work, info, error, open: [attachment] } = item;
     const { title, author_role } = thread ?? work;
-    const text = work ? workText(work) : firstParagraph(bodyOf(thread, info), attachment);
+    const text = work ? workText(work) : firstParagraph(title, bodyOf(thread, info), attachment);
     const { size, line, lines } = FIRST_TEXT;
     return [v_flex().id("home-first").w_full().flex_none().px(14).pt(12).pb(14).border_color(t.solid)
       .when(!this.narrow, (el) => el.border_t(2))
@@ -289,6 +298,7 @@ class HomePage extends AnsweringPage {
             .child(div().w_full().child(title)))
           .when(Boolean(text), (el) => el.child(div().id("first-text").w_full().mt(4).max_h(size * line * lines).overflow_hidden()
             .text_size(size).line_height(line).opacity(MUTED).child(markdown(`first-body-${id}`, text, item.pages))))
+          .when(Boolean(error) && !info, (el) => el.child(div().id("first-error").mt(4).text_size(size).text_color(t.red_text).child(error)))
           .child(h_flex().w_full().mt(10).flex_wrap().items_center().gap(6)
             .when(Boolean(attachment), (el) => el.children(answerButtons(t, "first", attachment, this, thread)))
             .when(Boolean(work), (el) => el.children(workButtons(t, "first", work, this)))
@@ -335,6 +345,7 @@ class HomePage extends AnsweringPage {
     this.read();
     this.filter.read();
     const t = theme();
+    const failure = this.failure ?? this.queueFailure;
     return v_flex().id("home").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
       .track_focus(this.handle)
       .on_key_down((event, cx) => this.key(event, cx))
@@ -344,7 +355,7 @@ class HomePage extends AnsweringPage {
         this.height = zoomed(height);
         cx.notify();
       })
-      .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "home-error")))
+      .when(Boolean(failure), (el) => el.child(this.errorBar(t, "home-error", failure)))
       .child(this.content(t));
   }
 }

@@ -146,7 +146,7 @@ fn an_archon_gets_one_waking_mailbox_item_for_a_stop() {
 }
 
 #[test]
-fn a_paused_daemon_tells_no_one_until_polling_resumes() {
+fn a_paused_daemon_tells_only_the_archons_and_the_others_once_polling_resumes() {
     // Setup
     let daemon = Daemon::new();
     let launcher = FakeTerminals::holding(&[("ldthmrgp", "working"), ("aeon", "idle")]);
@@ -165,7 +165,7 @@ fn a_paused_daemon_tells_no_one_until_polling_resumes() {
     watcher.round(&scopes, 4).expect("round");
 
     // Assert
-    assert_eq!(while_paused, (Vec::new(), 0));
+    assert_eq!(while_paused, (Vec::new(), 1));
     assert_eq!(told(&launcher), [message("ldthmrgp", "1"), message("aeon", "1")]);
     assert_eq!(watcher.store.list_pending_items("smith").expect("mailbox").len(), 1);
 }
@@ -193,7 +193,7 @@ fn a_round_that_keeps_failing_is_logged_once() {
 }
 
 #[test]
-fn no_servitor_hears_of_stopped_processes_while_polling_is_paused_or_stopped() {
+fn no_servitor_hears_of_stopped_processes_while_polling_is_paused_and_no_agent_while_it_is_stopped() {
     // Setup
     let daemon = Daemon::new();
     let launcher = FakeTerminals::holding(&[("ldthmrgp", "working")]);
@@ -206,7 +206,9 @@ fn no_servitor_hears_of_stopped_processes_while_polling_is_paused_or_stopped() {
         watcher.round(&[stopped(Agent::Terminal("ldthmrgp"), 2)], 2).expect("round");
         told(&launcher)
     });
+    watcher.round(&[stopped(Agent::Archon("smith"), 1)], 2).expect("round");
 
     // Assert
     assert_eq!(heard, [Vec::new(), Vec::new()]);
+    assert_eq!(watcher.store.list_pending_items("smith").expect("mailbox").len(), 0);
 }

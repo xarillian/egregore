@@ -8,8 +8,9 @@ use super::{
 };
 use crate::adversarial_review::{AgentModel, ChangeReview, ClaimedChange, ReviewId, ReviewState};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
+use crate::daemon::overrule::is_overruled;
 use crate::daemon::reconciler::Reconciler;
-use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, queued_issue};
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, paused_issue, queued_issue};
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -307,6 +308,21 @@ fn stop(intents: &[Intent]) -> Option<&StallReport> {
         [Intent { effect: Effect::StopAgent(report), .. }] => Some(report.as_ref()),
         _ => None,
     }
+}
+
+#[test]
+fn a_pause_during_a_pass_overrules_the_stop_of_its_own_stalled_agent_and_of_no_other() {
+    // Setup
+    let scene = Scene::spec_agent("idle").nudged("no spec in episode 0", 31);
+    let intents = scene.intents();
+    let paused = |number| paused_issue(repo(), IssueId::GitHub(number));
+
+    // Execute
+    let overruled = [21, 22].map(|number| scene.view_with(|view| is_overruled(view, &paused(number), &intents[0])));
+
+    // Assert
+    assert!(stop(&intents).is_some(), "{intents:?}");
+    assert_eq!(overruled, [true, false]);
 }
 
 #[test]

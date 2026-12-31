@@ -589,7 +589,7 @@ pub enum Effect {
     PostMentionNotice(MentionNotice),
     /// Puts a reply that mentions an archon's work in the mailbox of the archon.
     MailLetter {
-        archon: String,
+        owned: Box<ArchonWorktree>,
         letter: Letter,
     },
     RecordStackedBase {
@@ -887,8 +887,11 @@ impl Intent {
     /// key, because the executor records one for each addressee of the letter.
     #[must_use]
     pub(crate) fn mail_letter(letter: Letter, owned: &ArchonWorktree) -> Self {
-        let effect = Effect::MailLetter { archon: owned.archon.clone(), letter };
-        Self { repo: owned.repo.clone(), key: None, effect }
+        Self {
+            repo: owned.repo.clone(),
+            key: None,
+            effect: Effect::MailLetter { owned: Box::new(owned.clone()), letter },
+        }
     }
 
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still

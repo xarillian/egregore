@@ -122,6 +122,7 @@ The archon files beside the machine config are part of it, so one that does not 
 - `Reloaded the archons of <repo> from <folder>.`
 - `Kept the last valid archons of <repo>, because <error>`. The other projects and the machine config still change.
 - `Stopped the archons of <repo>, because <error>`. The files do not load, and the machine config no longer allows the last valid archons, for example because an approval is gone.
+- `Started no archon of <repo>, because <error>`. The files do not load, and the daemon never read a valid set, for example because the same change added the project.
 
 At startup, an archon file that does not load stops the daemon, whichever place it is in.
 
