@@ -16,7 +16,8 @@ export class Removed {
     const key = JSON.stringify([isRunning, issueChanges().changes.map(({ id, state }) => [id, state])]);
     if (key === this.key) return;
     this.key = key;
-    cx.spawn(async (cx) => {
+    // Another view can be the running one here, and would own the `cx` of the new task. The given `cx` redraws Home.
+    cx.spawn(async () => {
       const outside = await issuesOutsideQueue("").catch(() => []);
       if (key !== this.key) return;
       this.projects = new Set(outside.filter(({ is_removed }) => is_removed).map(({ project }) => project));

@@ -314,6 +314,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("release", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("addToQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeFromQueue", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("bringBackRemoved", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("issuesOutsideQueue", |_| {
             let found = json!([{ "id": "acme/app#9", "project": "acme/app", "issue": "#9", "title": "Drop the cache", "is_removed": false }]);
             Ok(std::future::ready(Ok(to_host(&found))))
