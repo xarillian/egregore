@@ -35,6 +35,7 @@ fn scratch_home(label: &str) -> io::Result<PathBuf> {
 const FAKE_HC: &str = r#"dir=$(dirname "$0")
 case "$1" in
   ls) echo '{"terminals":[{"address":"t3","cwd":"/tmp","status":"working","labels":{"egregore.stage":"implement","egregore.issue":"7","egregore.repo":"acme/widgets","egregore.harness":"claude"}}]}' ;;
+  get) echo '{"address":"t3","status":{"state":"working"}}' ;;
   send) echo "$2 $3" >> "$dir/sent" ;;
 esac
 "#;

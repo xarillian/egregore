@@ -960,3 +960,58 @@ fn each_tracker_names_the_status_that_it_shows_for_an_under_specified_issue() {
     // Assert
     assert_eq!(statuses, ["Backlog", "egregore:under-specified", "Parked"]);
 }
+
+#[test]
+fn a_pull_request_that_closed_before_a_full_page_of_later_ones_is_still_listed() {
+    // Setup
+    const SINCE: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    let github_pull = |number: u64, closed: &str, updated: &str| {
+        format!(
+            r#"{{"number":{number},"title":"t","head":{{"ref":"h"}},"base":{{"ref":"main"}},"closed_at":"{closed}","updated_at":"{updated}"}}"#
+        )
+    };
+    let later = github_pull(8, "2026-01-03T00:00:00Z", "2026-01-03T00:00:00Z");
+    let missed = github_pull(7, "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z");
+    let before = github_pull(6, "2025-12-30T00:00:00Z", "2025-12-31T00:00:00Z");
+    let github_forge = serving_two_pages(list_of(100, &later), format!("[{missed},{}]", vec![before; 99].join(",")));
+    let merge_request = |iid: u64, state: &str| {
+        format!(
+            r#"{{"iid":{iid},"title":"t","state":"{state}","source_branch":"h","target_branch":"main","closed_at":"2026-01-02T00:00:00Z"}}"#
+        )
+    };
+    let gitlab_forge =
+        serving_two_pages(list_of(100, &merge_request(8, "opened")), format!("[{}]", merge_request(7, "closed")));
+    let github_url = github_forge.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &github_url, format!("{github_url}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", gitlab_forge.base_url()), "tok");
+
+    // Execute
+    let on_github = github.list_closed_pull_requests(SINCE).expect("closed on GitHub");
+    let on_gitlab = gitlab.list_closed_pull_requests(SINCE).expect("closed on GitLab");
+
+    // Assert
+    assert_eq!(on_github.iter().filter(|pr| pr.number == 7).count(), 1);
+    assert!(on_github.iter().all(|pr| pr.number != 6));
+    assert_eq!(on_gitlab.iter().map(|pr| pr.number).collect::<Vec<_>>(), [7]);
+    assert_eq!(github_forge.requests().len(), 2, "GitHub is asked for no page past the first older pull request");
+}
+
+#[test]
+fn github_lists_every_pull_request_that_closed_in_the_second_of_the_cursor_across_pages() {
+    // Setup
+    const SINCE: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    let closed_at_the_cursor = |number: u64| {
+        format!(
+            r#"{{"number":{number},"title":"t","head":{{"ref":"h"}},"base":{{"ref":"main"}},"closed_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}}"#
+        )
+    };
+    let forge = serving_two_pages(list_of(100, &closed_at_the_cursor(8)), list_of(1, &closed_at_the_cursor(7)));
+    let url = forge.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &url, format!("{url}/graphql"), "tok");
+
+    // Execute
+    let closed = github.list_closed_pull_requests(SINCE).expect("closed");
+
+    // Assert
+    assert!(closed.iter().any(|pr| pr.number == 7), "the second page is read");
+}

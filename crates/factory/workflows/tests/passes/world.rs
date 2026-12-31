@@ -84,7 +84,7 @@ pub(crate) fn question(agent: &str, asked_at: u64) -> OpenRequest {
 pub(crate) struct Factory {
     pub(crate) config: DaemonConfig,
     pub(crate) app: Project,
-    other: Project,
+    pub(crate) other: Project,
     pub(crate) herdr: Herdr,
     pub(crate) worktrees: Worktrees,
     pub(crate) archons: Archons,
@@ -150,6 +150,11 @@ impl Factory {
             archons: Some(&self.archons),
             machine_templates: None,
         }
+    }
+
+    /// Returns the cursor for closed pull requests that the daemon keeps for `acme/app`.
+    pub(crate) fn closed_prs_cursor(&self) -> Result<Option<u64>> {
+        Ok(self.mirrors.load_project_mirror(&self.app.repo)?.closed_prs_cursor)
     }
 
     pub(crate) fn pass(&self, now: u64) -> Result<PassSummary> {
@@ -393,6 +398,10 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The error every claim answers with, while set.
+    refusal: Mutex<Option<String>>,
+    /// The error that every move to another stage answers with, while set.
+    move_refusal: Mutex<Option<String>>,
     /// The error that every release answers with after it moved the issue, while set.
     pub(crate) release_comment_down: Mutex<Option<String>>,
 }
@@ -429,6 +438,18 @@ impl Tracker {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id.telemetry_number() == number) {
             change(issue);
         }
+    }
+
+    pub(crate) fn refuse_moves(&self, error: Option<&str>) {
+        *lock(&self.move_refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn refuse_claims(&self, error: Option<&str>) {
+        *lock(&self.refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn stage(&self, number: u64) -> Option<Stage> {
+        lock(&self.issues).iter().find(|issue| issue.issue_id == IssueId::GitLab(number)).map(|issue| issue.stage)
     }
 
     pub(crate) fn remove(&self, number: u64) {
@@ -504,7 +525,10 @@ impl IssueTracker for Tracker {
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         wrote(&self.writes, "claim_issue");
-        self.set_stage(id, Stage::InProgress)
+        match &*lock(&self.refusal) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => self.set_stage(id, Stage::InProgress),
+        }
     }
     fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         wrote(&self.writes, &format!("mark_ready {id}: {}", note.unwrap_or("no note")));
@@ -533,6 +557,9 @@ impl IssueTracker for Tracker {
         unused_write(&self.writes, "close_as_solved")
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        if let Some(error) = &*lock(&self.move_refusal) {
+            return Err(Error::Tracker(error.clone()));
+        }
         wrote(&self.writes, "set_stage");
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
@@ -981,6 +1008,8 @@ pub(crate) struct Herdr {
     resume_failure: Mutex<Option<(NotResumedCause, String)>>,
     /// Why every launch is refused, if it is.
     launch_refusal: Mutex<Option<String>>,
+    /// Why no new agent starts in time, while set.
+    start_timeout: Mutex<Option<String>>,
     journal: Journal,
 }
 
@@ -1079,6 +1108,11 @@ impl Herdr {
         *lock(&self.launch_refusal) = Some(reason.to_owned());
     }
 
+    /// Starts no new agent in time, with `reason` as the text of the timeout, or starts them again.
+    pub(crate) fn hang_at_start(&self, reason: Option<&str>) {
+        *lock(&self.start_timeout) = reason.map(str::to_owned);
+    }
+
     /// Refuses to resume any session, because of `cause` and with `reason` as its text.
     pub(crate) fn refuse_resumes(&self, cause: NotResumedCause, reason: &str) {
         *lock(&self.resume_failure) = Some((cause, reason.to_owned()));
@@ -1147,6 +1181,9 @@ impl HarnessLauncher for Herdr {
         if let Some((cause, reason)) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
             return Ok(LaunchOutcome::NotResumed { reason, cause });
         }
+        if let Some(reason) = lock(&self.start_timeout).clone() {
+            return Ok(LaunchOutcome::NotStarted { reason });
+        }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -1157,7 +1194,7 @@ impl HarnessLauncher for Herdr {
         let opened =
             self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
         Ok(match lock(&self.launch_refusal).clone() {
-            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            Some(reason) => LaunchOutcome::RateLimited { reason },
             None => opened,
         })
     }

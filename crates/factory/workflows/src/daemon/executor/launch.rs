@@ -21,7 +21,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
-    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork, StallOutcome,
+    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RepoId, RunWork, StallOutcome,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -142,15 +142,24 @@ impl Executor<'_> {
         {
             self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: &role })?;
         }
+        if overlay.harnesses_not_starting.contains(&spec.harness) {
+            // A harness that hangs uses up its whole start timeout, so try it once in each pass.
+            let error = Error::Config(format!("{} did not start an earlier agent of this pass in time", spec.harness));
+            return Err(Failure { call: "launch agent", error });
+        }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
-            LaunchOutcome::RateLimited { reason, cause } => {
+            LaunchOutcome::RateLimited { reason } => {
                 if matches!(launch, LaunchIntent::Replace(_)) {
                     self.close_refused(&spec.name)?;
                 }
-                return self.cool_down(&spec.harness, &reason, cause, overlay, summary);
+                return self.cool_down(&spec.harness, &reason, overlay, summary);
+            }
+            LaunchOutcome::NotStarted { reason } => {
+                overlay.fail_start(&spec.harness);
+                return Err(Failure { call: "launch agent", error: Error::Config(reason) });
             }
             LaunchOutcome::NotResumed { reason, cause } => {
                 return self.follow_failed_resume(launch, &reason, cause, overlay);
@@ -555,7 +564,6 @@ impl Executor<'_> {
         &self,
         harness: &str,
         reason: &str,
-        cause: RefusalCause,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
@@ -563,7 +571,7 @@ impl Executor<'_> {
         let cooled = self.deps.runtime_state.set_harness_cooldown(harness, cooldown_ends_at);
         attempt("record harness cooldown", cooled)?;
         overlay.cool_down(harness, cooldown_ends_at);
-        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason, cause })?;
+        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
     }

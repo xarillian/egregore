@@ -34,6 +34,8 @@ A pass reads at most the newest 2,000 events, not counting feed impressions, and
 | Usually answers within 30 minutes | `recency_weight` up and `recency_half_life_secs` down |
 | Usually answers after 4 hours | `recency_half_life_secs` up |
 
+An answer's delay runs from the newest post or message by someone other than the operator that came before the answer. Only the first open or reply after that post or message counts, so a note that the operator adds later is not a late answer.
+
 An event scores a board, an author, or an urgency as follows. The operator welcomes a thread when an event on it scores above zero.
 
 | Event | Score |
