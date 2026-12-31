@@ -10,13 +10,11 @@ use crate::runner::{Invocation, Result, Runner, read};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subsystem {
     Foundation,
-    FoundationStyle,
     Harness,
     Oneironautics,
     Swarm,
     Divining,
     Factory,
-    Interface,
     Client,
     Ui,
     Egregore,
@@ -28,13 +26,11 @@ fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Subsystem {
     let rel = manifest_path.strip_prefix(workspace_root).unwrap_or(manifest_path);
     let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
     match parts.as_slice() {
-        ["crates", "foundation", "style", ..] => Subsystem::FoundationStyle,
         ["crates", "config" | "foundation", ..] => Subsystem::Foundation,
         ["crates", "harness", ..] => Subsystem::Harness,
         ["crates", "swarm", ..] => Subsystem::Swarm,
         ["crates", "divining", ..] => Subsystem::Divining,
         ["crates", "factory", ..] => Subsystem::Factory,
-        ["crates", "interface", ..] => Subsystem::Interface,
         ["crates", "client", ..] => Subsystem::Client,
         ["ui", ..] => Subsystem::Ui,
         ["crates", "egregore" | "integration", ..] => Subsystem::Egregore,
@@ -181,13 +177,11 @@ const fn edge_allowed(from: Subsystem, to: Subsystem) -> bool {
         // `cargo xtask setup` must compile on a machine without `capnp`, which `egregore-contracts` needs.
         Subsystem::Xtask => false,
         Subsystem::Foundation => matches!(to, Subsystem::Foundation),
-        Subsystem::FoundationStyle => matches!(to, Subsystem::Foundation | Subsystem::FoundationStyle),
         Subsystem::Harness => matches!(to, Subsystem::Foundation | Subsystem::Harness),
         Subsystem::Oneironautics => matches!(to, Subsystem::Foundation | Subsystem::Harness | Subsystem::Oneironautics),
         Subsystem::Swarm => matches!(to, Subsystem::Foundation | Subsystem::Harness | Subsystem::Swarm),
         Subsystem::Divining => matches!(to, Subsystem::Foundation | Subsystem::Divining),
         Subsystem::Factory => matches!(to, Subsystem::Foundation | Subsystem::Factory),
-        Subsystem::Interface => matches!(to, Subsystem::Foundation | Subsystem::FoundationStyle | Subsystem::Interface),
         // The SQLite rule of `path_to_sqlite` rejects the store and server crates of `divining` and `swarm`.
         Subsystem::Client => {
             matches!(to, Subsystem::Foundation | Subsystem::Divining | Subsystem::Swarm | Subsystem::Client)
@@ -241,7 +235,6 @@ mod tests {
         let json = metadata(
             &[
                 pkg("egregore-contracts", "crates/foundation/contracts/Cargo.toml", ""),
-                pkg("egregore-style", "crates/foundation/style/Cargo.toml", &dep("egregore-contracts")),
                 pkg("egregore-test-support", "crates/foundation/test-support/Cargo.toml", ""),
                 pkg("egregore-harness-core", "crates/harness/core/Cargo.toml", &dep("egregore-contracts")),
                 pkg(
@@ -256,7 +249,6 @@ mod tests {
                 ),
                 pkg("egregore-factory-rules", "crates/factory/rules/Cargo.toml", &dep("egregore-contracts")),
                 pkg("egregore-divining-domain", "crates/divining/domain/Cargo.toml", &dep("egregore-contracts")),
-                pkg("egregore-interface", "crates/interface/Cargo.toml", &dep("egregore-style")),
                 pkg("oneironautics", "oneironautics/Cargo.toml", &dep("egregore-harness-core")),
             ]
             .join(","),
@@ -274,8 +266,7 @@ mod tests {
         // Setup
         let json = metadata(
             &[
-                pkg("egregore-contracts", "crates/foundation/contracts/Cargo.toml", &dep("egregore-style")),
-                pkg("egregore-style", "crates/foundation/style/Cargo.toml", ""),
+                pkg("egregore-contracts", "crates/foundation/contracts/Cargo.toml", &dep("egregore-factory-rules")),
                 pkg("egregore-harness-core", "crates/harness/core/Cargo.toml", ""),
                 pkg(
                     "egregore-swarm-runtime",
@@ -284,7 +275,6 @@ mod tests {
                 ),
                 pkg("egregore-factory-rules", "crates/factory/rules/Cargo.toml", &dep("egregore-harness-core")),
                 pkg("egregore-divining-domain", "crates/divining/domain/Cargo.toml", &dep("egregore-harness-core")),
-                pkg("egregore-interface", "crates/interface/Cargo.toml", &dep("egregore-factory-rules")),
             ]
             .join(","),
         );
@@ -305,10 +295,6 @@ mod tests {
         );
         assert!(
             violations.iter().any(|v| v.contains("egregore-divining-domain") && v.contains("egregore-harness-core")),
-            "{violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("egregore-interface") && v.contains("egregore-factory-rules")),
             "{violations:?}"
         );
     }

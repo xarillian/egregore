@@ -9,7 +9,7 @@ use egregore_contracts::keys::{KeySource, Password, PasswordManager, Unlocking};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::secrets::{Secret, SecretsFile};
 use egregore_swarm_runtime::secrets::{
-    LockedManager, Resolved, SecretTools, SecretValues, Terminal, UnlockFailure, Unread, WhyUnread, locked_managers,
+    LockedManager, Resolved, SecretTools, SecretValues, UnlockFailure, Unread, WhyUnread, locked_managers,
     read_secrets_file, resolve_file, unlock,
 };
 
@@ -113,29 +113,17 @@ impl HeldSecrets {
             .map_or_else(Vec::new, |file| locked_managers(file, &self.to_read(&held, file, needs), &self.tools))
     }
 
-    /// Reads what `needs` name from the password managers, asking `question` on `terminal` before one that has to be
-    /// unlocked starts. Returns a warning for each that failed. One that the operator skips gives no warning.
-    pub(crate) fn read(
-        &self,
-        needs: &[SecretNeed],
-        terminal: Terminal,
-        question: impl Fn(&LockedManager) -> String,
-    ) -> Vec<String> {
-        let _changing = self.change();
-        let mut held = (*self.held.current()).clone();
-        let Some(file) = held.file.clone() else {
-            return Vec::new();
-        };
-        let wanted = self.to_read(&held, &file, needs);
-        if wanted.is_empty() {
-            return held.unread.iter().filter_map(Unread::failure).collect();
+    /// Reads what `needs` name from the password managers that ask nobody. Returns a warning for each password manager
+    /// that failed since the start.
+    pub(crate) fn read(&self, needs: &[SecretNeed]) -> Vec<String> {
+        let changing = self.change();
+        let mut next = (*self.held.current()).clone();
+        let is_read = changing.read_unattended(&mut next, needs);
+        let failures = next.unread.iter().filter_map(Unread::failure).collect();
+        if is_read {
+            next.revision += 1;
+            self.held.replace(next);
         }
-        let tools = SecretTools { terminal, ..self.tools.clone() };
-        let resolved = resolve_file(&file, &wanted, &tools, question);
-        held.revision += 1;
-        held.take(resolved);
-        let failures = held.unread.iter().filter_map(Unread::failure).collect();
-        self.held.replace(held);
         failures
     }
 
@@ -276,7 +264,7 @@ impl Changing<'_> {
         if wanted.is_empty() {
             return false;
         }
-        let resolved = resolve_file(&file, &wanted, &self.secrets.tools, |locked| locked.manager.to_string());
+        let resolved = resolve_file(&file, &wanted, &self.secrets.tools);
         next.take(resolved);
         true
     }
@@ -293,7 +281,7 @@ impl Held {
         };
         let written: Vec<Secret> =
             file.entries().filter(|(_, source)| source.manager().is_none()).map(|(secret, _)| secret).collect();
-        next.values.absorb(resolve_file(&file, &written, tools, |locked| locked.manager.to_string()).values);
+        next.values.absorb(resolve_file(&file, &written, tools).values);
         let stayed = |secret: Secret| {
             let before = self.file.as_ref().and_then(|before| before.source(secret));
             before.is_some() && before == file.source(secret)
@@ -351,7 +339,7 @@ mod tests {
     use egregore_contracts::keys::{Password, PasswordManager, Unlocking};
     use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::Secret;
-    use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools, Terminal, WhyUnread};
+    use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools, WhyUnread};
     use egregore_test_support::{temp_socket_dir, write_executable};
     use proptest::prelude::*;
 
@@ -388,7 +376,6 @@ mod tests {
                 keyring: Keyring::Absent,
                 session: session.map(str::to_owned),
                 op_sign_in: OpSignIn::Operator,
-                terminal: Terminal::Absent,
             };
             let environment = |secret| set.contains(&secret).then(|| "from-environment".to_owned());
             HeldSecrets::open(self.0.join("secrets.env"), tools, Box::new(environment)).expect("readable")
@@ -418,7 +405,7 @@ mod tests {
 
         // Execute
         let secrets = home.hold(None, &[]);
-        let warnings = secrets.read(&needs, Terminal::Absent, |locked| locked.manager.to_string());
+        let warnings = secrets.read(&needs);
 
         // Assert
         assert_eq!(secrets.value(Secret::GitLabToken).as_deref(), Some("glpat-x"));
@@ -536,7 +523,7 @@ mod tests {
         let (at_start, in_window) = (home.hold(Some("s3"), &[]), home.hold(None, &[]));
 
         // Execute
-        let warnings = at_start.read(&needs, Terminal::Absent, |locked| locked.manager.to_string());
+        let warnings = at_start.read(&needs);
         let unlocked = in_window.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
 
         // Assert

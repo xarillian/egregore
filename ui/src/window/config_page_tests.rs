@@ -19,7 +19,7 @@ default_branch = \"trunk\" # not main
 # Small changes only.
 max_diff_lines = 200
 
-[pickup]
+[queue]
 unfiltered = true
 ";
 const PAGE_RULE: &str = "\
@@ -119,7 +119,7 @@ impl<'a> ConfigPage<'a> {
             this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
             this.documents.get_mut("").unwrap().available = true;
             let folder = Some(folder.to_str().unwrap().into());
-            let made = this.new_space("", folder, None, super::Program::Alone(vec!["sh".into()]), None, super::TabSelection::Select, window);
+            let made = this.new_space("", folder, None, super::Program { argv: None, task: None }, None, super::TabSelection::Select, window);
             this.publish(cx);
             made.unwrap()["space"].clone()
         });
@@ -611,14 +611,14 @@ fn config_page_warns_about_the_filter(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let mut page = ConfigPage::open(cx, "app");
-    let is_warned = page.text().contains("[pickup]");
+    let is_warned = page.text().contains("[queue]");
 
     // Execute
-    let without = PAGE_MANIFEST.replace("[pickup]\nunfiltered = true\n", "");
+    let without = PAGE_MANIFEST.replace("[queue]\nunfiltered = true\n", "");
     std::fs::write(config_home().join("app/.agents/egregore.toml"), without).unwrap();
 
     // Assert
-    page.shows("[pickup]");
+    page.shows("[queue]");
     assert!(!is_warned);
 }
 
@@ -869,14 +869,24 @@ fn config_page_gives_skills(cx: &mut gpui::TestAppContext) {
     page.press("set-acme/app-agents.implementation.user_mcp_servers-save");
     page.shows("figma");
     page.go("acme/app", "skills");
-    page.shows("From Global");
+    page.press("tick-skills-Yours-workstation-implementation");
+    page.press("tick-skills-Yours-workstation-spec");
     page.save();
 
     // Assert
     let machine = page_file("egregore/config.toml");
     assert!(machine.contains("[agents.spec]\nskills = [\"~/.claude/skills/workstation\"]"), "{machine}");
     assert!(machine.contains("[agents.aeon]\ncommands = [\"~/.claude/commands/mend.md\"]"), "{machine}");
+    assert!(
+        machine.contains("[projects.\"acme/app\".agents.implementation]\nskills = [\"~/.claude/skills/workstation\"]"),
+        "{machine}"
+    );
+    assert!(
+        machine.contains("[projects.\"acme/app\".agents.spec]\nexclude_skills = [\"~/.claude/skills/workstation\"]"),
+        "a project can leave out what Global gives: {machine}"
+    );
     let manifest = page_file("app/.agents/egregore.toml");
+    assert!(!manifest.contains("workstation"), "{manifest}");
     assert!(manifest.contains("[agents.implementation.mcp_servers.figma]\nurl = \"https://example.com/mcp\""), "{manifest}");
 }
 

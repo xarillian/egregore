@@ -525,8 +525,8 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["approvePullRequest", { "id": "pr-12", "revision": "1" }],
         ["sendBackPullRequest", { "id": "pr-12", "revision": "1" }],
         ["issuesOutsideQueue", ""],
-        ["pickupChoices", "acme/app"],
-        ["countPassingPickup", "acme/app", { "labels": ["agent"] }],
+        ["queueChoices", "acme/app"],
+        ["countPassingFilter", "acme/app", { "labels": ["agent"] }],
     ] }));
     let acted = acted(cx, 25);
 
@@ -534,7 +534,7 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
     assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
     assert_eq!(metrics_queries(&daemon), Vec::<String>::new());
-    assert_eq!(pickup_questions(&daemon), Vec::<String>::new());
+    assert_eq!(queue_questions(&daemon), Vec::<String>::new());
 }
 
 #[test]
@@ -1383,15 +1383,15 @@ fn pause_beside_query(cx: &mut gpui::TestAppContext) {
     assert_eq!(changes(&daemon), ["change_polling Paused"]);
 }
 
-/// Returns the questions about a pickup filter that reached the daemon.
-fn pickup_questions(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
-    let is_question = |asked: &&String| asked.starts_with("pickup_choices ") || asked.starts_with("count_passing ");
+/// Returns the questions about a queue filter that reached the daemon.
+fn queue_questions(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<String> {
+    let is_question = |asked: &&String| asked.starts_with("queue_choices ") || asked.starts_with("count_passing ");
     daemon.answers().asked.iter().filter(is_question).cloned().collect()
 }
 
 /// Asks what a filter of `acme/app` can hold, and how many issues pass `labels = ["agent"]`.
 fn ask_about_a_filter() -> serde_json::Value {
-    serde_json::json!([["pickupChoices", "acme/app"], ["countPassingPickup", "acme/app", { "labels": ["agent"] }]])
+    serde_json::json!([["queueChoices", "acme/app"], ["countPassingFilter", "acme/app", { "labels": ["agent"] }]])
 }
 
 #[test]
@@ -1407,16 +1407,16 @@ fn mod_asks_about_a_filter(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let daemon = daemon_with(&[]);
-    let choices = egregore_client::PickupChoices {
+    let choices = egregore_client::QueueChoices {
         open: 2,
         labels: vec!["agent".into()],
         creators: vec!["bob".into()],
         statuses: vec!["Todo".into()],
     };
-    daemon.answers().pickup_choices = Some(choices);
-    daemon.answers().passing_pickup = [Ok(1), Err("[pickup] sets no filter".to_owned())].into();
+    daemon.answers().queue_choices = Some(choices);
+    daemon.answers().passing_filter = [Ok(1), Err("[queue] sets no filter".to_owned())].into();
     let mut calls = ask_about_a_filter();
-    calls.as_array_mut().unwrap().push(json!(["countPassingPickup", "acme/app", {}]));
+    calls.as_array_mut().unwrap().push(json!(["countPassingFilter", "acme/app", {}]));
 
     // Execute
     let (_view, cx) = open_action_probe(cx, calls);
@@ -1425,13 +1425,13 @@ fn mod_asks_about_a_filter(cx: &mut gpui::TestAppContext) {
     // Assert
     let choices = json!({ "open": 2, "labels": ["agent"], "creators": ["bob"], "statuses": ["Todo"] });
     assert_eq!(acted[..2], [json!({ "value": choices }), json!({ "value": 1 })]);
-    assert!(acted[2]["error"].as_str().unwrap().ends_with("[pickup] sets no filter"), "{acted:?}");
+    assert!(acted[2]["error"].as_str().unwrap().ends_with("[queue] sets no filter"), "{acted:?}");
     let asked = [
-        "pickup_choices acme/app",
+        "queue_choices acme/app",
         r#"count_passing acme/app {"labels":["agent"]}"#,
         "count_passing acme/app {}",
     ];
-    assert_eq!(pickup_questions(&daemon), asked);
+    assert_eq!(queue_questions(&daemon), asked);
 }
 
 #[test]
@@ -1455,7 +1455,7 @@ fn check_asks_about_a_filter(cx: &mut gpui::TestAppContext) {
     // Assert
     let refused = "A check reads nothing from the daemon.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(refused)), "{acted:?}");
-    assert_eq!(pickup_questions(&daemon), Vec::<String>::new());
+    assert_eq!(queue_questions(&daemon), Vec::<String>::new());
 }
 
 #[test]

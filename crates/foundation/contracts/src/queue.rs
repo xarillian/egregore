@@ -1,13 +1,13 @@
-//! What the open issues of a project offer its `[pickup]` filter.
+//! What the open issues of a project offer its `[queue]` filter.
 
 use std::time::Duration;
 
 /// How long the daemon lets the tracker take to answer one question about a filter.
-pub const PICKUP_TIME_LIMIT: Duration = Duration::from_secs(30);
+pub const QUEUE_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// The open issues of a project, and the values that a filter can select them by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PickupChoices {
+pub struct QueueChoices {
     /// How many issues are open, whether or not they pass the filter.
     pub open: u32,
     /// The labels of the open issues, sorted, each once.

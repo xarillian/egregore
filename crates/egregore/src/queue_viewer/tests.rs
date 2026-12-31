@@ -3,15 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use egregore_contracts::pickup::PickupChoices;
-use egregore_contracts::wire::pickup::read_choices;
+use egregore_contracts::queue::QueueChoices;
+use egregore_contracts::wire::queue::read_choices;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_test_support::git::TempRepo;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use serde_json::{Value, json};
 
-use super::{PickupSources, PickupViewerServer};
+use super::{QueueSources, QueueViewerServer};
 use crate::live_machine::Live;
 
 /// Two open issues: #1 with the label `agent`, and #2 with `later`.
@@ -39,25 +39,25 @@ fn github(request: &RecordedRequest) -> MockResponse {
 /// A viewer over the checkout of acme/app, whose tracker is a fake GitHub.
 struct Office {
     app: TempRepo,
-    viewer: super::fc::pickup_viewer::Client,
+    viewer: super::fc::queue_viewer::Client,
     _github: MockHttpServer,
 }
 
 impl Office {
     fn with(manifest: &str, answer: fn(&RecordedRequest) -> MockResponse, time_limit: Duration) -> Self {
-        let app = TempRepo::new("pickup-viewer").expect("checkout");
+        let app = TempRepo::new("queue-viewer").expect("checkout");
         app.write(".agents/egregore.toml", manifest).expect("manifest");
         let github = MockHttpServer::with_handler(answer).expect("server");
         let url = github.base_url();
         let machine = format!("[projects.\"acme/app\"]\npath = {:?}\n", app.path);
-        let sources = PickupSources {
+        let sources = QueueSources {
             config: Live::new(DaemonConfig::parse(&machine).expect("machine config")),
             connect_tracker: Arc::new(move |repo, config, _| {
                 let github = GitHubAdapter::with_urls(repo.clone(), &url, format!("{url}/graphql"), "tok");
-                Ok(Box::new(github.with_pickup(config.pickup_filter(), "austin")))
+                Ok(Box::new(github.with_queue(config.queue_filter(), "austin")))
             }),
         };
-        let viewer = capnp_rpc::new_client(PickupViewerServer { sources, time_limit });
+        let viewer = capnp_rpc::new_client(QueueViewerServer { sources, time_limit });
         Self { app, viewer, _github: github }
     }
 
@@ -69,15 +69,15 @@ impl Office {
         self.app.path.join(".agents/egregore.toml")
     }
 
-    async fn count(&self, project: &str, pickup: &str) -> Result<u32, String> {
+    async fn count(&self, project: &str, queue: &str) -> Result<u32, String> {
         let mut request = self.viewer.count_passing_request();
         request.get().set_project(project);
-        request.get().set_pickup(pickup);
+        request.get().set_queue(queue);
         let answer = request.send().promise.await.map_err(|err| err.to_string())?;
         Ok(answer.get().expect("results").get_issues())
     }
 
-    async fn choices(&self, project: &str) -> Result<PickupChoices, String> {
+    async fn choices(&self, project: &str) -> Result<QueueChoices, String> {
         let mut request = self.viewer.choices_request();
         request.get().set_project(project);
         let answer = request.send().promise.await.map_err(|err| err.to_string())?;
@@ -89,7 +89,7 @@ impl Office {
 #[tokio::test]
 async fn the_count_follows_the_drafted_table_and_leaves_the_manifest_as_it_is() {
     // Setup
-    let manifest = "# What agents take\n[pickup]\nlabels = [\"agent\"]\n";
+    let manifest = "# What agents take\n[queue]\nlabels = [\"agent\"]\n";
     let office = Office::open(manifest);
 
     // Execute
@@ -130,7 +130,7 @@ async fn an_unknown_project_and_an_invalid_table_are_refused_with_the_reason() {
 
     // Assert
     assert!(unknown.contains("unknown project `acme/gone`"), "{unknown}");
-    assert!(empty.contains("[pickup] sets no filter"), "{empty}");
+    assert!(empty.contains("[queue] sets no filter"), "{empty}");
     assert!(text.contains("is not JSON"), "{text}");
 }
 

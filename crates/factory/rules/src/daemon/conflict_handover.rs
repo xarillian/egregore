@@ -290,7 +290,7 @@ default_effort = \"high\"
     fn a_hand_opened_conflicting_pull_request_in_the_filter_launches_an_agent_that_opens_a_worktree() {
         // Setup
         let hand_opened = ProjectWorld {
-            pickup_issues: Observed::Fresh(BTreeSet::from([IssueId::GitHub(7)])),
+            queue_issues: Observed::Fresh(BTreeSet::from([IssueId::GitHub(7)])),
             worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(Vec::new()),
             ..project(conflicting())

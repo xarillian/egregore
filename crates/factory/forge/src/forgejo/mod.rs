@@ -20,8 +20,8 @@ use serde::de::DeserializeOwned;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::{IssueId, RepoId, TrackedIssue};
+use egregore_factory_rules::queue::QueueFilter;
 
 use crate::http::{TransportResult as _, encode_path_segment};
 use crate::updated_issue::UpdatedIssue;
@@ -43,7 +43,7 @@ pub struct ForgejoAdapter {
     web_base_url: String,
     token: String,
     agent: ureq::Agent,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     label_ids: Mutex<BTreeMap<String, u64>>,
     labels: LabelNames,
@@ -57,7 +57,7 @@ impl fmt::Debug for ForgejoAdapter {
             .field("repo", &self.repo)
             .field("api_base_url", &self.api_base_url)
             .field("token", &"[REDACTED]")
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish()
     }
@@ -76,7 +76,7 @@ impl ForgejoAdapter {
             web_base_url,
             token: token.into(),
             agent: crate::http::agent(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             label_ids: Mutex::new(BTreeMap::new()),
             labels: LabelNames::default(),
             user: Mutex::new(None),
@@ -91,10 +91,10 @@ impl ForgejoAdapter {
         self
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` login.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }

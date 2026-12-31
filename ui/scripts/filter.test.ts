@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import {
   assignees, everything, exampleOf, flipped, hasFilter, KEYS, labelsLeft, leftToAdd, matchText, people, shownRows, withAssignee, withKey,
-} from "../defaults/mods/home/pickup.js";
+} from "../defaults/mods/home/conditions.js";
 import { load, schema } from "./test-support";
 
 const keysOf = (conditions: { key: string }[]) => conditions.map(({ key }) => key);
 
-test("the panel edits every setting of a pickup filter and no other", async () => {
-  const settings = [...await schema("manifest")].filter(key => key.startsWith("pickup."));
+test("the panel edits every setting of a queue filter and no other", async () => {
+  const settings = [...await schema("manifest")].filter(key => key.startsWith("queue."));
 
-  expect(KEYS.map(key => `pickup.${key}`).sort()).toEqual(settings.sort());
+  expect(KEYS.map(key => `queue.${key}`).sort()).toEqual(settings.sort());
 });
 
 test("a condition has a row while it is in use, and Priority always has one", () => {
@@ -24,8 +24,8 @@ test("a condition that was just added has a row before it has a value, and leave
 
 test("every condition is either in a row or in the menu", () => {
   for (const tracker of ["github", "linear", "gitlab", "forgejo"]) for (const added of [null, "raw"]) {
-    const pickup = { labels: ["agent"], assignee: ["alice"] };
-    const all = keysOf([...shownRows(pickup, tracker, added), ...leftToAdd(pickup, tracker, added)]);
+    const queue = { labels: ["agent"], assignee: ["alice"] };
+    const all = keysOf([...shownRows(queue, tracker, added), ...leftToAdd(queue, tracker, added)]);
     const taken = KEYS.filter(key => key !== "unfiltered" && (["github", "linear"].includes(tracker) || !["status", "project"].includes(key)));
     expect(all.sort()).toEqual(taken.sort());
   }
@@ -84,9 +84,9 @@ test("a user that the file names stands after the three that can always be picke
 });
 
 test("the labels to add leave out the priorities and those already in the filter", () => {
-  const pickup = { labels: ["agent"], exclude_labels: ["later"] };
+  const queue = { labels: ["agent"], exclude_labels: ["later"] };
 
-  expect(labelsLeft(["agent", "bug", "later", "p1"], pickup, ["p0", "p1"])).toEqual(["bug"]);
+  expect(labelsLeft(["agent", "bug", "later", "p1"], queue, ["p0", "p1"])).toEqual(["bug"]);
 });
 
 // The questions about a filter, each answered when the test says so.
@@ -94,8 +94,8 @@ async function asking() {
   const out: { asked: string; answer: (value: unknown) => void; refuse: (reason: string) => void }[] = [];
   const ask = (asked: string) => new Promise((resolve, reject) => out.push({ asked, answer: resolve, refuse: reason => reject(Error(reason)) }));
   const Matches = await load("home", "matches.js", "Matches", {
-    pickupChoices: (project: string) => ask(`choices ${project}`),
-    countPassingPickup: (project: string, pickup: object) => ask(`count ${project} ${JSON.stringify(pickup)}`),
+    queueChoices: (project: string) => ask(`choices ${project}`),
+    countPassingFilter: (project: string, queue: object) => ask(`count ${project} ${JSON.stringify(queue)}`),
     hasFilter, matchText,
   });
   const cx = { notify() {}, spawn: (work: (cx: unknown) => unknown) => { work(cx); } };

@@ -16,6 +16,9 @@ const NAMED_GENERATED_FILES: usize = 20;
 /// Variables that point git at one repository, whichever folder it runs in. Git sets them for a hook.
 const GIT_LOCATION_VARS: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
+/// The ref in which git records the default branch of `origin`.
+pub const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
+
 /// Returns a git command that acts on the repository at `root`, whatever repository the environment names.
 #[must_use]
 pub fn git_in(root: &Path) -> Command {

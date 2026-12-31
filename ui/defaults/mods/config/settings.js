@@ -34,13 +34,15 @@ function state(v, p, name, called, def, help) {
   return s(called, v.read(p, nested).own ? nested : ["tracker", `${name}_state`], "text", def, { help });
 }
 
-const BACKLOG = (v, p) => p !== null && isLinear(v, p)
-  && state(v, p, "not_ready", "Backlog", "Todo", "The status that egregore gives an issue that is not ready for an agent. The issue stays there until you mark it ready.");
+// Forgejo has no status or label that says so. egregore keeps it on this computer.
+const BACKLOGS = { linear: "Todo", github: "Backlog", gitlab: "egregore:under-specified" };
+const BACKLOG = (v, p) => p !== null && tracker(v, p) in BACKLOGS
+  && state(v, p, "not_ready", "Backlog", BACKLOGS[tracker(v, p)], "The status that egregore gives an issue that is not ready for an agent. The issue stays there until you mark it ready.");
 
 const GENERAL = (v, p) => [
   p !== null && s("Folder", ["projects", p, "path"], "text", null, { on: "computer" }),
   p !== null && s("Simultaneous agents", ["projects", p, "max_concurrent"], "num", null, { on: "computer", none: "No limit", least: 1, help: "The most agents that can work on this project at the same time. Spec, implementation, and repair agents count. The aeon does not, and neither do agents that wait for CI or a review." }),
-  p !== null && s("Target branch", "default_branch", "text", "main", { help: "Agents start from this branch, and their changes merge into it. If you do not set one, egregore uses the repository's default branch." }),
+  p !== null && s("Target branch", "default_branch", "text", null, { hint: "The repository's default branch", help: "Agents start from this branch, and their changes merge into it. If you do not set one, egregore uses the repository's default branch." }),
   s("Code", "forge.kind", "pick", "github", { of: FORGES }),
   forge(v, p) !== "github" && s("Code address", "forge.host", "text"),
   ...(p === null ? [] : [
@@ -248,15 +250,19 @@ const LINTS = (v, p) => [
 ];
 
 function SNAGS(v, p) {
+  const files = v.value(p, ["snags", "file_issues"]) === true;
   const to = v.value(p, ["snags", "target"]) ?? "tracker";
   const names = to === "linear" || to === "tracker" && isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
   // The project's file cannot see the priorities of another repository, so egregore counts in its own list there.
   const nth = n => (to === "github" ? PRIORITIES : names)[Math.min(n, names.length - 1)];
   const of = names.map(name => [name, name]);
+  const post = s("Post snags as issues", "snags.file_issues", "flag", false, { help: "A snag is a problem that an agent reports while it works, such as a broken tool or an outdated document. egregore records every snag on this computer. If this is on, egregore also files each one as an issue." });
+  if (!files) return [post];
   return [
+    post,
     s("Send to", "snags.target", "pick", "tracker", {
       of: [["tracker", "This project"], ["github", "A GitHub repository"], ["linear", "A Linear team"], ["ledger", "Keep here"]],
-      help: `A snag is a problem that an agent reports while it works, such as a broken tool or an outdated document. ${{
+      help: `${{
         tracker: "egregore files each snag as an issue in this project.", github: "egregore files each snag as an issue in a GitHub repository.",
         linear: "egregore files each snag as an issue in a Linear team.", ledger: "egregore records snags on this computer and does not file issues.",
       }[to]}`,
@@ -294,8 +300,6 @@ const DAEMON = v => [
     help: actsAsApp(v) ? "The issues, pull requests, and comments of the daemon and its agents appear under the name of the GitHub App. In Linear, they appear under the name of the Linear app." : "The daemon and its agents use your GitHub and Linear accounts. Their issues, pull requests, and comments appear under your name.",
   }),
   s("Time to undo", "undo_secs", "num", 8, { unit: "s", least: 5, most: 10, help: "The daemon waits this long before it applies an answer that you give in the window, so that you can take it back." }),
-  s("Terminal opens on", "interface.show", "pick", "daemon", { of: [["daemon", "The daemon"], ["aeon", "The aeon"]], help: "What you see first when you run `egregore` in a terminal." }),
-  s("Terminal colors", "interface.interface_mode", "pick", "auto", { of: [["day", "Day"], ["night", "Night"], ["auto", "Like the terminal"]] }),
 ];
 
 // The page draws the keys above these rows.

@@ -1,6 +1,6 @@
 use crate::support;
 use crate::support::TestDaemonLog as DaemonLogWriter;
-use crate::support::pickup_fakes::{self, FakeIssue};
+use crate::support::queue_fakes::{self, FakeIssue};
 use crate::support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -231,7 +231,7 @@ esac
             "  spec: claude 0 of 1 held, from harness pools".to_owned(),
             "  implementation: claude 0 of 1 held, from harness pools".to_owned(),
             "xarillian/app (default branch green)".to_owned(),
-            "  Pickup for xarillian/app: no [pickup] section, so egregore run will not start.".to_owned(),
+            "  Queue for xarillian/app: no [queue] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [sgnd-5a5a5a]: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
@@ -357,7 +357,7 @@ esac
             "  spec: claude 1 of 2 held (t-spec), from harness pools".to_owned(),
             "  implementation: claude 1 of 2 held (t-fix), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
-            "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
+            "  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    pull request #47 in t-fix [spdpc-474747]: claude, default model, working; holds a claude slot"
                 .to_owned(),
@@ -536,7 +536,7 @@ esac
             "  spec: claude 0 of 1 held, from harness pools".to_owned(),
             "  implementation: claude 1 of 1 held (t1), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
-            "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
+            "  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [wrkng-050505]: claude, default model, working; holds a claude slot".to_owned(),
             "    #6 in t6 [wtng-060606]: claude, default model, idle; waits on egregore: review triage; holds no slot"
@@ -555,19 +555,19 @@ esac
     );
 }
 
-/// Collects status for acme/app, whose manifest ends in `pickup`, over a GitHub fake that applies the filter to
+/// Collects status for acme/app, whose manifest ends in `queue`, over a GitHub fake that applies the filter to
 /// `issues`, and returns its lines.
-fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let work = TempRepo::new("status-pickup")?;
+fn status_with_queue(queue: &str, issues: Vec<FakeIssue>) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let work = TempRepo::new("status-queue")?;
     write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-    work.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n{pickup}"))?;
+    work.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n{queue}"))?;
     work.init_git_with_base("main")?;
     create_executable_script(
         &work.path,
         "fake_hc.sh",
         "#!/usr/bin/env sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\n",
     )?;
-    let github = pickup_fakes::github_serving(issues, |req| {
+    let github = queue_fakes::github_serving(issues, |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
             (200, serde_json::json!({ "workflow_runs": [] }).to_string())
@@ -583,7 +583,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
     let manifest = ProjectConfig::load_from_repo(&work.path)?;
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok")
-            .with_pickup(manifest.pickup_filter(), "austin");
+            .with_queue(manifest.queue_filter(), "austin");
     let projects =
         [ProjectHandle { repo, path: work.path.clone(), config: manifest, tracker: &adapter, forge: &adapter }];
     let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
@@ -610,7 +610,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
 }
 
 #[test]
-fn status_counts_the_open_issues_that_pass_the_pickup_filter() {
+fn status_counts_the_open_issues_that_pass_the_queue_filter() {
     let issues = vec![
         FakeIssue::passing(1),
         FakeIssue::passing(2),
@@ -619,17 +619,17 @@ fn status_counts_the_open_issues_that_pass_the_pickup_filter() {
         FakeIssue { status: "Done", ..FakeIssue::passing(5) },
     ];
 
-    let lines = status_with_pickup("[pickup]\nlabels = [\"agent\"]\n", issues).expect("status");
+    let lines = status_with_queue("[queue]\nlabels = [\"agent\"]\n", issues).expect("status");
 
-    assert!(lines.contains(&"  Pickup for acme/app: 2 open issues pass the filter.".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"  Queue for acme/app: 2 open issues pass the filter.".to_owned()), "{lines:?}");
 }
 
 #[test]
-fn status_says_a_project_without_a_pickup_section_will_not_run() {
-    let lines = status_with_pickup("", vec![FakeIssue::passing(1)]).expect("status");
+fn status_says_a_project_without_a_queue_section_will_not_run() {
+    let lines = status_with_queue("", vec![FakeIssue::passing(1)]).expect("status");
 
     assert!(
-        lines.contains(&"  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned()),
+        lines.contains(&"  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned()),
         "{lines:?}"
     );
 }

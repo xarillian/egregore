@@ -44,7 +44,7 @@ pub const fn factory_aeon_watch_prompt() -> &'static str {
     AEON_WATCH_PROMPT
 }
 
-/// Cools down the harness of an aeon resting at its usage limit, and records the limit for the interface.
+/// Cools down the harness of an aeon resting at its usage limit, and records the limit for the window.
 ///
 /// A limit with a reset time is recorded on every pass, so the cooldown comes back after a daemon restart. One without a
 /// reset time is recorded once, since each pass would otherwise put off the end of its default cooldown. The first

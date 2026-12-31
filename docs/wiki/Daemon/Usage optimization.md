@@ -23,7 +23,7 @@ tags: [egregore/daemon]
   daytime_slots = 1
   nighttime_slots = 2
   ```
-- **Dispatch gating:** On GitHub, the daemon triages a Todo issue at pickup and dispatches it only when it passes, so under-specified issues never launch an agent. The red-branch pause stops dispatch to a repository while its default branch CI is failing. The daemon triages only an issue that the dispatch forecast would launch now, so an issue that waits for a slot costs no classifier call, and a failed triage moves the issue to Backlog so no later pass repeats it. GitLab and Linear keep their ready stages, and the daemon dispatches their ready issues as before.
+- **Dispatch gating:** On GitHub, the daemon triages a Todo issue in the queue and dispatches it only when it passes, so under-specified issues never launch an agent. The red-branch pause stops dispatch to a repository while its default branch CI is failing. The daemon triages only an issue that the dispatch forecast would launch now, so an issue that waits for a slot costs no classifier call, and a failed triage moves the issue to Backlog so no later pass repeats it. GitLab and Linear keep their ready stages, and the daemon dispatches their ready issues as before.
 - **Stall windows:** Each harness has `stall_minutes` (default `30`, never `0`), the time its agents may go without the step their stage expects before the [[Stall watch|stall watch]] nudges them, and again after the nudge before it stops them. A stopped agent frees its slot and no longer holds the sleep inhibitor. `max_session_stalls` limits how often one session is resumed after a stop.
 - **Shared build cache:** When `[worktree].shared_target_dir` is enabled, agents copy compiled dependencies between worktrees. See [[Usage optimization#Shared build cache]].
 
@@ -102,8 +102,6 @@ Every 5 seconds, the running daemon reads the memory of the slice. A reading is 
 The hold ends once 60 seconds pass without a reading at the limit. Held work starts at the next pass. A failed reading changes nothing and is logged as a fault.
 
 The daemon log has one line when the limit is reached and one when it ends (see [[Daemon log and console]]), and [[status|`egregore status`]] shows how long the limit has lasted. Resting agents that keep their memory can hold the slice above 90% with no process left to stop. In that case, close an agent to free memory.
-
-`egregore daemon run --once` reads the slice once, before it starts an agent.
 
 ### Memory pressure on one agent
 

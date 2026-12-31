@@ -190,27 +190,28 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn two_repositories_never_share_a_published_name(
-            configured in prop::collection::btree_set("[ab]{1}/(app|web|other)", 0..5),
-            unlisted in prop::collection::btree_set("[ab]{1}/(app|web|other)", 0..5),
-        ) {
-            // Setup
-            let entry = |repo: &String| ProjectEntry {
-                repo: repo.clone(),
-                path: PathBuf::from("/none").join(repo),
-                max_concurrent: None,
-                archons: Vec::new(),
-            };
-            let names = ProjectNames::new(&configured.iter().map(entry).collect::<Vec<_>>());
-            let repos: BTreeSet<&String> = configured.union(&unlisted).collect();
+           #[test]
+           fn two_repositories_never_share_a_published_name(
+               configured in prop::collection::btree_set("[ab]{1}/(app|web|other)", 0..5),
+               unlisted in prop::collection::btree_set("[ab]{1}/(app|web|other)", 0..5),
+           ) {
+               // Setup
+               let entry = |repo: &String| ProjectEntry {
+                   repo: repo.clone(),
+                   path: PathBuf::from("/none").join(repo),
+                   max_concurrent: None,
+                   archons: Vec::new(),
+    agents: egregore_config::environment::AgentsConfig::new(),
+               };
+               let names = ProjectNames::new(&configured.iter().map(entry).collect::<Vec<_>>());
+               let repos: BTreeSet<&String> = configured.union(&unlisted).collect();
 
-            // Execute
-            let mut published: BTreeSet<String> = repos.iter().map(|repo| names.of_repo(repo)).collect();
-            published.insert(names.of_repo("no repository"));
+               // Execute
+               let mut published: BTreeSet<String> = repos.iter().map(|repo| names.of_repo(repo)).collect();
+               published.insert(names.of_repo("no repository"));
 
-            // Assert
-            prop_assert_eq!(published.len(), repos.len() + 1);
-        }
-    }
+               // Assert
+               prop_assert_eq!(published.len(), repos.len() + 1);
+           }
+       }
 }

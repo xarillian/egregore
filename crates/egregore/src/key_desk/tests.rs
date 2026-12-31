@@ -13,7 +13,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::RepoId;
 use egregore_factory_rules::secrets::Secret;
-use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools, Terminal};
+use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools};
 use egregore_test_support::{temp_socket_dir, write_executable};
 use proptest::prelude::*;
 
@@ -100,7 +100,6 @@ esac
             keyring: Keyring::Program(self.0.join("secret-tool")),
             session: None,
             op_sign_in: OpSignIn::Operator,
-            terminal: Terminal::Absent,
         };
         let environment = move |secret: Secret| set.contains(&secret).then(|| value_in("environment", secret));
         let secrets = HeldSecrets::open(self.file(), tools, Box::new(environment)).expect("readable");

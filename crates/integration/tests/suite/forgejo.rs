@@ -299,7 +299,7 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
     .expect("mock forgejo");
     let forge =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
-            .with_pickup(egregore_factory_rules::pickup::PickupFilter::default(), "xarillian");
+            .with_queue(egregore_factory_rules::queue::QueueFilter::default(), "xarillian");
 
     // Execute
     let open = forge.list_open_pull_requests().expect("open pull requests");

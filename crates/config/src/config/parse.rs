@@ -7,10 +7,12 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
+use crate::issue_status::IssueStatus;
 use crate::labels::{LINEAR_PRIORITIES, LabelNames, Priority};
 use crate::migration::{ConfigFile, reject_removed};
-use crate::pickup::{PickupFilter, RawPickupConfig, names};
+use crate::queue::{QueueFilter, RawQueueConfig, names};
 use egregore_contracts::RepoId;
+use egregore_contracts::git::{ORIGIN_HEAD, git_in};
 
 use super::adversarial_review::{RawAdversarialReview, parse_adversarial_review};
 use super::defaults::ManifestDefaults;
@@ -41,8 +43,7 @@ pub(crate) fn defaults_schema(generator: &mut schemars::SchemaGenerator) -> sche
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawProjectConfig {
-    /// Branch that pull requests target and agents branch from.
-    #[schemars(extend("default" = DEFAULT_BRANCH))]
+    /// Branch that pull requests target and agents branch from. Defaults to the default branch that the repository has on its forge.
     default_branch: Option<String>,
     /// Command an agent runs to verify its change before it stops.
     #[schemars(extend("default" = []))]
@@ -81,7 +82,7 @@ struct RawProjectConfig {
     #[serde(default)]
     agents: AgentsConfig,
     /// Which issues the daemon may pick up. `egregore daemon run` refuses a project without it.
-    pickup: Option<RawPickupConfig>,
+    queue: Option<RawQueueConfig>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -119,7 +120,7 @@ struct RawTrackerConfig {
     ready_state: Option<String>,
     /// Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.
     claimed_state: Option<String>,
-    /// Linear state of an issue that failed triage. For Linear, defaults to `Todo`.
+    /// Where an issue that is not ready for an agent waits: a GitHub status, a GitLab label, or a Linear state. Defaults to `Backlog` on GitHub, `egregore:under-specified` on GitLab, and `Todo` on Linear. Forgejo does not read it.
     not_ready_state: Option<String>,
     /// Linear state of a completed or closed issue. For Linear, defaults to `Done`.
     closed_state: Option<String>,
@@ -275,7 +276,10 @@ struct RawTriageConfig {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawSnagsConfig {
-    /// Where snags go.
+    /// Files each snag that an agent reports as an issue. While it is off, egregore records snags on this computer only.
+    #[schemars(extend("default" = false))]
+    file_issues: Option<bool>,
+    /// Where snags go while `file_issues` is on.
     #[schemars(extend("default" = "tracker"))]
     target: Option<RawSnagTargetKind>,
     /// GitHub repository, as `owner/repo`, that snags go to when `target` is `github`.
@@ -352,14 +356,20 @@ impl ProjectConfig {
         }
     }
 
-    /// Parses as [`Self::layered`] does, and leaves review triage in CI when the checkout at `repo_path` holds a review
-    /// workflow and its manifest does not say where triage runs.
+    /// Parses as [`Self::layered`] does. Takes a branch that the manifest does not name from what the checkout at
+    /// `repo_path` recorded of its forge, and leaves review triage in CI when the checkout holds a review workflow and its
+    /// manifest does not say where triage runs.
     fn layered_in(repo_path: &Path, toml_str: &str, defaults: &ManifestDefaults) -> Result<Self> {
         let mut config = Self::layered(toml_str, defaults)?;
         let own: RawProjectConfig = toml::from_str(toml_str).map_err(|err| invalid_manifest(&err))?;
         let own_runs = own.review.and_then(|review| review.runs);
         if own_runs.is_none() && config.forge.kind.has_review_workflow(repo_path)? {
             config.review.runs = ReviewRuns::Ci;
+        }
+        if config.branch_source == BranchSource::Forge
+            && let Some(recorded) = recorded_default_branch(repo_path)?
+        {
+            config.default_branch = recorded;
         }
         Ok(config)
     }
@@ -413,7 +423,10 @@ impl ProjectConfig {
             }
         }
 
-        let default_branch = raw.default_branch.unwrap_or_else(|| DEFAULT_BRANCH.to_owned());
+        let (default_branch, branch_source) = match raw.default_branch {
+            Some(branch) => (branch, BranchSource::Manifest),
+            None => (DEFAULT_BRANCH.to_owned(), BranchSource::Forge),
+        };
         if default_branch.trim().is_empty() {
             return Err(Error::Config("default_branch must not be empty".to_owned()));
         }
@@ -452,10 +465,11 @@ impl ProjectConfig {
                 FinishedIssues::Blocking
             },
         };
-        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind, &labels)).transpose()?;
+        let queue = raw.queue.map(|p| QueueFilter::parse(p, tracker.kind, &labels)).transpose()?;
 
         Ok(Self {
             default_branch,
+            branch_source,
             verify_cmd,
             review_rules_cmd: raw.review_rules_cmd,
             guard_cmd: raw.guard_cmd,
@@ -473,27 +487,27 @@ impl ProjectConfig {
             graph,
             agents: raw.agents,
             labels,
-            pickup,
+            queue,
         })
     }
 
-    /// Returns the `[pickup]` filter, or the default (the credentials' user, the maintainer, or nobody) when the
+    /// Returns the `[queue]` filter, or the default (the credentials' user, the maintainer, or nobody) when the
     /// manifest has none, so commands other than `run` still leave other people's issues alone.
     #[must_use]
-    pub fn pickup_filter(&self) -> PickupFilter {
-        self.pickup.clone().unwrap_or_default()
+    pub fn queue_filter(&self) -> QueueFilter {
+        self.queue.clone().unwrap_or_default()
     }
 
-    /// Returns this config with `pickup` in place of its `[pickup]` table, checked as the manifest's own is.
+    /// Returns this config with `queue` in place of its `[queue]` table, checked as the manifest's own is.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `pickup` is no `[pickup]` table, or one that the manifest could not hold.
-    pub fn with_pickup(self, pickup: serde_json::Value) -> Result<Self> {
-        let raw: RawPickupConfig =
-            serde_json::from_value(pickup).map_err(|err| Error::Config(format!("invalid [pickup]: {err}")))?;
-        let filter = PickupFilter::parse(raw, self.tracker.kind, &self.labels)?;
-        Ok(Self { pickup: Some(filter), ..self })
+    /// Returns [`Error::Config`] if `queue` is no `[queue]` table, or one that the manifest could not hold.
+    pub fn with_queue(self, queue: serde_json::Value) -> Result<Self> {
+        let raw: RawQueueConfig =
+            serde_json::from_value(queue).map_err(|err| Error::Config(format!("invalid [queue]: {err}")))?;
+        let filter = QueueFilter::parse(raw, self.tracker.kind, &self.labels)?;
+        Ok(Self { queue: Some(filter), ..self })
     }
 }
 
@@ -597,16 +611,17 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     }
     let maintainer = trimmed_name(t.maintainer, "tracker.maintainer")?;
     let nested = t.states.unwrap_or_default();
+    let (linear_not_ready, not_ready_state) = match kind {
+        TrackerKind::Linear => (t.not_ready_state, None),
+        TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo => {
+            (None, parse_not_ready_state(kind, t.not_ready_state)?)
+        }
+    };
     let states = LinearStates {
         triage: merge_linear_state(t.triage_state, nested.triage, DEFAULT_LINEAR_TRIAGE_STATE, "triage")?,
         ready: merge_linear_state(t.ready_state, nested.ready, DEFAULT_LINEAR_READY_STATE, "ready")?,
         claimed: merge_linear_state(t.claimed_state, nested.claimed, DEFAULT_LINEAR_CLAIMED_STATE, "claimed")?,
-        not_ready: merge_linear_state(
-            t.not_ready_state,
-            nested.not_ready,
-            DEFAULT_LINEAR_NOT_READY_STATE,
-            "not_ready",
-        )?,
+        not_ready: merge_linear_state(linear_not_ready, nested.not_ready, DEFAULT_LINEAR_NOT_READY_STATE, "not_ready")?,
         closed: merge_linear_state(t.closed_state, nested.closed, DEFAULT_LINEAR_CLOSED_STATE, "closed")?,
     };
     let names = [&states.triage, &states.ready, &states.claimed, &states.not_ready, &states.closed];
@@ -617,7 +632,23 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
 
-    Ok(TrackerConfig { kind, host, team_key, maintainer, states })
+    Ok(TrackerConfig { kind, host, team_key, maintainer, states, not_ready_state })
+}
+
+/// Refuses the name of another step, because an issue sent back would then stay in the queue or count as claimed.
+fn parse_not_ready_state(kind: TrackerKind, name: Option<String>) -> Result<Option<String>> {
+    let Some(name) = trimmed_name(name, "tracker.not_ready_state")? else {
+        return Ok(None);
+    };
+    let holds_another_step = match kind {
+        TrackerKind::GitHub => IssueStatus::from_name(&name).is_some_and(|status| status != IssueStatus::Backlog),
+        TrackerKind::GitLab => Stage::from_labels([name.as_str()]).is_some_and(|stage| stage != Stage::UnderSpecified),
+        TrackerKind::Linear | TrackerKind::Forgejo => false,
+    };
+    if holds_another_step {
+        return Err(Error::Config(format!("tracker.not_ready_state `{name}` already holds another step of an issue")));
+    }
+    Ok(Some(name))
 }
 
 fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {
@@ -748,8 +779,19 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
     })
 }
 
+/// Returns the default branch that git recorded for the `origin` of the checkout at `repo_path`, or `None` when it
+/// recorded none, as in a folder that is no checkout.
+fn recorded_default_branch(repo_path: &Path) -> Result<Option<String>> {
+    let read = git_in(repo_path)
+        .args(["symbolic-ref", "--quiet", ORIGIN_HEAD])
+        .output()
+        .map_err(|err| Error::Git(format!("cannot run git: {err}")))?;
+    let target = String::from_utf8_lossy(&read.stdout);
+    Ok(target.trim().strip_prefix("refs/remotes/origin/").map(str::to_owned))
+}
+
 fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &LabelNames) -> Result<SnagsConfig> {
-    let RawSnagsConfig { target, repo, team_key, project, repair_priority, improvement_priority } =
+    let RawSnagsConfig { file_issues, target, repo, team_key, project, repair_priority, improvement_priority } =
         raw.unwrap_or_default();
     let target = parse_snag_target(target, repo, team_key, project)?;
     let on_linear = match &target {
@@ -770,6 +812,8 @@ fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &Label
         repair: named(repair_priority, "snags.repair_priority")?.unwrap_or(defaults.repair),
         improvement: named(improvement_priority, "snags.improvement_priority")?.unwrap_or(defaults.improvement),
     };
+    // Check the destination of a project that files nothing too, so that turning snags on cannot break its manifest.
+    let target = if file_issues.unwrap_or(false) { target } else { SnagTarget::Ledger };
     Ok(SnagsConfig { target, priorities })
 }
 

@@ -187,7 +187,7 @@ After the pull request is merged or closed, the daemon closes the archon's termi
 - The limit on open pull requests covers `egregore pr open`. An archon that opens one with the forge's own command line tool gets past it, and so can two `egregore pr open` calls at the same moment. Such a pull request still counts, and work on it still reaches the archon, when its branch is one that the daemon made a worktree for.
 - Each archon with a terminal keeps its harness in memory, also while it rests. Close the terminal to free the memory.
 - A worktree without a pull request stays until the operator removes it.
-- An archon can make a worktree by hand in its own `workspace`, since the `.git` of an allowed project is writable. The sandbox does not protect guarded files there, but review triage holds a change to one. No work on the branch reaches the archon. If the pull request's issue passes `[pickup]`, a failed CI run waits with the condition `checked_out_elsewhere` while that worktree is on the branch, and goes to a servitor after that.
+- An archon can make a worktree by hand in its own `workspace`, since the `.git` of an allowed project is writable. The sandbox does not protect guarded files there, but review triage holds a change to one. No work on the branch reaches the archon. If the pull request's issue passes `[queue]`, a failed CI run waits with the condition `checked_out_elsewhere` while that worktree is on the branch, and goes to a servitor after that.
 
 ## See also
 

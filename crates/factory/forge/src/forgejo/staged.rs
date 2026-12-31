@@ -4,16 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     ClosedIssue, FinishedIssues, FoundIssues, IssueDraft, IssueId, IssueReadinessState, IssueState, IssueTracker,
     IssueTransition, RelatedIssue, SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
 };
+use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
 
 use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
@@ -87,15 +87,15 @@ impl IssueTracker for StagedForgejoTracker {
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let stages = self.recorded()?;
         let daemon = self.inner.current_user()?;
-        let raw = self.inner.pickup.raw();
+        let raw = self.inner.queue.raw();
         let mut issues = self.inner.open_issues(raw)?;
         issues.sort_by_key(|issue| issue.number);
         let mut queued = Vec::new();
         for issue in issues {
             let stage = self.stage_of(&stages, issue.number);
             let claimed = matches!(stage, Stage::InProgress | Stage::InReview);
-            let admitted = TrackerKind::Forgejo.pickup_stages().contains(&stage)
-                && admits(&issue, &self.inner.pickup, &daemon, &self.inner.maintainer, &self.inner.labels);
+            let admitted = TrackerKind::Forgejo.queue_stages().contains(&stage)
+                && admits(&issue, &self.inner.queue, &daemon, &self.inner.maintainer, &self.inner.labels);
             if !claimed && !admitted {
                 continue;
             }
@@ -127,28 +127,28 @@ impl IssueTracker for StagedForgejoTracker {
         Ok(found)
     }
 
-    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let wanted = issues.iter().map(ForgejoAdapter::require_number).collect::<Result<BTreeSet<u64>>>()?;
         if wanted.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let ForgejoAdapter { pickup, maintainer, labels, .. } = &self.inner;
+        let ForgejoAdapter { queue, maintainer, labels, .. } = &self.inner;
         let daemon = self.inner.current_user()?;
-        let open = self.inner.open_issues(pickup.raw())?.into_iter();
+        let open = self.inner.open_issues(queue.raw())?.into_iter();
         Ok(open
-            .filter(|issue| wanted.contains(&issue.number) && admits(issue, pickup, &daemon, maintainer, labels))
+            .filter(|issue| wanted.contains(&issue.number) && admits(issue, queue, &daemon, maintainer, labels))
             .map(|issue| IssueId::Forgejo(issue.number))
             .collect())
     }
 
-    fn count_passing_pickup(&self) -> Result<u32> {
-        let ForgejoAdapter { pickup, maintainer, labels, .. } = &self.inner;
+    fn count_passing_filter(&self) -> Result<u32> {
+        let ForgejoAdapter { queue, maintainer, labels, .. } = &self.inner;
         let daemon = self.inner.current_user()?;
-        let open = self.inner.open_issues(pickup.raw())?;
-        issue_count(open.iter().filter(|issue| admits(issue, pickup, &daemon, maintainer, labels)).count())
+        let open = self.inner.open_issues(queue.raw())?;
+        issue_count(open.iter().filter(|issue| admits(issue, queue, &daemon, maintainer, labels)).count())
     }
 
-    fn pickup_choices(&self) -> Result<PickupChoices> {
+    fn queue_choices(&self) -> Result<QueueChoices> {
         let offered = self
             .inner
             .open_issues(None)?
@@ -205,11 +205,11 @@ impl IssueTracker for StagedForgejoTracker {
         }
     }
 
-    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+    /// Records the stage instead of clearing it, because an issue with no recorded stage is offered to triage.
+    fn return_to_backlog(&self, id: &IssueId) -> Result<IssueTransition> {
         let number = ForgejoAdapter::require_number(id)?;
-        self.stages.clear_stage(&self.inner.repo, id)?;
         self.inner.assign(number, None)?;
-        self.inner.post_comment(number, note)
+        self.set(number, Stage::UnderSpecified)
     }
 
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
@@ -348,8 +348,8 @@ fn queued_issue(
     }
 }
 
-/// Returns whether `issue` passes the pickup filter, which Forgejo's issue list cannot express on its own.
-fn admits(issue: &ForgejoIssue, filter: &PickupFilter, daemon: &str, maintainer: &str, names: &LabelNames) -> bool {
+/// Returns whether `issue` passes the queue filter, which Forgejo's issue list cannot express on its own.
+fn admits(issue: &ForgejoIssue, filter: &QueueFilter, daemon: &str, maintainer: &str, names: &LabelNames) -> bool {
     let labels = issue.label_names();
     if filter.labels().iter().any(|label| !labels.contains(label)) {
         return false;

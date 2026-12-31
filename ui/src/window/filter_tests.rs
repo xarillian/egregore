@@ -1,5 +1,5 @@
 const FILTER_MANIFEST: &str = "\
-[pickup]
+[queue]
 # Only what an agent can do alone.
 labels = [\"agent\"]
 ";
@@ -34,13 +34,13 @@ fn with_two_projects(name: &str) {
 fn counting_daemon(passing: &[u32]) -> FakeDaemon {
     let daemon = inbox_daemon(Vec::new());
     serve_queue(&daemon, two_queued());
-    daemon.answers().pickup_choices = Some(egregore_client::PickupChoices {
+    daemon.answers().queue_choices = Some(egregore_client::QueueChoices {
         open: 20,
         labels: ["agent", "later", "p1"].map(str::to_owned).into(),
         creators: ["alice", "bob"].map(str::to_owned).into(),
         statuses: ["Backlog", "Todo"].map(str::to_owned).into(),
     });
-    daemon.answers().passing_pickup = passing.iter().map(|&count| Ok(count)).collect();
+    daemon.answers().passing_filter = passing.iter().map(|&count| Ok(count)).collect();
     daemon
 }
 
@@ -58,18 +58,14 @@ fn once_shown(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestCo
     once(cx, text, |cx| text_of_the_mods(view, cx).contains(text).then_some(()));
 }
 
-/// Saves the draft of the panel, once egregore has checked it.
-fn save_filter(cx: &mut gpui::VisualTestContext) {
-    once(cx, "the save", |cx| {
-        if let Some(button) = drawn(cx, "config-save") {
-            cx.simulate_click(button.center(), gpui::Modifiers::default());
-        }
-        drawn(cx, "config-undo").map(drop)
-    });
+/// Waits until the manifest of `folder` reads `text`.
+fn once_saved(cx: &mut gpui::VisualTestContext, folder: &str, text: &str) {
+    let path = format!("{folder}/.agents/egregore.toml");
+    once(cx, text, |_| (page_file(&path) == text).then_some(()));
 }
 
 #[test]
-fn a_changed_filter_is_counted_before_it_is_saved_and_its_draft_outlives_the_panel() {
+fn a_changed_filter_is_counted_and_saved_without_another_press() {
     with_two_projects("filter_counts");
 }
 
@@ -86,17 +82,14 @@ fn filter_counts(cx: &mut gpui::TestAppContext) {
     // Execute
     click(cx, "filter-priority-p1");
     once_shown(&view, cx, "3 of 20 issues match");
-    click(cx, "queue-view");
-    once_gone(cx, "queue-filter-panel");
+    once_saved(cx, "app", &FILTER_MANIFEST.replace("[\"agent\"]\n", "[\"agent\"]\npriority = [\"p1\"]\n"));
 
     // Assert
-    assert!(drawn(cx, "queue-view-panel").is_some());
-    assert!(drawn(cx, "config-save").is_some());
-    assert_eq!(page_file("app/.agents/egregore.toml"), FILTER_MANIFEST);
+    assert!(drawn(cx, "config-save").is_none() && drawn(cx, "config-discard").is_none());
     assert_eq!(
-        pickup_questions(&daemon),
+        queue_questions(&daemon),
         [
-            "pickup_choices acme/app",
+            "queue_choices acme/app",
             r#"count_passing acme/app {"labels":["agent"]}"#,
             r#"count_passing acme/app {"labels":["agent"],"priority":["p1"]}"#,
         ]
@@ -104,7 +97,7 @@ fn filter_counts(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_saved_filter_keeps_the_comments_of_the_manifest_and_undo_puts_the_old_file_back() {
+fn each_change_of_a_filter_is_saved_and_keeps_the_comments_of_the_manifest() {
     with_two_projects("filter_saves");
 }
 
@@ -114,7 +107,7 @@ fn filter_saves(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let _daemon = counting_daemon(&[8, 9, 2, 8]);
+    let _daemon = counting_daemon(&[8, 9, 2]);
     let (_view, cx) = open_filter(cx);
 
     // Execute: a label from the menu, and an author through the menu that adds a condition.
@@ -127,24 +120,15 @@ fn filter_saves(cx: &mut gpui::TestAppContext) {
     });
     click(cx, "filter-labels-add-later");
     once_drawn(cx, "filter-labels-later");
+    let labelled = FILTER_MANIFEST.replace("[\"agent\"]", "[\"agent\", \"later\"]");
+    once_saved(cx, "app", &labelled);
     click(cx, "filter-add");
     click(cx, "filter-add-creator");
     click(cx, "filter-creator");
     click(cx, "filter-creator-bob");
-    save_filter(cx);
-    let saved = page_file("app/.agents/egregore.toml");
-    click(cx, "config-undo");
-    once_drawn(cx, "config-discard");
-    let restored = page_file("app/.agents/egregore.toml");
-    save_filter(cx);
-    click(cx, "queue-filter");
-    once_gone(cx, "config-undo");
 
     // Assert
-    let written = FILTER_MANIFEST.replace("[\"agent\"]\n", "[\"agent\", \"later\"]\ncreator = \"bob\"\n");
-    assert_eq!(saved, written);
-    assert_eq!(restored, FILTER_MANIFEST);
-    assert_eq!(page_file("app/.agents/egregore.toml"), written);
+    once_saved(cx, "app", &format!("{labelled}creator = \"bob\"\n"));
 }
 
 #[test]
@@ -175,7 +159,7 @@ fn filter_keeps_project(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_search_that_egregore_refuses_cannot_be_saved_and_the_panel_says_why() {
+fn a_search_that_egregore_refuses_is_not_saved_and_does_not_hold_back_another_project() {
     with_two_projects("filter_refuses");
 }
 
@@ -195,12 +179,13 @@ fn filter_refuses(cx: &mut gpui::TestAppContext) {
     tick(cx);
     cx.simulate_input("is:closed");
     cx.simulate_keystrokes("enter");
-    once_drawn(cx, "save-error");
-    click(cx, "config-save");
-    tick(cx);
+    once_drawn(cx, "filter-refusal");
+    click(cx, "filter-project-acme/web");
+    once_gone(cx, "filter-refusal");
+    click(cx, "filter-priority-p0");
 
     // Assert
-    assert!(drawn(cx, "config-undo").is_none());
+    once_saved(cx, "web", "default_branch = \"trunk\" # not main\n\n[queue]\npriority = [\"p0\"]\n");
     assert_eq!(page_file("app/.agents/egregore.toml"), FILTER_MANIFEST);
 }
 
@@ -222,14 +207,12 @@ fn filter_starts_a_project(cx: &mut gpui::TestAppContext) {
     click(cx, "filter-project-acme/web");
     once_shown(&view, cx, "egregore will not start until this has a filter.");
     click(cx, "filter-priority-p0");
-    save_filter(cx);
-    let saved = page_file("web/.agents/egregore.toml");
+    once_saved(cx, "web", "default_branch = \"trunk\" # not main\n\n[queue]\npriority = [\"p0\"]\n");
     click(cx, "filter-project-acme/app");
     once_drawn(cx, "filter-labels-agent");
 
     // Assert
     assert!(!of_app.contains("egregore will not start"), "{of_app}");
-    assert_eq!(saved, "default_branch = \"trunk\" # not main\n\n[pickup]\npriority = [\"p0\"]\n");
     assert_eq!(page_file("app/.agents/egregore.toml"), FILTER_MANIFEST);
 }
 
@@ -257,8 +240,11 @@ fn filter_takes_everything(cx: &mut gpui::TestAppContext) {
 
     // Assert
     assert!(!has_rows);
-    assert!(drawn(cx, "config-discard").is_none(), "the filter is the one of the file again");
-    assert_eq!(pickup_questions(&daemon)[2], r#"count_passing acme/app {"unfiltered":true}"#);
+    once(cx, "the labels in the file", |_| {
+        let saved = page_file("app/.agents/egregore.toml");
+        (saved.contains("labels = [\"agent\"]") && !saved.contains("unfiltered")).then_some(())
+    });
+    assert_eq!(queue_questions(&daemon)[2], r#"count_passing acme/app {"unfiltered":true}"#);
 }
 
 #[test]
@@ -314,10 +300,10 @@ fn config_opens_filter_of_new_project(cx: &mut gpui::TestAppContext) {
     page.go("acme/new", "flow");
     page.press("open-filter");
     page.press("filter-priority-p0");
-    page.save();
+    let saved = || page_file("new/.agents/egregore.toml");
+    page.until("the saved filter", |_| saved() == "[queue]\npriority = [\"p0\"]\n");
 
     // Assert
-    assert_eq!(page_file("new/.agents/egregore.toml"), "[pickup]\npriority = [\"p0\"]\n");
     assert_eq!(page_file("app/.agents/egregore.toml"), FILTER_MANIFEST);
 }
 
@@ -333,7 +319,7 @@ fn filter_has_no_label_left(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let daemon = counting_daemon(&[8]);
-    daemon.answers().pickup_choices.as_mut().unwrap().labels = ["agent", "p1"].map(str::to_owned).into();
+    daemon.answers().queue_choices.as_mut().unwrap().labels = ["agent", "p1"].map(str::to_owned).into();
     let (view, cx) = open_filter(cx);
     once_shown(&view, cx, "8 of 20 issues match");
 

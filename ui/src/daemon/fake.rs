@@ -4,7 +4,7 @@ use capnp::capability::Rc;
 use egregore_client::{
     ArchonActivity, ArchonChange, ArchonChangeKind, AttachmentPayload, DaemonPollingState, Dismissal, FlagState,
     GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange, KeyChangeKind, KeyPage, KeyRow, KeySource, KeyState,
-    MentionName, MergedPullRequest, MetricsAnswer, MetricsQuery, PasswordManager, PeerRole, PickupChoices, PollingUndo,
+    MentionName, MergedPullRequest, MetricsAnswer, MetricsQuery, PasswordManager, PeerRole, PollingUndo, QueueChoices,
     ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId, Unlocking, WorkForOperator, WorkIssue, WorkItem,
     WorkReactionKind, WorkReactionUndo, WorkReactions, divining_capnp as dc, factory_capnp as fc, keys_capnp as kc,
     rpc_set_polling_state, swarm_capnp as sc,
@@ -14,7 +14,7 @@ use egregore_contracts::wire::{
     keys::{write_page, write_unlocking},
     list_len,
     metrics::{read_query, write_answer},
-    pickup::write_choices,
+    queue::write_choices,
     text_str,
     usage::write_usage,
     work::{
@@ -234,9 +234,9 @@ pub(crate) struct Answers {
     /// Answers each query that `metrics` has no answer for, by what the query asks.
     pub(crate) answer_metrics: Option<AnswerMetrics>,
     /// What the open issues of every project offer a filter, or `None` for a tracker that gives no answer.
-    pub(crate) pickup_choices: Option<PickupChoices>,
+    pub(crate) queue_choices: Option<QueueChoices>,
     /// What the factory answers each count of a filter with in turn. It never answers a count past the last.
-    pub(crate) passing_pickup: VecDeque<Result<u32, String>>,
+    pub(crate) passing_filter: VecDeque<Result<u32, String>>,
     /// Newest first.
     pub(crate) merged: Vec<MergedPullRequest>,
     /// What waits for the operator, or `None` while the factory has not read its projects.
@@ -255,7 +255,7 @@ pub(crate) struct Answers {
     /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, `start_issue acme/app#4 triage slots`,
     /// `change_issue Pause acme/app#4`, `bring_back_removed acme/app`, `undo_issue_change 1`, `send_issue_change_again 1`,
     /// `issue_changes`, `approve_pull_request pr-12 1`, `send_back_pull_request pr-12 1`, `undo_pull_request_change 1`,
-    /// `send_pull_request_change_again 1`, `pull_request_changes`, `outside_queue the store`, `metrics SELECT 1 since None project None`, `pickup_choices acme/app`, or
+    /// `send_pull_request_change_again 1`, `pull_request_changes`, `outside_queue the store`, `metrics SELECT 1 since None project None`, `queue_choices acme/app`, or
     /// `count_passing acme/app {"labels":["agent"]}`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
@@ -1162,27 +1162,27 @@ impl fc::factory_service::Server for Server {
         Ok(())
     }
 
-    async fn pickup_viewer(
+    async fn queue_viewer(
         self: Rc<Self>,
-        _params: fc::factory_service::PickupViewerParams,
-        mut results: fc::factory_service::PickupViewerResults,
+        _params: fc::factory_service::QueueViewerParams,
+        mut results: fc::factory_service::QueueViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(self.client());
         Ok(())
     }
 }
 
-impl fc::pickup_viewer::Server for Server {
+impl fc::queue_viewer::Server for Server {
     async fn choices(
         self: Rc<Self>,
-        params: fc::pickup_viewer::ChoicesParams,
-        mut results: fc::pickup_viewer::ChoicesResults,
+        params: fc::queue_viewer::ChoicesParams,
+        mut results: fc::queue_viewer::ChoicesResults,
     ) -> capnp::Result<()> {
         let project = params.get()?.get_project()?.to_string()?;
         let choices = {
             let mut answers = self.0.lock().unwrap();
-            answers.asked.push(format!("pickup_choices {project}"));
-            answers.pickup_choices.clone()
+            answers.asked.push(format!("queue_choices {project}"));
+            answers.queue_choices.clone()
         };
         write_choices(results.get().init_choices(), &choices.ok_or_else(|| refused("the tracker is away"))?);
         Ok(())
@@ -1190,15 +1190,15 @@ impl fc::pickup_viewer::Server for Server {
 
     async fn count_passing(
         self: Rc<Self>,
-        params: fc::pickup_viewer::CountPassingParams,
-        mut results: fc::pickup_viewer::CountPassingResults,
+        params: fc::queue_viewer::CountPassingParams,
+        mut results: fc::queue_viewer::CountPassingResults,
     ) -> capnp::Result<()> {
         let params = params.get()?;
-        let (project, pickup) = (params.get_project()?.to_string()?, params.get_pickup()?.to_string()?);
+        let (project, queue) = (params.get_project()?.to_string()?, params.get_queue()?.to_string()?);
         let passing = {
             let mut answers = self.0.lock().unwrap();
-            answers.asked.push(format!("count_passing {project} {pickup}"));
-            answers.passing_pickup.pop_front()
+            answers.asked.push(format!("count_passing {project} {queue}"));
+            answers.passing_filter.pop_front()
         };
         let Some(passing) = passing else { return std::future::pending().await };
         results.get().set_issues(passing.map_err(|reason| refused(&reason))?);

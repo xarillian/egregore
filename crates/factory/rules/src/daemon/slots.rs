@@ -1152,7 +1152,7 @@ nighttime_slots = 1
     fn ready(number: u64) -> QueuedIssue {
         QueuedIssue {
             priority: Priority::Position(2),
-            ..queued_issue(green(), IssueId::GitHub(number), TrackerKind::GitHub.pickup_stage())
+            ..queued_issue(green(), IssueId::GitHub(number), TrackerKind::GitHub.queue_stage())
         }
     }
 

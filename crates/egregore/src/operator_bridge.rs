@@ -1,4 +1,4 @@
-//! Points the operator at new board threads outside the interface. A thread that waits on the operator focuses or
+//! Points the operator at new board threads outside the window. A thread that waits on the operator focuses or
 //! peeks the aeon terminal in Herdr.
 
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::notify::{HerdrNotifyAction, NotifyConfig};
 use tokio::sync::oneshot;
 
-use crate::interface::FaceLog;
 use crate::live_machine::Live;
+use crate::served_log::ServedLog;
 use crate::wiring::now_epoch_secs;
 
 /// How often the bridge looks for new threads that wait on the operator.
@@ -79,7 +79,7 @@ impl BridgeThread {
     /// # Errors
     ///
     /// Returns [`Error::Config`] if the thread cannot start.
-    pub(crate) fn start(bridge: Live<Option<OperatorBridge>>, store: StoreHandle, log: Arc<FaceLog>) -> Result<Self> {
+    pub(crate) fn start(bridge: Live<Option<OperatorBridge>>, store: StoreHandle, log: Arc<ServedLog>) -> Result<Self> {
         let (stop, mut stopped) = oneshot::channel::<()>();
         let join = thread::Builder::new()
             .name("operator-bridge".to_owned())

@@ -1,4 +1,4 @@
-//! Checks which Linear issues egregore sees and assigns once `[pickup]` names a project or assignees.
+//! Checks which Linear issues egregore sees and assigns once `[queue]` names a project or assignees.
 
 use crate::support::{
     ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, path_snag, write_standard_classifiers,
@@ -90,7 +90,7 @@ fn linear_server_with_states(
     })
 }
 
-/// Builds the adapter the way the CLI does, from the `[tracker]` and `[pickup]` tables of `manifest`.
+/// Builds the adapter the way the CLI does, from the `[tracker]` and `[queue]` tables of `manifest`.
 fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
     let config = ProjectConfig::parse(manifest)?;
     Ok(LinearAdapter::with_graphql_url(
@@ -99,7 +99,7 @@ fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
         config.tracker.states.clone(),
     )
     .with_tracker(&config.tracker)
-    .with_pickup(config.pickup_filter()))
+    .with_queue(config.queue_filter()))
 }
 
 fn list(manifest: &str, server: &MockServer) -> Result<Vec<QueuedIssue>> {
@@ -136,12 +136,12 @@ fn unclaimed_assignees(filter: &Value) -> Value {
     filter["or"][1]["and"][1]["or"].clone()
 }
 
-const VIEWER_OR_NOBODY: &str = "[pickup]\nassignee = [\"@daemon\", \"@none\"]\n";
-const VIEWER_ONLY: &str = "[pickup]\nassignee = [\"@daemon\"]\n";
-const IN_FACTORY: &str = "[pickup]\nproject = \"Factory\"\n";
+const VIEWER_OR_NOBODY: &str = "[queue]\nassignee = [\"@daemon\", \"@none\"]\n";
+const VIEWER_ONLY: &str = "[queue]\nassignee = [\"@daemon\"]\n";
+const IN_FACTORY: &str = "[queue]\nproject = \"Factory\"\n";
 
 #[test]
-fn listing_without_pickup_asks_for_claimed_issues_and_unclaimed_ones_held_by_the_viewer_or_nobody() {
+fn listing_without_queue_asks_for_claimed_issues_and_unclaimed_ones_held_by_the_viewer_or_nobody() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
     let issues = list(LINEAR_TEAM, &linear).expect("listing");
@@ -289,7 +289,7 @@ fn failing_triage_assigns_nobody() {
 fn passing_triage_assigns_nobody_when_the_manifest_leaves_the_assignees_to_the_default() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
-    let outcome = triage(&format!("{LINEAR_TEAM}[pickup]\nlabels = [\"agent\"]\n"), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}[queue]\nlabels = [\"agent\"]\n"), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);

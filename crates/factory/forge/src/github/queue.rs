@@ -1,25 +1,23 @@
-//! Builds the GitHub issue searches that list a repository under a `[pickup]` filter.
+//! Builds the GitHub issue searches that list a repository under a `[queue]` filter.
 
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::RepoId;
+use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
 
 /// Returns the searches that together list `repo`'s open issues: one for claimed issues, which skip the filter, then
 /// one per assignee and status pair for unclaimed issues. `assignees` must already name the credentials' own login in
-/// place of `@daemon`, since GitHub search may not resolve its own `@me` under an App installation token.
+/// place of `@daemon`, since GitHub search may not resolve its own `@me` under an App installation token. `backlog` is the
+/// status of issues that are not ready.
 pub(super) fn searches(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     repo: &RepoId,
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
+    backlog: &str,
 ) -> Vec<String> {
     let base = open_issues(repo);
-    let claimed = format!(
-        "{base} -status:{} -status:{}",
-        qualified(IssueStatus::Backlog.name()),
-        qualified(IssueStatus::Todo.name())
-    );
+    let claimed = format!("{base} -status:{} -status:{}", qualified(backlog), qualified(IssueStatus::Todo.name()));
     let statuses: Vec<&str> = if filter.statuses().is_empty() {
         vec![IssueStatus::Todo.name()]
     } else {
@@ -31,7 +29,7 @@ pub(super) fn searches(
 /// Returns the searches that together list `repo`'s open issues passing `filter`, one per assignee. They name no status,
 /// so an issue at any stage is found. `assignees` are those of [`searches`].
 pub(super) fn passing_searches(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     repo: &RepoId,
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
@@ -42,7 +40,7 @@ pub(super) fn passing_searches(
 /// Returns the searches of [`passing_searches`], narrowed to the statuses of `filter` when it sets any, one per assignee
 /// and status pair.
 pub(super) fn counted_searches(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     repo: &RepoId,
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
@@ -53,7 +51,7 @@ pub(super) fn counted_searches(
 
 /// Returns one search per assignee and status pair, or one per assignee without `statuses`.
 fn filtered_searches(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     repo: &RepoId,
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
@@ -77,7 +75,7 @@ fn open_issues(repo: &RepoId) -> String {
 }
 
 /// Returns the qualifiers every filtered search carries, with the raw filter last.
-fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
+fn narrowing_terms(filter: &QueueFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
     let priorities: Vec<String> =
@@ -115,8 +113,8 @@ fn qualified(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
-    use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
     use egregore_factory_rules::ports::RepoId;
+    use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
 
     use egregore_factory_rules::labels::LabelNames;
 
@@ -126,8 +124,8 @@ mod tests {
         RepoId::parse("acme/app").expect("repo")
     }
 
-    fn filter(pickup: &str) -> PickupFilter {
-        ProjectConfig::parse(&format!("[pickup]\n{pickup}")).expect("manifest").pickup_filter()
+    fn filter(queue: &str) -> QueueFilter {
+        ProjectConfig::parse(&format!("[queue]\n{queue}")).expect("manifest").queue_filter()
     }
 
     #[test]
@@ -136,7 +134,7 @@ mod tests {
         let assignees = [AssigneeTerm::User("egregore[bot]"), AssigneeTerm::User("austin"), AssigneeTerm::Nobody];
 
         // Execute
-        let searches = searches(&PickupFilter::default(), &repo(), &assignees, &LabelNames::default());
+        let searches = searches(&QueueFilter::default(), &repo(), &assignees, &LabelNames::default(), "Backlog");
 
         // Assert
         assert_eq!(
@@ -153,15 +151,20 @@ mod tests {
     #[test]
     fn every_setting_reaches_each_unclaimed_search_with_the_raw_filter_last() {
         // Setup
-        let pickup = filter(
+        let queue = filter(
             "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\", \"good first\"]\nexclude_labels = [\"blocked\"]\n\
              status = [\"Todo\", \"In progress\"]\nproject = \"acme/7\"\npriority = [\"p0\", \"p1\"]\ncreator = \"bob\"\n\
              raw = 'milestone:\"v2\"'",
         );
 
         // Execute
-        let searches =
-            searches(&pickup, &repo(), &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody], &LabelNames::default());
+        let searches = searches(
+            &queue,
+            &repo(),
+            &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody],
+            &LabelNames::default(),
+            "Icebox",
+        );
 
         // Assert
         let rest =
@@ -169,7 +172,7 @@ mod tests {
         assert_eq!(
             searches,
             [
-                "repo:acme/app is:issue is:open -status:Backlog -status:Todo".to_owned(),
+                "repo:acme/app is:issue is:open -status:Icebox -status:Todo".to_owned(),
                 format!("repo:acme/app is:issue is:open status:Todo assignee:alice {rest}"),
                 format!("repo:acme/app is:issue is:open status:\"In progress\" assignee:alice {rest}"),
                 format!("repo:acme/app is:issue is:open status:Todo no:assignee {rest}"),
@@ -181,11 +184,17 @@ mod tests {
     #[test]
     fn a_priority_name_with_a_space_is_quoted() {
         // Setup
-        let manifest = "[labels]\npriority = [\"right now\", \"soon\"]\n[pickup]\npriority = [\"right now\", \"soon\"]";
+        let manifest = "[labels]\npriority = [\"right now\", \"soon\"]\n[queue]\npriority = [\"right now\", \"soon\"]";
         let config = ProjectConfig::parse(manifest).expect("manifest");
 
         // Execute
-        let searches = searches(&config.pickup_filter(), &repo(), &[AssigneeTerm::Nobody], &config.labels);
+        let searches = searches(
+            &config.queue_filter(),
+            &repo(),
+            &[AssigneeTerm::Nobody],
+            &config.labels,
+            config.tracker.backlog(),
+        );
 
         // Assert
         assert!(searches[1].ends_with("label:\"right now\",soon"), "{searches:?}");

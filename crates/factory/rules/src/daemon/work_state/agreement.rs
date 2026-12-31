@@ -287,14 +287,14 @@ enum Body {
     Unknown,
 }
 
-/// Whether the issue passes `[pickup]`.
+/// Whether the issue passes `[queue]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pickup {
+enum Queue {
     Passes,
     Fails,
 }
 
-/// Whether the tracker said which issues pass `[pickup]`.
+/// Whether the tracker said which issues pass `[queue]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilterQuery {
     Answered,
@@ -638,7 +638,7 @@ struct Case {
     waiting: Waiting,
     pull: Option<Pull>,
     stop: Stop,
-    pickup: Pickup,
+    queue: Queue,
     start: Start,
     stall: Option<OpenStall>,
     chosen: Chosen,
@@ -665,7 +665,7 @@ impl Default for Case {
             waiting: Waiting::Nothing,
             pull: None,
             stop: Stop::NotAsked,
-            pickup: Pickup::Passes,
+            queue: Queue::Passes,
             start: Start::Settled,
             stall: None,
             chosen: Chosen::NOTHING,
@@ -950,7 +950,7 @@ impl Setting {
         let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
         for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
             let key = (repo(), id.clone());
-            if case.pickup == Pickup::Passes {
+            if case.queue == Queue::Passes {
                 passing.insert(id.clone());
             }
             if case.chosen != Chosen::NOTHING {
@@ -1038,9 +1038,9 @@ impl Setting {
         let project = ProjectWorld {
             issues: Observed::Fresh(issues),
             unstaged,
-            pickup_issues: match self.filter_query {
+            queue_issues: match self.filter_query {
                 FilterQuery::Answered => Observed::Fresh(passing),
-                FilterQuery::Failed => Observed::Failed(SourceFailure { call: "pickup", message: String::new() }),
+                FilterQuery::Failed => Observed::Failed(SourceFailure { call: "queue", message: String::new() }),
             },
             open_prs: Observed::Fresh(open_prs),
             lint_reports: Observed::Fresh(reports),
@@ -1444,7 +1444,7 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Waiting::Nothing, Waiting::Comment, Waiting::Question, Waiting::Blocker]),
         proptest::option::of(pull()),
         select(vec![Stop::NotAsked, Stop::Asked]),
-        select(vec![Pickup::Passes, Pickup::Fails]),
+        select(vec![Queue::Passes, Queue::Fails]),
         select(vec![Start::Settled, Start::Asked]),
         // Nest these, because a strategy takes at most twelve elements.
         (
@@ -1454,7 +1454,7 @@ fn case() -> impl Strategy<Value = Case> {
             proptest::option::of(review()),
         ),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, nested)| {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, queue, start, nested)| {
             let (stall, chosen, staged, review) = nested;
             // `Executor::issue_agent` and `Executor::open_repair_site` store the fingerprint before a launch.
             let stored = if stall.is_some() || review.is_some() { Stored::Fingerprint } else { stored };
@@ -1473,7 +1473,7 @@ fn case() -> impl Strategy<Value = Case> {
                 waiting,
                 pull,
                 stop,
-                pickup,
+                queue,
                 start,
                 stall,
                 chosen,

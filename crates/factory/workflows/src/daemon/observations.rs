@@ -247,7 +247,7 @@ pub(super) fn drop_changes_of_closed_pull_requests(deps: &DaemonDeps<'_>, snapsh
 /// Returns what decides which issues a project's tracker lists, so that a change to it reads every issue again.
 fn issue_source(config: &ProjectConfig) -> String {
     let tracker = &config.tracker;
-    let project = config.pickup.as_ref().and_then(|pickup| pickup.project());
+    let project = config.queue.as_ref().and_then(|queue| queue.project());
     let scope = [tracker.host.as_deref(), tracker.team_key.as_deref(), project];
     scope.into_iter().flatten().fold(tracker.kind.as_str().to_owned(), |source, part| format!("{source}, {part}"))
 }

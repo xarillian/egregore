@@ -1,7 +1,7 @@
 //! GitLab REST adapter implementing [`egregore_factory_rules::ports::CodeForge`] and [`egregore_factory_rules::ports::IssueTracker`].
 
 mod forge;
-mod pickup;
+mod queue;
 mod relations;
 mod tracker;
 mod types;
@@ -22,7 +22,7 @@ use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::PickupFilter;
+use egregore_factory_rules::queue::QueueFilter;
 
 use egregore_factory_rules::ports::{
     CiFailure, CodeForge as _, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome,
@@ -42,9 +42,11 @@ pub struct GitLabAdapter {
     api_base_url: String,
     token: String,
     agent: ureq::Agent,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     labels: LabelNames,
+    /// The label of issues that are not ready.
+    backlog: String,
     own_username: OnceLock<String>,
 }
 
@@ -54,7 +56,7 @@ impl fmt::Debug for GitLabAdapter {
             .field("repo", &self.repo)
             .field("api_base_url", &self.api_base_url)
             .field("token", &"[REDACTED]")
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish()
     }
@@ -78,16 +80,17 @@ impl GitLabAdapter {
             api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
             agent: crate::http::agent(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             labels: LabelNames::default(),
+            backlog: EgregoreLabel::UnderSpecified.name().to_owned(),
             own_username: OnceLock::new(),
         }
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` username.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` username.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }
@@ -99,13 +102,38 @@ impl GitLabAdapter {
         self
     }
 
-    /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
+    /// Marks issues that are not ready with the label `backlog`.
+    #[must_use]
+    pub fn with_backlog(mut self, backlog: impl Into<String>) -> Self {
+        self.backlog = backlog.into();
+        self
+    }
+
+    /// Returns the name of `label` in this project, whose maintainer may name another label as the backlog.
+    fn label_name(&self, label: EgregoreLabel) -> &str {
+        if label == EgregoreLabel::UnderSpecified { &self.backlog } else { label.name() }
+    }
+
+    /// Returns the latest open stage that `labels` hold.
+    fn stage_in(&self, labels: &[String]) -> Option<Stage> {
+        let holds = |stage: &Stage| {
+            let name = stage.label().map(|label| self.label_name(label));
+            labels.iter().any(|label| Some(label.as_str()) == name)
+        };
+        Stage::OPEN.into_iter().filter(holds).max()
+    }
+
+    /// Returns the queries that list the open issues at `stage`: claimed issues skip the queue filter.
     fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
-        if stage.is_claimed() { vec![label_query(label.name())] } else { self.passing_queries(Some(label.name())) }
+        if stage.is_claimed() {
+            vec![label_query(label.name())]
+        } else {
+            self.passing_queries(Some(self.label_name(label)))
+        }
     }
 
     fn passing_queries(&self, stage_label: Option<&str>) -> Vec<String> {
-        pickup::passing_queries(&self.pickup, Some(&self.maintainer), stage_label, &self.labels)
+        queue::passing_queries(&self.queue, Some(&self.maintainer), stage_label, &self.labels)
     }
 
     fn encoded_project(&self) -> String {

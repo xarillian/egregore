@@ -7,6 +7,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 use egregore_test_support::http::{MockHttpServer, MockResponse};
 use egregore_test_support::{temp_socket_dir, write_executable};
 
@@ -57,8 +59,8 @@ impl Daemon {
     /// Starts the daemon on `config` with `env` also set, and does not wait for it.
     pub(crate) fn begin(&mut self, config: &str, env: &[(&str, &Path)]) -> io::Result<()> {
         self.write(config)?;
-        let process = isolated::egregore(&self.home)
-            .args(["daemon", "run", "--foreground", "--interval-secs", "1", "--config"])
+        let process = isolated::daemon(&self.home)?
+            .args(["--interval-secs", "1", "--config"])
             .arg(self.config())
             .arg("--ledger")
             .arg(self.database())
@@ -180,17 +182,26 @@ pub(crate) fn signal(daemon: &Child, name: &str) -> io::Result<()> {
 /// Returns a command with the home `root`, a GitLab token, and the fake `hc` in `root/bin`.
 pub(crate) fn with_gitlab(root: &Path) -> Command {
     let mut command = isolated::egregore(root);
+    give_gitlab(&mut command, root);
+    command
+}
+
+fn give_gitlab(command: &mut Command, root: &Path) {
     command
         .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
         .env("GITLAB_TOKEN", "token")
         .current_dir(root);
-    command
 }
 
 /// Starts a paused daemon on `root/config.toml` that keeps its records in `root/daemon.db`.
 pub(crate) fn start_paused(root: &Path) -> io::Result<Child> {
-    with_gitlab(root)
-        .args(["daemon", "run", "--paused", "--config"])
+    SqliteLedger::open(&root.join("daemon.db"))
+        .and_then(|ledger| ledger.set_daemon_polling_state(DaemonPollingState::Paused, 0))
+        .map_err(io::Error::other)?;
+    let mut daemon = isolated::daemon(root)?;
+    give_gitlab(&mut daemon, root);
+    daemon
+        .arg("--config")
         .arg(root.join("config.toml"))
         .arg("--ledger")
         .arg(root.join("daemon.db"))

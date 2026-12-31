@@ -1,4 +1,4 @@
-//! Tracker fakes that apply a pickup filter the way each service reads it, over one shared set of issues, so a query
+//! Tracker fakes that apply a queue filter the way each service reads it, over one shared set of issues, so a query
 //! the adapter builds wrongly lists the wrong issues.
 
 use std::path::Path;
@@ -37,7 +37,7 @@ pub(crate) struct FakeIssue {
 }
 
 impl FakeIssue {
-    /// Returns an unclaimed, unassigned issue that passes every filter the pickup tests set.
+    /// Returns an unclaimed, unassigned issue that passes every filter the queue tests set.
     pub(crate) fn passing(number: u64) -> Self {
         Self {
             number,
@@ -512,7 +512,7 @@ fn graphql_variables(req: &RecordedRequest) -> Value {
     serde_json::from_str::<Value>(&req.body).map(|body| body["variables"].clone()).unwrap_or(Value::Null)
 }
 
-/// Builds a project's adapters against the fake GitHub, its tracker listing by the `[pickup]` of `config`.
+/// Builds a project's adapters against the fake GitHub, its tracker listing by the `[queue]` of `config`.
 pub(crate) fn connect(
     server: &MockServer,
     repo: &RepoId,
@@ -521,7 +521,7 @@ pub(crate) fn connect(
 ) -> error::Result<OwnedProject> {
     let base = &server.base_url;
     let github = || GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
-    let tracker = github().with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo));
+    let tracker = github().with_queue(config.queue_filter(), config.tracker.effective_maintainer(repo));
     Ok(OwnedProject {
         repo: repo.clone(),
         path: path.to_path_buf(),

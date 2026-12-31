@@ -13,6 +13,7 @@ pub mod context_limit;
 pub mod decision;
 pub mod edit;
 pub mod environment;
+pub mod issue_status;
 pub(crate) mod keyed;
 pub mod labels;
 pub mod library;
@@ -20,10 +21,10 @@ pub mod machine;
 pub mod migration;
 pub mod notify;
 pub mod persistent;
-pub mod pickup;
 pub mod places;
 pub mod project_archons;
 pub mod prompts;
+pub mod queue;
 pub mod resolved;
 pub mod roles;
 pub mod rules;
@@ -39,7 +40,6 @@ pub mod template;
 pub mod templates;
 pub mod undo;
 
-pub use aeon::InterfaceConfig;
 pub use archon_files::{ArchonFiles, MachineText};
 pub use egregore_contracts::error::{self, Error, Result};
 pub use machine::{

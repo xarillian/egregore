@@ -516,7 +516,7 @@ fn demiurge_entries_already_in_role_slots_win_over_the_removed_keys() {
 }
 
 #[test]
-fn removed_tracker_keys_move_to_pickup() {
+fn removed_tracker_keys_move_to_queue() {
     // Setup
     let old = "[tracker]\nkind = \"github\"\nproject = \"acme/3\"\nassignee = \"@daemon\"\n";
     let refused = ProjectConfig::parse(old).expect_err("old manifest").to_string();
@@ -529,9 +529,42 @@ fn removed_tracker_keys_move_to_pickup() {
         refused.contains("no longer reads tracker.project") && refused.contains("egregore config migrate"),
         "{refused}"
     );
-    let pickup = ProjectConfig::parse(&migration.text).expect("manifest").pickup_filter();
-    assert!(format!("{pickup:?}").contains("acme/3"), "{pickup:?}");
+    let queue = ProjectConfig::parse(&migration.text).expect("manifest").queue_filter();
+    assert!(format!("{queue:?}").contains("acme/3"), "{queue:?}");
     assert!(migration.text.contains("assignee = [\"@daemon\"]"), "{}", migration.text);
+}
+
+#[test]
+fn a_pickup_table_becomes_the_queue_with_its_comments_and_takes_the_removed_tracker_keys() {
+    // Setup
+    let old = "[tracker]\nassignee = \"@none\"\n\n# What agents take.\n[pickup]\nlabels = [\"agent\"] # ours\n\n[spec]\nenabled = true\n";
+    let refused = ProjectConfig::parse(old).expect_err("old manifest").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migration");
+
+    // Assert
+    assert!(refused.contains("no longer reads [pickup]: name the table [queue]"), "{refused}");
+    assert!(
+        migration.text.contains("# What agents take.\n[queue]\nlabels = [\"agent\"] # ours\n"),
+        "{}",
+        migration.text
+    );
+    let queue = ProjectConfig::parse(&migration.text).expect("manifest").queue_filter();
+    assert!(format!("{queue:?}").contains("agent"), "{queue:?}");
+    assert!(migration.text.contains("assignee = [\"@none\"]"), "{}", migration.text);
+}
+
+#[test]
+fn a_manifest_with_both_pickup_and_queue_is_left_to_the_maintainer() {
+    // Setup
+    let old = "[pickup]\nlabels = [\"old\"]\n[queue]\nlabels = [\"new\"]\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Manifest, old).expect_err("two filters").to_string();
+
+    // Assert
+    assert!(refused.contains("both [pickup] and [queue]"), "{refused}");
 }
 
 #[test]
@@ -543,7 +576,7 @@ fn a_gitlab_tracker_project_has_nowhere_to_go() {
     let refused = migrate(ConfigFile::Manifest, old).expect_err("gitlab").to_string();
 
     // Assert
-    assert!(refused.contains("set [pickup] labels or raw by hand"), "{refused}");
+    assert!(refused.contains("set [queue] labels or raw by hand"), "{refused}");
 }
 
 #[test]
@@ -1005,46 +1038,35 @@ fn migrate_drops_a_role_table_that_held_only_exclude_mcp_servers_and_keeps_an_em
 }
 
 #[test]
-fn demiurge_table_and_show_rename_to_aeon_preserving_comments_and_bare_header() {
+fn a_demiurge_table_is_renamed_to_aeon_with_its_comments_even_when_bare() {
     // Setup
-    let old = "# Top comment.\n\n# Aeon settings.\n[demiurge]\nshow = \"demiurge\" # focus agent\n";
-    let bare = "[demiurge]\n";
-    let aeon_show = "[aeon]\nshow = \"demiurge\"\n";
+    let old = "# Top comment.\n\n# Aeon settings.\n[demiurge]\nwatch_minutes = 20 # often\n";
 
     // Execute
-    let migrated_old = migrate(ConfigFile::Machine, old).expect("migrate old");
-    let migrated_bare = migrate(ConfigFile::Machine, bare).expect("migrate bare");
-    let migrated_show = migrate(ConfigFile::Machine, aeon_show).expect("migrate aeon show");
+    let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
+    let bare = migrate(ConfigFile::Machine, "[demiurge]\n").expect("migrate bare");
 
     // Assert
-    let loaded = DaemonConfig::parse(&migrated_old.text).expect("loads");
-    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
-    assert!(migrated_old.text.contains("# Aeon settings.\n[aeon]"), "{}", migrated_old.text);
-    assert!(migrated_old.text.contains("[interface]"), "{}", migrated_old.text);
-    assert!(migrated_old.text.contains("show = \"aeon\" # focus agent"), "{}", migrated_old.text);
-    assert!(migrated_bare.text.contains("[aeon]"), "{}", migrated_bare.text);
-    assert!(DaemonConfig::parse(&migrated_bare.text).expect("bare loads").aeon.is_some());
-    assert_eq!(
-        DaemonConfig::parse(&migrated_show.text).expect("show loads").interface.show,
-        crate::aeon::ShownPane::Aeon
-    );
+    assert!(migrated.text.contains("# Aeon settings.\n[aeon]\nwatch_minutes = 20 # often"), "{}", migrated.text);
+    assert!(DaemonConfig::parse(&bare.text).expect("bare loads").aeon.is_some());
 }
 
 #[test]
-fn aeon_interface_settings_migrate_into_interface_table_keeping_bare_aeon() {
-    // Setup
-    let old = "[aeon]\nshow = \"aeon\"\ninterface_mode = \"night\"\n";
+fn settings_of_the_terminal_interface_are_refused_on_load_and_deleted_by_migrate_which_keeps_a_bare_aeon() {
+    for (old, kept) in [
+        ("[aeon]\nshow = \"aeon\"\ninterface_mode = \"night\"\n", "[aeon]\n"),
+        ("[demiurge]\nshow = \"demiurge\"\n", "[aeon]\n"),
+        ("[aeon]\n\n[interface]\nshow = \"aeon\"\ninterface_mode = \"night\"\n", "[aeon]\n"),
+    ] {
+        // Execute
+        let refused = DaemonConfig::parse(old);
+        let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
 
-    // Execute
-    let refused = DaemonConfig::parse(old).expect_err("removed").to_string();
-    let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
-    let loaded = DaemonConfig::parse(&migrated.text).expect("loads");
-
-    // Assert
-    assert!(refused.contains("[aeon].show") && refused.contains("[interface]"), "{refused}");
-    assert!(loaded.aeon.is_some());
-    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
-    assert_eq!(loaded.interface.interface_mode, crate::aeon::InterfaceMode::Night);
+        // Assert
+        assert!(refused.is_err(), "{old}");
+        assert!(migrated.text.ends_with(&format!("machine.schema.json\n{kept}")), "{}", migrated.text);
+        assert!(DaemonConfig::parse(&migrated.text).expect("loads").aeon.is_some());
+    }
 }
 
 #[test]
@@ -1204,9 +1226,9 @@ fn a_machine_config_and_a_manifest_that_need_every_rewrite_at_once_load_after_on
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
-    assert_eq!(unread, ["move `show` and `interface_mode` to `[interface]`"], "it needs [demiurge] renamed first");
+    assert_eq!(unread, ["name the table [queue] instead"], "it reads what [tracker] moves");
     assert!(second.iter().all(|migration| migration.changes.is_empty()), "{second:?}");
-    assert_eq!(machine.interface.show, crate::aeon::ShownPane::Aeon);
+    assert!(machine.aeon.is_some());
     assert!(machine.agents[&Role::Aeon].no_context && machine.agents.contains_key(&Role::Spec));
     assert_eq!(manifest.review.thorough_priorities, ["now", "next"], "the moved names are the manifest's own");
     assert_eq!(manifest.review.passes.claude, ["Read the diff."], "the manifest's own list stays");
@@ -1485,7 +1507,7 @@ fn the_four_priority_keys_become_one_list_in_place_and_keep_their_comments() {
     // Setup
     let old = "default_branch = \"trunk\"\n\n# Ours.\n[labels]\nduplicate = \"solved\"\n\n# Agreed in March.\n\
                priority_0 = \"urgent\" # drop everything\n# Rarely used.\npriority_2 = \"later\"\n\n[review]\n\
-               thorough_priorities = [\"P0\", \"security\", \"p1\"] # both\n\n[pickup]\npriority = [\"urgent\", \"p1\"]\n";
+               thorough_priorities = [\"P0\", \"security\", \"p1\"] # both\n\n[queue]\npriority = [\"urgent\", \"p1\"]\n";
     let refused = ProjectConfig::parse(old).expect_err("old keys").to_string();
 
     // Execute
@@ -1499,7 +1521,7 @@ fn the_four_priority_keys_become_one_list_in_place_and_keep_their_comments() {
             "{MANIFEST_SCHEMA_LINE}default_branch = \"trunk\"\n\n# Ours.\n[labels]\nduplicate = \"solved\"\n\n\
              # Agreed in March.\n# urgent: drop everything\n# Rarely used.\n\
              priority = [\"urgent\", \"p1\", \"later\", \"p3\"]\n\n[review]\n\
-             thorough_priorities = [\"urgent\", \"security\", \"p1\"] # both\n\n[pickup]\npriority = [\"urgent\", \"p1\"]\n"
+             thorough_priorities = [\"urgent\", \"security\", \"p1\"] # both\n\n[queue]\npriority = [\"urgent\", \"p1\"]\n"
         )
     );
     assert_eq!(
@@ -1515,7 +1537,7 @@ fn the_four_priority_keys_become_one_list_in_place_and_keep_their_comments() {
 fn a_manifest_on_linear_drops_the_priority_keys_and_takes_linears_names() {
     // Setup
     let old = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[labels]\npriority_0 = \"now\"\npriority_1 = \"next\"\n\n\
-               [pickup]\npriority = [\"now\", \"p3\"]\n\n[review]\nthorough_priorities = [\"p0\", \"p1\"]\n";
+               [queue]\npriority = [\"now\", \"p3\"]\n\n[review]\nthorough_priorities = [\"p0\", \"p1\"]\n";
 
     // Execute
     let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
@@ -1525,14 +1547,14 @@ fn a_manifest_on_linear_drops_the_priority_keys_and_takes_linears_names() {
         migration.text,
         format!(
             "{MANIFEST_SCHEMA_LINE}[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n\
-             [pickup]\npriority = [\"Urgent\", \"Low\"]\n\n[review]\nthorough_priorities = [\"Urgent\", \"High\"]\n"
+             [queue]\npriority = [\"Urgent\", \"Low\"]\n\n[review]\nthorough_priorities = [\"Urgent\", \"High\"]\n"
         )
     );
     assert_eq!(
         migration.changes[..3],
         [
             "Deleted labels.priority_0, labels.priority_1, because a project on Linear uses Linear's own priorities.",
-            "Replaced now with Urgent, p3 with Low in [pickup] priority.",
+            "Replaced now with Urgent, p3 with Low in [queue] priority.",
             "Replaced p0 with Urgent, p1 with High in [review] thorough_priorities.",
         ]
     );
@@ -1540,7 +1562,7 @@ fn a_manifest_on_linear_drops_the_priority_keys_and_takes_linears_names() {
 
 #[test]
 fn a_manifest_on_linear_without_priority_keys_still_swaps_the_default_names() {
-    for (table, key) in [("pickup", "priority"), ("review", "thorough_priorities")] {
+    for (table, key) in [("queue", "priority"), ("review", "thorough_priorities")] {
         // Setup
         let old = format!("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[{table}]\n{key} = [\"p1\"]\n");
         let refused = ProjectConfig::parse(&old).expect_err("an old name").to_string();
@@ -1638,7 +1660,7 @@ proptest::proptest! {
         };
         let canonical: Vec<String> = (0..4).map(|position| format!("p{position}")).collect();
         let old = format!(
-            "{labels}{tracker}[pickup]\npriority = {:?}\n[review]\nthorough_priorities = {:?}\n",
+            "{labels}{tracker}[queue]\npriority = {:?}\n[review]\nthorough_priorities = {:?}\n",
             named(&picked, &own),
             named(&thorough, &canonical),
         );
@@ -1653,7 +1675,7 @@ proptest::proptest! {
             if on_linear { ["Urgent", "High", "Medium", "Low"].map(str::to_owned).to_vec() } else { own };
         proptest::prop_assert_eq!(config.labels.priorities(), &expected[..]);
         let picked: Vec<Priority> = picked.into_iter().map(Priority::Position).collect();
-        let filter = config.pickup_filter();
+        let filter = config.queue_filter();
         proptest::prop_assert_eq!(filter.priorities(), &picked[..]);
         proptest::prop_assert_eq!(config.review.thorough_priorities, named(&thorough, &expected));
         proptest::prop_assert_eq!(second.text, first.text);

@@ -8,19 +8,17 @@ tags: [egregore/daemon]
 
 ## What bare `egregore` does
 
-| Where it runs | What it does |
-|---|---|
-| A plain console, or a terminal in Herdr, with no window open | Opens the window, which shows [[#Home page\|Home]] and runs the [[Daemon interface]] in a tab behind it |
-| A plain console, or a terminal in Herdr, with the window open | Raises the window and shows the interface in it |
-| A terminal of the window | Runs the interface in that terminal |
-| A machine without `egregore-ui` | Runs the interface in a Herdr terminal, and prints how to install the window |
-| No desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` | Runs the interface in a Herdr terminal |
+`egregore` opens the window on [[#Home page\|Home]], which shows the [[Aeon|aeon]]'s session, and starts the paused daemon behind it. When the window is open and its daemon runs, `egregore` only raises the window. `egregore daemon run` does the same with a daemon that polls.
 
-It looks for `egregore-ui` beside its own executable, then on `PATH`. The window's `interface.start` command puts the interface to the left of a running aeon's pane. Without one, the interface gets a tab in the space made for the directory `egregore` started in, or a new space. The pane closes when the interface ends.
+The window and the daemon run together or not at all. `egregore` starts neither, says why, and exits non-zero in these cases:
 
-Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. `egregore` passes `focus: false` to `interface.start` only when it opened the window. The daemon places the aeon with `beside`, and picks the pane that `[interface] show` names with `select: false`, so neither call changes the shown tab. Without a page called Home, the window shows its last tab.
+- `egregore-ui` is neither beside its own executable nor on `PATH`.
+- There is no desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`.
+- The machine config has no `[aeon]` table, or a project does not load.
 
-While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
+The window's `daemon.start` command runs the daemon in a terminal labelled `egregore.role=daemon`. No pane shows that terminal, and `egregore daemon log` prints what it says. The terminal carries the space made for the directory `egregore` started in, else the shown space or the first one, and the agents that the daemon starts appear in that space. `egregore` waits until the daemon answers. When the daemon ends first, `egregore` prints the last line that it wrote. A daemon that waits for an unlocked password manager for longer than a minute goes on starting after `egregore` exits.
+
+Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. Without a page called Home, the window shows its last tab.
 
 ## Sidebar
 
@@ -50,12 +48,10 @@ A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's ho
 
 The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.
 
-- **Lifetime.** A looping daemon in a terminal of the window keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
-- **Unlocking.** The window answers the connection with `{"ok":true,"unlocks":true}`. An earlier version leaves out `unlocks`, and the daemon then asks about a password manager in the terminal ([[Secrets#Unlocking in the window]]).
-- **Images.** The window draws no Kitty images, so the interface paints its composition in cell backgrounds there.
+- **Lifetime.** The daemon keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
 - **Commands.** `egregore-ui do` and `egregore-ui ls` in such a terminal go to the window that started it, unless `EGREGORE_UI_HOME` names another.
 
-A daemon in a terminal without `EGREGORE_WINDOW`, or in one that outlived its window, runs on its own.
+A daemon without `EGREGORE_WINDOW`, or whose window has closed, does not start.
 
 ## The Config page
 
@@ -73,7 +69,7 @@ The **Config** page edits every setting of this computer and of each project tha
 
 The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 
-The page shows only the names of MCP servers, because their definitions can hold secrets. The settings of the aeon and the archons are on [[#The Archons page]]. The keys of `[pickup]` are in the Filter panel of the [[#Home page]], which **Open the filter** at the **Queue** step of a project opens. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
+The page shows only the names of MCP servers, because their definitions can hold secrets. The settings of the aeon and the archons are on [[#The Archons page]]. The keys of `[queue]` are in the Filter panel of the [[#Home page]], which **Open the filter** at the **Queue** step of a project opens. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
 
 The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod has. The Keys page is the one part that the window draws itself. The mod places the component `keys_page()` from the module `egregore-ui`, which only keeps the space free, and the window draws the rows over it (`ui/src/config_keys/`). A mod therefore hears no key that is typed there. The mod learns only whether a needed key is missing or locked, from `needsKey()`. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
 
@@ -112,7 +108,7 @@ The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the C
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, fourteen functions that read egregore's daemon, ten that change the board, four that act on an archon, nine for [[Issue control|single issues]], two for [[Pull request control|held pull requests]], `recordEngagement`, `queryMetrics`, `pickupChoices`, `countPassingPickup`, and `setDaemon`, which plays, pauses, or stops the daemon. These fourteen read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `SnapScroll`, which slides between children as large as itself, with `snapBy`, `snapTo`, and `snapPosition`, `setFloatClearance` for the blocks that float over a page, fourteen functions that read egregore's daemon, ten that change the board, four that act on an archon, nine for [[Issue control|single issues]], two for [[Pull request control|held pull requests]], `recordEngagement`, `queryMetrics`, `queueChoices`, `countPassingFilter`, and `setDaemon`, which plays, pauses, or stops the daemon. These fourteen read the daemon:
 
 | Function | Value |
 |---|---|
@@ -149,7 +145,7 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 
 `queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 
-`pickupChoices(project)` resolves once with what the open issues of a project offer a [[Pickup filter]], and `countPassingPickup(project, pickup)` with how many of them pass a table that need not be saved. Both ask the tracker. They reject for the same reasons, when egregore's parser refuses the table, and after 30 seconds.
+`queueChoices(project)` resolves once with what the open issues of a project offer a [[Queue filter]], and `countPassingFilter(project, queue)` with how many of them pass a table that need not be saved. Both ask the tracker. They reject for the same reasons, when egregore's parser refuses the table, and after 30 seconds.
 
 The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, one for each wake, message, and dismissal of an archon, one for the last change of each issue or held pull request, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The bar of an approval that was not applied gives the reason in its text. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
@@ -162,7 +158,7 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 - **Aeon.** The page draws the live terminal of this computer that is labelled `egregore.role=aeon`. Without one, it says how to start an aeon.
 - **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
 - **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
-- **Filter.** The panel edits the [[Pickup filter]] of one project, which is what egregore takes and not what the queue shows. It says how many open issues match, or that egregore does not start until the project has a filter. A red square marks each project without one. Changes are a draft with **Save**, **Discard**, **Undo**, and **Commit**, as on [[#The Config page]], and the draft stays while the panel is closed. When the tracker gives no answer, the panel shows the reason in place of the count, and labels, statuses, and authors are typed. **Bring back removed** shows at the end while the project has an issue that the operator removed from the queue ([[Issue control]]).
+- **Filter.** The panel edits the [[Queue filter]] of one project, which is what egregore takes and not what the queue shows. It says how many open issues match, or that egregore does not start until the project has a filter. A red square marks each project without one. Each change is saved to the project's `.agents/egregore.toml` at once, and egregore commits nothing. When egregore refuses a value, the panel shows the reason and the file keeps its old one. When the tracker gives no answer, the panel shows the reason in place of the count, and labels, statuses, and authors are typed. **Bring back removed** shows at the end while the project has an issue that the operator removed from the queue ([[Issue control]]).
 - **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. The red text opens the item of the Inbox that asks: a thread about the issue, or else the held pull request or the under-specified issue itself. A click on the title shows the steps and every condition.
 - **Buttons of a row.** At the right end of a row are **Start now**, **Pause**, or **Resume**, then **Hold for review**, which is filled while the operator holds the issue, and then **More** with the ways to start and **Remove from the queue**. Each shows only while the daemon takes the action. An open row also has **Approve** for a held pull request, under the number of its changed lines, **Start anyway** for an under-specified issue, and **Remove**. **Remove the hold** is in **More** while review triage or the operator's hold keeps the change, because the button of the hold is not there then. See [[Issue control]] and [[Pull request control]].
 - **Add an issue.** The plus button opens the `add-issue` mod, a dialog that finds an open issue by its title or number and adds it. The dialog stays open after an addition. The search has it as **Add an issue to the queue**.
@@ -189,7 +185,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 - **Count.** The red number in the sidebar counts the threads with an open attachment, and the pull requests and issues. A thread that is only to be read is listed and not counted.
 - **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits, a held pull request's included, or a newer pin or dismissal of a pull request or an issue. On a pull request or an issue, `y` presses its first button, and `n`, `t`, and the digits do nothing.
 - **Mentions.** `@` at the start of a word in the reply field opens a list of the aeon (when the [[Machine config]] turns it on), the agents that run, and the archons. More letters narrow it by name or by what the agent works on. The arrow keys move through it, **Enter** and **Tab** write the picked name, and **Escape** closes it. The page marks each mention in the operator's replies. When the typed name is work that no agent in the list does, no row is picked, so **Enter** sends the reply as typed. The field for the reason of a refusal has no list. See [[Divining bridges#Mentions]].
-- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
+- **Engagement.** The page records the events of the [[divining#Attention log]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
 A thread about an issue links the issue numbers in its text to the issues of its project. A thread about a pull request, or one whose [[divining#What a thread is about|reference]] has no kind, links only the issues with a `unique_key`, because on GitLab the number can also be that of a pull request. A link to an issue that `work()` lists opens [[#The page of one issue]]. Any other link opens the forge.
@@ -262,7 +258,6 @@ The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share on
 
 ## See also
 
-- [[Daemon interface]]
 - [[Herdr]]
 - [[run]]
 - [[Workspace and distribution]]

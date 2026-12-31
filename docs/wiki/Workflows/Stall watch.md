@@ -76,7 +76,7 @@ The question goes on the board. It names the issue or pull request, the time and
 ### What the operator can answer
 
 - **Start a new agent:** a new agent continues as above, and its prompt holds the operator's note.
-- **Send it back**, for an issue: the daemon releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments with the report and the note. The comment ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] launches nothing for it. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo. Until then, no agent works on the open pull request of the stopped agent, whether its CI fails, someone comments on it, or it conflicts. A pull request that someone opened by hand for the issue is not held. The issue has the condition `left_to_operator` meanwhile.
+- **Send it back**, for an issue: the daemon releases the issue. It moves the issue to the backlog that `[tracker] not_ready_state` names, and comments with the report and the note. The comment ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] launches nothing for it. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo. Until then, no agent works on the open pull request of the stopped agent, whether its CI fails, someone comments on it, or it conflicts. A pull request that someone opened by hand for the issue is not held. The issue has the condition `left_to_operator` meanwhile.
 - **Leave it to me**, for a pull request: no agent works on the pull request until its head changes or someone comments on it after the answer. It has the condition `left_to_operator` too.
 - **An answer in other words**, or an acknowledgement, does what the second option does, with the words as the note.
 
@@ -127,7 +127,7 @@ Every other notice is a new limit and cools the harness down. This includes a no
 
 Ending a cooldown does not wake the paused agents. The stall watch still leaves each one alone until the reset time on its screen.
 
-The [[Daemon interface#Usage limits|daemon interface]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
+The sidebar of the [[Desktop window#Sidebar|window]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
 
 The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state, its foreground command, and its transcript.
 

@@ -1008,16 +1008,17 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
     }
 
-    /// Constructs the intent moving `issue_id` to stage `to` after `pr` closed unmerged, keyed by pull request and close
+    /// Constructs the intent moving `issue_id` to the backlog after `pr` closed unmerged, keyed by pull request and close
     /// timestamp.
     #[must_use]
-    pub fn return_issue(repo: RepoId, issue_id: IssueId, pr: &ClosedPullRequest, to: Stage) -> Self {
+    pub fn return_issue(repo: RepoId, issue_id: IssueId, pr: &ClosedPullRequest) -> Self {
         let key = EffectKey {
             kind: EffectKind::Return,
             subject: pr_subject(&repo, pr.number),
             event: format!("closed at {}", pr.closed_at_epoch_secs),
         };
         let cause = PullRequestEvent::ClosedUnmerged;
+        let to = Stage::UnderSpecified;
         let effect = Effect::MoveIssueStage(StageMove { issue_id, pr_number: pr.number, cause, to });
         Self { repo, key: Some(key), effect }
     }

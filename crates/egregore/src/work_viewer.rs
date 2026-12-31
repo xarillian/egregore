@@ -284,7 +284,7 @@ mod tests {
     use crate::fake_work;
     use crate::live_machine::Live;
     use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
-    use crate::pickup_viewer::{PickupSources, pickup_viewer_client};
+    use crate::queue_viewer::{QueueSources, queue_viewer_client};
     use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
     /// An `IssueControl` that answers no call.
@@ -386,9 +386,9 @@ mod tests {
         })
     }
 
-    /// Returns a pickup viewer over the config of `sources`, for tests that call other viewers.
-    fn pickup_beside(sources: &WorkSources) -> fc::pickup_viewer::Client {
-        pickup_viewer_client(PickupSources::new(sources.config.clone(), sources.db_path.clone()))
+    /// Returns a queue viewer over the config of `sources`, for tests that call other viewers.
+    fn queue_beside(sources: &WorkSources) -> fc::queue_viewer::Client {
+        queue_viewer_client(QueueSources::new(sources.config.clone(), sources.db_path.clone()))
     }
 
     #[tokio::test]
@@ -424,12 +424,12 @@ mod tests {
                     state: state.clone(),
                     output: Live::new(Vec::new()),
                 });
-                let (metrics, pickup) = (metrics_beside(&sources), pickup_beside(&sources));
+                let (metrics, queue) = (metrics_beside(&sources), queue_beside(&sources));
                 let viewers = CallerViewers {
                     work: work_viewer_client(sources),
                     usage,
                     metrics,
-                    pickup,
+                    queue,
                     issues: capnp_rpc::new_client(NoIssueControl),
                     pull_requests: capnp_rpc::new_client(NoPullRequestControl),
                 };
@@ -515,12 +515,12 @@ mod tests {
                     state: state.clone(),
                     output: Live::new(Vec::new()),
                 });
-                let (metrics, pickup) = (metrics_beside(&sources), pickup_beside(&sources));
+                let (metrics, queue) = (metrics_beside(&sources), queue_beside(&sources));
                 let viewers = CallerViewers {
                     work: work_viewer_client(sources),
                     usage,
                     metrics,
-                    pickup,
+                    queue,
                     issues: capnp_rpc::new_client(NoIssueControl),
                     pull_requests: capnp_rpc::new_client(NoPullRequestControl),
                 };

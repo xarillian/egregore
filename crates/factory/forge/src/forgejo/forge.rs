@@ -221,6 +221,10 @@ impl CodeForge for ForgejoAdapter {
         Ok(Some(BranchPullRequest { number: pull.number, base_ref: pull.base.branch, state }))
     }
 
+    fn default_branch(&self) -> Result<String> {
+        self.rest_get::<crate::http::Repository>(&self.encoded_repo())?.into_default_branch(&self.repo)
+    }
+
     fn branch_head_sha(&self, branch: &str) -> Result<String> {
         let path = format!("{}/branches/{}", self.encoded_repo(), crate::http::encode_path_segment(branch));
         let branch: ForgejoBranch = self.rest_get(&path)?;

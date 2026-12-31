@@ -39,6 +39,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
         [defaults.triage]
         on_fail = "move"
         [defaults.snags]
+        file_issues = true
         target = "ledger"
         [defaults.spec]
         enabled = true
@@ -87,7 +88,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
 #[test]
 fn a_table_or_key_that_belongs_to_one_project_is_refused_by_name() {
     for (machine, named) in [
-        ("[defaults.pickup]\nunfiltered = true\n", "[defaults.pickup]"),
+        ("[defaults.queue]\nunfiltered = true\n", "[defaults.queue]"),
         ("[defaults.tracker]\nkind = \"linear\"\n", "[defaults.tracker]"),
         ("[defaults.labels]\npriority = [\"urgent\"]\n", "[defaults.labels]"),
         ("[defaults.snags]\nrepair_priority = \"p0\"\n", "[defaults.snags] repair_priority"),
@@ -191,6 +192,7 @@ fn another_forge_classifier_or_snag_target_inherits_nothing_of_its_table() {
         backend = "jev"
         model = "jev-9"
         [defaults.snags]
+        file_issues = true
         target = "github"
         repo = "acme/snags"
     "#;
@@ -312,7 +314,7 @@ fn a_project_that_names_another_reviewer_does_not_inherit_its_model() {
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 34] = [
+const KEYS: [Key; 35] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -352,6 +354,7 @@ const KEYS: [Key; 34] = [
             "[{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"fail\" }]",
         ],
     ),
+    ("snags", "file_issues", &["true", "false"]),
     ("snags", "target", &["tracker", "ledger", "github", "linear"]),
     ("snags", "repo", &["a/b"]),
     ("snags", "team_key", &["ENG"]),
@@ -486,7 +489,7 @@ const PROJECT_ONLY_TABLES: &[&[&str]] = &[
         "[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\nmaintainer = \"m\"",
         "[tracker]\nkind = \"forgejo\"\nhost = \"https://git.example\"",
     ],
-    &["", "[pickup]\nunfiltered = true"],
+    &["", "[queue]\nunfiltered = true"],
 ];
 
 proptest! {

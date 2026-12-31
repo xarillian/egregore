@@ -79,13 +79,13 @@ impl OwnedProject {
     }
 }
 
-/// A project that no pass runs over until a key it needs arrives.
+/// A project that no pass runs over until a key it needs arrives, or until its forge names its default branch.
 #[derive(Debug)]
 pub struct WaitingProject {
     pub repo: RepoId,
     pub path: PathBuf,
     pub config: ProjectConfig,
-    /// Why the key is missing, and what to do about it.
+    /// What is missing, and what to do about it.
     pub reason: String,
 }
 
@@ -1105,7 +1105,7 @@ mod tests {
 
         // Execute
         let (logged, _, _) =
-            machine.reloads(&[&|| machine.write_manifest("[pickup\n"), &|| machine.write(&config), &|| {}]);
+            machine.reloads(&[&|| machine.write_manifest("[queue\n"), &|| machine.write(&config), &|| {}]);
 
         // Assert
         assert!(logged[0][0].starts_with("Kept the last valid manifest of acme/app"), "{logged:?}");
@@ -1120,7 +1120,7 @@ mod tests {
             format!("poll_interval_secs = 90\n[projects.\"acme/web\"]\npath = \"{}\"\n", machine.dir.display());
 
         // Execute
-        let (logged, _, _) = machine.reloads(&[&|| machine.write_manifest("[pickup\n"), &|| machine.write(&config)]);
+        let (logged, _, _) = machine.reloads(&[&|| machine.write_manifest("[queue\n"), &|| machine.write(&config)]);
 
         // Assert
         assert!(logged[0][0].starts_with("Kept the last valid manifest of acme/app"), "{logged:?}");

@@ -1,4 +1,4 @@
-pub(crate) mod pickup_fakes;
+pub(crate) mod queue_fakes;
 pub(crate) mod repair_factory;
 pub(crate) mod spec_store;
 

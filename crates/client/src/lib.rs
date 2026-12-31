@@ -19,8 +19,8 @@ pub use divining::{
 };
 pub use factory::{
     rpc_all_graph_snapshots, rpc_bring_back_removed, rpc_change_issue, rpc_change_pull_request,
-    rpc_count_passing_pickup, rpc_graph_snapshot, rpc_issue_changes, rpc_issues_outside_queue, rpc_list_graph_projects,
-    rpc_mention_names, rpc_merged_pull_requests, rpc_pickup_choices, rpc_pull_request_changes, rpc_query_metrics,
+    rpc_count_passing_filter, rpc_graph_snapshot, rpc_issue_changes, rpc_issues_outside_queue, rpc_list_graph_projects,
+    rpc_mention_names, rpc_merged_pull_requests, rpc_pull_request_changes, rpc_query_metrics, rpc_queue_choices,
     rpc_send_issue_change_again, rpc_send_pull_request_change_again, rpc_start_issue, rpc_undo_issue_change,
     rpc_undo_pull_request_change, rpc_usage, rpc_work, rpc_work_for_operator, rpc_work_item,
 };
@@ -45,10 +45,10 @@ pub use egregore_contracts::keys::{
     Unlocking,
 };
 pub use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery, MetricsValue};
-pub use egregore_contracts::pickup::PickupChoices;
 pub use egregore_contracts::pull_request_control::{
     PullRequestAction, PullRequestChangeState, RecentPullRequestChange,
 };
+pub use egregore_contracts::queue::QueueChoices;
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     Dismissal, LinesChanged, MentionKind, MentionName, MergedPullRequest, OperatorAsk, PullRequestHold, Step, WaitsOn,

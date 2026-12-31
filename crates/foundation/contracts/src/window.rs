@@ -33,12 +33,6 @@ pub fn desktop_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(WINDOW_PROGRAM))
 }
 
-/// Checks whether `program` is `egregore-ui`, whose commands take arguments that `herdr-app` does not know.
-#[must_use]
-pub fn is_window_program(program: &Path) -> bool {
-    program.file_name() == Some(OsStr::new(WINDOW_PROGRAM))
-}
-
 fn installed(program: &str, beside: Option<&Path>, search_path: Option<&OsStr>) -> Option<PathBuf> {
     let beside = beside.map(Path::to_path_buf);
     let searched = search_path.into_iter().flat_map(env::split_paths);
@@ -51,10 +45,7 @@ mod tests {
     use std::process::Command;
     use std::{env, fs, io};
 
-    use super::{
-        HERDR_PROGRAM, WINDOW_ENV, WINDOW_PROGRAM, desktop_program, installed, is_window_program, window_program,
-        window_socket,
-    };
+    use super::{HERDR_PROGRAM, WINDOW_ENV, WINDOW_PROGRAM, desktop_program, installed, window_program, window_socket};
 
     const TERMINAL: &str = "window::tests::print_the_window_of_this_terminal";
 
@@ -101,18 +92,6 @@ mod tests {
         assert_eq!(in_herdr, format!("{:?}", (&none, &none, herdrs.join(HERDR_PROGRAM))));
         assert_eq!(neither, format!("{:?}", (&none, &none, WINDOW_PROGRAM)));
         drop(fs::remove_dir_all(&dir));
-    }
-
-    #[test]
-    fn only_a_program_named_egregore_ui_takes_the_arguments_of_egregores_window() {
-        // Setup
-        let programs = ["egregore-ui", "/opt/bin/egregore-ui", "/opt/bin/herdr-app", "/opt/egregore-ui/herdr-app"];
-
-        // Execute
-        let taken = programs.map(|program| is_window_program(Path::new(program)));
-
-        // Assert
-        assert_eq!(taken, [true, true, false, false]);
     }
 
     #[test]

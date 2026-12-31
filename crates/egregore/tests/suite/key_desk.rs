@@ -2,7 +2,7 @@
 //! `keys.sock`.
 
 use std::fs::{self, Permissions};
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -22,8 +22,10 @@ use egregore_test_support::write_executable;
 use tokio::task::LocalSet;
 
 use crate::processes::{Daemon, PATIENCE, wait_until};
+use crate::support::window::accept;
 
 const WAITS: &str = "Agents cannot work on acme/billing: FORGEJO_TOKEN is not set";
+const STAYED_LOCKED: &str = "FORGEJO_TOKEN is not set, because Bitwarden stayed locked. Unlock Bitwarden in Config";
 const CONNECTED: &str = "Connected acme/billing, which waited for a key.";
 
 /// A daemon whose projects are `acme/billing` on Forgejo and `acme/web` on GitLab, with a keyring that keeps each entry
@@ -122,7 +124,7 @@ fn write_project(path: &Path, kind: &str) -> io::Result<()> {
     fs::write(
         path.join(".agents/egregore.toml"),
         format!(
-            "default_branch = \"main\"\n[forge]\n{host}[tracker]\nkind = \"{kind}\"\n[pickup]\nunfiltered = true\n\
+            "default_branch = \"main\"\n[forge]\n{host}[tracker]\nkind = \"{kind}\"\n[queue]\nunfiltered = true\n\
              [classifier]\nbackend = \"harness\"\n"
         ),
     )
@@ -142,10 +144,7 @@ impl FakeWindow {
 
     /// Accepts the daemon. The window closes when the returned stream drops.
     fn accept(&self) -> io::Result<UnixStream> {
-        let (mut stream, _) = self.listener.accept()?;
-        BufReader::new(stream.try_clone()?).read_line(&mut String::new())?;
-        stream.write_all(b"{\"ok\":true,\"unlocks\":true}\n")?;
-        Ok(stream)
+        accept(self.listener.accept()?.0)
     }
 }
 
@@ -179,7 +178,7 @@ fn a_project_without_its_key_waits_while_the_others_run_and_connects_once_the_wi
     let (served, after) = (machine.served(), machine.forgejo_state()?);
 
     // Assert
-    assert_eq!((repeated, before), (0, KeyState::Missing), "no pass repeats the warning of the start");
+    assert_eq!((repeated, before), (1, KeyState::Missing), "no pass repeats the warning of the start");
     assert_eq!((served.as_deref(), after), (Some("pasted-key"), KeyState::Set));
     assert!(files_with(&machine.daemon.home.join(".local"), "pasted-key")?.is_empty());
     assert!(machine.daemon.terminate()?, "the daemon that read the key is the one that started");
@@ -268,12 +267,13 @@ fn a_skipped_password_manager_lets_the_start_go_on_and_unlocks_later() -> Result
     // Execute
     machine.on_desk(async |desk| rpc_skip_unlock(&desk, PasswordManager::Bitwarden).await)?;
     machine.daemon.wait_for_lines("[web]", 1)?;
+    let warned = machine.daemon.lines(STAYED_LOCKED);
     let (skipped, was_started) = (machine.forgejo_state()?, machine.daemon.home.join("bw-calls").exists());
     let unlocked = machine.unlock("sesame")?;
     machine.daemon.wait_for_lines(CONNECTED, 1)?;
 
     // Assert
-    assert_eq!((skipped, was_started), (KeyState::Locked, false));
+    assert_eq!((skipped, was_started, warned), (KeyState::Locked, false, 1));
     assert_eq!((unlocked, machine.served().as_deref()), (Unlocking::Unlocked, Some("pw-forgejo")));
     Ok(())
 }

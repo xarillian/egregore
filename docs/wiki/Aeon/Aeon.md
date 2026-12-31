@@ -6,7 +6,9 @@ tags: [egregore/aeon]
 
 The aeon is the operator-facing orchestrator and head of the swarm (`egregore-aeon`), running as a built-in `resident` long-lived agent supervised by `crates/swarm/daemon` with its durable state and watch cursor stored in `egregore.db` (`archons` and `archon_schedules`). It works alongside any configured `[archons.<name>]` (domain-tending persistent agents) and supervises coding servitors across all projects in the machine configuration. It runs in the directory `egregore` or `egregore daemon run` started in, with no worktree and no branch, and carries `egregore.role=aeon` instead of `egregore.harness` so it takes no harness slot and does not hold the OS sleep block.
 
-Bare `egregore [--config <path>] [--ledger <path>]` starts the factory workspace so the operator can see the aeon. It opens the [[Desktop window]], where the paused daemon draws the [[Daemon interface]]. The interface's `aeon` startup step launches `egregore-aeon` in a pane beside the interface, in the same tab, and then gives the interface the focus of that tab unless `[interface] show = "aeon"`. A window that bare `egregore` opened keeps [[Desktop window#Home page|Home]] in front of the tab. The daemon runs no pass until the operator presses Play in the window, presses `r` in the interface, or runs `egregore daemon run`. Until then it only [[Daemon pass#While polling is paused|observes its projects]]. While it is paused, it still keeps the aeon running and sends it watch prompts and board news. While it is stopped, it does neither. A live aeon is left alone. While a daemon is live, bare `egregore` starts nothing and focuses the daemon's pane. It exits non-zero naming the daemon's terminal when that pane is not in the window. Without the window or a desktop, bare `egregore` runs the interface in the Herdr terminal it started in. Outside Herdr, it then starts itself in a Herdr terminal named `egregore` and attaches to it with `hc attach`. Without `[aeon]`, bare `egregore` refuses to start and exits non-zero, telling the operator to add `[aeon]` or run `egregore daemon run`.
+Bare `egregore [--config <path>] [--ledger <path>]` opens the [[Desktop window]] on its [[Desktop window#Home page|Home page]], which shows the aeon's session, and starts the paused daemon behind it. The daemon launches the aeon when it starts, unless one runs. When the launch fails, the daemon warns and goes on without an aeon, Home says so, and `egregore daemon log` shows why.
+
+The daemon runs no pass until the operator presses Play in the window or runs `egregore daemon run`. Until then it only [[Daemon pass#While polling is paused|observes its projects]]. While it is paused, it still keeps the aeon running and sends it watch prompts and board news. While it is stopped, it does neither. Without `[aeon]`, `egregore` refuses to start and tells the operator to add the table.
 
 The rendered aeon prompt combines the generic orchestrator base in `crates/swarm/daemon/src/prompts/aeon_base.md`, the factory controller section in `crates/factory/workflows/src/prompts/aeon_factory.md`, the output of `egregore --help`, and the operator's `[aeon] instructions`. It is standing instruction, not a task, so the aeon does not act on it at launch. Every harness loads the rendered prompt as system context with no opening user message, and the aeon takes no turn until the operator writes or the daemon sends a watch prompt:
 
@@ -26,9 +28,9 @@ The prompt tells the aeon "You have truesight", so the `truesight` skill should 
 
 ## Board threads
 
-Polls and approvals are local to their specific issue and do not carry over across issues. The aeon posts decisions with `egregore divine post` and never presents pending board items in chat. The operator resolves them in `Panel::Board` inside the [[Daemon interface]]. When the operator answers a pending poll in chat instead, the aeon records the verdict with `egregore divine verdict`. It cannot record a verdict on a spec or a file request, so it points the operator at the thread. It never resolves a poll, an approval, or a spec it sent to the operator on its own, and it never records routine conversational choices on the board.
+Polls and approvals are local to their specific issue and do not carry over across issues. The aeon posts decisions with `egregore divine post` and never presents pending board items in chat. The operator resolves them on the [[Desktop window#Inbox page|Inbox page]]. When the operator answers a pending poll in chat instead, the aeon records the verdict with `egregore divine verdict`. It cannot record a verdict on a spec or a file request, so it points the operator at the thread. It never resolves a poll, an approval, or a spec it sent to the operator on its own, and it never records routine conversational choices on the board.
 
-The daemon types each servitor question, and each reply and verdict on the aeon's threads, and each reply in which the operator [[Divining bridges#Mentions|mentions]] `@aeon`, into the aeon's session, ending with the `egregore divine reply` command for it. The aeon answers on the thread, because a discussion on the board stays on the board. In its session, it may point the operator at one thread by ID and say why that thread needs them. It never reports how many board items are waiting, because the interface already shows that count.
+The daemon types each servitor question, and each reply and verdict on the aeon's threads, and each reply in which the operator [[Divining bridges#Mentions|mentions]] `@aeon`, into the aeon's session, ending with the `egregore divine reply` command for it. The aeon answers on the thread, because a discussion on the board stays on the board. In its session, it may point the operator at one thread by ID and say why that thread needs them. It never reports how many board items are waiting, because the window already shows that count.
 
 ## Guardrails
 
@@ -36,7 +38,7 @@ The aeon never restarts, kills, removes, or replaces its own session unless the 
 
 ## See also
 
-- [[Daemon interface]]
+- [[Desktop window]]
 - [[Aeon configuration]]
 - [[Archons]]
 - [[Spec review gate]]

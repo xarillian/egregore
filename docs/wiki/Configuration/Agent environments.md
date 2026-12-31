@@ -18,7 +18,7 @@ Both files take one optional table per role. The roles are the ones the daemon l
 
 The machine config names files on the machine, and the manifest names files in the repository:
 
-- In `~/.config/egregore/config.toml`, every path starts with `~/` or `/`. The machine's table applies to the role in every project the machine runs.
+- In `~/.config/egregore/config.toml`, every path starts with `~/` or `/`. The machine's table applies to the role in every project the machine runs. A table under `[projects."owner/repo".agents.<role>]` applies to the role in that project alone, so a person can give their own skills to one project without changing a file that others share.
 - In `.agents/egregore.toml`, every path is relative to the repository root, which is the agent's worktree. The manifest is checked in, so a `~/` or `/` path there would name a file that only one machine has. Such a path fails to load, and `egregore config migrate` moves it to the machine config.
 
 ```toml
@@ -53,7 +53,7 @@ settings = { enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = tr
 settings = { plugins = { swarm = { enabled = true } } }
 ```
 
-A launch merges the role's two tables, with the manifest over the machine config:
+A launch merges the role's tables: first `[agents.<role>]` of the machine config, then the machine config's table for the project, and then the manifest's. Below, the machine config stands for the first two, merged by the same rules:
 
 - `skills`, `exclude_skills`, `commands`, `context_files`, `user_mcp_servers`, and `pi.extensions` list the machine config's entries first, then the manifest's. An entry in both lists appears once.
 - `mcp_servers` merge by server name. A manifest server replaces the machine config's server of the same name.

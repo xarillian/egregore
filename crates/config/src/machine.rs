@@ -12,12 +12,12 @@ use egregore_contracts::KeepAwake;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
-use crate::aeon::{AeonConfig, InterfaceConfig};
+use crate::aeon::AeonConfig;
 use crate::archon_files::ArchonFiles;
 use crate::config::ManifestDefaults;
 use crate::context_limit::validate_context_limits;
 use crate::decision::DecisionConfig;
-use crate::environment::{AgentsConfig, require_machine_paths};
+use crate::environment::{AgentsConfig, machine_tables, require_machine_paths};
 use crate::error::{Error, Result};
 use crate::keyed::{Keyed, keyed};
 use crate::migration::{ConfigFile, reject_removed};
@@ -26,7 +26,7 @@ use crate::persistent::{
     ArchonConfig, SwarmCapabilityConfig, is_host_path, reject_sandbox_profiles, validate_custom_archon_name,
 };
 use crate::project_archons::ProjectArchons;
-use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
+use crate::roles::{Role, RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
 use crate::undo::UndoSecs;
@@ -77,6 +77,7 @@ pub struct ProjectEntry {
     pub path: PathBuf,
     pub max_concurrent: Option<NonZeroUsize>,
     pub archons: Vec<ArchonApproval>,
+    pub agents: AgentsConfig,
 }
 
 /// Fields under a `[projects."<owner>/<repo>"]` table.
@@ -92,13 +93,23 @@ pub(crate) struct ProjectFields {
     #[serde(default, deserialize_with = "keyed")]
     #[schemars(with = "BTreeMap<String, ArchonApprovalFields>")]
     archons: Vec<ArchonApproval>,
+    /// What each agent role gets from this machine in this repository alone, on top of `[agents.<role>]`. Every path is on
+    /// the machine.
+    #[serde(default)]
+    agents: AgentsConfig,
 }
 
 impl Keyed for ProjectEntry {
     type Fields = ProjectFields;
 
     fn from_keyed(repo: String, fields: ProjectFields) -> Self {
-        Self { repo, path: fields.path, max_concurrent: fields.max_concurrent, archons: fields.archons }
+        Self {
+            repo,
+            path: fields.path,
+            max_concurrent: fields.max_concurrent,
+            archons: fields.archons,
+            agents: fields.agents,
+        }
     }
 }
 
@@ -334,9 +345,6 @@ pub struct DaemonConfig {
     pub decision: Option<DecisionConfig>,
     /// Turns the aeon on and sets its effort and watch interval.
     pub aeon: Option<AeonConfig>,
-    /// Terminal interface presentation settings (`show` and `interface_mode`).
-    #[serde(default)]
-    pub interface: InterfaceConfig,
     /// User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by
     /// archon name. `aeon` is the built-in resident archon.
     #[serde(default, deserialize_with = "keyed")]
@@ -368,6 +376,13 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// Returns what each role gets from this machine in `repo`.
+    #[must_use]
+    pub fn agents_in(&self, repo: &RepoId) -> AgentsConfig {
+        self.project(&repo.to_string())
+            .map_or_else(|| self.agents.clone(), |entry| machine_tables(&self.agents, &entry.agents))
+    }
+
     /// Returns when a harness cooldown that starts at `now` (Unix epoch seconds) ends, when no reset time is known.
     #[must_use]
     pub const fn default_cooldown_end(&self, now: u64) -> u64 {
@@ -469,7 +484,7 @@ impl DaemonConfig {
         }
         let mut config: Self = toml::from_str(toml_str).map_err(invalid)?;
         config.archons.extend_from_slice(files.archons());
-        require_machine_paths(&config.agents)?;
+        require_machine_paths("", &config.agents)?;
         config.require_valid_archons(files.config())?;
         for role in config.agents.keys() {
             require_known_role(&config, role)?;
@@ -478,6 +493,13 @@ impl DaemonConfig {
             let _repo = RepoId::parse(&project.repo)?;
             for approval in &project.archons {
                 approval.validate(&project.repo)?;
+            }
+            require_machine_paths(&format!("projects.\"{}\".", project.repo), &project.agents)?;
+            if let Some(archon) = project.agents.keys().find(|role| matches!(role, Role::Archon(_))) {
+                return Err(Error::Config(format!(
+                    "[projects.\"{}\".agents.{archon}] names no agent role: an archon gets [agents.{archon}]",
+                    project.repo
+                )));
             }
         }
         for harness in &config.harnesses {

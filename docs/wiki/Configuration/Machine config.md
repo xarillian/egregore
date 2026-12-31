@@ -36,7 +36,7 @@ claude = ["/simplify"]
 | Manifest table or key | In `[defaults]` |
 |---|---|
 | `[forge]`, `[classifier]`, `[review]`, `[lint]`, `[worktree]`, `[triage]`, `[snags]`, `[spec]`, `[ci]`, `[graph]` | Accepted |
-| `[pickup]`, `[tracker]`, `[labels]` | Refused, since each belongs to one project |
+| `[queue]`, `[tracker]`, `[labels]` | Refused, since each belongs to one project |
 | `default_branch`, `verify_cmd`, `guard_cmd`, `review_rules_cmd` | Refused, since each belongs to one project |
 | `[snags]` `repair_priority` and `improvement_priority` | Refused, since priorities belong to one project |
 | `[agents]` | Refused. `[agents.<role>]` of the machine config already adds to every project's. See [[Agent environments]]. |
@@ -184,9 +184,10 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `defaults.review.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `defaults.review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
 | `defaults.snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
+| `defaults.snags.file_issues` | boolean | `false` | Files each snag that an agent reports as an issue. While it is off, egregore records snags on this computer only. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
-| `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
+| `defaults.snags.target` | string | `"tracker"` | Where snags go while `file_issues` is on. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `defaults.snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `defaults.spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `defaults.spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
@@ -213,9 +214,6 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `harnesses.<name>.nighttime_slots` | integer |  | Agents of this harness that may run at once outside the daytime window. |
 | `harnesses.<name>.stall_minutes` | integer | `30` | Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it. |
 | `identity` | string |  | Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as `servitor` and any other machine as `operator`. Allowed: `operator`, `servitor`. |
-| `interface` | table |  | Terminal interface presentation settings (`show` and `interface_mode`). |
-| `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
-| `interface.show` | string | `"daemon"` | Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or the aeon. egregore's own window shows its Home page in front of that tab. Allowed: `daemon`, `aeon`. |
 | `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
 | `max_session_stalls` | integer | `2` | Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the operator after the last. At `1`, it asks after the first. |
 | `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux. |
@@ -224,6 +222,26 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
+| `projects.<name>.agents` | table of tables |  | What each agent role gets from this machine in this repository alone, on top of `[agents.<role>]`. Every path is on the machine. |
+| `projects.<name>.agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `projects.<name>.agents.<name>.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `projects.<name>.agents.<name>.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `projects.<name>.agents.<name>.claude` | table |  | Settings only Claude Code reads. |
+| `projects.<name>.agents.<name>.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `projects.<name>.agents.<name>.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `projects.<name>.agents.<name>.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `projects.<name>.agents.<name>.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `projects.<name>.agents.<name>.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
+| `projects.<name>.agents.<name>.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `projects.<name>.agents.<name>.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `projects.<name>.agents.<name>.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `projects.<name>.agents.<name>.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `projects.<name>.agents.<name>.model_attribution` | boolean |  | Allows the agent's commits and pull request descriptions to carry model attribution, such as a `Co-Authored-By` trailer naming a model. Off by default. |
+| `projects.<name>.agents.<name>.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `projects.<name>.agents.<name>.pi` | table |  | Extensions only pi loads. |
+| `projects.<name>.agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `projects.<name>.agents.<name>.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `projects.<name>.agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `projects.<name>.archons` | table of tables |  | What the repository's archon files may ask for beyond the project, keyed by the name of the file without `.toml`. |
 | `projects.<name>.archons.<name>.read_only_paths` | list of strings | `[]` | Host paths outside the checkout, absolute or starting with `~/`, that the archon's file may name in its `read_only_paths`. Each covers everything under it. |
 | `projects.<name>.archons.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities that the archon's file may list in its `swarm_grants`. |

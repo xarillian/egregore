@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{Listing, MachineFiles, Place, Texts, ValueSource, places};
 use crate::library::LibraryEntry;
-use crate::pickup::MISSING_PICKUP;
+use crate::queue::MISSING_QUEUE;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-places-{name}-{}", std::process::id()));
@@ -71,7 +71,7 @@ fn the_machine_config_offers_a_default_for_no_key_that_belongs_to_one_project() 
     let places = read(&machine);
 
     // Assert
-    for key in ["default_branch", "tracker.kind", "labels.ready", "snags.repair_priority", "pickup.assignee"] {
+    for key in ["default_branch", "tracker.kind", "labels.ready", "snags.repair_priority", "queue.assignee"] {
         assert!(!places[0].settings.contains_key(&format!("defaults.{key}")), "{key}");
     }
     assert!(places[0].settings.contains_key("defaults.snags.target"));
@@ -95,13 +95,13 @@ fn a_project_without_a_filter_has_a_warning() {
     // Setup
     let dir = scratch("filter");
     let without = machine_with_a_project(&dir.join("without"), "", "");
-    let with = machine_with_a_project(&dir.join("with"), "", "[pickup]\nunfiltered = true\n");
+    let with = machine_with_a_project(&dir.join("with"), "", "[queue]\nunfiltered = true\n");
 
     // Execute
     let warnings = [without, with].map(|machine| read(&machine)[1].warning.clone());
 
     // Assert
-    assert_eq!(warnings, [Some(MISSING_PICKUP.to_owned()), None]);
+    assert_eq!(warnings, [Some(MISSING_QUEUE.to_owned()), None]);
 }
 
 #[test]

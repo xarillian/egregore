@@ -137,7 +137,7 @@ impl Daemon {
         let held = OpenPullRequest { body: "Closes #4".to_owned(), ..held_pull_request(9, head_sha, origin) };
         let project = ProjectWorld {
             open_prs: Observed::Fresh(vec![held]),
-            pickup_issues: Observed::Fresh(BTreeSet::from([IssueId::GitHub(4)])),
+            queue_issues: Observed::Fresh(BTreeSet::from([IssueId::GitHub(4)])),
             ..listing
         };
         publish(&self.registry, project, Vec::new());

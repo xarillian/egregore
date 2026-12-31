@@ -14,7 +14,7 @@ use egregore_factory_rules::triage::issue_rules::IssueType;
 use super::types::*;
 use super::*;
 use crate::offered_issue::{choices, issue_count};
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 
 impl IssueTracker for LinearAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -143,22 +143,21 @@ impl IssueTracker for LinearAdapter {
         self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
     }
 
-    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let numbers = issues.iter().map(issue_number).collect::<Result<Vec<u64>>>()?;
         if numbers.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let (team_key, project_id) = (self.listed_team()?, self.pickup_project_id()?);
+        let (team_key, project_id) = (self.listed_team()?, self.queue_project_id()?);
         let maintainer = self.maintainer.as_deref();
-        let filter =
-            pickup::passing_issues_filter(&self.pickup, team_key, &numbers, maintainer, project_id.as_deref())?;
+        let filter = queue::passing_issues_filter(&self.queue, team_key, &numbers, maintainer, project_id.as_deref())?;
         let Some(filter) = filter else {
             return Ok(BTreeSet::new());
         };
         self.issues_among(issues, &filter)
     }
 
-    fn count_passing_pickup(&self) -> Result<u32> {
+    fn count_passing_filter(&self) -> Result<u32> {
         let query = r"
             query($filter: IssueFilter!, $after: String) {
               issues(first: 100, after: $after, filter: $filter) {
@@ -167,9 +166,9 @@ impl IssueTracker for LinearAdapter {
               }
             }
         ";
-        let (team_key, project_id) = (self.listed_team()?, self.pickup_project_id()?);
+        let (team_key, project_id) = (self.listed_team()?, self.queue_project_id()?);
         let maintainer = self.maintainer.as_deref();
-        let filter = pickup::counted_issues_filter(&self.pickup, team_key, maintainer, project_id.as_deref())?;
+        let filter = queue::counted_issues_filter(&self.queue, team_key, maintainer, project_id.as_deref())?;
         let Some(filter) = filter else {
             return Ok(0);
         };
@@ -177,7 +176,7 @@ impl IssueTracker for LinearAdapter {
         issue_count(passing.len())
     }
 
-    fn pickup_choices(&self) -> Result<PickupChoices> {
+    fn queue_choices(&self) -> Result<QueueChoices> {
         let query = r"
             query($filter: IssueFilter!, $after: String) {
               issues(first: 100, after: $after, filter: $filter) {
@@ -187,7 +186,7 @@ impl IssueTracker for LinearAdapter {
             }
         ";
         let team_key = self.listed_team()?;
-        let issues: Vec<OfferedLinearIssue> = self.issue_pages(query, &pickup::team_issues_filter(team_key))?;
+        let issues: Vec<OfferedLinearIssue> = self.issue_pages(query, &queue::team_issues_filter(team_key))?;
         let states = self.team(team_key)?.states.nodes.into_iter();
         let open = states.filter(|state| !super::relations::CLOSED_TYPES.contains(&state.kind.as_str()));
         choices(issues.into_iter().map(OfferedLinearIssue::offered), open.map(|state| state.name).collect())
@@ -199,7 +198,7 @@ impl IssueTracker for LinearAdapter {
         if numbers.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let mut states = self.issue_states(&pickup::numbered_issues_filter(self.listed_team()?, &numbers))?;
+        let mut states = self.issue_states(&queue::numbered_issues_filter(self.listed_team()?, &numbers))?;
         // Another team's issue may share a number with one of this team's.
         states.retain(|id, _| issues.contains(id));
         Ok(states)
@@ -224,7 +223,7 @@ impl IssueTracker for LinearAdapter {
         if numbers.is_empty() {
             return Ok(found);
         }
-        for node in self.issues_matching(&pickup::open_numbered_issues_filter(self.listed_team()?, &numbers))? {
+        for node in self.issues_matching(&queue::open_numbered_issues_filter(self.listed_team()?, &numbers))? {
             // Another team's issue may share a number with one of this team's.
             if issues.contains(&IssueId::Linear(node.identifier.clone())) {
                 let stage = self.stage_for_state(&node.state.name);
@@ -240,13 +239,6 @@ impl IssueTracker for LinearAdapter {
         let assignee = self.assignee_on_claim(&raw)?;
         self.update_issue(&raw, &self.states.claimed, assignee.as_deref())?;
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
-    }
-
-    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
-        let identifier = Self::require_identifier(id)?;
-        let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.states.not_ready)?;
-        self.create_comment(&raw, note)
     }
 
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
@@ -303,7 +295,7 @@ impl IssueTracker for LinearAdapter {
         let state_id = if draft.ready_for_triage { None } else { Some(self.unqueued_state_id(&team)?) };
         let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
         // Linear's 0 means no priority.
-        let priority = pickup::linear_priority(draft.priority).unwrap_or(0);
+        let priority = queue::linear_priority(draft.priority).unwrap_or(0);
         let mutation = r"
             mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String, $stateId: String) {
               issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId, stateId: $stateId}) {
@@ -386,7 +378,7 @@ impl LinearAdapter {
             issue_id: IssueId::Linear(node.identifier),
             stage,
             title: node.title,
-            priority: pickup::priority_from_linear(node.priority),
+            priority: queue::priority_from_linear(node.priority),
             issue_type: None,
             labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
             created_at: node.created_at,

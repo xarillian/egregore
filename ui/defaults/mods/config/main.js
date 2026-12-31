@@ -90,8 +90,9 @@ export default class Config extends SettingsPage {
     return v.changes().some(change => {
       if (page.id === "agents") return isAt(change, "role_slots") || isAt(change, "harnesses");
       if (page.id === "adversarial") return isUnder(change, v.target(place, ["adversarial_review"]));
-      if (page.id === "skills") return isAt(change, "agents") && ["skills", "exclude_skills"].includes(change.key[2]);
-      if (page.id === "commands") return isAt(change, "agents") && change.key[2] === "commands";
+      const listed = isAt(change, "agents") ? change.key[2] : place !== null && isUnder(change, v.target(null, ["projects", place, "agents"])) ? change.key[4] : null;
+      if (page.id === "skills") return ["skills", "exclude_skills"].includes(listed);
+      if (page.id === "commands") return listed === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
       if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
       if (page.id === "files") return isDocument(change.path) && v.ownerOf(change.path)?.root === root;

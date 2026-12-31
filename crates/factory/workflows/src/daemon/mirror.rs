@@ -19,7 +19,7 @@ use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::mentions::{issues_to_look_up, mention_letters, mention_notice_key, subjects_of};
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
-use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
+use egregore_factory_rules::daemon::reconciler::{delayed_ci_failures, returned_issues_to_look_up};
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{EndedCooldown, LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
@@ -188,11 +188,11 @@ pub fn observe_world(
     for (to, letter) in addressed {
         ledger.address(to, letter);
     }
-    if resources.includes(Resource::PickupIssues) {
+    if resources.includes(Resource::QueueIssues) {
         let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        let passing = read_after_ledger(&view, projects, &recorded, deps, policy, read_pickup_issues)?;
+        let passing = read_after_ledger(&view, projects, &recorded, deps, policy, read_queue_issues)?;
         for (world, passing) in snapshot.projects.iter_mut().zip(passing) {
-            world.pickup_issues = passing;
+            world.queue_issues = passing;
         }
     }
     if resources.includes(Resource::TriageStatuses) {
@@ -202,7 +202,7 @@ pub fn observe_world(
             world.triage_statuses = statuses;
         }
     }
-    // Read after `[pickup]`, which decides whose repair waits.
+    // Read after `[queue]`, which decides whose repair waits.
     if resources.includes(Resource::FailingSince) {
         let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
@@ -281,10 +281,10 @@ type ReadAfterLedger<T> = fn(
     &mut Vec<(&'static str, Error)>,
 ) -> Observed<T>;
 
-/// Reads which issues of the open pull requests that need a repair pass the project's `[pickup]`. One that the operator
+/// Reads which issues of the open pull requests that need a repair pass the project's `[queue]`. One that the operator
 /// added passes. The fingerprints in
 /// the ledger spare a pull request the check.
-fn read_pickup_issues(
+fn read_queue_issues(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
     world: &ProjectWorld,
@@ -293,11 +293,11 @@ fn read_pickup_issues(
 ) -> Observed<BTreeSet<IssueId>> {
     let is_in_queue = |issue: &IssueId| records.chosen.get(issue).is_some_and(ChosenIssue::is_in_queue);
     let (added, filtered) = issues_to_check(view, world).into_iter().partition(is_in_queue);
-    let passing = project.tracker.issues_passing_pickup(&filtered).map(|mut passing: BTreeSet<IssueId>| {
+    let passing = project.tracker.issues_passing_filter(&filtered).map(|mut passing: BTreeSet<IssueId>| {
         passing.extend::<BTreeSet<IssueId>>(added);
         passing
     });
-    record_slice("check issues against pickup", passing, errors)
+    record_slice("check issues against queue", passing, errors)
 }
 
 /// Reads the `Review triage` verdict on the project's open pull request heads whose ready agent may not have heard the
@@ -372,7 +372,7 @@ fn read_failing_since(
     Observed::Fresh(since)
 }
 
-/// Reads the state of each issue whose mention waits for the tracker's answer.
+/// Reads the state of each issue whose mention or reopened pull request waits for the tracker's answer.
 fn read_mentioned_issues(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
@@ -380,7 +380,8 @@ fn read_mentioned_issues(
     _records: &LedgerRecords,
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<BTreeMap<IssueId, MentionedIssue>> {
-    let mentioned = issues_to_look_up(view, world);
+    let mut mentioned = issues_to_look_up(view, world);
+    mentioned.extend(returned_issues_to_look_up(view, world));
     if mentioned.is_empty() {
         return Observed::Skipped;
     }
@@ -621,7 +622,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         default_branch_failure: Observed::Skipped,
         issues: Observed::Skipped,
         unstaged: BTreeSet::new(),
-        pickup_issues: Observed::Skipped,
+        queue_issues: Observed::Skipped,
         closed_issues: Observed::Skipped,
         open_prs: Observed::Skipped,
         closed_prs: Observed::Skipped,
@@ -829,7 +830,7 @@ fn record_failure<T>(call: &'static str, err: Error, errors: &mut Vec<(&'static 
     Observed::Failed(SourceFailure { call, message })
 }
 
-/// Reads the issues that `[pickup]` matches and those that the operator added or started, without the ones that they
+/// Reads the issues that `[queue]` matches and those that the operator added or started, without the ones that they
 /// removed. A removed issue stays while it is claimed, since an agent works on it.
 fn read_issues(project: &ProjectHandle<'_>, chosen: &BTreeMap<IssueId, ChosenIssue>) -> Result<FoundIssues> {
     let mut issues = project.tracker.list_open_issues()?;
@@ -1264,7 +1265,7 @@ impl IssueLedger {
                 continue;
             };
             for issue in issues.iter().filter(|issue| {
-                project.tracker.pickup_stages().contains(&issue.stage)
+                project.tracker.queue_stages().contains(&issue.stage)
                     || issue.stage == Stage::InProgress
                     || specs_on_board.iter().any(|spec| spec.is_about(&project.repo, &issue.issue_id))
             }) {

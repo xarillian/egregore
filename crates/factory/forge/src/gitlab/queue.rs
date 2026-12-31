@@ -1,7 +1,7 @@
-//! Builds the GitLab issue queries that list a project under a `[pickup]` filter.
+//! Builds the GitLab issue queries that list a project under a `[queue]` filter.
 
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
+use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
 
 use crate::http::encode_path_segment;
 
@@ -9,7 +9,7 @@ use crate::http::encode_path_segment;
 /// stage without one. GitLab requires every label in `labels`, so the stage, the required labels and the priority share
 /// that one parameter.
 pub(super) fn passing_queries(
-    filter: &PickupFilter,
+    filter: &QueueFilter,
     maintainer: Option<&str>,
     stage_label: Option<&str>,
     names: &LabelNames,
@@ -44,7 +44,7 @@ pub(super) fn passing_queries(
         .collect()
 }
 
-fn excluded_labels(filter: &PickupFilter) -> Option<String> {
+fn excluded_labels(filter: &QueueFilter) -> Option<String> {
     let excluded = filter.excluded_labels();
     (!excluded.is_empty()).then(|| {
         format!("not[labels]={}", excluded.iter().map(|label| encode_path_segment(label)).collect::<Vec<_>>().join(","))
@@ -63,14 +63,14 @@ fn assignee_param(assignee: AssigneeTerm<'_>) -> String {
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::labels::LabelNames;
-    use egregore_factory_rules::pickup::PickupFilter;
+    use egregore_factory_rules::queue::QueueFilter;
 
     use super::passing_queries;
 
     #[test]
     fn the_default_asks_once_for_each_of_the_credentials_user_the_maintainer_and_nobody() {
         // Setup
-        let filter = PickupFilter::default();
+        let filter = QueueFilter::default();
 
         // Execute
         let queries = passing_queries(&filter, Some("austin"), Some("egregore:implementation"), &LabelNames::default());
@@ -89,10 +89,10 @@ mod tests {
     #[test]
     fn every_setting_reaches_each_query_with_the_raw_filter_last() {
         // Setup
-        let manifest = "[tracker]\nkind = \"gitlab\"\n[pickup]\nassignee = [\"alice\"]\nlabels = [\"agent\"]\n\
+        let manifest = "[tracker]\nkind = \"gitlab\"\n[queue]\nassignee = [\"alice\"]\nlabels = [\"agent\"]\n\
                         exclude_labels = [\"blocked\", \"wontfix\"]\npriority = [\"p0\", \"p1\"]\ncreator = \"bob\"\n\
                         raw = \"milestone=v2\"";
-        let filter = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
+        let filter = ProjectConfig::parse(manifest).expect("manifest").queue_filter();
 
         // Execute
         let queries = passing_queries(&filter, Some("austin"), Some("egregore:triage"), &LabelNames::default());

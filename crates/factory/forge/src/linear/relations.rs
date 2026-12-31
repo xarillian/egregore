@@ -59,7 +59,7 @@ pub(super) const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
 /// Workflow state types that hold no open issue. Linear gives an issue that repeats another one a type of its own.
 pub(super) const CLOSED_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 
-/// Where the graphed issues live: the pickup filter's project, or else the whole team.
+/// Where the graphed issues live: the queue filter's project, or else the whole team.
 #[derive(Debug)]
 enum Scope {
     Project(String),
@@ -88,7 +88,7 @@ impl Scope {
 }
 
 impl LinearAdapter {
-    /// Lists the open issues of the pickup filter's project, or of the team when the filter names none, and the finished
+    /// Lists the open issues of the queue filter's project, or of the team when the filter names none, and the finished
     /// ones too when `finished` asks for all, then every issue that blocks one of them.
     pub(super) fn blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         let scope = self.relations_scope()?;
@@ -103,7 +103,7 @@ impl LinearAdapter {
         Ok(related)
     }
 
-    /// Lists every issue of the pickup filter's project, or of the team when the filter names none, that was updated at
+    /// Lists every issue of the queue filter's project, or of the team when the filter names none, that was updated at
     /// or after `since` (Unix epoch seconds).
     pub(super) fn issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
         let mut filter = self.relations_scope()?.filter(FinishedIssues::All);
@@ -140,7 +140,7 @@ impl LinearAdapter {
             return Ok(Scope::Project(self.project_id(name)?));
         }
         let team = self.team_key.clone().ok_or_else(|| {
-            Error::Tracker("tracker.team_key or a [pickup] project is required to graph Linear issues".to_owned())
+            Error::Tracker("tracker.team_key or a [queue] project is required to graph Linear issues".to_owned())
         })?;
         Ok(Scope::Team(team))
     }

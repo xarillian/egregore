@@ -22,7 +22,7 @@ fn write_gitlab_project(path: &Path, classifier: &str) -> io::Result<()> {
         path.join(".agents/egregore.toml"),
         format!(
             "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
-         [tracker]\nkind = \"gitlab\"\n\n[pickup]\nunfiltered = true\n\n[classifier]\nbackend = \"{classifier}\"\n"
+         [tracker]\nkind = \"gitlab\"\n\n[queue]\nunfiltered = true\n\n[classifier]\nbackend = \"{classifier}\"\n"
         ),
     )
 }

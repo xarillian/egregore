@@ -1,6 +1,7 @@
-//! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
+//! Runs `egregore daemon serve --once` and `egregore status` from different directories to check which projects each picks.
 
 use crate::isolated;
+use crate::support::window::open_window;
 use crate::support::{git, stderr};
 use std::env;
 use std::fs;
@@ -9,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use egregore_contracts::window::WINDOW_ENV;
 use egregore_test_support::write_executable;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// Points the forge and tracker at a closed local port so no pass reaches a real network.
-const GITLAB_MANIFEST: &str = "[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\n\
-                               [pickup]\nunfiltered = true\n";
+const GITLAB_MANIFEST: &str = "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n\n\
+                               [queue]\nunfiltered = true\n";
 
 /// Holds a scratch directory unique to one test, with a failing `hc` on `PATH`, and removes it on drop.
 struct Scratch(PathBuf);
@@ -74,6 +76,7 @@ impl Scratch {
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env("XDG_STATE_HOME", self.0.join("state"))
             .env("GITLAB_TOKEN", "dummy")
+            .env(WINDOW_ENV, open_window(&self.0)?)
             .stdin(Stdio::null())
             .output()
     }
@@ -96,11 +99,29 @@ fn run_inside_an_unlisted_project_polls_only_that_project() {
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
-    let _output = scratch.egregore(&widgets, &["daemon", "run", "--once"], &config).expect("run egregore");
+    let _output = scratch.egregore(&widgets, &["daemon", "serve", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("[widgets]"), "{log}");
     assert!(!log.contains("[listed]"), "{log}");
+}
+
+#[test]
+fn a_project_whose_forge_does_not_name_its_default_branch_waits() {
+    // Setup
+    let scratch = Scratch::new().and_then(Scratch::with_no_terminals).expect("scratch");
+    let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
+    let unnamed = GITLAB_MANIFEST.replace("default_branch = \"main\"\n", "");
+    fs::write(widgets.join(".agents/egregore.toml"), unnamed).expect("manifest");
+    let config = scratch.machine_config(&[("acme/widgets", &widgets)]).expect("config");
+
+    // Execute
+    let output = scratch.egregore(&widgets, &["daemon", "serve", "--once"], &config).expect("run egregore");
+
+    // Assert
+    let log = scratch.daemon_log().expect("daemon.log");
+    assert!(output.status.success(), "{output:?}");
+    assert!(log.contains("Agents cannot work on acme/widgets: its default branch cannot be read"), "{log}");
 }
 
 #[test]
@@ -110,7 +131,7 @@ fn run_with_all_inside_a_project_polls_the_machine_config_projects() {
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
-    let _output = scratch.egregore(&widgets, &["daemon", "run", "--once", "--all"], &config).expect("run egregore");
+    let _output = scratch.egregore(&widgets, &["daemon", "serve", "--once", "--all"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("[listed]"), "{log}");
@@ -125,7 +146,7 @@ fn run_outside_any_project_polls_the_machine_config_projects() {
     let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
-    let _output = scratch.egregore(&plain, &["daemon", "run", "--once"], &config).expect("run egregore");
+    let _output = scratch.egregore(&plain, &["daemon", "serve", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("[listed]"), "{log}");

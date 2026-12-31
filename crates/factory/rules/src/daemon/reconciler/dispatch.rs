@@ -12,7 +12,7 @@ use crate::ports::{RepoId, StartChoice};
 use super::Reconciler;
 
 /// Reconciles red default branches and picked-up issues into agent launches and claims. An issue offered on a tracker
-/// that triages at pickup must have passed issue triage in this pass.
+/// that triages in the queue must have passed issue triage in this pass.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Dispatch;
 
@@ -33,7 +33,7 @@ impl Reconciler for Dispatch {
             .collect();
 
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
-            !project.tracker.triages_at_pickup()
+            !project.tracker.triages_queued_issues()
                 || issue.stage == Stage::Ready
                 || skips_triage(world, project, issue)
                 || world.passed_triage(&project.repo, &issue.issue_id)
@@ -53,35 +53,35 @@ impl Reconciler for Dispatch {
     }
 }
 
-/// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
+/// Computes the queue forecast split into launches planned now and waiting issues with reasons. Offered issues
 /// that issue triage has yet to judge count as candidates.
 #[must_use]
 pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     forecast(world, |_, _| true)
 }
 
-/// Returns whether `issue` in `project` may take a slot: nothing keeps it from pickup, no earlier intent of this
+/// Returns whether `issue` in `project` may take a slot: nothing keeps it from queue, no earlier intent of this
 /// pass claimed it, and issue triage did not find it outside the triage stage in this pass.
 #[must_use]
-pub(super) fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
-    pickup_hold(world, project, issue).is_none()
+pub(super) fn is_queue_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+    launch_hold(world, project, issue).is_none()
         && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
         && !world.has_left_triage_stage(&issue.repo, &issue.issue_id)
 }
 
-/// Returns why `issue` in `project` is not ready for pickup: marked ready by an untrusted actor, not at the stage its
+/// Returns why `issue` in `project` is not ready for the queue: marked ready by an untrusted actor, not at the stage its
 /// tracker picks issues up at, reverted in this pass, waiting for the operator to say whether to start it, or sent back
 /// by issue triage. An issue that the operator added waits first for the undo time, and one that they started without
 /// issue triage for nothing.
-pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
+pub(crate) fn launch_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
     if let Some(until) = world.just_added(&project.repo, &issue.issue_id) {
         return Some(Condition::JustAdded { until });
     }
-    if skips_triage(world, project, issue) { None } else { unchosen_pickup_hold(world, project, issue) }
+    if skips_triage(world, project, issue) { None } else { unchosen_launch_hold(world, project, issue) }
 }
 
-/// Returns why `issue` in `project` is not ready for pickup, whatever the operator chose about it.
-pub(crate) fn unchosen_pickup_hold(
+/// Returns why `issue` in `project` is not ready for the queue, whatever the operator chose about it.
+pub(crate) fn unchosen_launch_hold(
     world: &WorldView<'_>,
     project: &ProjectWorld,
     issue: &QueuedIssue,
@@ -92,8 +92,7 @@ pub(crate) fn unchosen_pickup_hold(
     if let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) {
         return Some(Condition::UntrustedReady { actor: actor.to_owned() });
     }
-    if !project.tracker.pickup_stages().contains(&issue.stage)
-        || world.is_issue_reverted(&project.repo, &issue.issue_id)
+    if !project.tracker.queue_stages().contains(&issue.stage) || world.is_issue_reverted(&project.repo, &issue.issue_id)
     {
         return Some(Condition::NotReady { stage: issue.stage });
     }
@@ -111,7 +110,7 @@ fn skips_triage(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIss
     !issue.stage.is_claimed() && world.start_of(&project.repo, &issue.issue_id).is_some_and(StartChoice::skips_triage)
 }
 
-/// Computes the forecast over the pickup candidates that `admit` lets through.
+/// Computes the forecast over the queue candidates that `admit` lets through.
 fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -> bool) -> DispatchForecast {
     let green_repos: BTreeSet<RepoId> = world
         .snapshot
@@ -131,7 +130,7 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             Some(issues.iter().filter(move |issue| {
                 !underway.contains(&issue.issue_id)
                     && !world.is_paused(&issue.repo, &issue.issue_id)
-                    && is_pickup_candidate(world, project, issue)
+                    && is_queue_candidate(world, project, issue)
                     && admit(project, issue)
             }))
         })

@@ -1118,7 +1118,7 @@ fn a_published_issue_has_a_unique_key_only_where_one_system_numbers_issues_and_p
     // Execute
     factory.pass_with(1_000, &published.context())?;
     let with_gitlab_issues = unique();
-    factory.app.triage_at_pickup();
+    factory.app.triage_in_the_queue();
     factory.pass_with(1_060, &published.context())?;
 
     // Assert

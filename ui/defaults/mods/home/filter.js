@@ -1,8 +1,8 @@
-// The Filter panel over the queue: the `[pickup]` table of one project, which says which issues egregore takes. It drafts
-// and saves as the Config page does.
+// The Filter panel over the queue: the `[queue]` table of one project, which says which issues egregore takes. Each change
+// is saved at once.
 import { div } from "gpui-kit";
 import { h_flex, Input, v_flex } from "gpui-base";
-import { bringBackRemoved } from "egregore";
+import { bringBackRemoved, previewConfig, saveConfig } from "egregore";
 import { icon, mark } from "./controls.js";
 import { drafting } from "./drafting.js";
 import { pressable } from "./item.js";
@@ -10,11 +10,11 @@ import { Matches } from "./matches.js";
 import { flag, iconButton } from "./menus.js";
 import {
   assignees, everything, exampleOf, flipped, hasFilter, labelsLeft, leftToAdd, people, shownRows, withAssignee, withKey,
-} from "./pickup.js";
+} from "./conditions.js";
 import { Removed } from "./removed.js";
 import { issuePriorities, tracker } from "./settings.js";
 
-const PICKUP = ["pickup"];
+const QUEUE = ["queue"];
 const PENDING = 0.5;
 // The share of the page that the panel may take before it scrolls, so that the queue stays in view.
 const MOST = 0.48;
@@ -32,6 +32,10 @@ export class FilterPanel extends drafting(Object) {
     this.before = {};
     this.matches = new Matches();
     this.removed = new Removed();
+    // The table that each project gets, from its first change until everything is saved.
+    this.chosen = new Map();
+    // Why the last change was not saved.
+    this.refusal = null;
     this.startDrafting(cx);
   }
 
@@ -55,47 +59,104 @@ export class FilterPanel extends drafting(Object) {
     return this.v.livePlace(null)?.error ?? null;
   }
 
-  get pickup() {
-    return this.v.table(this.project, PICKUP);
+  get queue() {
+    return this.v.table(this.project, QUEUE);
   }
 
   get saved() {
-    return this.v.tableInFile(this.project, PICKUP);
+    return this.v.tableInFile(this.project, QUEUE);
   }
 
-  put(pickup) {
-    this.v.setTable(this.project, PICKUP, pickup);
+  put(queue) {
+    this.chosen.set(this.project, queue);
+    this.v.setTable(this.project, QUEUE, queue);
   }
 
   set(key, value) {
-    this.put(withKey(this.pickup, key, value));
+    this.put(withKey(this.queue, key, value));
   }
 
   flip(key, item) {
-    this.set(key, flipped(this.pickup[key] ?? [], item, this.saved[key]));
+    this.set(key, flipped(this.queue[key] ?? [], item, this.saved[key]));
   }
 
   // Takes a typed item once: typing it again does not take it out.
   add(key, item) {
-    if (!(this.pickup[key] ?? []).includes(item)) this.flip(key, item);
+    if (!(this.queue[key] ?? []).includes(item)) this.flip(key, item);
   }
 
   flipAssignee(id) {
-    this.put(withAssignee(this.pickup, flipped(assignees(this.pickup), id, this.saved.assignee), this.saved));
+    this.put(withAssignee(this.queue, flipped(assignees(this.queue), id, this.saved.assignee), this.saved));
   }
 
   flipEverything() {
-    const { pickup } = this;
-    const isOn = !pickup.unfiltered;
-    if (isOn) this.before = pickup;
-    this.put(everything(pickup, isOn, this.before));
+    const { queue } = this;
+    const isOn = !queue.unfiltered;
+    if (isOn) this.before = queue;
+    this.put(everything(queue, isOn, this.before));
   }
 
   show(project) {
     if (project === this.project) return;
+    // A refused choice must not hold back those for another project.
+    if (this.refusal) this.v.discard();
+    this.refusal = null;
     this.project = project;
     this.added = null;
     this.before = {};
+  }
+
+  // ---------- Saving ----------
+
+  changed(cx) {
+    this.save(cx);
+    cx.notify();
+  }
+
+  recheck(cx) {
+    this.save(cx);
+  }
+
+  // Writes the draft to the project's file. One write runs at a time, and it goes on until nothing is left to write.
+  save(cx) {
+    if (this.isSaving) return;
+    this.isSaving = true;
+    cx.spawn(async cx => {
+      this.refusal = null;
+      while (this.v.draft.size && !this.refusal) {
+        this.refusal = await this.write();
+        cx.notify();
+      }
+      this.chosen.clear();
+      this.isSaving = false;
+      cx.notify();
+    });
+  }
+
+  // Returns why egregore does not take the draft, or null. A refused draft stays in the panel, so that it can be corrected.
+  async write() {
+    const { v } = this;
+    const { version } = v;
+    const sent = new Map(v.draft);
+    try {
+      v.show(await previewConfig(v.changes()), version);
+      if (version !== v.version) return null;
+      if ([...sent.keys()].some(id => v.overtaken(id))) {
+        v.discard();
+        return "The settings file changed at the same time, so your last choice was not saved. Choose it again.";
+      }
+      const refused = v.refusals()[0]?.reason;
+      if (refused) return refused;
+      const { places } = await saveConfig(v.changes(), v.seen());
+      const isChanged = version !== v.version;
+      v.load({ places, error: null });
+      v.settle(sent);
+      // A choice made while the file was written can say what the file said before, which is then no change to it.
+      if (isChanged) for (const [project, queue] of this.chosen) v.setTable(project, QUEUE, queue);
+      return null;
+    } catch (error) {
+      return version === v.version ? error.message : null;
+    }
   }
 
   // ---------- Reading ----------
@@ -104,7 +165,7 @@ export class FilterPanel extends drafting(Object) {
   read() {
     const open = this.takeOpen("home.filter");
     if (open) this.page.showPanel("filter");
-    const isNeeded = this.isOpen || this.savebar.isShown;
+    const isNeeded = this.isOpen || this.v.draft.size > 0;
     if (isNeeded || !this.projects.length) this.beginDraw();
     else this.fields.begin();
     if (this.projects.includes(open?.project)) this.show(open.project);
@@ -113,7 +174,7 @@ export class FilterPanel extends drafting(Object) {
 
   finishDraw(cx) {
     super.finishDraw(cx);
-    if (this.isOpen && this.project !== null && !this.error) this.matches.ask(this.project, this.pickup, this.page.isRunning, cx);
+    if (this.isOpen && this.project !== null && !this.error) this.matches.ask(this.project, this.queue, this.page.isRunning, cx);
     else this.matches.forget();
     if (this.isOpen) this.removed.read(this.page.isRunning, cx);
     else this.removed.forget();
@@ -170,7 +231,7 @@ export class FilterPanel extends drafting(Object) {
   }
 
   some(key, known) {
-    const picked = this.pickup[key] ?? [];
+    const picked = this.queue[key] ?? [];
     const names = [...known, ...picked.filter((name) => !known.includes(name))];
     return [
       this.chip(`${key}-any`, "Any", !picked.length, () => this.set(key, null)),
@@ -179,19 +240,19 @@ export class FilterPanel extends drafting(Object) {
   }
 
   labels(key, label) {
-    const { matches, pickup } = this;
+    const { matches, queue } = this;
     const add = (name) => this.add(key, name);
-    const left = labelsLeft(matches.choices?.labels ?? [], pickup, issuePriorities(this.v, this.project));
+    const left = labelsLeft(matches.choices?.labels ?? [], queue, issuePriorities(this.v, this.project));
     return [
-      ...(pickup[key] ?? []).map((name) => this.removable(`${key}-${name}`, name, () => this.flip(key, name))),
+      ...(queue[key] ?? []).map((name) => this.removable(`${key}-${name}`, name, () => this.flip(key, name))),
       this.isWithoutChoices ? this.adder(`${key}-add`, label, add)
         : this.menu(`${key}-add`, { shown: "Add", label, options: left.map((id) => ({ id, name: id })), choose: add }),
     ];
   }
 
   creator() {
-    const { matches, pickup } = this;
-    const { creator = "" } = pickup;
+    const { matches, queue } = this;
+    const { creator = "" } = queue;
     if (this.isWithoutChoices) return [this.box("creator", { label: "Opened by", value: creator, placeholder: "Anyone", commit: (text) => this.set("creator", text.trim()) })];
     const known = matches.choices?.creators ?? [];
     const names = creator && !known.includes(creator) ? [creator, ...known] : known;
@@ -200,15 +261,15 @@ export class FilterPanel extends drafting(Object) {
   }
 
   assignee() {
-    const picked = assignees(this.pickup);
-    return people(this.pickup).map(({ id, name, isUser }) => isUser
+    const picked = assignees(this.queue);
+    return people(this.queue).map(({ id, name, isUser }) => isUser
       ? this.removable(`assignee-${id}`, name, () => this.flipAssignee(id))
       : this.chip(`assignee-${id}`, name, picked.includes(id), () => this.flipAssignee(id)));
   }
 
   text(key, label) {
     const placeholder = exampleOf(key, tracker(this.v, this.project));
-    return [this.box(key, { label, value: this.pickup[key] ?? "", placeholder, commit: (text) => this.set(key, text.trim()) })];
+    return [this.box(key, { label, value: this.queue[key] ?? "", placeholder, commit: (text) => this.set(key, text.trim()) })];
   }
 
   status() {
@@ -238,7 +299,7 @@ export class FilterPanel extends drafting(Object) {
     const { t } = this;
     const tab = (project) => {
       const isOn = project === this.project;
-      const isStarted = hasFilter(this.v.table(project, PICKUP));
+      const isStarted = hasFilter(this.v.table(project, QUEUE));
       return flag(t, "tab", isOn, this.pressed(`filter-project-${project}`, () => this.show(project))
         .when(!isStarted, (el) => el.accessibility_label(`${this.shortName(project)}, no filter`))
         .child(h_flex().items_center().gap(6).when(!isStarted, (el) => el.child(mark(t, "you"))).child(this.shortName(project))));
@@ -246,11 +307,11 @@ export class FilterPanel extends drafting(Object) {
     return h_flex().id("filter-projects").w_full().flex_wrap().gap(4).pb(6).border_b(1).border_color(t.border).children(this.projects.map(tab));
   }
 
-  bar(pickup) {
+  bar(queue) {
     const { t } = this;
-    const { text, isPending } = hasFilter(pickup) ? this.matches.shown() : { text: "egregore will not start until this has a filter.", isPending: false };
-    const isOn = pickup.unfiltered === true;
-    const left = leftToAdd(pickup, tracker(this.v, this.project), this.added).map(({ key, adds }) => ({ id: key, name: adds }));
+    const { text, isPending } = hasFilter(queue) ? this.matches.shown() : { text: "egregore will not start until this has a filter.", isPending: false };
+    const isOn = queue.unfiltered === true;
+    const left = leftToAdd(queue, tracker(this.v, this.project), this.added).map(({ key, adds }) => ({ id: key, name: adds }));
     const add = iconButton(t, "filter-add", { icon: "plus", label: "Add a condition", fill: t.background }, () => {}).px(6).py(2);
     const adding = { id: "filter-add", options: left, choose: (key, cx) => this.press(() => { this.added = key; }, cx) };
     return h_flex().w_full().items_center().gap(8)
@@ -268,8 +329,9 @@ export class FilterPanel extends drafting(Object) {
 
   content() {
     if (this.error) return [div().id("filter-error").w_full().text_color(this.t.red_text).child(this.error)];
-    const { pickup } = this;
-    return [this.bar(pickup), ...shownRows(pickup, tracker(this.v, this.project), this.added).map((condition) => this.row(condition)),
+    const { queue } = this;
+    const refusal = this.refusal ? [div().id("filter-refusal").w_full().text_color(this.t.red_text).child(this.refusal)] : [];
+    return [this.bar(queue), ...refusal, ...shownRows(queue, tracker(this.v, this.project), this.added).map((condition) => this.row(condition)),
       ...(this.removed.has(this.project) ? [this.bringBack()] : [])];
   }
 
@@ -280,12 +342,8 @@ export class FilterPanel extends drafting(Object) {
       .children(this.content());
   }
 
-  // The panel while it is open, and the bar that saves for as long as something waits in it.
   draw() {
     this.fields.wake?.();
-    return [
-      ...(this.isOpen && this.project !== null ? [this.panel()] : []),
-      ...(this.savebar.isShown ? [div().w_full().pb(10).child(this.savebar.draw())] : []),
-    ];
+    return this.isOpen && this.project !== null ? [this.panel()] : [];
   }
 }

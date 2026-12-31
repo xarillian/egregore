@@ -41,10 +41,10 @@ use super::{
 use crate::archon_session::WakeClaims;
 use crate::archon_watch::ArchonWatch;
 use crate::divining_adapter::DiviningSpecStore;
-use crate::interface::FaceLog;
 use crate::live_machine::{Live, Machine};
 use crate::local_models::LocalModels;
 use crate::logged_lines::Lines;
+use crate::served_log::ServedLog;
 use crate::wiring::StandardHarnessBuilder;
 
 /// 17:46:40 UTC on 19 December 2026.
@@ -448,7 +448,7 @@ fn a_daemon_that_ends_after_one_pass_stays_until_the_server_of_a_local_model_ans
     let (requests, received) = mpsc::channel();
     herdr.manual_wakes.hook(requests)("smith", "errand", WakeSource::Exempt).expect("ask for a wake");
     let hub = Arc::new(LogHub::new(16));
-    let log = FaceLog::Interface(StructuredLogWriter::console_only(io::sink()).with_hub(Arc::clone(&hub)));
+    let log = ServedLog::new(StructuredLogWriter::console_only(io::sink()).with_hub(Arc::clone(&hub)));
     let mut watch = ArchonWatch {
         runner: herdr.runner,
         requests: received,

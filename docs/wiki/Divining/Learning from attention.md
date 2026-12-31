@@ -57,4 +57,4 @@ The ranking follows what the operator does, so learning can lower `urgency_block
 ## See also
 
 - [[divining]]
-- [[Daemon interface]]
+- [[Desktop window]]

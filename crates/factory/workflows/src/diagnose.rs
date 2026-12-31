@@ -26,9 +26,9 @@ use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, layered
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
-use egregore_factory_rules::pickup::MISSING_PICKUP;
 use egregore_factory_rules::ports::{CodeForge, ScanFailure};
 use egregore_factory_rules::project_archons::{PROJECT_ARCHONS_DIR, names_archon_of};
+use egregore_factory_rules::queue::MISSING_QUEUE;
 use egregore_factory_rules::secrets::SecretsFile;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
@@ -138,7 +138,7 @@ pub fn run_doctor(
             findings.extend(check_forge(&cfg.forge, &in_repository.forge));
             findings.push(check_triage_secrets(cfg, in_repository, forge));
             findings.push(check_merge_rule(forge, cfg, poster));
-            findings.push(check_pickup(cfg));
+            findings.push(check_queue(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
@@ -227,12 +227,12 @@ fn check_review_runs(config: &ProjectConfig) -> DoctorFinding {
     DoctorFinding::pass("review-runs", detail)
 }
 
-/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// Reports the `[queue]` filter in force, failing when the section is missing, since `egregore run` then refuses the
 /// project.
-fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
-    match &config.pickup {
-        Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
-        None => DoctorFinding::fail("pickup", MISSING_PICKUP),
+fn check_queue(config: &ProjectConfig) -> DoctorFinding {
+    match &config.queue {
+        Some(filter) => DoctorFinding::pass("queue", filter.to_string()),
+        None => DoctorFinding::fail("queue", MISSING_QUEUE),
     }
 }
 
@@ -669,17 +669,18 @@ fn describe_stack(project: &ComposeProject) -> String {
 
 /// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
 ///
-/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read.
+/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read. `backlog` is
+/// the status of issues that are not ready.
 #[must_use]
-pub fn check_issue_statuses(found: std::result::Result<&[String], &str>) -> DoctorFinding {
+pub fn check_issue_statuses(found: std::result::Result<&[String], &str>, backlog: &str) -> DoctorFinding {
     let names = match found {
         Ok(names) => names,
         Err(reason) => return DoctorFinding::skip("issue-statuses", format!("cannot read issue statuses: {reason}")),
     };
     let missing: Vec<&str> = IssueStatus::ALL
-        .iter()
-        .filter(|status| !names.iter().any(|name| IssueStatus::from_name(name) == Some(**status)))
-        .map(|status| status.name())
+        .into_iter()
+        .map(|status| if status == IssueStatus::Backlog { backlog } else { status.name() })
+        .filter(|status| !names.iter().any(|name| name.eq_ignore_ascii_case(status)))
         .collect();
     if missing.is_empty() {
         DoctorFinding::pass("issue-statuses", format!("issues can take {}", names.join(", ")))
@@ -1381,14 +1382,14 @@ mod tests {
         let without_review: Vec<String> = ["Backlog", "Todo", "In Progress", "Done"].map(str::to_owned).to_vec();
 
         // Execute
-        let passing = check_issue_statuses(Ok(&complete));
-        let failing = check_issue_statuses(Ok(&without_review));
-        let unread = check_issue_statuses(Err("no GitHub token"));
+        let passing = check_issue_statuses(Ok(&complete), "Backlog");
+        let failing = check_issue_statuses(Ok(&without_review), "Icebox");
+        let unread = check_issue_statuses(Err("no GitHub token"), "Backlog");
 
         // Assert
         assert_eq!(passing.status, CheckStatus::Pass, "{}", passing.detail);
         assert_eq!(failing.status, CheckStatus::Fail);
-        assert_eq!(failing.detail, "issues cannot take In review");
+        assert_eq!(failing.detail, "issues cannot take Icebox, In review");
         assert_eq!(unread.status, CheckStatus::Skip);
     }
 

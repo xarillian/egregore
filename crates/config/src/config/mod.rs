@@ -14,7 +14,8 @@ pub use review_passes::{ReviewPasses, is_slash_command};
 #[cfg(test)]
 mod tests;
 
-use crate::labels::{LabelNames, Priority};
+use crate::issue_status::IssueStatus;
+use crate::labels::{EgregoreLabel, LabelNames, Priority};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -25,12 +26,13 @@ use serde::Deserialize;
 use crate::aeon::AeonConfig;
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
-use crate::pickup::PickupFilter;
+use crate::queue::QueueFilter;
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
 
 /// The command a pipeline runs to judge a change.
 const REVIEW_TRIAGE_COMMAND: &str = "egregore triage review";
+/// The branch of a project whose manifest names none and whose checkout recorded none.
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
 /// `[spec] dir`.
@@ -265,7 +267,7 @@ impl TrackerKind {
     }
 
     /// Returns whether the tracker can hold an issue at `stage`. GitHub's statuses hold no ready stage, and only GitHub
-    /// has a review status. Forgejo holds its stages in the ledger, so it holds `Ready` while triaging at pickup.
+    /// has a review status. Forgejo holds its stages in the ledger, so it holds `Ready` while triaging in the queue.
     #[must_use]
     pub const fn holds(self, stage: Stage) -> bool {
         match self {
@@ -277,14 +279,14 @@ impl TrackerKind {
     /// Returns whether the daemon triages the tracker's offered issues itself when it picks them up, which it must where
     /// no triage runs in CI. Forgejo runs review triage in CI but issue triage in the daemon.
     #[must_use]
-    pub const fn triages_at_pickup(self) -> bool {
+    pub const fn triages_queued_issues(self) -> bool {
         matches!(self, Self::GitHub | Self::Forgejo)
     }
 
     /// Returns the stages the daemon picks an issue up at. A `Ready` issue is claimed without triage, which lets the
     /// maintainer move an issue straight into work.
     #[must_use]
-    pub const fn pickup_stages(self) -> &'static [Stage] {
+    pub const fn queue_stages(self) -> &'static [Stage] {
         match self {
             Self::GitHub => &[Stage::Triage],
             Self::Forgejo => &[Stage::Triage, Stage::Ready],
@@ -292,10 +294,10 @@ impl TrackerKind {
         }
     }
 
-    /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages at pickup, `Ready` elsewhere.
+    /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages in the queue, `Ready` elsewhere.
     #[must_use]
-    pub const fn pickup_stage(self) -> Stage {
-        if self.triages_at_pickup() { Stage::Triage } else { Stage::Ready }
+    pub const fn queue_stage(self) -> Stage {
+        if self.triages_queued_issues() { Stage::Triage } else { Stage::Ready }
     }
 
     /// Parses a tracker kind string (`github`, `gitlab`, `linear`, `forgejo`).
@@ -354,9 +356,23 @@ pub struct TrackerConfig {
     /// (such as Linear workspaces or GitLab groups). Required on Linear; defaults to `repo.owner` elsewhere.
     pub maintainer: Option<String>,
     pub states: LinearStates,
+    /// The project's own name for the GitHub status or GitLab label of an issue that is not ready.
+    pub not_ready_state: Option<String>,
 }
 
 impl TrackerConfig {
+    /// Returns the name of the status, label, or state that holds an issue that is not ready for an agent.
+    #[must_use]
+    pub fn backlog(&self) -> &str {
+        let default = match self.kind {
+            TrackerKind::GitHub => IssueStatus::Backlog.name(),
+            TrackerKind::GitLab => EgregoreLabel::UnderSpecified.name(),
+            TrackerKind::Linear => return &self.states.not_ready,
+            TrackerKind::Forgejo => Stage::UnderSpecified.as_str(),
+        };
+        self.not_ready_state.as_deref().unwrap_or(default)
+    }
+
     /// Returns the configured maintainer identifier, falling back to `repo.owner`.
     ///
     /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::missing_required_maintainer`]).
@@ -693,10 +709,19 @@ pub enum SnagTarget {
     Linear { team_key: String, project: Option<String> },
 }
 
+/// Where a project's `default_branch` comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchSource {
+    Manifest,
+    /// The default branch of the repository on its forge, as the checkout last recorded it.
+    Forge,
+}
+
 /// Parsed and validated `.agents/egregore.toml` manifest for a repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectConfig {
     pub default_branch: String,
+    pub branch_source: BranchSource,
     pub verify_cmd: Vec<String>,
     pub review_rules_cmd: Option<Vec<String>>,
     pub guard_cmd: Option<Vec<String>>,
@@ -716,8 +741,8 @@ pub struct ProjectConfig {
     pub agents: AgentsConfig,
     /// The project's priorities, highest first, and the name of its duplicate label.
     pub labels: LabelNames,
-    /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
-    pub pickup: Option<PickupFilter>,
+    /// The `[queue]` section, or `None` when the manifest has none and the daemon will not run the project.
+    pub queue: Option<QueueFilter>,
 }
 
 impl ProjectConfig {

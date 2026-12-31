@@ -16,7 +16,7 @@ fn section(lines: &[String], repo: &str, heading: &str) -> Vec<String> {
 #[test]
 fn status_shows_each_issue_past_the_queue_and_what_it_waits_for() -> TestResult {
     // Setup
-    let factory = Factory::new("", "[pickup]\nlabels = [\"factory\"]\n")?;
+    let factory = Factory::new("", "[queue]\nlabels = [\"factory\"]\n")?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("implement").ok_or("no implementation agent")?;
@@ -36,8 +36,8 @@ fn status_shows_each_issue_past_the_queue_and_what_it_waits_for() -> TestResult 
     let resting =
         |line: &String| line.starts_with("    #42 in ") && line.ends_with("; waits on egregore: CI; holds no slot");
     assert!(agents.len() == 1 && agents.iter().all(resting), "{agents:?}");
-    let pickup = "  Pickup for acme/app: 1 open issue passes the filter.".to_owned();
-    assert!(lines.contains(&pickup), "{lines:?}");
+    let queue = "  Queue for acme/app: 1 open issue passes the filter.".to_owned();
+    assert!(lines.contains(&queue), "{lines:?}");
     Ok(())
 }
 

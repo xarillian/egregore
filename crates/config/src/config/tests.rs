@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::labels::Priority;
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
-use crate::pickup::PickupFilter;
+use crate::queue::QueueFilter;
 use crate::schema::{Source, checkout_fields, explain};
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
@@ -143,13 +143,13 @@ fn the_highest_priority_gets_the_thorough_review_unless_the_manifest_names_other
 }
 
 #[test]
-fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_at_pickup() {
+fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_queued_issues() {
     assert!(TrackerKind::GitHub.holds(Stage::InReview));
     assert!(!TrackerKind::GitHub.holds(Stage::Ready));
-    assert_eq!(TrackerKind::GitHub.pickup_stage(), Stage::Triage);
+    assert_eq!(TrackerKind::GitHub.queue_stage(), Stage::Triage);
     for tracker in [TrackerKind::GitLab, TrackerKind::Linear] {
         assert!(!tracker.holds(Stage::InReview));
-        assert_eq!(tracker.pickup_stage(), Stage::Ready);
+        assert_eq!(tracker.queue_stage(), Stage::Ready);
     }
 }
 
@@ -609,13 +609,19 @@ fn a_bad_spec_dir_or_removed_destination_is_a_config_error() {
 }
 
 #[test]
-fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
-    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags.target, SnagTarget::Tracker);
-    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags.target, SnagTarget::Ledger);
-    let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
+fn filed_snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
+    assert_eq!(ProjectConfig::parse("[snags]\nfile_issues = true").expect("on").snags.target, SnagTarget::Tracker);
+    assert_eq!(
+        ProjectConfig::parse("[snags]\nfile_issues = true\ntarget = \"ledger\"").expect("ledger").snags.target,
+        SnagTarget::Ledger
+    );
+    let github = ProjectConfig::parse("[snags]\nfile_issues = true\ntarget = \"github\"\nrepo = \"acme/factory\"")
+        .expect("github");
     assert_eq!(github.snags.target, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
-    let linear = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"")
-        .expect("linear");
+    let linear = ProjectConfig::parse(
+        "[snags]\nfile_issues = true\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"",
+    )
+    .expect("linear");
     assert_eq!(
         linear.snags.target,
         SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
@@ -640,15 +646,51 @@ fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
     assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"  \"").is_err());
     assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err());
     assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
-    let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
+    let team_only = ProjectConfig::parse("[snags]\nfile_issues = true\ntarget = \"linear\"\nteam_key = \"OPS\"")
+        .expect("team only");
     assert_eq!(team_only.snags.target, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
-    let trimmed_project =
-        ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"")
-            .expect("trimmed linear snag target");
+    let trimmed_project = ProjectConfig::parse(
+        "[snags]\nfile_issues = true\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"",
+    )
+    .expect("trimmed linear snag target");
     assert_eq!(
         trimmed_project.snags.target,
         SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
     );
+}
+
+#[test]
+fn a_project_files_no_snags_until_its_manifest_says_so() {
+    // Setup
+    let github = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+
+    // Execute
+    let targets = ["", "[snags]\nfile_issues = false\n", github]
+        .map(|manifest| ProjectConfig::parse(manifest).expect("manifest").snags.target);
+
+    // Assert
+    assert_eq!(targets, [SnagTarget::Ledger, SnagTarget::Ledger, SnagTarget::Ledger]);
+}
+
+#[test]
+fn a_project_names_where_its_issues_that_are_not_ready_wait() {
+    // Setup
+    let tracker = |kind: &str, name: &str| {
+        ProjectConfig::parse(&format!("[tracker]\nkind = \"{kind}\"\nteam_key = \"OPS\"\n{name}"))
+    };
+    let named = |kind| tracker(kind, "not_ready_state = \" Icebox \"\n").expect(kind).tracker.backlog().to_owned();
+    let default = |kind| tracker(kind, "").expect(kind).tracker.backlog().to_owned();
+
+    // Execute
+    let defaults = ["github", "gitlab", "linear"].map(default);
+    let own = ["github", "gitlab"].map(named);
+    let taken = [("github", "todo"), ("gitlab", "egregore:implementation")]
+        .map(|(kind, name)| tracker(kind, &format!("not_ready_state = \"{name}\"\n")).expect_err(name).to_string());
+
+    // Assert
+    assert_eq!(defaults, ["Backlog", "egregore:under-specified", "Todo"]);
+    assert_eq!(own, ["Icebox", "Icebox"]);
+    assert!(taken.iter().all(|refusal| refusal.contains("already holds another step")), "{taken:?}");
 }
 
 #[test]
@@ -702,47 +744,47 @@ fn the_schema_describes_each_linear_state_default_the_parser_applies() {
         // Assert
         for doc in flat.iter().chain(&nested) {
             let description = doc.description.as_deref().unwrap_or_default();
-            assert!(description.contains(&format!("defaults to `{default}`")), "{}: {description}", doc.key);
+            assert!(description.contains(&format!("`{default}`")), "{}: {description}", doc.key);
         }
         assert_eq!((flat.len(), nested.len()), (1, 1), "{state} is documented once per spelling");
     }
 }
 
 #[test]
-fn a_removed_tracker_project_or_assignee_fails_naming_its_pickup_replacement() {
+fn a_removed_tracker_project_or_assignee_fails_naming_its_queue_replacement() {
     for kind in ["github", "linear"] {
         let tracker = format!("[tracker]\nkind = \"{kind}\"\nteam_key = \"OPS\"\n");
 
         let project = ProjectConfig::parse(&format!("{tracker}project = \"X\"")).expect_err("project");
         let assignee = ProjectConfig::parse(&format!("{tracker}assignee = \"viewer\"")).expect_err("assignee");
 
-        assert!(project.to_string().contains("[pickup] project"), "{kind}: {project}");
-        assert!(assignee.to_string().contains("[pickup] assignee"), "{kind}: {assignee}");
+        assert!(project.to_string().contains("[queue] project"), "{kind}: {project}");
+        assert!(assignee.to_string().contains("[queue] assignee"), "{kind}: {assignee}");
     }
 }
 
 #[test]
-fn a_manifest_without_pickup_parses_and_lists_by_the_default_filter() {
-    let config = ProjectConfig::parse("[tracker]\nkind = \"github\"").expect("no pickup");
+fn a_manifest_without_queue_parses_and_lists_by_the_default_filter() {
+    let config = ProjectConfig::parse("[tracker]\nkind = \"github\"").expect("no queue");
 
-    assert_eq!(config.pickup, None);
-    assert_eq!(config.pickup_filter(), PickupFilter::default());
+    assert_eq!(config.queue, None);
+    assert_eq!(config.queue_filter(), QueueFilter::default());
 }
 
 #[test]
-fn a_pickup_section_is_the_filter_the_trackers_list_by() {
-    let config = ProjectConfig::parse("[pickup]\nlabels = [\"agent\"]").expect("pickup");
+fn a_queue_section_is_the_filter_the_trackers_list_by() {
+    let config = ProjectConfig::parse("[queue]\nlabels = [\"agent\"]").expect("queue");
 
-    assert_eq!(config.pickup_filter().labels(), ["agent"]);
+    assert_eq!(config.queue_filter().labels(), ["agent"]);
 }
 
 #[test]
-fn pickup_is_checked_against_the_tracker_kind() {
-    let gitlab = "[tracker]\nkind = \"gitlab\"\n[pickup]\n";
+fn queue_is_checked_against_the_tracker_kind() {
+    let gitlab = "[tracker]\nkind = \"gitlab\"\n[queue]\n";
 
     let err = ProjectConfig::parse(&format!("{gitlab}status = [\"Doing\"]")).expect_err("gitlab status");
 
-    assert!(err.to_string().contains("pickup.status is not available on GitLab"), "{err}");
+    assert!(err.to_string().contains("queue.status is not available on GitLab"), "{err}");
 }
 
 #[test]

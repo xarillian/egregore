@@ -2,7 +2,9 @@
 //! user session.
 
 use crate::isolated;
+use crate::support::window::open_window;
 use crate::support::{stderr, stdout, user_session_stand_ins, write_stand_in};
+use egregore_contracts::window::WINDOW_ENV;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, runs_inside};
 
 use std::fs;
@@ -57,6 +59,7 @@ impl Machine {
             .arg(self.0.join("config.toml"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env_remove("HC_TERMINAL_ID")
+            .env(WINDOW_ENV, open_window(&self.0)?)
             .current_dir(&self.0)
             .stdin(Stdio::null())
             .output()
@@ -65,7 +68,7 @@ impl Machine {
     /// Runs one pass of the daemon, which launches the aeon, and returns the `hc run` that did.
     fn launch_aeon(&self) -> io::Result<String> {
         let ledger = self.0.join("ledger.db").display().to_string();
-        let ran = self.egregore(&["daemon", "run", "--once", "--ledger", &ledger])?;
+        let ran = self.egregore(&["daemon", "serve", "--once", "--ledger", &ledger])?;
         if !ran.status.success() {
             return Err(io::Error::other(stderr(&ran)));
         }

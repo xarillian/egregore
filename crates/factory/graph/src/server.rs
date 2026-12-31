@@ -1,5 +1,5 @@
 //! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server. `FactoryService` also hands
-//! out the `WorkViewer`, the `UsageViewer`, the `MetricsViewer`, the `PickupViewer`, the `IssueControl`, and the `PullRequestControl` its caller
+//! out the `WorkViewer`, the `UsageViewer`, the `MetricsViewer`, the `QueueViewer`, the `IssueControl`, and the `PullRequestControl` its caller
 //! builds.
 
 use std::collections::BTreeMap;
@@ -75,7 +75,7 @@ pub struct CallerViewers {
     pub metrics: fc::metrics_viewer::Client,
     pub issues: fc::issue_control::Client,
     pub pull_requests: fc::pull_request_control::Client,
-    pub pickup: fc::pickup_viewer::Client,
+    pub queue: fc::queue_viewer::Client,
 }
 
 impl fmt::Debug for CallerViewers {
@@ -121,12 +121,12 @@ impl fc::factory_service::Server for FactoryServiceServer {
         Ok(())
     }
 
-    async fn pickup_viewer(
+    async fn queue_viewer(
         self: Rc<Self>,
-        _params: fc::factory_service::PickupViewerParams,
-        mut results: fc::factory_service::PickupViewerResults,
+        _params: fc::factory_service::QueueViewerParams,
+        mut results: fc::factory_service::QueueViewerResults,
     ) -> capnp::Result<()> {
-        results.get().set_viewer(self.viewers.pickup.clone());
+        results.get().set_viewer(self.viewers.queue.clone());
         Ok(())
     }
 

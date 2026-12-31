@@ -1,4 +1,4 @@
-//! The `[pickup]` manifest section: which unclaimed issues the daemon may list.
+//! The `[queue]` manifest section: which unclaimed issues the daemon may list.
 
 use std::fmt;
 
@@ -32,12 +32,12 @@ const GITLAB_RESERVED_PARAMETERS: [&str; 9] = [
     "per_page",
 ];
 
-/// Explains why a project without `[pickup]` does not run.
-pub const MISSING_PICKUP: &str = "no [pickup] section: the daemon will not run this project. Add [pickup] with the \
+/// Explains why a project without `[queue]` does not run.
+pub const MISSING_QUEUE: &str = "no [queue] section: the daemon will not run this project. Add [queue] with the \
                                   filters it should pick up by, or unfiltered = true to take every issue the tracker \
                                   lists";
 
-/// One entry of `[pickup] assignee`.
+/// One entry of `[queue] assignee`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assignee {
     /// The account the daemon logs in to the tracker as (`"@daemon"`).
@@ -58,11 +58,11 @@ pub enum AssigneeTerm<'a> {
     User(&'a str),
 }
 
-/// Which unclaimed issues the daemon may list, from `[pickup]` in `.agents/egregore.toml`.
+/// Which unclaimed issues the daemon may list, from `[queue]` in `.agents/egregore.toml`.
 ///
 /// Claimed issues are listed whatever the filter says, so work in flight is never dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PickupFilter {
+pub struct QueueFilter {
     /// The manifest's `assignee` list, or `None` for [`DEFAULT_ASSIGNEES`].
     assignees: Option<Vec<Assignee>>,
     labels: Vec<String>,
@@ -81,10 +81,10 @@ pub struct PickupFilter {
 /// someone else holds.
 const DEFAULT_ASSIGNEES: &[Assignee] = &[Assignee::Daemon, Assignee::Maintainer, Assignee::Nobody];
 
-/// `[pickup]` as written in the manifest, before validation.
+/// `[queue]` as written in the manifest, before validation.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawPickupConfig {
+pub(crate) struct RawQueueConfig {
     /// Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login.
     #[schemars(extend("default" = ["@daemon", "@maintainer", "@none"]))]
     assignee: Option<Vec<String>>,
@@ -106,24 +106,24 @@ pub(crate) struct RawPickupConfig {
     unfiltered: Option<bool>,
 }
 
-impl PickupFilter {
-    /// Validates `[pickup]` for a tracker of `kind`.
-    pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
+impl QueueFilter {
+    /// Validates `[queue]` for a tracker of `kind`.
+    pub(crate) fn parse(raw: RawQueueConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
         require_some_filter(&raw)?;
-        let priority_names = optional_names(raw.priority.as_deref(), "pickup.priority")?;
+        let priority_names = optional_names(raw.priority.as_deref(), "queue.priority")?;
         let filter = Self {
             assignees: raw
                 .assignee
-                .map(|entries| names(&entries, "pickup.assignee")?.into_iter().map(assignee).collect::<Result<_>>())
+                .map(|entries| names(&entries, "queue.assignee")?.into_iter().map(assignee).collect::<Result<_>>())
                 .transpose()?,
-            labels: optional_names(raw.labels.as_deref(), "pickup.labels")?,
-            excluded_labels: optional_names(raw.exclude_labels.as_deref(), "pickup.exclude_labels")?,
-            statuses: optional_names(raw.status.as_deref(), "pickup.status")?,
-            project: raw.project.map(|p| name(&p, "pickup.project")).transpose()?,
+            labels: optional_names(raw.labels.as_deref(), "queue.labels")?,
+            excluded_labels: optional_names(raw.exclude_labels.as_deref(), "queue.exclude_labels")?,
+            statuses: optional_names(raw.status.as_deref(), "queue.status")?,
+            project: raw.project.map(|p| name(&p, "queue.project")).transpose()?,
             priorities: priority_names.iter().map(|p| priority(p, labels)).collect::<Result<_>>()?,
             priority_names,
-            creator: raw.creator.map(|c| name(&c, "pickup.creator")).transpose()?,
-            raw: raw.raw.map(|r| name(&r, "pickup.raw")).transpose()?,
+            creator: raw.creator.map(|c| name(&c, "queue.creator")).transpose()?,
+            raw: raw.raw.map(|r| name(&r, "queue.raw")).transpose()?,
             unfiltered: raw.unfiltered.unwrap_or(false),
         };
         check_for_tracker(&filter, kind)?;
@@ -208,7 +208,7 @@ impl PickupFilter {
     }
 }
 
-impl fmt::Display for PickupFilter {
+impl fmt::Display for QueueFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let assignees = either(&self.assignees().iter().map(Assignee::to_string).collect::<Vec<_>>());
         if self.unfiltered {
@@ -273,7 +273,7 @@ fn same_term(a: AssigneeTerm<'_>, b: AssigneeTerm<'_>) -> bool {
 }
 
 /// Refuses a section that filters nothing, and one that both filters and says it takes every issue.
-fn require_some_filter(raw: &RawPickupConfig) -> Result<()> {
+fn require_some_filter(raw: &RawQueueConfig) -> Result<()> {
     let narrows = raw.labels.is_some()
         || raw.exclude_labels.is_some()
         || raw.status.is_some()
@@ -283,13 +283,13 @@ fn require_some_filter(raw: &RawPickupConfig) -> Result<()> {
         || raw.raw.is_some();
     match raw.unfiltered {
         Some(true) if narrows => Err(Error::Config(
-            "pickup.unfiltered = true takes every issue the tracker lists, so [pickup] may set only assignee beside it"
+            "queue.unfiltered = true takes every issue the tracker lists, so [queue] may set only assignee beside it"
                 .to_owned(),
         )),
         Some(true) => Ok(()),
         _ if narrows || raw.assignee.is_some() => Ok(()),
         _ => Err(Error::Config(
-            "[pickup] sets no filter: name what the daemon picks up, or set unfiltered = true to take every issue the \
+            "[queue] sets no filter: name what the daemon picks up, or set unfiltered = true to take every issue the \
              tracker lists"
                 .to_owned(),
         )),
@@ -298,7 +298,7 @@ fn require_some_filter(raw: &RawPickupConfig) -> Result<()> {
 
 /// Checks the settings that depend on the tracker: what it cannot filter on, the GitHub project and each tracker's raw
 /// filter.
-fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
+fn check_for_tracker(filter: &QueueFilter, kind: TrackerKind) -> Result<()> {
     match kind {
         TrackerKind::GitLab => refuse_status_and_project(filter, "GitLab")?,
         TrackerKind::Forgejo => refuse_status_and_project(filter, "Forgejo")?,
@@ -320,16 +320,16 @@ fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
     }
 }
 
-fn refuse_status_and_project(filter: &PickupFilter, tracker: &str) -> Result<()> {
+fn refuse_status_and_project(filter: &QueueFilter, tracker: &str) -> Result<()> {
     if !filter.statuses.is_empty() {
         return Err(Error::Config(format!(
-            "pickup.status is not available on {tracker}, whose issues API cannot filter on status: use labels or raw \
+            "queue.status is not available on {tracker}, whose issues API cannot filter on status: use labels or raw \
              instead"
         )));
     }
     if filter.project.is_some() {
         return Err(Error::Config(format!(
-            "pickup.project is not available on {tracker}, where the tracker is already one project: use labels or raw \
+            "queue.project is not available on {tracker}, where the tracker is already one project: use labels or raw \
              (such as a milestone) instead"
         )));
     }
@@ -343,9 +343,7 @@ fn check_github_project(project: &str) -> Result<()> {
     if well_formed {
         Ok(())
     } else {
-        Err(Error::Config(format!(
-            "pickup.project on GitHub must be a Projects board as OWNER/NUMBER, not `{project}`"
-        )))
+        Err(Error::Config(format!("queue.project on GitHub must be a Projects board as OWNER/NUMBER, not `{project}`")))
     }
 }
 
@@ -356,7 +354,7 @@ fn check_github_raw(raw: &str) -> Result<()> {
         .find(|term| GITHUB_RESERVED_QUALIFIERS.iter().any(|qualifier| term.starts_with(qualifier)));
     match reserved {
         Some(term) => Err(Error::Config(format!(
-            "pickup.raw may not use `{term}`: the repo:, org:, user: and is: qualifiers would widen or contradict the \
+            "queue.raw may not use `{term}`: the repo:, org:, user: and is: qualifiers would widen or contradict the \
              repository's listing"
         ))),
         None => Ok(()),
@@ -368,13 +366,13 @@ fn check_query_raw(raw: &str, tracker: &str, reserved: &[&str]) -> Result<()> {
     for pair in raw.split('&') {
         let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_query_pair(key, value)) else {
             return Err(Error::Config(format!(
-                "pickup.raw on {tracker} must be key=value pairs joined by &, with plain keys and URL-safe values, not \
+                "queue.raw on {tracker} must be key=value pairs joined by &, with plain keys and URL-safe values, not \
                  `{raw}`"
             )));
         };
         if reserved.contains(&key.trim_end_matches("[]")) {
             return Err(Error::Config(format!(
-                "pickup.raw may not set `{key}`, which egregore sets itself; use the named [pickup] settings instead"
+                "queue.raw may not set `{key}`, which egregore sets itself; use the named [queue] settings instead"
             )));
         }
     }
@@ -397,7 +395,7 @@ fn well_formed_query_pair(key: &str, value: &str) -> bool {
 pub fn linear_raw_filter(raw: &str) -> Result<serde_json::Value> {
     match serde_json::from_str(raw) {
         Ok(value @ serde_json::Value::Object(_)) => Ok(value),
-        _ => Err(Error::Config(format!("pickup.raw on Linear must be an IssueFilter JSON object, not `{raw}`"))),
+        _ => Err(Error::Config(format!("queue.raw on Linear must be an IssueFilter JSON object, not `{raw}`"))),
     }
 }
 
@@ -407,7 +405,7 @@ fn assignee(entry: String) -> Result<Assignee> {
         MAINTAINER => Ok(Assignee::Maintainer),
         NOBODY => Ok(Assignee::Nobody),
         other if other.starts_with('@') => Err(Error::Config(format!(
-            "pickup.assignee entry `{other}` is not one of {DAEMON}, {MAINTAINER} or {NOBODY}; write a user without @"
+            "queue.assignee entry `{other}` is not one of {DAEMON}, {MAINTAINER} or {NOBODY}; write a user without @"
         ))),
         _ => Ok(Assignee::User(entry)),
     }
@@ -415,7 +413,7 @@ fn assignee(entry: String) -> Result<Assignee> {
 
 fn priority(name: &str, labels: &LabelNames) -> Result<Priority> {
     labels.from_name(name).ok_or_else(|| {
-        Error::Config(format!("pickup.priority entry `{name}` is not one of {}", labels.priorities().join(", ")))
+        Error::Config(format!("queue.priority entry `{name}` is not one of {}", labels.priorities().join(", ")))
     })
 }
 
@@ -444,14 +442,14 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
 
-    use super::{Assignee, AssigneeTerm, PickupFilter, RawPickupConfig};
+    use super::{Assignee, AssigneeTerm, QueueFilter, RawQueueConfig};
     use crate::config::{ProjectConfig, TrackerKind};
     use crate::error::{Error, Result};
     use crate::labels::{LabelNames, Priority};
 
-    fn parse(toml: &str, kind: TrackerKind) -> Result<PickupFilter> {
-        let raw: RawPickupConfig = toml::from_str(toml).map_err(|err| Error::Config(err.to_string()))?;
-        PickupFilter::parse(raw, kind, &LabelNames::default())
+    fn parse(toml: &str, kind: TrackerKind) -> Result<QueueFilter> {
+        let raw: RawQueueConfig = toml::from_str(toml).map_err(|err| Error::Config(err.to_string()))?;
+        QueueFilter::parse(raw, kind, &LabelNames::default())
     }
 
     fn refusal(toml: &str, kind: TrackerKind) -> String {
@@ -531,9 +529,9 @@ mod tests {
             "priority = [\"p4\"]",
             "colour = \"red\"",
         ] {
-            let raw: std::result::Result<RawPickupConfig, _> = toml::from_str(toml);
+            let raw: std::result::Result<RawQueueConfig, _> = toml::from_str(toml);
             let refused =
-                raw.map_or(true, |raw| PickupFilter::parse(raw, TrackerKind::GitHub, &LabelNames::default()).is_err());
+                raw.map_or(true, |raw| QueueFilter::parse(raw, TrackerKind::GitHub, &LabelNames::default()).is_err());
             assert!(refused, "{toml}");
         }
     }
@@ -546,8 +544,8 @@ mod tests {
             let project = refusal("project = \"Factory\"", kind);
 
             // Assert
-            assert!(status.contains(&format!("pickup.status is not available on {name}")), "{status}");
-            assert!(project.contains(&format!("pickup.project is not available on {name}")), "{project}");
+            assert!(status.contains(&format!("queue.status is not available on {name}")), "{status}");
+            assert!(project.contains(&format!("queue.project is not available on {name}")), "{project}");
         }
     }
 
@@ -583,7 +581,7 @@ mod tests {
         assert!(explicit.assigns_viewer_on_ready());
         assert!(!defaulted.assigns_viewer_on_ready());
         assert!(!mine.assigns_viewer_on_ready());
-        assert!(!PickupFilter::default().assigns_viewer_on_ready());
+        assert!(!QueueFilter::default().assigns_viewer_on_ready());
     }
 
     #[test]
@@ -608,19 +606,19 @@ mod tests {
         );
     }
 
-    fn drafted(tracker: &str, pickup: serde_json::Value) -> Result<ProjectConfig> {
-        ProjectConfig::parse(&format!("[tracker]\nkind = \"{tracker}\"\n"))?.with_pickup(pickup)
+    fn drafted(tracker: &str, queue: serde_json::Value) -> Result<ProjectConfig> {
+        ProjectConfig::parse(&format!("[tracker]\nkind = \"{tracker}\"\n"))?.with_queue(queue)
     }
 
     #[test]
     fn a_drafted_table_is_refused_as_the_manifest_refuses_it() {
-        for (tracker, pickup, reason) in [
+        for (tracker, queue, reason) in [
             ("github", json!({}), "sets no filter"),
             ("github", json!({ "colour": "red" }), "unknown field `colour`"),
             ("github", json!({ "unfiltered": true, "labels": ["agent"] }), "may set only assignee beside it"),
             ("gitlab", json!({ "status": ["Todo"] }), "not available on GitLab"),
         ] {
-            let refused = drafted(tracker, pickup).expect_err("refused").to_string();
+            let refused = drafted(tracker, queue).expect_err("refused").to_string();
             assert!(refused.contains(reason), "{refused}");
         }
     }
@@ -644,11 +642,11 @@ mod tests {
                 "project": project, "priority": priority, "creator": creator, "raw": raw, "unfiltered": unfiltered,
             });
             table.as_object_mut().expect("table").retain(|_, value| !value.is_null());
-            let manifest = toml::to_string(&json!({ "pickup": table })).expect("manifest");
+            let manifest = toml::to_string(&json!({ "queue": table })).expect("manifest");
 
             // Execute
-            let written = ProjectConfig::parse(&manifest).map(|config| config.pickup).map_err(|err| err.to_string());
-            let drafted = drafted("github", table).map(|config| config.pickup).map_err(|err| err.to_string());
+            let written = ProjectConfig::parse(&manifest).map(|config| config.queue).map_err(|err| err.to_string());
+            let drafted = drafted("github", table).map(|config| config.queue).map_err(|err| err.to_string());
 
             // Assert
             prop_assert_eq!(drafted, written);

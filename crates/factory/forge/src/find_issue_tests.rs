@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, StageStore as _};
+use egregore_factory_rules::queue::QueueFilter;
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use serde_json::{Value, json};
@@ -24,9 +24,9 @@ fn repo() -> RepoId {
 }
 
 /// Returns a filter that none of the served issues matches.
-fn filter(tracker: &str) -> PickupFilter {
-    let manifest = format!("[tracker]\nkind = \"{tracker}\"\nteam_key = \"OPS\"\n[pickup]\nlabels = [\"agent\"]\n");
-    ProjectConfig::parse(&manifest).expect("manifest").pickup_filter()
+fn filter(tracker: &str) -> QueueFilter {
+    let manifest = format!("[tracker]\nkind = \"{tracker}\"\nteam_key = \"OPS\"\n[queue]\nlabels = [\"agent\"]\n");
+    ProjectConfig::parse(&manifest).expect("manifest").queue_filter()
 }
 
 /// Returns the number, the stage, and whether the tracker has a stage for each issue found.
@@ -87,7 +87,7 @@ fn github_finds_open_issues_outside_the_filter_and_says_which_have_no_stage() {
     let server = MockHttpServer::with_handler(github).expect("server");
     let base = server.base_url();
     let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok")
-        .with_pickup(filter("github"), "austin");
+        .with_queue(filter("github"), "austin");
 
     // Execute
     let found = found(&github, IssueId::GitHub);
@@ -126,7 +126,7 @@ fn gitlab(request: &RecordedRequest) -> MockResponse {
 fn gitlab_finds_open_issues_outside_the_filter_and_says_which_have_no_stage() {
     // Setup
     let server = MockHttpServer::with_handler(gitlab).expect("server");
-    let gitlab = GitLabAdapter::with_api_base(repo(), server.base_url(), "tok").with_pickup(filter("gitlab"), "austin");
+    let gitlab = GitLabAdapter::with_api_base(repo(), server.base_url(), "tok").with_queue(filter("gitlab"), "austin");
 
     // Execute
     let found = found(&gitlab, IssueId::GitLab);
@@ -174,7 +174,7 @@ fn linear_finds_open_issues_outside_the_filter_and_says_which_have_no_stage() {
     })
     .expect("server");
     let linear = LinearAdapter::with_graphql_url(LinearAuth::ApiKey("key".to_owned()), server.base_url(), states)
-        .with_pickup(filter("linear"))
+        .with_queue(filter("linear"))
         .with_team_key(Some("OPS".to_owned()));
     let issue = |number: u64| IssueId::Linear(format!("OPS-{number}"));
 
@@ -205,7 +205,7 @@ fn forgejo_finds_open_issues_outside_the_filter_at_the_stage_the_ledger_has() {
     .expect("server");
     let stages = Arc::new(Stages::default());
     stages.set_stage(&repo(), &IssueId::Forgejo(SENT_BACK), Stage::UnderSpecified).expect("stage");
-    let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok").with_pickup(filter("github"), "austin");
+    let forgejo = ForgejoAdapter::new(repo(), server.base_url(), "tok").with_queue(filter("github"), "austin");
 
     // Execute
     let found = found(&StagedForgejoTracker::new(forgejo, stages), IssueId::Forgejo);

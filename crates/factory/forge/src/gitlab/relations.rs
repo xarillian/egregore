@@ -44,7 +44,7 @@ impl GitLabAdapter {
             }
             related.push(RelatedIssue {
                 key: format!("#{}", issue.iid),
-                status: status(&issue.state, &issue.labels),
+                status: self.status(&issue.state, &issue.labels),
                 progress: progress(&issue.state, &issue.labels),
                 membership: Membership::Inside,
                 title: issue.title,
@@ -62,6 +62,17 @@ impl GitLabAdapter {
         Ok(related)
     }
 
+    fn status(&self, state: &str, labels: &[String]) -> String {
+        if is_closed(state) {
+            return "Closed".to_owned();
+        }
+        STATUS_LABELS
+            .into_iter()
+            .map(|label| self.label_name(label))
+            .find(|name| labels.iter().any(|label| label == name))
+            .map_or_else(|| "Open".to_owned(), str::to_owned)
+    }
+
     fn blocker(&self, own: &str, reference: &str, link: GitLabIssueLink) -> Result<RelatedIssue> {
         let project = reference.rsplit_once('#').map_or(reference, |(project, _)| project);
         let mut blocked_by = Vec::new();
@@ -71,7 +82,7 @@ impl GitLabAdapter {
         Ok(RelatedIssue {
             membership: if project == own { Membership::Inside } else { Membership::Outside },
             key: key(own, reference),
-            status: status(&link.state, &link.labels),
+            status: self.status(&link.state, &link.labels),
             progress: progress(&link.state, &link.labels),
             title: link.title,
             url: link.web_url,
@@ -97,17 +108,6 @@ fn key(own: &str, reference: &str) -> String {
 
 pub(super) fn is_closed(state: &str) -> bool {
     state.eq_ignore_ascii_case("closed")
-}
-
-fn status(state: &str, labels: &[String]) -> String {
-    if is_closed(state) {
-        return "Closed".to_owned();
-    }
-    STATUS_LABELS
-        .iter()
-        .map(|label| label.name())
-        .find(|name| labels.iter().any(|label| label == name))
-        .map_or_else(|| "Open".to_owned(), str::to_owned)
 }
 
 fn progress(state: &str, labels: &[String]) -> Progress {

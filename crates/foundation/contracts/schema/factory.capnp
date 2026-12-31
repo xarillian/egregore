@@ -495,8 +495,8 @@ interface PullRequestControl {
   changes @4 () -> (changes :List(RecentPullRequestChange));
 }
 
-# What the open issues of a project offer its pickup filter. `open` is how many there are.
-struct PickupChoices {
+# What the open issues of a project offer its queue filter. `open` is how many there are.
+struct QueueChoices {
   open @0 :UInt32;
   labels @1 :List(Text);
   creators @2 :List(Text);
@@ -504,10 +504,10 @@ struct PickupChoices {
 }
 
 # Asks the tracker of a project about its open issues. Changes nothing.
-interface PickupViewer {
-  choices @0 (project :Text) -> (choices :PickupChoices);
-  # How many open issues pass `pickup`, a `[pickup]` table as JSON, which the manifest need not hold.
-  countPassing @1 (project :Text, pickup :Text) -> (issues :UInt32);
+interface QueueViewer {
+  choices @0 (project :Text) -> (choices :QueueChoices);
+  # How many open issues pass `queue`, a `[queue]` table as JSON, which the manifest need not hold.
+  countPassing @1 (project :Text, queue :Text) -> (issues :UInt32);
 }
 
 interface FactoryService {
@@ -515,7 +515,7 @@ interface FactoryService {
   workViewer @1 () -> (viewer :WorkViewer);
   usageViewer @2 () -> (viewer :UsageViewer);
   metricsViewer @3 () -> (viewer :MetricsViewer);
-  pickupViewer @4 () -> (viewer :PickupViewer);
+  queueViewer @4 () -> (viewer :QueueViewer);
   issueControl @5 () -> (control :IssueControl);
   pullRequestControl @6 () -> (control :PullRequestControl);
 }

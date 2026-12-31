@@ -35,9 +35,9 @@ pub const COMMANDS: &[Command] = &[
         "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).",
     ),
     cmd(
-        "interface.start",
-        &[req("argv"), req("folder"), opt("beside"), opt("focus")],
-        "Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. It is shown at once; focus false keeps the shown space and tab. Its pane closes when it ends. A bare `egregore` calls this.",
+        "daemon.start",
+        &[req("argv"), req("folder")],
+        "Run egregore's daemon (argv) in folder, in a terminal that no pane shows. Returns that terminal, or the one of the daemon that runs already. The agents it starts appear in the space made for folder on this computer, else in the shown space or the first one. A bare `egregore` calls this.",
     ),
     cmd(
         "space.close",

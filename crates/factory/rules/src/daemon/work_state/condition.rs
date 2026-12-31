@@ -117,11 +117,11 @@ pub enum Condition {
         with: AnswerFrom,
     },
     NoFingerprint,
-    /// The pull request needs a repair, and its issue does not pass `[pickup]` or it has none.
+    /// The pull request needs a repair, and its issue does not pass `[queue]` or it has none.
     OutsideFilter,
     /// The pull request needs a repair, and its head is in another repository.
     FromFork,
-    /// The pull request needs a repair, and the tracker did not say whether its issue passes `[pickup]`.
+    /// The pull request needs a repair, and the tracker did not say whether its issue passes `[queue]`.
     FilterUnread,
     CheckedOutElsewhere {
         branch: String,
@@ -547,9 +547,9 @@ impl fmt::Display for Condition {
                 write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
             }
             Self::NoFingerprint => f.write_str("it has no fingerprint egregore knows, so no agent takes it over"),
-            Self::OutsideFilter => f.write_str("it does not pass [pickup], so no agent repairs its pull request"),
+            Self::OutsideFilter => f.write_str("it does not pass [queue], so no agent repairs its pull request"),
             Self::FromFork => f.write_str("its pull request comes from a fork, so no agent repairs it"),
-            Self::FilterUnread => f.write_str("the tracker did not say whether it passes [pickup]"),
+            Self::FilterUnread => f.write_str("the tracker did not say whether it passes [queue]"),
             Self::CheckedOutElsewhere { branch, path } => {
                 write!(
                     f,
@@ -565,7 +565,7 @@ impl fmt::Display for Condition {
                 write!(f, "archon {archon} owns its branch, and `implement_in` of archon {archon} does not name {repo}")
             }
             Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
-            Self::NotReady { stage } => write!(f, "it is not ready for pickup at stage {}", stage.as_str()),
+            Self::NotReady { stage } => write!(f, "it is not ready for the queue at stage {}", stage.as_str()),
             Self::UntrustedReady { actor } => write!(f, "{actor} marked it ready, and only the maintainer may"),
             Self::NoAgent { .. } => f.write_str("no agent runs it"),
             Self::AwaitsReapproval => f.write_str("its updated head needs a fresh approval"),

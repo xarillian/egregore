@@ -41,7 +41,7 @@ fn with_an_archons_page(name: &str) {
         (dir.join("egregore/config.toml"), format!("{ARCHONS_MACHINE}\n[projects.\"acme/app\"]\npath = {app:?}\n")),
         (dir.join("egregore/archons/triage.toml"), TRIAGE.to_owned()),
         (dir.join("egregore/archons/triage.md"), "# Goal\n\nKeep the queue short.\n".to_owned()),
-        (app.join(".agents/egregore.toml"), "[pickup]\nunfiltered = true\n".to_owned()),
+        (app.join(".agents/egregore.toml"), "[queue]\nunfiltered = true\n".to_owned()),
         (app.join(".agents/archons/docs.toml"), DOCS.to_owned()),
         (app.join(".agents/archons/docs.md"), "# Goal\n\nWrite the docs.\n".to_owned()),
     ] {

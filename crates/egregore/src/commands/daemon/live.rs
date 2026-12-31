@@ -55,7 +55,7 @@ pub(crate) fn handle_end_cooldown(EndCooldownArgs { harness }: &EndCooldownArgs)
     Ok(ExitCode::SUCCESS)
 }
 
-/// Asks the running daemon to end its process, as `q` in its interface does.
+/// Asks the running daemon to end its process.
 ///
 /// # Errors
 ///

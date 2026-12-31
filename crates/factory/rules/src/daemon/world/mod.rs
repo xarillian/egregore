@@ -45,7 +45,7 @@ pub enum Resource {
     FailedRuns,
     TriageStatuses,
     LintReports,
-    PickupIssues,
+    QueueIssues,
     FailingSince,
     MentionedIssues,
 }
@@ -69,7 +69,7 @@ impl ResourceSet {
         Resource::FailedRuns,
         Resource::TriageStatuses,
         Resource::LintReports,
-        Resource::PickupIssues,
+        Resource::QueueIssues,
         Resource::FailingSince,
         Resource::MentionedIssues,
     ]);
@@ -81,7 +81,7 @@ impl ResourceSet {
         Resource::OpenPrs,
         Resource::Worktrees,
         Resource::FailedRuns,
-        Resource::PickupIssues,
+        Resource::QueueIssues,
         Resource::FailingSince,
         Resource::MentionedIssues,
     ]);
@@ -187,7 +187,7 @@ pub struct HeadReview {
     pub release: Option<HoldRelease>,
 }
 
-/// The state in the tracker of an issue the operator mentioned.
+/// The state in the tracker of an issue the operator mentioned, or of one whose pull request reopened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MentionedIssue {
     Closed,
@@ -228,9 +228,9 @@ pub struct ProjectWorld {
     /// Those of `issues` that the operator added or started and that the tracker has at no stage. Each reads as
     /// [`Stage::Triage`](crate::daemon::Stage::Triage).
     pub unstaged: BTreeSet<IssueId>,
-    /// The issues that pass `[pickup]` among those of
+    /// The issues that pass `[queue]` among those of
     /// [`issues_to_check`](crate::daemon::repair_fingerprint::issues_to_check), read after the ledger.
-    pub pickup_issues: Observed<BTreeSet<IssueId>>,
+    pub queue_issues: Observed<BTreeSet<IssueId>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
     pub open_prs: Observed<Vec<OpenPullRequest>>,
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
@@ -250,8 +250,8 @@ pub struct ProjectWorld {
     /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
     /// wait out the repair delay and its runs could be read.
     pub failing_since: Observed<BTreeMap<u64, u64>>,
-    /// The state of each issue of
-    /// [`issues_to_look_up`](crate::daemon::mentions::issues_to_look_up), read after the ledger.
+    /// The state of each issue of [`issues_to_look_up`](crate::daemon::mentions::issues_to_look_up) and
+    /// [`returned_issues_to_look_up`](crate::daemon::reconciler::returned_issues_to_look_up), read after the ledger.
     pub mentioned_issues: Observed<BTreeMap<IssueId, MentionedIssue>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
@@ -267,9 +267,16 @@ impl ProjectWorld {
     /// issue, which GitHub marks `egregore:under-specified`. The maintainer lifts the label to have it triaged again.
     #[must_use]
     pub fn left_judged_in_place(&self, issue: &QueuedIssue) -> bool {
-        self.tracker.triages_at_pickup()
+        self.tracker.triages_queued_issues()
             && self.triage_on_fail == TriageOnFail::Comment
             && issue.labels.iter().any(|label| label == EgregoreLabel::UnderSpecified.name())
+    }
+
+    /// Returns whether the tracker said that `issue`, which the listing leaves out, is open.
+    #[must_use]
+    pub fn is_known_open(&self, issue: &IssueId) -> bool {
+        let looked_up = self.mentioned_issues.as_ref();
+        looked_up.is_some_and(|issues| issues.get(issue) == Some(&MentionedIssue::Open))
     }
 
     /// Returns whether the default branch's CI was read and passed.

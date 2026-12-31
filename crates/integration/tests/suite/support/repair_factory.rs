@@ -1,5 +1,5 @@
 //! A checkout of `acme/app` whose open pull requests need repairs, a fake `hc` that records launches and messages, and
-//! GitHub and GitLab fakes whose tracker answers the pickup filter.
+//! GitHub and GitLab fakes whose tracker answers the queue filter.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use super::pickup_fakes::{self, FakeIssue};
+use super::queue_fakes::{self, FakeIssue};
 use super::{
     ClassifierSet, MockServer, TempRepo, TestResult, create_executable_script, daemon_log_in, github_status_reply,
     logged_messages, recorded,
@@ -76,7 +76,7 @@ impl ServedPullRequest {
     }
 }
 
-/// How the fake tracker answers which issues pass `[pickup]`.
+/// How the fake tracker answers which issues pass `[queue]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilterQuery {
     Answers,
@@ -100,7 +100,7 @@ fn lock(served: &SharedServed) -> MutexGuard<'_, Served> {
     served.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A checkout of `acme/app` whose `[pickup]` takes issues labelled `agent`, with open pull requests that need repairs.
+/// A checkout of `acme/app` whose `[queue]` takes issues labelled `agent`, with open pull requests that need repairs.
 pub(crate) struct Factory {
     _origin: TempRepo,
     pub(crate) repo: TempRepo,
@@ -265,13 +265,12 @@ impl Factory {
             self.repo.path.display()
         ))?;
         let repo_id = RepoId::parse("acme/app")?;
-        let pickup = ProjectConfig::parse("[pickup]\nlabels = [\"agent\"]\n")?.pickup_filter();
+        let queue = ProjectConfig::parse("[queue]\nlabels = [\"agent\"]\n")?.queue_filter();
         match self.forge {
             Forge::GitHub => {
                 let graphql = format!("{}/graphql", self.server.base_url);
                 self.pass_on(
-                    &GitHubAdapter::with_urls(repo_id, &self.server.base_url, graphql, "tok")
-                        .with_pickup(pickup, "acme"),
+                    &GitHubAdapter::with_urls(repo_id, &self.server.base_url, graphql, "tok").with_queue(queue, "acme"),
                     &config,
                     ledger,
                     max_attempts,
@@ -279,7 +278,7 @@ impl Factory {
                 )
             }
             Forge::GitLab => self.pass_on(
-                &GitLabAdapter::with_api_base(repo_id, &self.server.base_url, "gl-tok").with_pickup(pickup, "acme"),
+                &GitLabAdapter::with_api_base(repo_id, &self.server.base_url, "gl-tok").with_queue(queue, "acme"),
                 &config,
                 ledger,
                 max_attempts,
@@ -369,8 +368,8 @@ fn github(served: &SharedServed) -> std::io::Result<MockServer> {
             return reply;
         }
         let served = lock(&served);
-        if let Some(reply) = pickup_fakes::github_search_reply(&served.issues, req) {
-            let fails = served.filter_query == FilterQuery::Fails && pickup_fakes::is_filter_query(req);
+        if let Some(reply) = queue_fakes::github_search_reply(&served.issues, req) {
+            let fails = served.filter_query == FilterQuery::Fails && queue_fakes::is_filter_query(req);
             return if fails { (502, "{}".to_owned()) } else { reply };
         }
         match (req.method.as_str(), req.path.as_str()) {
@@ -454,7 +453,7 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
     MockServer::start(move |req| {
         let served = lock(&served);
         if let Some(query) = req.path.strip_prefix("/projects/acme%2Fapp/issues?state=opened&") {
-            return pickup_fakes::gitlab_listing_reply(&served.issues, query);
+            return queue_fakes::gitlab_listing_reply(&served.issues, query);
         }
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {

@@ -1,4 +1,4 @@
-//! Generic structured log records and writer port shared across `swarm`, `factory`, and `interface`.
+//! Generic structured log records and writer port shared across `swarm` and `factory`.
 
 use std::path::Path;
 
@@ -33,9 +33,9 @@ pub struct LogRecord {
     pub seq: u64,
     /// RFC 3339 local timestamp with offset, such as `2026-12-07T15:45:46-06:00`.
     pub timestamp: String,
-    /// Short verb shown in the TUI log column, such as `launched`, `pass`, `merged`, or `failed`.
+    /// Short verb shown in a log column, such as `launched`, `pass`, `merged`, or `failed`.
     pub verb: String,
-    /// Single-line summary shown in the TUI log panel.
+    /// Single-line summary of the event.
     pub text: String,
     /// Full human-readable sentences written to `daemon.log` and wrapped on the console.
     pub sentences: Vec<String>,

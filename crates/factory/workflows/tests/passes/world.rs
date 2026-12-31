@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 use egregore_contracts::work::LinesChanged;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
@@ -264,7 +264,7 @@ impl Project {
     }
 
     /// Makes the daemon triage the project's issues when it picks them up, as it does on GitHub.
-    pub(crate) fn triage_at_pickup(&mut self) {
+    pub(crate) fn triage_in_the_queue(&mut self) {
         self.config.tracker.kind = TrackerKind::GitHub;
     }
 
@@ -536,14 +536,14 @@ impl IssueTracker for Tracker {
         let issues = open.iter().filter(|issue| issues.contains(&issue.issue_id)).cloned().collect();
         Ok(FoundIssues { issues, unstaged })
     }
-    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
     }
-    fn count_passing_pickup(&self) -> Result<u32> {
+    fn count_passing_filter(&self) -> Result<u32> {
         unused()
     }
-    fn pickup_choices(&self) -> Result<PickupChoices> {
+    fn queue_choices(&self) -> Result<QueueChoices> {
         unused()
     }
     fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
@@ -936,6 +936,9 @@ impl CodeForge for Forge {
             };
             BranchPullRequest { number: pr.number, base_ref: pr.base_ref.clone(), state }
         }))
+    }
+    fn default_branch(&self) -> Result<String> {
+        Ok("main".to_owned())
     }
     fn branch_head_sha(&self, _: &str) -> Result<String> {
         Ok("abc1234".to_owned())

@@ -1,6 +1,7 @@
 //! Runs egregore with a stand-in `gh` on `PATH` to check where it gets its GitHub token.
 
 use crate::isolated;
+use crate::support::window::open_window;
 use crate::support::{self, stderr, stdout};
 
 use std::env;
@@ -10,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use egregore_contracts::window::WINDOW_ENV;
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, ServitorLaunch, wrap_with_identity};
 use egregore_harness_env::tool_wrappers::WRAPPER_GUARD_ENV;
 
@@ -30,7 +32,7 @@ impl Scratch {
             fs::remove_dir_all(&path)?;
         }
         fs::create_dir_all(path.join(".agents"))?;
-        fs::write(path.join(".agents/egregore.toml"), "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        fs::write(path.join(".agents/egregore.toml"), "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         fs::write(path.join("config.toml"), "")?;
         fs::write(path.join("body.md"), "Body.\n")?;
         Ok(Self { path })
@@ -47,6 +49,7 @@ impl Scratch {
             .env("PATH", path)
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
+            .env(WINDOW_ENV, open_window(&self.path)?)
             .envs(vars.iter().copied());
         command.output()
     }
@@ -203,12 +206,12 @@ fn the_daemon_asks_gh_for_the_token_at_startup() {
 
     // Execute
     let output = scratch
-        .egregore(LOGGED_OUT, &[], &["daemon", "run", "--once", "--config", &config, "--ledger", &ledger])
+        .egregore(LOGGED_OUT, &[], &["daemon", "serve", "--once", "--config", &config, "--ledger", &ledger])
         .expect("run");
 
     // Assert
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_names_every_source(&stderr(&output));
+    assert_names_every_source(&support::text(&output));
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"), "gh runs once per process");
 }
 

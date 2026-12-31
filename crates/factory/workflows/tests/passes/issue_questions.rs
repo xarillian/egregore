@@ -48,7 +48,7 @@ impl ClassifierBackend for Judge {
     }
 }
 
-/// A factory that triages issues at pickup with one rule and a [`Judge`].
+/// A factory that triages issues in the queue with one rule and a [`Judge`].
 struct Bench {
     factory: Factory,
     checkout: TempRepo,
@@ -61,7 +61,7 @@ impl Bench {
         let checkout = TempRepo::new(name)?;
         checkout.write(".agents/classifiers/issues/scope.yml", SCOPE)?;
         factory.app.path.clone_from(&checkout.path);
-        factory.app.triage_at_pickup();
+        factory.app.triage_in_the_queue();
         Ok(Self { factory, checkout, asked: Arc::default() })
     }
 

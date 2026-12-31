@@ -1,6 +1,6 @@
 // What the tracker says of a project's open issues, and of how many pass a filter that need not be saved.
-import { countPassingPickup, pickupChoices } from "egregore";
-import { hasFilter, matchText } from "./pickup.js";
+import { countPassingFilter, queueChoices } from "egregore";
+import { hasFilter, matchText } from "./conditions.js";
 
 export class Matches {
   constructor() {
@@ -15,15 +15,15 @@ export class Matches {
     this.countError = null;
   }
 
-  // Asks about `pickup` of `project`, unless it asked that last. Asks for the choices again when the project changes, and
+  // Asks about `queue` of `project`, unless it asked that last. Asks for the choices again when the project changes, and
   // when the daemon starts or stops.
-  ask(project, pickup, isRunning, cx) {
+  ask(project, queue, isRunning, cx) {
     const source = JSON.stringify([project, isRunning]);
-    const key = `${source}\n${JSON.stringify(pickup)}`;
+    const key = `${source}\n${JSON.stringify(queue)}`;
     if (key === this.key) return;
     this.key = key;
     if (project !== this.wanted?.project) this.choices = this.passing = this.countError = null;
-    this.wanted = { project, pickup };
+    this.wanted = { project, queue };
     if (source !== this.source) this.readChoices(source, project, cx);
     this.count(cx);
   }
@@ -39,7 +39,7 @@ export class Matches {
     cx.spawn(async (cx) => {
       let [choices, error] = [null, null];
       try {
-        choices = await pickupChoices(project);
+        choices = await queueChoices(project);
       } catch (refused) {
         error = refused.message;
       }
@@ -67,10 +67,10 @@ export class Matches {
     });
   }
 
-  async passingOf({ project, pickup }) {
-    if (!hasFilter(pickup)) return { passing: null, countError: null };
+  async passingOf({ project, queue }) {
+    if (!hasFilter(queue)) return { passing: null, countError: null };
     try {
-      return { passing: await countPassingPickup(project, pickup), countError: null };
+      return { passing: await countPassingFilter(project, queue), countError: null };
     } catch (error) {
       return { passing: null, countError: error.message };
     }

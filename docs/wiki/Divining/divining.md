@@ -97,11 +97,11 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 | The daemon ends on `SIGINT`, `SIGTERM`, `SIGHUP`, or `daemon quit` | It applies the waiting answers first, in the order their undo times end |
 | The daemon starts and finds waiting answers, because the last daemon was killed or the store failed to apply them while it stopped | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
 
-`egregore daemon pause` and `daemon stop` leave the daemon running, so answers wait and apply as usual. `egregore divine` and the terminal interface write to the board at once.
+`egregore daemon pause` and `daemon stop` leave the daemon running, so answers wait and apply as usual. `egregore divine` writes to the board at once.
 
 ## Reminders
 
-A reminder keeps an open thread out of the lists and the counts of the [[Desktop window#Inbox page|window]] and the [[Daemon interface]] until it ends. A thread has one at most, and a new one replaces it.
+A reminder keeps an open thread out of the lists and the counts of the [[Desktop window#Inbox page|window]] until it ends. A thread has one at most, and a new one replaces it.
 
 | Choice | The thread returns |
 |---|---|
@@ -161,7 +161,7 @@ The daemon learns new weights from the attention log once a day and applies them
 
 `attention_log` records two groups of events:
 
-- High-frequency (buffered in `crates/interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`. The window's [[Desktop window#Inbox page|Inbox page]] sends the first two every 3 seconds and on close.
+- High-frequency: `feed_impression` and `scroll_skip`. The [[Desktop window#Inbox page|Inbox page]] sends them every 3 seconds and on close. The log also takes `dwell_sample`, which nothing sends.
 - Immediate (sent right away): `thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, and `reminder_set`.
 
 `DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than 30 days. The daemon runs it once a day.
@@ -197,6 +197,6 @@ FTS5 has no standalone negation. A side of an `or` that only excludes terms is d
 - [[Divining bridges]]
 - [[divine]]
 - [[Capabilities and IPC]]
-- [[Daemon interface]]
+- [[Desktop window]]
 - [[Learning from attention]]
 - [[SQLite ledger]]

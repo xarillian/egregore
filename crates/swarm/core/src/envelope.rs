@@ -316,7 +316,7 @@ mod tests {
             id: "brf-1".to_owned(),
             agent_name: "aeon".to_owned(),
             brief_key: "focus".to_owned(),
-            body: "hold pickups until PR #468 merges".to_owned(),
+            body: "hold queues until PR #468 merges".to_owned(),
             expires_at: Some(1_798_156_800),
             created_at: 1_797_638_400,
         }];
@@ -346,7 +346,7 @@ mod tests {
         assert!(rendered.contains("previous_batch: 2 items (1 answered, 1 dismissed, 0 untouched)"), "{rendered}");
         assert!(rendered.contains("previous_error: turn stalled line two\n"), "{rendered}");
         assert!(rendered.contains("retry_notice: Inspect your recent action ledger"), "{rendered}");
-        assert!(rendered.contains("- [until 2026-12-25] focus: hold pickups until PR #468 merges"), "{rendered}");
+        assert!(rendered.contains("- [until 2026-12-25] focus: hold queues until PR #468 merges"), "{rendered}");
         assert!(rendered.contains("context_tokens: 300000 / 300000\n"), "{rendered}");
         assert!(rendered.contains("author: xarillian (role: operator, pinned: true)"), "{rendered}");
         assert!(rendered.contains("author: delvetown (role: archon, pinned: true)"), "{rendered}");

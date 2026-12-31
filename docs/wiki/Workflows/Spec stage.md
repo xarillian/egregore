@@ -27,7 +27,7 @@ Both the spec prompt and the implementing agent's kickoff prompt state that the 
 
 An implementing agent starts only on an approved spec, and a spec has no time limit. By default, the aeon rules on it with `egregore spec review`, or sends it to the operator with `egregore divine post --spec`. With `[spec] approval = "both"`, a spec that the aeon approves goes to the operator too. With `"operator"`, or without an `[aeon]` table, every spec goes straight to the operator. See [[Spec review gate]].
 
-The operator rules on a spec from `Panel::Board` in the [[Daemon interface]]. Pressing `e` there fetches the spec body over `FeedViewer::getSpec`, opens a temporary file in `$EDITOR`, and saves the edited revision through `FeedViewer::reviseSpec`, which approves it.
+The operator rules on a spec from the [[Desktop window#Inbox page|Inbox page]].
 
 An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. The daemon resumes its session, and an implementing agent that stalls goes on from the approved spec without a new spec agent. See [[Stall watch#After a stop]].
 

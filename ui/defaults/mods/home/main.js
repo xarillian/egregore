@@ -147,8 +147,6 @@ class HomePage extends AnsweringPage {
   togglePanel(panel, cx) {
     this.handle.focus();
     this.filter.press(() => {
-      // The bar of a finished save goes with the panel. One with a draft stays.
-      if (this.panel === "filter") this.filter.savebar.dismiss();
       this.panel = this.panel === panel ? null : panel;
     }, cx);
   }
@@ -227,7 +225,9 @@ class HomePage extends AnsweringPage {
     return div().id("home-aeon").w_full().flex_1().min_h(0).px(16).py(14)
       .child(aeon
         ? Terminal.new("aeon", { terminal: aeon })
-        : div().id("home-no-aeon").text_color(t.muted).child("No aeon is running. Run `egregore` to start one."));
+        : div().id("home-no-aeon").text_color(t.muted).child(this.isRunning
+          ? "No aeon is running. `egregore daemon log` says why."
+          : "No aeon is running, because the daemon is not. Run `egregore` to start both."));
   }
 
   head(t) {

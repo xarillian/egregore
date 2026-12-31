@@ -3,7 +3,7 @@ use crate::daemon::world::WorldView;
 use crate::ports::Stage;
 
 use super::Reconciler;
-use super::dispatch::is_pickup_candidate;
+use super::dispatch::is_queue_candidate;
 
 /// Reconciles each issue whose agent an earlier pass launched without claiming the issue, as when the tracker refused the
 /// claim or the daemon exited, into the claim. Dispatch does not plan it, because it holds an issue whose fingerprint an
@@ -22,7 +22,7 @@ impl Reconciler for MissingClaims {
         let mut claims = Vec::new();
         for project in &world.snapshot.projects {
             for issue in project.issues.as_ref().into_iter().flatten() {
-                if (issue.stage == Stage::InProgress || is_pickup_candidate(world, project, issue))
+                if (issue.stage == Stage::InProgress || is_queue_candidate(world, project, issue))
                     && world.has_agent_without_claim(&issue.repo, &issue.issue_id)
                 {
                     let episode = world.claim_episode(&issue.repo, &issue.issue_id);

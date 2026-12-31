@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::support::pickup_fakes::{self, FakeIssue};
+use crate::support::queue_fakes::{self, FakeIssue};
 use crate::support::{
     ClassifierSet, MockServer, TempRepo, TestResult, daemon_log_in, logged_messages, write_standard_classifiers,
 };
@@ -126,12 +126,12 @@ struct Daemon {
 
 impl Daemon {
     fn new(config: &str) -> TestResult<Self> {
-        let server = pickup_fakes::github_serving(vec![FakeIssue::passing(54)], pickup_fakes::rest_of_github)?;
+        let server = queue_fakes::github_serving(vec![FakeIssue::passing(54)], queue_fakes::rest_of_github)?;
         let origin = TempRepo::new("machine-config-origin")?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let work = TempRepo::new("machine-config")?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         work.init_git_with_base("main")?;
         work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -163,7 +163,7 @@ impl Daemon {
 
     fn projects(&self, config: &DaemonConfig) -> Result<Vec<PolledProject>> {
         let connect = |entry: &egregore_factory_rules::daemon::ProjectEntry| {
-            pickup_fakes::connect(
+            queue_fakes::connect(
                 &self.server,
                 &RepoId::parse(&entry.repo)?,
                 &entry.path,
@@ -177,7 +177,7 @@ impl Daemon {
     /// Runs the loop for `edits.len()` passes over the config on disk, making one edit during each sleep but the last.
     /// A paused daemon sleeps once before its first pass.
     fn run(&self, edits: &[&dyn Fn()]) -> TestResult {
-        self.run_holding(&mut pickup_fakes::NoInhibitor, edits)
+        self.run_holding(&mut queue_fakes::NoInhibitor, edits)
     }
 
     /// Runs the loop as [`Self::run`] does, holding `inhibitor` while agents work.
@@ -185,7 +185,7 @@ impl Daemon {
         let config = DaemonConfig::load(&self.config_path())?;
         let started = self.projects(&config)?;
         let connect = |repo: &RepoId, path: &Path, manifest| {
-            pickup_fakes::connect(&self.server, repo, path, manifest).map(PolledProject::from)
+            queue_fakes::connect(&self.server, repo, path, manifest).map(PolledProject::from)
         };
         let apply = |changed: &DaemonConfig, _: &[&PolledProject]| {
             Ok(Applied { projects: self.projects(changed)?, warnings: Vec::new() })

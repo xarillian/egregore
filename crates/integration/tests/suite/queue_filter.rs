@@ -1,4 +1,4 @@
-//! Checks which issues each tracker lists under a `[pickup]` filter, against fakes that read the filter as the service
+//! Checks which issues each tracker lists under a `[queue]` filter, against fakes that read the filter as the service
 //! does: one test per named setting and the raw filter on each tracker, the default assignees (AC3), and claimed issues
 //! that stay listed whatever the filter says (AC5). A looping daemon applies an edited filter on its next pass and keeps the
 //! last valid filter while the manifest is invalid (#351).
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::support::TestResult;
-use crate::support::pickup_fakes::{self, FakeIssue, LINEAR_DUPLICATE, LINEAR_VIEWER};
+use crate::support::queue_fakes::{self, FakeIssue, LINEAR_DUPLICATE, LINEAR_VIEWER};
 use crate::support::{
     ClassifierSet, GITHUB_LOGIN, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
     github_status_moves, logged_messages, write_standard_classifiers,
@@ -63,30 +63,30 @@ impl Tracker {
     }
 }
 
-/// Lists the open issues `tracker` returns for `issues` under a manifest whose `[pickup]` holds `pickup`, or that
-/// has no `[pickup]` when `pickup` is `None`. The maintainer is `austin`.
-fn listed(tracker: Tracker, pickup: Option<&str>, issues: Vec<FakeIssue>) -> TestResult<Vec<u64>> {
-    let (_server, adapter) = connected(tracker, pickup, issues)?;
+/// Lists the open issues `tracker` returns for `issues` under a manifest whose `[queue]` holds `queue`, or that
+/// has no `[queue]` when `queue` is `None`. The maintainer is `austin`.
+fn listed(tracker: Tracker, queue: Option<&str>, issues: Vec<FakeIssue>) -> TestResult<Vec<u64>> {
+    let (_server, adapter) = connected(tracker, queue, issues)?;
     let mut numbers =
         adapter.list_open_issues()?.iter().map(|issue| number(&issue.issue_id)).collect::<TestResult<Vec<_>>>()?;
     numbers.sort_unstable();
     Ok(numbers)
 }
 
-/// Returns which of the issues `asked` pass `pickup`, as `tracker` answers over `issues`.
-fn passing_pickup(tracker: Tracker, pickup: &str, issues: Vec<FakeIssue>, asked: &[u64]) -> TestResult<Vec<u64>> {
-    let (_server, adapter) = connected(tracker, Some(pickup), issues)?;
+/// Returns which of the issues `asked` pass `queue`, as `tracker` answers over `issues`.
+fn passing_filter(tracker: Tracker, queue: &str, issues: Vec<FakeIssue>, asked: &[u64]) -> TestResult<Vec<u64>> {
+    let (_server, adapter) = connected(tracker, Some(queue), issues)?;
     let asked = asked.iter().map(|number| tracker.id(*number)).collect();
-    adapter.issues_passing_pickup(&asked)?.iter().map(number).collect()
+    adapter.issues_passing_filter(&asked)?.iter().map(number).collect()
 }
 
 /// Connects `tracker` to a fake that holds `issues`, under the manifest that [`listed`] describes.
 fn connected(
     tracker: Tracker,
-    pickup: Option<&str>,
+    queue: Option<&str>,
     issues: Vec<FakeIssue>,
 ) -> TestResult<(MockServer, Box<dyn IssueTracker>)> {
-    let section = pickup.map(|body| format!("[pickup]\n{body}\n")).unwrap_or_default();
+    let section = queue.map(|body| format!("[queue]\n{body}\n")).unwrap_or_default();
     let manifest =
         format!("[tracker]\nkind = \"{}\"\nteam_key = \"OPS\"\nmaintainer = \"austin\"\n{section}", tracker.kind());
     let config = ProjectConfig::parse(&manifest)?;
@@ -94,22 +94,22 @@ fn connected(
     let maintainer = config.tracker.effective_maintainer(&repo).to_owned();
     Ok(match tracker {
         Tracker::GitHub => {
-            let server = pickup_fakes::github(issues)?;
+            let server = queue_fakes::github(issues)?;
             let base = server.base_url.clone();
             let github = GitHubAdapter::with_urls(repo, &base, format!("{base}/graphql"), "tok");
-            (server, Box::new(github.with_pickup(config.pickup_filter(), maintainer)))
+            (server, Box::new(github.with_queue(config.queue_filter(), maintainer)))
         }
         Tracker::GitLab => {
-            let server = pickup_fakes::gitlab(issues)?;
+            let server = queue_fakes::gitlab(issues)?;
             let gitlab = GitLabAdapter::with_api_base(repo, format!("{}/api/v4", server.base_url), "glpat");
-            (server, Box::new(gitlab.with_pickup(config.pickup_filter(), maintainer)))
+            (server, Box::new(gitlab.with_queue(config.queue_filter(), maintainer)))
         }
         Tracker::Linear => {
-            let server = pickup_fakes::linear(issues)?;
+            let server = queue_fakes::linear(issues)?;
             let auth = LinearAuth::ApiKey("lin_key".to_owned());
             let linear = LinearAdapter::with_graphql_url(auth, &server.base_url, config.tracker.states.clone())
                 .with_tracker(&config.tracker)
-                .with_pickup(config.pickup_filter());
+                .with_queue(config.queue_filter());
             (server, Box::new(linear))
         }
     })
@@ -122,13 +122,13 @@ fn number(id: &IssueId) -> TestResult<u64> {
     }
 }
 
-/// Asserts that under `pickup` the tracker lists an issue that passes it, and not one that differs only by `differ`.
-fn assert_selects(tracker: Tracker, pickup: &str, base: FakeIssue, differ: impl FnOnce(&mut FakeIssue)) -> TestResult {
+/// Asserts that under `queue` the tracker lists an issue that passes it, and not one that differs only by `differ`.
+fn assert_selects(tracker: Tracker, queue: &str, base: FakeIssue, differ: impl FnOnce(&mut FakeIssue)) -> TestResult {
     let passing = FakeIssue { number: 1, ..base.clone() };
     let mut failing = FakeIssue { number: 2, ..base };
     differ(&mut failing);
 
-    assert_eq!(listed(tracker, Some(pickup), vec![passing, failing])?, [1], "{pickup}");
+    assert_eq!(listed(tracker, Some(queue), vec![passing, failing])?, [1], "{queue}");
     Ok(())
 }
 
@@ -300,15 +300,15 @@ fn github_lists_by_default_only_the_credentials_user_the_maintainer_or_nobody() 
 
 #[test]
 fn github_leaves_a_bot_daemon_out_of_the_search_and_lists_the_rest_of_the_default() -> TestResult {
-    let config = ProjectConfig::parse("[pickup]\nassignee = [\"@daemon\", \"@maintainer\", \"@none\"]\n")?;
-    let server = pickup_fakes::github_bot(vec![
+    let config = ProjectConfig::parse("[queue]\nassignee = [\"@daemon\", \"@maintainer\", \"@none\"]\n")?;
+    let server = queue_fakes::github_bot(vec![
         FakeIssue { number: 1, ..assigned("austin") },
         FakeIssue { number: 2, ..passing() },
         FakeIssue { number: 3, ..assigned("carol") },
     ])?;
     let base = server.base_url.clone();
     let github = GitHubAdapter::with_urls(RepoId::parse("acme/app")?, &base, format!("{base}/graphql"), "tok")
-        .with_pickup(config.pickup_filter(), "austin");
+        .with_queue(config.queue_filter(), "austin");
 
     let mut numbers =
         github.list_open_issues()?.iter().map(|issue| number(&issue.issue_id)).collect::<TestResult<Vec<_>>>()?;
@@ -330,7 +330,7 @@ fn linear_lists_by_default_only_the_credentials_user_the_maintainer_or_nobody() 
 
 // AC5: a claimed issue stays listed whatever the filter says.
 
-fn assert_claimed_stays_listed(tracker: Tracker, pickup: &str) -> TestResult {
+fn assert_claimed_stays_listed(tracker: Tracker, queue: &str) -> TestResult {
     let claimed = FakeIssue {
         number: 9,
         claimed: true,
@@ -344,7 +344,7 @@ fn assert_claimed_stays_listed(tracker: Tracker, pickup: &str) -> TestResult {
         estimate: 5,
     };
 
-    assert_eq!(listed(tracker, Some(pickup), vec![claimed])?, [9]);
+    assert_eq!(listed(tracker, Some(queue), vec![claimed])?, [9]);
     Ok(())
 }
 
@@ -377,15 +377,15 @@ fn linear_keeps_listing_a_claimed_issue_that_fails_every_setting() -> TestResult
 
 // Which issues pass the filter whatever their stage, which decides whose pull requests are repaired (#747).
 
-/// Asserts that an in-progress issue passes `pickup` and that each issue in `failing`, which differs from it by one
+/// Asserts that an in-progress issue passes `queue` and that each issue in `failing`, which differs from it by one
 /// setting, does not.
-fn assert_passes_at_any_stage(tracker: Tracker, pickup: &str, failing: Vec<FakeIssue>) -> TestResult {
+fn assert_passes_at_any_stage(tracker: Tracker, queue: &str, failing: Vec<FakeIssue>) -> TestResult {
     let numbered = (2..).zip(failing).map(|(number, issue)| FakeIssue { number, claimed: true, ..issue });
     let issues: Vec<FakeIssue> =
         std::iter::once(FakeIssue { number: 1, claimed: true, ..assigned("alice") }).chain(numbered).collect();
     let asked: Vec<u64> = issues.iter().map(|issue| issue.number).collect();
 
-    assert_eq!(passing_pickup(tracker, pickup, issues, &asked)?, [1]);
+    assert_eq!(passing_filter(tracker, queue, issues, &asked)?, [1]);
     Ok(())
 }
 
@@ -409,8 +409,8 @@ fn github_passes_an_in_progress_issue_on_every_setting_but_its_status() -> TestR
     failing.push(FakeIssue { project: "acme/9", ..assigned("alice") });
     failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
 
-    let pickup = format!("{EVERY_TRACKER_READS}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = \"milestone:v2\"");
-    assert_passes_at_any_stage(Tracker::GitHub, &pickup, failing)
+    let queue = format!("{EVERY_TRACKER_READS}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = \"milestone:v2\"");
+    assert_passes_at_any_stage(Tracker::GitHub, &queue, failing)
 }
 
 #[test]
@@ -418,8 +418,8 @@ fn gitlab_passes_an_in_progress_issue_on_every_setting() -> TestResult {
     let mut failing = failing_one_setting();
     failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
 
-    let pickup = format!("{EVERY_TRACKER_READS}raw = \"milestone=v2\"");
-    assert_passes_at_any_stage(Tracker::GitLab, &pickup, failing)
+    let queue = format!("{EVERY_TRACKER_READS}raw = \"milestone=v2\"");
+    assert_passes_at_any_stage(Tracker::GitLab, &queue, failing)
 }
 
 #[test]
@@ -429,15 +429,15 @@ fn linear_passes_an_in_progress_issue_on_every_setting_but_its_status() -> TestR
     failing.push(FakeIssue { estimate: 5, ..assigned("alice") });
 
     let shared = EVERY_TRACKER_READS.replace("p1", "High");
-    let pickup = format!("{shared}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
-    assert_passes_at_any_stage(Tracker::Linear, &pickup, failing)
+    let queue = format!("{shared}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
+    assert_passes_at_any_stage(Tracker::Linear, &queue, failing)
 }
 
 #[test]
 fn github_finds_a_passing_issue_past_the_first_page_and_leaves_out_one_nobody_asked_about() -> TestResult {
     let issues = (1..=5).map(FakeIssue::passing).collect();
 
-    assert_eq!(passing_pickup(Tracker::GitHub, "labels = [\"agent\"]", issues, &[1, 5])?, [1, 5]);
+    assert_eq!(passing_filter(Tracker::GitHub, "labels = [\"agent\"]", issues, &[1, 5])?, [1, 5]);
     Ok(())
 }
 
@@ -446,7 +446,7 @@ fn no_tracker_is_called_to_check_no_issues() -> TestResult {
     for tracker in [Tracker::GitHub, Tracker::GitLab, Tracker::Linear] {
         let (server, adapter) = connected(tracker, None, vec![passing()])?;
 
-        assert_eq!(adapter.issues_passing_pickup(&Default::default())?, Default::default());
+        assert_eq!(adapter.issues_passing_filter(&Default::default())?, Default::default());
         assert!(server.requests().is_empty(), "{}", tracker.kind());
     }
     Ok(())
@@ -454,15 +454,15 @@ fn no_tracker_is_called_to_check_no_issues() -> TestResult {
 
 // How many open issues pass a filter, and what the open issues offer one (#959).
 
-/// Returns how many of `issues` pass `pickup`, as `tracker` counts them.
-fn counted(tracker: Tracker, pickup: &str, issues: Vec<FakeIssue>) -> TestResult<u32> {
-    let (_server, adapter) = connected(tracker, Some(pickup), issues)?;
-    Ok(adapter.count_passing_pickup()?)
+/// Returns how many of `issues` pass `queue`, as `tracker` counts them.
+fn counted(tracker: Tracker, queue: &str, issues: Vec<FakeIssue>) -> TestResult<u32> {
+    let (_server, adapter) = connected(tracker, Some(queue), issues)?;
+    Ok(adapter.count_passing_filter()?)
 }
 
-/// Asserts that `tracker` counts an issue that passes `pickup` at each stage, and none of `failing`, each of which
+/// Asserts that `tracker` counts an issue that passes `queue` at each stage, and none of `failing`, each of which
 /// differs from it by one setting.
-fn assert_counts_at_any_stage(tracker: Tracker, pickup: &str, failing: Vec<FakeIssue>) -> TestResult {
+fn assert_counts_at_any_stage(tracker: Tracker, queue: &str, failing: Vec<FakeIssue>) -> TestResult {
     let stages = [
         FakeIssue { claimed: true, ..assigned("alice") },
         assigned("alice"),
@@ -470,7 +470,7 @@ fn assert_counts_at_any_stage(tracker: Tracker, pickup: &str, failing: Vec<FakeI
     ];
     let issues = (1..).zip(stages.into_iter().chain(failing)).map(|(number, issue)| FakeIssue { number, ..issue });
 
-    assert_eq!(counted(tracker, pickup, issues.collect())?, 3);
+    assert_eq!(counted(tracker, queue, issues.collect())?, 3);
     Ok(())
 }
 
@@ -480,8 +480,8 @@ fn github_counts_the_issues_that_pass_every_setting_at_any_stage() -> TestResult
     failing.push(FakeIssue { project: "acme/9", ..assigned("alice") });
     failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
 
-    let pickup = format!("{EVERY_TRACKER_READS}project = \"acme/7\"\nraw = \"milestone:v2\"");
-    assert_counts_at_any_stage(Tracker::GitHub, &pickup, failing)
+    let queue = format!("{EVERY_TRACKER_READS}project = \"acme/7\"\nraw = \"milestone:v2\"");
+    assert_counts_at_any_stage(Tracker::GitHub, &queue, failing)
 }
 
 #[test]
@@ -489,8 +489,8 @@ fn gitlab_counts_the_issues_that_pass_every_setting_at_any_stage() -> TestResult
     let mut failing = failing_one_setting();
     failing.push(FakeIssue { milestone: "v1", ..assigned("alice") });
 
-    let pickup = format!("{EVERY_TRACKER_READS}raw = \"milestone=v2\"");
-    assert_counts_at_any_stage(Tracker::GitLab, &pickup, failing)
+    let queue = format!("{EVERY_TRACKER_READS}raw = \"milestone=v2\"");
+    assert_counts_at_any_stage(Tracker::GitLab, &queue, failing)
 }
 
 #[test]
@@ -501,8 +501,8 @@ fn linear_counts_the_issues_that_pass_every_setting_at_any_stage_but_no_duplicat
     failing.push(FakeIssue { status: LINEAR_DUPLICATE, ..assigned("alice") });
 
     let shared = EVERY_TRACKER_READS.replace("p1", "High");
-    let pickup = format!("{shared}project = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
-    assert_counts_at_any_stage(Tracker::Linear, &pickup, failing)
+    let queue = format!("{shared}project = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
+    assert_counts_at_any_stage(Tracker::Linear, &queue, failing)
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn the_count_and_the_choices_read_every_page() -> TestResult {
         let (_server, adapter) = connected(tracker, Some("labels = [\"agent\"]"), issues)?;
 
         // Execute
-        let (passing, choices) = (adapter.count_passing_pickup()?, adapter.pickup_choices()?);
+        let (passing, choices) = (adapter.count_passing_filter()?, adapter.queue_choices()?);
 
         // Assert
         assert_eq!((passing, choices.open), (101, 101), "{}", tracker.kind());
@@ -552,7 +552,7 @@ fn the_choices_hold_each_label_and_creator_of_the_open_issues_once() -> TestResu
         let (_server, adapter) = connected(tracker, Some("labels = [\"later\"]"), issues)?;
 
         // Execute
-        let choices = adapter.pickup_choices()?;
+        let choices = adapter.queue_choices()?;
 
         // Assert
         assert_eq!(choices.open, 3, "{}", tracker.kind());
@@ -576,7 +576,7 @@ fn linear_offers_no_duplicate_to_a_filter() -> TestResult {
     let repeated = FakeIssue { status: LINEAR_DUPLICATE, labels: vec!["repeated"], ..FakeIssue::passing(2) };
     let (_server, adapter) = connected(Tracker::Linear, None, vec![FakeIssue::passing(1), repeated])?;
 
-    let choices = adapter.pickup_choices()?;
+    let choices = adapter.queue_choices()?;
 
     assert_eq!((choices.open, choices.labels), (1, owned(&["agent"])));
     Ok(())
@@ -584,39 +584,39 @@ fn linear_offers_no_duplicate_to_a_filter() -> TestResult {
 
 #[test]
 fn a_bot_daemon_alone_in_the_assignees_passes_no_issue_and_sends_no_search() -> TestResult {
-    let config = ProjectConfig::parse("[pickup]\nassignee = [\"@daemon\"]\n")?;
-    let server = pickup_fakes::github_bot(vec![passing()])?;
+    let config = ProjectConfig::parse("[queue]\nassignee = [\"@daemon\"]\n")?;
+    let server = queue_fakes::github_bot(vec![passing()])?;
     let base = server.base_url.clone();
     let github = GitHubAdapter::with_urls(RepoId::parse("acme/app")?, &base, format!("{base}/graphql"), "tok")
-        .with_pickup(config.pickup_filter(), "austin");
+        .with_queue(config.queue_filter(), "austin");
 
-    assert_eq!(github.count_passing_pickup()?, 0);
+    assert_eq!(github.count_passing_filter()?, 0);
     assert!(server.requests().iter().all(|request| request.path != "/graphql"));
     Ok(())
 }
 
 // AC5 in a daemon pass: an issue the filter leaves out is never triaged, reverted, commented on, claimed or launched.
 
-/// A daemon over acme/app with rule-only triage, against a GitHub fake that applies the pickup filter.
-struct PickupPass {
+/// A daemon over acme/app with rule-only triage, against a GitHub fake that applies the queue filter.
+struct QueuePass {
     work: TempRepo,
     _origin: TempRepo,
     server: MockServer,
 }
 
-impl PickupPass {
+impl QueuePass {
     fn run(issues: Vec<FakeIssue>) -> Result<(Self, PassSummary), Box<dyn std::error::Error>> {
-        let pass = Self::start(issues, "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        let pass = Self::start(issues, "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         let summary = pass.once()?;
         Ok((pass, summary))
     }
 
     /// Sets up acme/app with `manifest` and a GitHub fake holding `issues`, without running a pass.
     fn start(issues: Vec<FakeIssue>, manifest: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let server = pickup_fakes::github_serving(issues, pickup_fakes::rest_of_github)?;
-        let origin = TempRepo::new("pickup-pass-origin")?;
+        let server = queue_fakes::github_serving(issues, queue_fakes::rest_of_github)?;
+        let origin = TempRepo::new("queue-pass-origin")?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
-        let work = TempRepo::new("pickup-pass")?;
+        let work = TempRepo::new("queue-pass")?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
         work.write(".agents/egregore.toml", manifest)?;
         work.init_git_with_base("main")?;
@@ -639,7 +639,7 @@ esac
     fn once(&self) -> Result<PassSummary, Box<dyn std::error::Error>> {
         let config = self.machine()?;
         let repo = RepoId::parse("acme/app")?;
-        let project = pickup_fakes::connect(
+        let project = queue_fakes::connect(
             &self.server,
             &repo,
             &self.work.path,
@@ -671,14 +671,14 @@ esac
     fn looping(&self, passes: usize, mut between: impl FnMut(&TempRepo)) -> TestResult {
         let config = self.machine()?;
         let repo = RepoId::parse("acme/app")?;
-        let started = pickup_fakes::connect(
+        let started = queue_fakes::connect(
             &self.server,
             &repo,
             &self.work.path,
             ProjectConfig::load_from_repo(&self.work.path)?,
         )?;
         let connect = |repo: &RepoId, path: &Path, config| {
-            pickup_fakes::connect(&self.server, repo, path, config).map(PolledProject::from)
+            queue_fakes::connect(&self.server, repo, path, config).map(PolledProject::from)
         };
         let unchanged =
             |_: &DaemonConfig, _: &[&PolledProject]| Err(Error::Config("the machine config is fixed".to_owned()));
@@ -720,7 +720,7 @@ esac
         run_supervision_loop(
             &mut factory,
             &InMemorySwarmState::new(),
-            &mut pickup_fakes::NoInhibitor,
+            &mut queue_fakes::NoInhibitor,
             Duration::from_millis(50),
             |_| between(&self.work),
             || {
@@ -779,7 +779,7 @@ fn a_pass_leaves_alone_an_issue_assigned_to_a_colleague_and_launches_an_unassign
     let colleagues = FakeIssue { assignee: Some("carol"), ..FakeIssue::passing(53) };
     let unassigned = FakeIssue::passing(54);
 
-    let (pass, summary) = PickupPass::run(vec![colleagues, unassigned]).expect("pass");
+    let (pass, summary) = QueuePass::run(vec![colleagues, unassigned]).expect("pass");
 
     let launched: Vec<IssueId> = summary.launched.iter().map(|plan| plan.issue.issue_id.clone()).collect();
     assert_eq!(launched, [IssueId::GitHub(54)]);
@@ -792,7 +792,7 @@ fn a_pass_leaves_alone_an_issue_assigned_to_a_colleague_and_launches_an_unassign
 // A looping daemon re-reads the manifest before each pass, so an edited filter applies without a restart.
 
 fn picks_up(label: &str) -> String {
-    format!("default_branch = \"main\"\n\n[pickup]\nlabels = [\"{label}\"]\n")
+    format!("default_branch = \"main\"\n\n[queue]\nlabels = [\"{label}\"]\n")
 }
 
 fn position(messages: &[String], prefix: &str) -> Option<usize> {
@@ -803,7 +803,7 @@ fn position(messages: &[String], prefix: &str) -> Option<usize> {
 fn a_running_daemon_launches_an_issue_its_edited_filter_admits_without_a_restart() -> TestResult {
     // Setup
     let later = FakeIssue { labels: vec!["later"], ..FakeIssue::passing(62) };
-    let daemon = PickupPass::start(vec![later], &picks_up("agent"))?;
+    let daemon = QueuePass::start(vec![later], &picks_up("agent"))?;
 
     // Execute
     daemon.looping(2, |work| work.write(".agents/egregore.toml", &picks_up("later")).expect("edit manifest"))?;
@@ -822,10 +822,10 @@ fn a_running_daemon_launches_an_issue_its_edited_filter_admits_without_a_restart
 fn a_running_daemon_keeps_its_last_valid_filter_and_says_so_once_when_the_manifest_breaks() -> TestResult {
     // Setup
     let later = FakeIssue { labels: vec!["later"], ..FakeIssue::passing(62) };
-    let daemon = PickupPass::start(vec![later], &picks_up("agent"))?;
+    let daemon = QueuePass::start(vec![later], &picks_up("agent"))?;
 
     // Execute
-    daemon.looping(3, |work| work.write(".agents/egregore.toml", "[pickup\n").expect("break manifest"))?;
+    daemon.looping(3, |work| work.write(".agents/egregore.toml", "[queue\n").expect("break manifest"))?;
 
     // Assert
     let unclaimed: Vec<String> =
@@ -844,8 +844,8 @@ fn a_running_daemon_keeps_its_last_valid_filter_and_says_so_once_when_the_manife
 #[test]
 fn a_manifest_that_breaks_again_after_a_repair_is_reported_again() -> TestResult {
     // Setup
-    let daemon = PickupPass::start(Vec::new(), &picks_up("agent"))?;
-    let mut edits = ["[pickup\n".to_owned(), picks_up("agent"), "[pickup\n".to_owned()].into_iter();
+    let daemon = QueuePass::start(Vec::new(), &picks_up("agent"))?;
+    let mut edits = ["[queue\n".to_owned(), picks_up("agent"), "[queue\n".to_owned()].into_iter();
 
     // Execute
     daemon.looping(4, |work| {

@@ -64,6 +64,6 @@ Only the operator resolves a `file_request`, with `approve` or `refuse` and an o
 - [[divining]]
 - [[state]]
 - [[Divining bridges]]
-- [[Daemon interface]]
+- [[Desktop window]]
 - [[Aeon]]
 - [[Learning from attention]]

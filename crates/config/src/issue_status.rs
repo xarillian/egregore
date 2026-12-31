@@ -1,6 +1,6 @@
 //! GitHub's native issue statuses and the stage each one holds.
 
-use crate::ports::Stage;
+use crate::stage::Stage;
 
 /// Status GitHub shows on an issue, which holds the issue's stage. GitHub numbers statuses per repository, so egregore
 /// matches them by name.
@@ -65,7 +65,7 @@ impl IssueStatus {
 #[cfg(test)]
 mod tests {
     use super::IssueStatus;
-    use crate::ports::Stage;
+    use crate::stage::Stage;
 
     #[test]
     fn each_status_holds_its_stage_and_backlog_holds_none() {

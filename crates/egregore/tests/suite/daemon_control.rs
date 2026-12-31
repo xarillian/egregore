@@ -2,6 +2,7 @@
 //! that serves `swarm.sock`, and `egregore status` against one.
 
 use crate::isolated;
+use crate::support::window::open_window;
 use crate::support::write_stand_in;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader};
@@ -12,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egregore_contracts::window::WINDOW_ENV;
 use egregore_contracts::xdg::SWARM_SOCKET_ENV;
 use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _};
 use egregore_factory_ledger::SqliteLedger;
@@ -370,7 +372,8 @@ fn a_once_run_of_a_stopped_factory_asks_the_working_agent() -> io::Result<()> {
 
     // Execute
     let ran = egregore_with_fake_hc(&home)?
-        .args(["daemon", "run", "--once", "--ledger", &database, "--config"])
+        .env(WINDOW_ENV, open_window(&home)?)
+        .args(["daemon", "serve", "--once", "--ledger", &database, "--config"])
         .arg(&config)
         .current_dir(&home)
         .output()?;
@@ -593,7 +596,7 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
 }
 
 #[test]
-fn a_daemon_started_in_standby_asks_the_working_agent_of_a_stopped_factory() -> io::Result<()> {
+fn a_daemon_that_starts_while_the_factory_is_stopped_asks_the_working_agent() -> io::Result<()> {
     // Setup
     let home = scratch_home("standby")?;
     let ledger = home.join("egregore.db");
@@ -603,7 +606,8 @@ fn a_daemon_started_in_standby_asks_the_working_agent_of_a_stopped_factory() -> 
     let opened = SqliteLedger::open(&ledger).map_err(io::Error::other)?;
     opened.set_daemon_polling_state(DaemonPollingState::Stopped, 100).map_err(io::Error::other)?;
     let mut run = egregore_with_fake_hc(&home)?;
-    run.args(["daemon", "run", "--paused", "--ledger", &database, "--config"]).arg(&config).current_dir(&home);
+    run.env(WINDOW_ENV, open_window(&home)?);
+    run.args(["daemon", "serve", "--ledger", &database, "--config"]).arg(&config).current_dir(&home);
 
     // Execute
     let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;

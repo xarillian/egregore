@@ -12,7 +12,7 @@ Usage:
 
 A spec agent runs `egregore spec submit` in its worktree. See [[Spec stage]]. `--file` saves the Markdown body as a new versioned row in the `divining` `specs` table inside `egregore.db` (keyed by repository, issue, claim episode, and revision) with the commit that `origin/<default_branch>` points to. It leaves the issue description and worktree untouched. A spec agent whose spec was denied runs the same command for the next revision.
 
-`--blocked` stores no spec. On GitHub, it adds `egregore:under-specified`, moves the issue to Backlog, and comments. On GitLab it moves the issue to `egregore:under-specified`, and on Linear to `not_ready_state`, and comments the reason, signed with the agent's marker so comment hand-over skips it. Either way the command writes a line to `daemon.log`. It refuses an issue the daemon never claimed.
+`--blocked` stores no spec. It moves the issue to the backlog that `[tracker] not_ready_state` names, adds `egregore:under-specified` on GitHub, and comments the reason, signed with the agent's marker so comment hand-over skips it. Either way the command writes a line to `daemon.log`. It refuses an issue the daemon never claimed.
 
 ## From a servitor's sandbox
 

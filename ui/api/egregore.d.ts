@@ -1140,13 +1140,13 @@ export function queryMetrics(
   options?: { since?: string; project?: string },
 ): Promise<{ columns: string[]; rows: (string | number | null)[][]; cut_short: boolean }>;
 
-/** What the open issues of a project offer a pickup filter. */
-export interface PickupChoices {
+/** What the open issues of a project offer a queue filter. */
+export interface QueueChoices {
   /** How many issues are open, whether or not they pass the filter. */
   open: number;
   /** The labels of the open issues, sorted. */
   labels: string[];
-  /** Who opened them, sorted, as `creator` in `[pickup]` names them. */
+  /** Who opened them, sorted, as `creator` in `[queue]` names them. */
   creators: string[];
   /** The statuses of an open issue, in workflow order. Empty on GitLab and Forgejo, whose filters take no `status`. */
   statuses: string[];
@@ -1156,10 +1156,10 @@ export interface PickupChoices {
  *
  *  It rejects when the tracker gives no answer within 30 seconds, for an unknown project, when no daemon runs, in a space
  *  on another machine, and in `egregore-ui check`. */
-export function pickupChoices(project: string): Promise<PickupChoices>;
+export function queueChoices(project: string): Promise<QueueChoices>;
 
-/** Counts the open issues of `project` that pass `pickup`, a `[pickup]` table that need not be saved. Issues that an agent
+/** Counts the open issues of `project` that pass `queue`, a `[queue]` table that need not be saved. Issues that an agent
  *  works on count too. It resolves once and does not draw the mod again.
  *
- *  It rejects as `pickupChoices` does, and for a table that egregore's own parser refuses, such as an empty one. */
-export function countPassingPickup(project: string, pickup: Record<string, unknown>): Promise<number>;
+ *  It rejects as `queueChoices` does, and for a table that egregore's own parser refuses, such as an empty one. */
+export function countPassingFilter(project: string, queue: Record<string, unknown>): Promise<number>;

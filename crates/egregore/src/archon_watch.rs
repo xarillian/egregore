@@ -15,10 +15,10 @@ use egregore_swarm_server::{DueArchonsHook, OpenTerminalHook};
 use egregore_swarm_store::SwarmStore;
 
 use crate::divining_adapter::DiviningSpecStore;
-use crate::interface::FaceLog;
 use crate::live_machine::Live;
 use crate::persistent_runner::{ArchonServices, PersistentRunner};
 use crate::repeated_failure::log_new_failure;
+use crate::served_log::ServedLog;
 use crate::wiring::now_epoch_secs;
 
 /// How often the daemon looks whether the turn of a wake is over.
@@ -78,7 +78,7 @@ pub(crate) struct ArchonWatch<'a> {
     pub(crate) divining: DiviningSpecStore,
     pub(crate) ledger: SqliteLedger,
     pub(crate) runtime_state: &'a InMemorySwarmState,
-    pub(crate) log: &'a FaceLog,
+    pub(crate) log: &'a ServedLog,
 }
 
 impl ArchonWatch<'_> {
@@ -166,9 +166,9 @@ impl ArchonWatch<'_> {
     }
 }
 
-/// Publishes archon wake and hold events to the daemon log so `Panel::Log` and
+/// Publishes archon wake and hold events to the daemon log so `egregore daemon log` and
 /// `egregore archon tail` display them live.
-fn log_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutcome, now: u64) {
+fn log_outcome(log: &ServedLog, agent_name: &str, outcome: &RouteOutcome, now: u64) {
     let (verb, tone, text) = match outcome {
         RouteOutcome::Slept { .. } => return,
         RouteOutcome::Held { reason, retry_at } if reason.is_refusal() => (
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn the_log_shows_refusals_and_finished_wakes_and_no_hold_that_ends_by_itself() {
         // Setup
-        use crate::interface::FaceLog;
+        use crate::served_log::ServedLog;
         use egregore_contracts::LogTone;
         use egregore_swarm_daemon::RouteOutcome;
         use egregore_swarm_runtime::daemon_log::LogHub;
@@ -210,7 +210,7 @@ mod tests {
         use std::sync::Arc;
 
         let hub = Arc::new(LogHub::new(16));
-        let log = FaceLog::Interface(
+        let log = ServedLog::new(
             egregore_swarm_runtime::daemon_log::StructuredLogWriter::console_only(io::sink())
                 .with_hub(Arc::clone(&hub)),
         );

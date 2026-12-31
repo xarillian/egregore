@@ -13,6 +13,7 @@ The [[Desktop window#The Config page|Config page of the window]] edits the manif
 `[review] runs` names where review triage runs. See [[triage review#Where it runs]] for the value a project gets when its manifest leaves the key out.
 
 ```toml
+# Defaults to the default branch of the repository on its forge.
 default_branch = "master"
 verify_cmd = ["cargo", "xtask"]
 
@@ -30,18 +31,19 @@ kind = "github" # "github" | "gitlab"
 
 [tracker]
 kind = "github" # "github" | "gitlab" | "linear"
+# Where an issue that is not ready for an agent waits: a GitHub status, a GitLab label, or a Linear state.
+# not_ready_state = "Backlog"   # the default on GitHub. GitLab: "egregore:under-specified". Linear: "Todo".
 # When kind = "linear":
 # team_key = "ENG"
 # triage_state = "Queued"       # offered for issue triage
 # ready_state = "Agent Queue"   # passed triage, where the daemon picks issues up
 # claimed_state = "In Progress" # an agent is working on it
-# not_ready_state = "Todo"      # failed triage, with a comment saying why
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
 # maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore daemon run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
 
-[pickup]
-# Required for `egregore daemon run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].
+[queue]
+# Required for `egregore daemon run`. Which unclaimed issues the daemon may list; see [[Queue filter]].
 assignee = ["@daemon", "@maintainer", "@none"] # the default
 # labels = ["agent"]
 # exclude_labels = ["blocked"]
@@ -141,8 +143,7 @@ max_repair_attempts = 2
 # `egregore sync` writes it into the caller stub. Defaults to "Triage".
 environment = "Triage"
 # What a failing issue verdict does to the issue. Defaults to "move_and_comment".
-#   "move_and_comment": move it back to the maintainer (GitHub Backlog, Linear not_ready_state, GitLab
-#                       `egregore:under-specified`) and comment the reasons.
+#   "move_and_comment": move it to the backlog that `[tracker] not_ready_state` names and comment the reasons.
 #   "move":             move it back and write the reasons to the daemon log only, with no comment.
 #   "comment":          comment the reasons and leave its status where it is. On GitHub it also gains
 #                       `egregore:under-specified`, which keeps the daemon from triaging it again until the label is removed.
@@ -155,7 +156,9 @@ on_fail = "move_and_comment"
 thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "fail" }] # "pass" | "ask" | "fail"
 
 [snags]
-# Where `egregore snag` files snags about this project.
+# Whether `egregore snag` files snags about this project as issues. Off by default: the ledger records them.
+file_issues = true
+# Where it files them.
 target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
 # When target = "github":
 # repo = "owner/repo"
@@ -182,9 +185,9 @@ skills = ["skills/truesight"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
-`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
+`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[queue] project` or `[queue] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
 
-`[labels] priority_0` to `priority_3` were removed too. A manifest that sets one fails to load and names `[labels] priority`. So does a manifest on Linear that names `p0` to `p3` in `[pickup] priority` or `[review] thorough_priorities`. `egregore config migrate` rewrites both.
+`[labels] priority_0` to `priority_3` were removed too. A manifest that sets one fails to load and names `[labels] priority`. So does a manifest on Linear that names `p0` to `p3` in `[queue] priority` or `[review] thorough_priorities`. `egregore config migrate` rewrites both.
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
@@ -244,7 +247,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `classifier.command` | list of strings |  | Harness command the `harness` backend runs. |
 | `classifier.model` | string |  | Model the backend runs, such as a Jev version. |
 | `classifier.samples` | integer | `3` | Votes the `harness` backend takes per question. |
-| `default_branch` | string | `"main"` | Branch that pull requests target and agents branch from. |
+| `default_branch` | string |  | Branch that pull requests target and agents branch from. Defaults to the default branch that the repository has on its forge. |
 | `forge` | table |  | Where the repository and its pull requests live. |
 | `forge.host` | string |  | GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`. |
 | `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`, `forgejo`. |
@@ -265,16 +268,16 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
 | `lint.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
-| `pickup` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
-| `pickup.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
-| `pickup.creator` | string |  | Login of the issue's author. |
-| `pickup.exclude_labels` | list of strings |  | Labels that keep an issue out. |
-| `pickup.labels` | list of strings |  | Labels an issue must all carry. |
-| `pickup.priority` | list of strings |  | Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`. |
-| `pickup.project` | string |  | A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`. |
-| `pickup.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
-| `pickup.status` | list of strings |  | Tracker statuses an issue may be in. |
-| `pickup.unfiltered` | boolean |  | Admits every issue the tracker lists, apart from `assignee`. |
+| `queue` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
+| `queue.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
+| `queue.creator` | string |  | Login of the issue's author. |
+| `queue.exclude_labels` | list of strings |  | Labels that keep an issue out. |
+| `queue.labels` | list of strings |  | Labels an issue must all carry. |
+| `queue.priority` | list of strings |  | Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`. |
+| `queue.project` | string |  | A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`. |
+| `queue.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
+| `queue.status` | list of strings |  | Tracker statuses an issue may be in. |
+| `queue.unfiltered` | boolean |  | Admits every issue the tracker lists, apart from `assignee`. |
 | `review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
@@ -291,11 +294,12 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
 | `snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
+| `snags.file_issues` | boolean | `false` | Files each snag that an agent reports as an issue. While it is off, egregore records snags on this computer only. |
 | `snags.improvement_priority` | string |  | Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list. |
 | `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `snags.repair_priority` | string |  | Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list. |
 | `snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
-| `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
+| `snags.target` | string | `"tracker"` | Where snags go while `file_issues` is on. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
@@ -307,7 +311,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `tracker.host` | string |  | Forgejo host URL. Defaults to the `[forge]` host when unset. |
 | `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`, `forgejo`. |
 | `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner. |
-| `tracker.not_ready_state` | string |  | Linear state of an issue that failed triage. For Linear, defaults to `Todo`. |
+| `tracker.not_ready_state` | string |  | Where an issue that is not ready for an agent waits: a GitHub status, a GitLab label, or a Linear state. Defaults to `Backlog` on GitHub, `egregore:under-specified` on GitLab, and `Todo` on Linear. Forgejo does not read it. |
 | `tracker.ready_state` | string |  | Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`. |
 | `tracker.states` | table |  | The five Linear states as one table, in place of the `*_state` keys. |
 | `tracker.states.claimed` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
@@ -335,7 +339,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 - [[Machine config]]
 
 - [[Agent environments]]
-- [[Pickup filter]]
+- [[Queue filter]]
 - [[Jev]]
 - [[Project boundary]]
 - [[Local decision models]]

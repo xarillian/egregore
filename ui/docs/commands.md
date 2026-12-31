@@ -31,16 +31,14 @@ Make a space: its name (default: none, so it's called after where its first term
 | `machine` | no |
 | `focus` | no |
 
-## `interface.start`
+## `daemon.start`
 
-Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. It is shown at once; focus false keeps the shown space and tab. Its pane closes when it ends. A bare `egregore` calls this.
+Run egregore's daemon (argv) in folder, in a terminal that no pane shows. Returns that terminal, or the one of the daemon that runs already. The agents it starts appear in the space made for folder on this computer, else in the shown space or the first one. A bare `egregore` calls this.
 
 | Argument | Required |
 |---|---|
 | `argv` | yes |
 | `folder` | yes |
-| `beside` | no |
-| `focus` | no |
 
 ## `space.close`
 

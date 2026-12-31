@@ -32,7 +32,7 @@ priority = ["urgent", "soon", "later"]
 - **Several labels:** an issue takes the highest of its priorities. An issue without one sorts after every position of every list.
 - **Colors:** `egregore sync` spreads four colors over the list, from red for the highest priority to green for the lowest.
 
-These settings take names from the list: `[pickup] priority` ([[Pickup filter]]), `[snags] repair_priority` and `improvement_priority` ([[Self-repair loops#Priority]]), `[review] thorough_priorities` ([[Spec review gate]]), and `egregore issue create --priority` ([[file and open]]).
+These settings take names from the list: `[queue] priority` ([[Queue filter]]), `[snags] repair_priority` and `improvement_priority` ([[Self-repair loops#Priority]]), `[review] thorough_priorities` ([[Spec review gate]]), and `egregore issue create --priority` ([[file and open]]).
 
 A project on Linear uses Linear's own priorities, `Urgent`, `High`, `Medium`, and `Low`, spelled in this way in each of these settings. Its manifest may not set `labels.priority`. `egregore sync` creates no priority labels for the project and leaves existing ones in place.
 

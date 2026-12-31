@@ -26,9 +26,9 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::board_follow::list_terminals;
-use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::served_log::ServedLog;
 use crate::snag_desk::SnagDesks;
 use crate::transcript_desk::{SandboxHome, transcript_desk_client};
 use crate::usage_desk::usage_desk_client;
@@ -89,7 +89,7 @@ pub(crate) async fn serve_agent_sockets(
     swarm: SwarmHandle,
     mut requests: tokio_mpsc::UnboundedReceiver<MintRequest>,
     mut stop: oneshot::Receiver<()>,
-    log: Arc<FaceLog>,
+    log: Arc<ServedLog>,
 ) {
     let mut served: BTreeMap<String, Served> = BTreeMap::new();
     let mut served_swarm: BTreeMap<String, (egregore_swarm_core::SwarmGrants, UdsServerHandle)> = BTreeMap::new();
@@ -336,9 +336,9 @@ mod tests {
     use egregore_test_support::temp_socket_dir;
 
     use super::{AgentServices, board_identity, live_agents, mint, mint_for_launch, tidy_sockets};
-    use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
+    use crate::served_log::ServedLog;
     use crate::snag_desk::SnagDesks;
     use crate::transcript_desk::report_session;
     use crate::usage_desk::{StatusLineReport, report_status_line};
@@ -369,7 +369,7 @@ mod tests {
 
     /// Returns services as [`services_on`] does, under the machine config `config`.
     fn services_under(config: &str, database: PathBuf) -> AgentServices {
-        let log = Arc::new(FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink())));
+        let log = Arc::new(ServedLog::new(StructuredLogWriter::console_only(std::io::sink())));
         let machine = Live::new(DaemonConfig::parse(config).expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
@@ -378,7 +378,7 @@ mod tests {
                 database.clone(),
                 machine.clone(),
                 Arc::new(|| Ok(Vec::new())),
-                Arc::<FaceLog>::clone(&log),
+                Arc::<ServedLog>::clone(&log),
             )),
             desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), log)),
             config: machine,

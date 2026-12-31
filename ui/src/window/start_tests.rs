@@ -1,49 +1,3 @@
-#[test]
-fn the_interface_starts_in_its_folders_space_and_beside_a_running_aeon() {
-    in_own_process("interface_placement");
-}
-
-#[gpui::test]
-fn interface_placement(cx: &mut gpui::TestAppContext) {
-    use serde_json::json;
-    if !running_alone("interface_placement") {
-        return;
-    }
-    let layout = json!({ "id": "main", "type": "block", "content": { "mod": "interface-probe" } });
-    let (view, cx) = open_window(cx, "interface-probe", "export default () => null;", layout);
-    let mut started = 0;
-    let core = crate::hc::answering(move |method, params| {
-        assert_eq!((method, &params["argv"]), ("terminal.run", &json!(["egregore", "--config", "c.toml"])));
-        started += 1;
-        json!({ "address": format!("t{started}") })
-    });
-    let start = |beside: Option<&str>, cx: &mut gpui::VisualTestContext| {
-        view.update_in(cx, |this, window, _| {
-            let argv = ["egregore", "--config", "c.toml"].map(String::from).into();
-            this.start_interface(argv, "/work".into(), beside, super::TabSelection::Select, window).unwrap();
-            let terminals = |tab: &crate::model::Tab| -> Vec<String> {
-                tab.root.terminals().iter().filter_map(|n| n.terminal()).map(str::to_owned).collect()
-            };
-            let spaces: Vec<_> =
-                this.model.spaces.iter().map(|s| s.tabs.iter().map(terminals).collect::<Vec<_>>()).collect();
-            let focused = this.model.focused_pane().and_then(|pane| this.model.address_of(&pane));
-            (spaces, focused.unwrap())
-        })
-    };
-    accept_layout_changes(&view, core, cx);
-
-    let in_a_new_space = start(None, cx);
-    let in_the_folders_space = start(None, cx);
-    let beside_the_first = start(Some("t1"), cx);
-    let beside_no_pane = start(Some("t99"), cx);
-
-    let tabs = |tabs: &[&[&str]]| vec![tabs.iter().map(|t| t.iter().map(|t| t.to_string()).collect()).collect::<Vec<Vec<_>>>()];
-    assert_eq!(in_a_new_space, (tabs(&[&["t1"]]), "t1".into()));
-    assert_eq!(in_the_folders_space, (tabs(&[&["t1"], &["t2"]]), "t2".into()));
-    assert_eq!(beside_the_first, (tabs(&[&["t3", "t1"], &["t2"]]), "t3".into()));
-    assert_eq!(beside_no_pane, (tabs(&[&["t3", "t1"], &["t4"], &["t2"]]), "t4".into()));
-}
-
 /// Connects the window to `core` as if it had served the layout, which the offline core of a test refuses.
 fn accept_layout_changes(
     view: &gpui::Entity<super::AppWindow>,
@@ -271,96 +225,57 @@ fn start_on_own_home(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_calls_of_a_start_leave_home_shown_and_put_the_interface_and_the_aeon_in_one_tab_behind_it() {
-    in_own_process("start_behind_home");
+fn the_daemon_runs_once_in_a_terminal_that_no_pane_shows_and_replaces_one_that_ended() {
+    in_own_process("start_daemon_unseen");
 }
 
-/// Runs a window command as `egregore-ui do` does, and returns the name of the tab that is then shown.
-fn shown_after(
-    view: &gpui::Entity<super::AppWindow>,
-    name: &str,
-    args: serde_json::Value,
-    cx: &mut gpui::VisualTestContext,
-) -> String {
-    let reply = view.update_in(cx, |this, window, cx| this.run_as(name, args, false, window, cx));
-    assert!(reply.get("error").is_none(), "{name}: {reply}");
+#[gpui::test]
+fn start_daemon_unseen(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("start_daemon_unseen") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let core = crate::hc::answering({
+        let calls = calls.clone();
+        move |method, params| {
+            calls.lock().unwrap().push((method.to_owned(), params.clone()));
+            json!({ "address": "t-daemon" })
+        }
+    });
+    accept_layout_changes(&view, core, cx);
+    start_again(&view, &two_saved_tabs(), cx);
+    let daemon = |state: &str| json!({ "state": state, "labels": { "egregore.role": "daemon", "herdr.space": "space" } });
+    view.update(cx, |this, _| this.live.insert("t-ended".into(), daemon("ended")));
+    let start = |cx: &mut gpui::VisualTestContext| {
+        let args = json!({ "argv": ["egregore", "daemon", "serve"], "folder": "/elsewhere" });
+        view.update_in(cx, |this, window, cx| this.run_as("daemon.start", args, false, window, cx))
+    };
+    calls.lock().unwrap().clear();
+
+    // Execute
+    let started = start(cx);
+    let made = std::mem::take(&mut *calls.lock().unwrap());
+    view.update_in(cx, |this, window, cx| {
+        this.live.remove("t-ended");
+        this.live.insert("t-daemon".into(), daemon("live"));
+        this.reconcile(window, cx);
+    });
+    let again = start(cx);
     cx.run_until_parked();
-    shown_and_all_tabs(view, cx).0
-}
 
-/// Returns the terminals of the tab that shows `address`, and the terminal of its focused pane.
-fn tab_showing(
-    view: &gpui::Entity<super::AppWindow>,
-    address: &str,
-    cx: &mut gpui::VisualTestContext,
-) -> (Vec<String>, String) {
-    view.update(cx, |this, _| {
-        let tab = this.model.tab_of(&this.model.pane_of(address).unwrap()).unwrap();
-        let terminals = tab.root.terminals().iter().filter_map(|n| n.terminal()).map(str::to_owned).collect();
-        (terminals, this.model.address_of(&tab.focused_pane().unwrap()).unwrap())
-    })
-}
-
-#[gpui::test]
-fn start_behind_home(cx: &mut gpui::TestAppContext) {
-    use serde_json::json;
-    if !running_alone("start_behind_home") {
-        return;
-    }
-    // Setup
-    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
-    accept_layout_changes(&view, starting_core(), cx);
-    // The first start has a space for the folder, and the second has none.
-    for (folder, interface) in [("/work", "t1"), ("/elsewhere", "t2")] {
-        let aeon = format!("aeon-of-{interface}");
-        start_again(&view, &two_saved_tabs(), cx);
-        view.update(cx, |this, _| this.live.insert(aeon.clone(), json!({ "address": aeon })));
-
-        // Execute
-        let start = json!({ "argv": ["egregore"], "folder": folder, "beside": null, "focus": false });
-        let started = shown_after(&view, "interface.start", start, cx);
-        let keep = json!({ "terminal": aeon, "beside": interface });
-        shown_after(&view, "terminal.keep", keep, cx);
-        once(cx, "the aeon's pane", |cx| view.update(cx, |this, _| this.model.pane_of(&aeon)));
-        let kept = shown_and_all_tabs(&view, cx).0;
-        let beside = tab_showing(&view, interface, cx);
-        let focus = json!({ "terminal": interface, "select": false });
-        let focused = shown_after(&view, "pane.focus", focus, cx);
-
-        // Assert
-        assert_eq!([started, kept, focused], ["Home"; 3], "{folder}");
-        let both = vec![interface.to_owned(), aeon.clone()];
-        assert_eq!(beside, (both.clone(), aeon), "{folder}");
-        assert_eq!(tab_showing(&view, interface, cx), (both, interface.to_owned()), "{folder}");
-    }
-}
-
-#[test]
-fn an_interface_started_beside_a_running_aeon_is_shown_unless_focus_is_false() {
-    in_own_process("start_beside_an_aeon");
-}
-
-#[gpui::test]
-fn start_beside_an_aeon(cx: &mut gpui::TestAppContext) {
-    use serde_json::json;
-    if !running_alone("start_beside_an_aeon") {
-        return;
-    }
-    // Setup
-    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
-    accept_layout_changes(&view, starting_core(), cx);
-    for (focus, interface, shown) in [(json!(false), "t1", "Home"), (json!(null), "t2", "work")] {
-        start_again(&view, &two_saved_tabs(), cx);
-
-        // Execute
-        let start = json!({ "argv": ["egregore"], "folder": "/work", "beside": "t-work", "focus": focus });
-        let started = shown_after(&view, "interface.start", start, cx);
-
-        // Assert
-        assert_eq!(started, shown);
-        let left_of_the_aeon = vec![interface.to_owned(), "t-work".to_owned()];
-        assert_eq!(tab_showing(&view, interface, cx), (left_of_the_aeon, interface.to_owned()));
-    }
+    // Assert
+    assert_eq!(started["terminal"], "t-daemon", "{started}");
+    assert_eq!(again["terminal"], "t-daemon", "{again}");
+    let [(run, params), (kill, ended)] = &made[..] else { panic!("{made:?}") };
+    assert_eq!((run.as_str(), &params["argv"]), ("terminal.run", &json!(["egregore", "daemon", "serve"])));
+    assert_eq!(params["labels"], json!({ "egregore.role": "daemon", "herdr.space": "space" }));
+    assert_eq!((kill.as_str(), &ended["terminal"]), ("terminal.kill", &json!("t-ended")));
+    assert!(!calls.lock().unwrap().iter().any(|(method, _)| method == "terminal.run"), "the second start runs nothing");
+    let pane = view.update(cx, |this, _| this.model.pane_of("t-daemon"));
+    assert_eq!((pane, shown_and_all_tabs(&view, cx).0), (None, "Home".to_owned()));
 }
 
 #[test]

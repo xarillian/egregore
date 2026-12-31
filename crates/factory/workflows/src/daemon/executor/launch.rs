@@ -320,14 +320,14 @@ impl Executor<'_> {
                     return Ok(Applied::Done);
                 }
                 self.forget_review_requests(repo, issue_id)?;
-                "The issue closed or no longer passes `[pickup]`, so no agent will build this spec."
+                "The issue closed or no longer passes `[queue]`, so no agent will build this spec."
             }
         };
         attempt("withdraw spec", self.deps.board.withdraw_spec(thread, why, self.now_epoch_secs))?;
         Ok(Applied::Done)
     }
 
-    /// Returns whether `issue_id` is open and either passes `[pickup]` or was added by the operator.
+    /// Returns whether `issue_id` is open and either passes `[queue]` or was added by the operator.
     fn offers_issue(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<bool> {
         let tracker = self.project(repo)?.tracker;
         let asked = BTreeSet::from([issue_id.clone()]);
@@ -335,7 +335,7 @@ impl Executor<'_> {
         if chosen.get(&(repo.clone(), issue_id.clone())).is_some_and(ChosenIssue::is_in_queue) {
             return Ok(!attempt("read issue", tracker.find_issues(&asked))?.issues.is_empty());
         }
-        Ok(!attempt("read issue", tracker.issues_passing_pickup(&asked))?.is_empty())
+        Ok(!attempt("read issue", tracker.issues_passing_filter(&asked))?.is_empty())
     }
 
     /// Forgets that an aeon was asked about the specs of `issue_id`, so the live one is asked again if the issue reopens
@@ -734,8 +734,9 @@ impl Executor<'_> {
         } else {
             (LaunchRoom::Servitor, self.shared_target_dir(project)?)
         };
+        let machine = self.config.agents_in(&project.repo);
         let environment =
-            AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
+            AgentEnvironment::for_project(role, &project.repo, &worktree, &machine, &project.config.agents);
         Ok(AgentLaunchSpec {
             name: servitor.name,
             title: servitor.title,

@@ -3,7 +3,7 @@
 pub mod app_auth;
 mod forge;
 mod job_log;
-mod pickup;
+mod queue;
 mod relations;
 mod retire;
 mod status;
@@ -23,12 +23,13 @@ use serde::de::DeserializeOwned;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
 
+use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{Assignee, AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     CodeForge, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadGuarded, IssueId, RepoId, RequiredCheck,
     WatchedTargets,
 };
+use egregore_factory_rules::queue::{Assignee, AssigneeTerm, QueueFilter};
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use crate::http::TransportResult as _;
@@ -79,9 +80,11 @@ pub struct GitHubAdapter {
     auth: GitHubAuth,
     agent: ureq::Agent,
     statuses: OnceLock<Vec<status::PlanningStatus>>,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     labels: LabelNames,
+    /// The status of issues that are not ready.
+    backlog: String,
     /// The login `@daemon` searches for, or `None` for an App bot, which GitHub never lets anyone assign an issue to.
     daemon_login: OnceLock<Option<String>>,
 }
@@ -93,7 +96,7 @@ impl fmt::Debug for GitHubAdapter {
             .field("rest_base_url", &self.rest_base_url)
             .field("graphql_url", &self.graphql_url)
             .field("auth", &self.auth)
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish_non_exhaustive()
     }
@@ -139,16 +142,17 @@ impl GitHubAdapter {
             auth,
             agent: crate::http::agent(),
             statuses: OnceLock::new(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             labels: LabelNames::default(),
+            backlog: IssueStatus::Backlog.name().to_owned(),
             daemon_login: OnceLock::new(),
         }
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` login.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }
@@ -160,16 +164,23 @@ impl GitHubAdapter {
         self
     }
 
-    /// Returns the pickup assignees with `@daemon` resolved to the credentials' login, each login sent once. A bot
+    /// Moves issues that are not ready to the status named `backlog`.
+    #[must_use]
+    pub fn with_backlog(mut self, backlog: impl Into<String>) -> Self {
+        self.backlog = backlog.into();
+        self
+    }
+
+    /// Returns the queue assignees with `@daemon` resolved to the credentials' login, each login sent once. A bot
     /// daemon drops out, since no issue can be assigned to it.
-    fn pickup_assignees(&self) -> Result<Vec<AssigneeTerm<'_>>> {
-        if !self.pickup.assignees().contains(&Assignee::Daemon) {
-            return Ok(self.pickup.assignee_terms(None, Some(&self.maintainer)));
+    fn queue_assignees(&self) -> Result<Vec<AssigneeTerm<'_>>> {
+        if !self.queue.assignees().contains(&Assignee::Daemon) {
+            return Ok(self.queue.assignee_terms(None, Some(&self.maintainer)));
         }
         Ok(match self.daemon_login()? {
-            Some(login) => self.pickup.assignee_terms(Some(login), Some(&self.maintainer)),
+            Some(login) => self.queue.assignee_terms(Some(login), Some(&self.maintainer)),
             None => {
-                let mut terms = self.pickup.assignee_terms(None, Some(&self.maintainer));
+                let mut terms = self.queue.assignee_terms(None, Some(&self.maintainer));
                 terms.retain(|term| *term != AssigneeTerm::Daemon);
                 terms
             }

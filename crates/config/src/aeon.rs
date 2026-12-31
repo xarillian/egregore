@@ -2,7 +2,7 @@
 
 use egregore_contracts::ContextLimit;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 pub use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME,
@@ -39,39 +39,6 @@ pub struct AeonConfig {
     /// start.
     #[serde(default)]
     pub instructions: String,
-}
-
-/// Terminal interface presentation settings under `[interface]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InterfaceConfig {
-    /// Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or
-    /// the aeon. egregore's own window shows its Home page in front of that tab.
-    #[serde(default)]
-    pub show: ShownPane,
-    /// Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.
-    #[serde(default)]
-    pub interface_mode: InterfaceMode,
-}
-
-/// The pane bare `egregore` shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ShownPane {
-    #[default]
-    Daemon,
-    Aeon,
-}
-
-/// How the daemon's interface picks day or night.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum InterfaceMode {
-    /// Day on a light terminal background, night on a dark one, and day when the terminal does not say.
-    #[default]
-    Auto,
-    Day,
-    Night,
 }
 
 impl Default for AeonConfig {

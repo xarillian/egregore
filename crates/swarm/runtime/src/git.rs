@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use egregore_config::config::ForgeKind;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::git::ChangeDiff;
+use egregore_contracts::git::{ChangeDiff, ORIGIN_HEAD};
 use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 use egregore_contracts::git::{HoldReason, parse_rule_command_output};
 use rustix::io::Errno;
@@ -351,6 +351,15 @@ pub fn current_branch(repo_path: &Path) -> Result<String> {
 /// Returns [`Error::Git`] if the checkout has no `origin` remote.
 pub fn origin_url(repo_path: &Path) -> Result<String> {
     Ok(run_git(repo_path, &["remote", "get-url", "origin"])?.trim().to_owned())
+}
+
+/// Records `branch` as the default branch of `origin` in the checkout at `repo_path`, as `git clone` does.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if git refuses the name.
+pub fn record_default_branch(repo_path: &Path, branch: &str) -> Result<()> {
+    run_git(repo_path, &["symbolic-ref", ORIGIN_HEAD, &format!("refs/remotes/origin/{branch}")]).map(drop)
 }
 
 /// Returns the commit `rev` names in the checkout at `repo_path`.

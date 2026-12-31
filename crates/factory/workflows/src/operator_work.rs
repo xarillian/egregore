@@ -226,7 +226,7 @@ impl OperatorWorkSource<'_> {
     /// [`ASK_AGAIN_SECS`]. After a failed read, the last answer stands. Returns `None` for a project whose issues the daemon
     /// triages, since the ledger of this machine has each of their verdicts.
     fn feedback(&self, issue: &IssueId, answers: &mut BTreeMap<IssueId, Feedback>) -> Result<Option<TriageFeedback>> {
-        if self.project.tracker.triages_at_pickup() {
+        if self.project.tracker.triages_queued_issues() {
             return Ok(None);
         }
         let now = self.view.snapshot.now_epoch_secs;

@@ -3,7 +3,7 @@
 //! issue gets no agent.
 
 use crate::support::TestResult;
-use crate::support::pickup_fakes::FakeIssue;
+use crate::support::queue_fakes::FakeIssue;
 use crate::support::repair_factory::{Factory, Fault, Forge, HEAD_SHA, HOLD, RUN_URL, ServedPullRequest, minted};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::ports::{

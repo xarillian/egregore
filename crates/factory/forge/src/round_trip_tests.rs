@@ -516,6 +516,34 @@ fn github_lists_the_open_pull_requests_on_every_page() {
     assert_eq!(listed, [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::SameRepository)]);
 }
 
+#[test]
+fn every_forge_names_the_default_branch_of_a_repository_that_has_one() {
+    // Setup
+    let names = |answer: &'static str| {
+        let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+            "/repos/acme/app" | "/api/v4/projects/acme%2Fapp" | "/api/v1/repos/acme/app" => {
+                MockResponse::json(200, answer)
+            }
+            path => MockResponse::text(404, format!("unhandled {path}")),
+        })
+        .expect("mock forge");
+        let base = server.base_url();
+        let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+        let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+        let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+        let forges: [&dyn CodeForge; 3] = [&github, &gitlab, &forgejo];
+        forges.map(|forge| forge.default_branch().ok())
+    };
+
+    // Execute
+    let named = names(r#"{"default_branch":"trunk"}"#);
+    let empty = names(r#"{"default_branch":null}"#);
+
+    // Assert
+    assert_eq!(named, ["trunk", "trunk", "trunk"].map(|branch| Some(branch.to_owned())));
+    assert_eq!(empty, [None, None, None]);
+}
+
 /// Returns a forge whose default branch had one run of each of `outcomes`, newest first. Each outcome is the word that
 /// GitHub and Forgejo use for it, then the word that GitLab uses.
 fn serving_default_branch_runs(outcomes: &[(&str, &str)]) -> MockHttpServer {

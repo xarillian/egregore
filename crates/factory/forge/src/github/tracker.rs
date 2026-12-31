@@ -16,7 +16,7 @@ use super::types::*;
 use super::*;
 use crate::offered_issue::{choices, issue_count};
 use crate::updated_issue::{UpdatedIssue, issue_state};
-use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::queue::QueueChoices;
 use egregore_contracts::time::rfc3339_utc;
 
 /// The fields that [`GraphQlOpenIssue`] reads.
@@ -142,8 +142,12 @@ impl IssueTracker for GitHubAdapter {
             return Ok(());
         }
 
+        let moved = format!(
+            "moved this issue to {} and `egregore:under-specified`. Address these and move the issue back to Todo",
+            self.backlog
+        );
         let action = if on_fail.moves() {
-            "moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back to Todo"
+            moved.as_str()
         } else {
             "left this issue in Todo and added `egregore:under-specified`. Address these and remove the label to have \
              it triaged again"
@@ -152,7 +156,7 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn under_specified_status(&self) -> &str {
-        IssueStatus::Backlog.name()
+        &self.backlog
     }
 
     /// Returns nothing: the daemon triages GitHub issues, so the ledger has the verdict.
@@ -174,12 +178,12 @@ impl IssueTracker for GitHubAdapter {
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
         let status = IssueStatus::for_stage(stage).ok_or_else(|| {
-            Error::Tracker("GitHub holds no ready status; the daemon triages Todo issues at pickup".to_owned())
+            Error::Tracker("GitHub holds no ready status; the daemon triages Todo issues in the queue".to_owned())
         })?;
         match stage {
             Stage::Closed => {
                 self.update_issue(number, &serde_json::json!({ "state": "closed" }))?;
-                Ok(IssueTransition::State { to: status.name().to_owned() })
+                Ok(IssueTransition::State { to: self.status_name(status).to_owned() })
             }
             Stage::UnderSpecified => {
                 self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
@@ -234,7 +238,7 @@ impl IssueTracker for GitHubAdapter {
             }}"
         );
         let mut issues = BTreeMap::new();
-        for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
+        for search in queue::searches(&self.queue, &self.repo, &self.queue_assignees()?, &self.labels, &self.backlog) {
             let variables = serde_json::json!({ "search": search });
             for node in self.graphql_pages(&query, variables, |data: GraphQlOpenIssuesData| Ok(data.search))? {
                 if issues.contains_key(&node.number) {
@@ -271,13 +275,13 @@ impl IssueTracker for GitHubAdapter {
         Ok(found)
     }
 
-    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let mut wanted = issues.iter().map(Self::require_github_number).collect::<Result<BTreeSet<u64>>>()?;
         if wanted.is_empty() {
             return Ok(BTreeSet::new());
         }
         let mut passing = BTreeSet::new();
-        for search in pickup::passing_searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
+        for search in queue::passing_searches(&self.queue, &self.repo, &self.queue_assignees()?, &self.labels) {
             for number in self.listed_numbers(&search, &wanted)? {
                 wanted.remove(&number);
                 passing.insert(IssueId::GitHub(number));
@@ -286,9 +290,9 @@ impl IssueTracker for GitHubAdapter {
         Ok(passing)
     }
 
-    fn count_passing_pickup(&self) -> Result<u32> {
+    fn count_passing_filter(&self) -> Result<u32> {
         let mut passing = BTreeSet::new();
-        for search in pickup::counted_searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
+        for search in queue::counted_searches(&self.queue, &self.repo, &self.queue_assignees()?, &self.labels) {
             let variables = serde_json::json!({ "search": search });
             let found =
                 self.graphql_pages(ISSUE_NUMBERS, variables, |data: GraphQlIssueNumbersData| Ok(data.search))?;
@@ -298,7 +302,7 @@ impl IssueTracker for GitHubAdapter {
     }
 
     /// Lists the issues instead of searching for them, because a search returns at most 1,000.
-    fn pickup_choices(&self) -> Result<PickupChoices> {
+    fn queue_choices(&self) -> Result<QueueChoices> {
         let query = r"
             query($owner: String!, $name: String!, $after: String) {
               repository(owner: $owner, name: $name) {
@@ -316,7 +320,7 @@ impl IssueTracker for GitHubAdapter {
         let statuses = IssueStatus::ALL.into_iter().filter(|status| *status != IssueStatus::Done);
         choices(
             issues.into_iter().map(GraphQlOfferedIssue::offered),
-            statuses.map(|status| status.name().to_owned()).collect(),
+            statuses.map(|status| self.status_name(status).to_owned()).collect(),
         )
     }
 
@@ -340,10 +344,8 @@ impl IssueTracker for GitHubAdapter {
         self.set_stage(id, Stage::InProgress)
     }
 
-    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        self.set_status(number, IssueStatus::Backlog)?;
-        self.post_comment(number, note)
+    fn return_to_backlog(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.set_status(Self::require_github_number(id)?, IssueStatus::Backlog)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {

@@ -68,8 +68,8 @@ While only the delay holds a repair, the daemon logs one line per head, which `d
 
 [[Merge queue|Conflict hand-over]] follows the same rules. A pull request belongs to the issue whose fingerprint it carries, then to the issue its branch names, then to the issue its description closes. The pull request is in the filter in either of these cases:
 
-- It carries the fingerprint that the ledger stores for its issue. The issue passed the [[Pickup filter]] when the daemon claimed it, so a later change to the issue's labels or assignee does not stop the repairs.
-- Its issue is open and passes the [[Pickup filter]], at any stage. The daemon asks the tracker again on every pass, so removing the label that the filter requires stops the repairs.
+- It carries the fingerprint that the ledger stores for its issue. The issue passed the [[Queue filter]] when the daemon claimed it, so a later change to the issue's labels or assignee does not stop the repairs.
+- Its issue is open and passes the [[Queue filter]], at any stage. The daemon asks the tracker again on every pass, so removing the label that the filter requires stops the repairs.
 
 The first repair of a pull request that a person opened gives the pull request a fingerprint of its own, as [[Fingerprints#Pull request fingerprints]] describes.
 
@@ -83,7 +83,7 @@ These pull requests get no message, no agent, and no worktree:
 - A pull request from a fork, because the daemon cannot push to its branch. The condition is `from_fork`.
 - A pull request whose marker names a fingerprint the ledger does not hold for an issue, or that another open pull request carries too. The condition is `no_fingerprint`.
 
-When the tracker does not answer, the daemon logs a `check issues against pickup` fault and the repair waits a pass with the condition `filter_unread`.
+When the tracker does not answer, the daemon logs a `check issues against queue` fault and the repair waits a pass with the condition `filter_unread`.
 
 ## Attempts
 
