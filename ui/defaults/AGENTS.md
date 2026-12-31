@@ -189,7 +189,8 @@ through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. The default is `main` ("egregore"). Its sidebar has
 search, the pages mods add, the spaces and the running agents (`sheet-side`,
 blocks with the prop `look: "pages"`). Its tabs (`sheet-tabs`) open the
-new-tab menu and remember the Files or Changes panel per space. Right of them,
+new-tab menu and remember the Files or Changes panel per space, closed until
+the person opens one there. Right of them,
 `daemon-buttons` has Stop, Play and Pause for egregore's daemon. Beside them,
 the active tab joins the terminal surface, with Files and Changes beside the
 panes when open. `sheet-pane` draws pane headers, with each folder's git

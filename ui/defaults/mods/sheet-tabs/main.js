@@ -228,18 +228,17 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The first space follows the saved layout clicks. Only a space switch
-  // restores a panel from the tab row's own store.
+  // The window starts on Home, but the saved layout holds the panel of the last
+  // space. Restore the choice of the first space too, or Home opens that panel.
   syncPanel(space, panel, body, enabled, cx) {
     if (!space || !panel) return;
     const now = shownPanel(panel, body);
     const stored = savedPanels()[space.id];
     if (space.id !== this.space) {
-      const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
       const want = enabled.includes(stored) ? stored : null;
-      if (switching && want !== now) {
+      if (want !== now) {
         this.showPanel(want, cx);
         return;
       }
