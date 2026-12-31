@@ -400,6 +400,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
         ("workForOperator", json!({ "running": true, "error": null, "work": [] })),
         ("issueChanges", json!({ "running": true, "error": null, "changes": [] })),
+        ("pullRequestChanges", json!({ "running": true, "error": null, "changes": [] })),
         ("mentionNames", json!({ "running": true, "error": null, "names": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
@@ -450,6 +451,13 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());
             Ok(std::future::ready(Ok(to_host(&json!("issue-1")))))
+        });
+    }
+    for name in ["approvePullRequest", "sendBackPullRequest"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!("pull-request-1")))))
         });
     }
     for name in ["bringBackRemoved", "issuesOutsideQueue"] {

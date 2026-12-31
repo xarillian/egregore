@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
-  inbox, mergedPullRequests, react, reactToWork, recordEngagement, remind, removeReaction, removeReminder,
+  inbox, mergedPullRequests, pullRequestChanges, react, reactToWork, recordEngagement, remind, removeReaction, removeReminder,
   removeWorkReaction, setFloatClearance, setPageCount, SnapScroll, snapBy, snapPosition, snapTo, waitingAnswers,
   workForOperator,
 } from "egregore";
@@ -427,7 +427,7 @@ class InboxPage extends AnsweringPage {
   }
 
   undoNewest(cx) {
-    const row = newestUndo(this.answers, this.work, Date.now());
+    const row = newestUndo([...this.answers, ...pullRequestChanges().changes], this.work, Date.now());
     if (row) this.undo(row, cx);
   }
 

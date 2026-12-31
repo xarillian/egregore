@@ -1743,6 +1743,33 @@ fn inbox_sends_back(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_undo_key_takes_back_an_approval_that_came_after_an_answer() {
+    with_a_runtime_dir("inbox_undo_key_approval");
+}
+
+#[gpui::test]
+fn inbox_undo_key_approval(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_undo_key_approval") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    click(cx, "bar-att-thr-1-0");
+    once_current(cx, PULL_REQUEST);
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("y");
+    once_gone(cx, &format!("row-{PULL_REQUEST}"));
+
+    // Execute
+    cx.simulate_keystrokes("z");
+
+    // Assert
+    once_drawn(cx, &format!("row-{PULL_REQUEST}"));
+    let changes = board_changes(&daemon);
+    assert_eq!(changes[1..], ["approve_pull_request pr-12 1", "undo_pull_request_change 1"]);
+}
+
+#[test]
 fn a_held_pull_request_links_to_the_page_of_its_issue_in_the_window() {
     with_a_runtime_dir("inbox_links_issue");
 }
