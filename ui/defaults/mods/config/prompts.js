@@ -12,6 +12,18 @@ const FROM_TEMPLATE = { agent_marker: "comment-signature" };
 const braces = name => `{{${name}}}`;
 const uses = (text, name) => text.includes(braces(name));
 
+// The names of the prompts that use each placeholder. It reads each text once, because a render that takes over 50 ms fails.
+function promptsByPlaceholder(prompts) {
+  const users = new Map();
+  for (const { name, text } of prompts) {
+    for (const placeholder of new Set(Array.from(text.matchAll(/\{\{([^{}]+)\}\}/g), match => match[1]))) {
+      if (!users.has(placeholder)) users.set(placeholder, []);
+      users.get(placeholder).push(name);
+    }
+  }
+  return users;
+}
+
 // The prompts called `names`, each followed by its parts. A part whose prompt is shown is listed under it alone.
 export function withParts(names) {
   const all = shipped().prompts;
@@ -24,13 +36,13 @@ export function withParts(names) {
 export class Prompts {
   constructor(page) {
     this.page = page;
-    // The names of the prompts that use each placeholder, once the glossary asks.
-    this.users = new Map();
+    // What `promptsByPlaceholder` returned, once the glossary asks.
+    this.users = null;
   }
 
   usersOf(name) {
-    if (!this.users.has(name)) this.users.set(name, shipped().prompts.filter(prompt => uses(prompt.text, name)).map(prompt => prompt.name));
-    return this.users.get(name);
+    this.users ??= promptsByPlaceholder(shipped().prompts);
+    return this.users.get(name) ?? [];
   }
 
   // One prompt, which opens to show its whole text.
