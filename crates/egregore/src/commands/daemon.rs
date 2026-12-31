@@ -860,8 +860,8 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     }
 }
 
-/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`. While
-/// polling is stopped, it does neither.
+/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`. A paused
+/// daemon sends no watch prompt, and a stopped one does neither.
 fn supervise_aeon(
     daemon_cfg: &DaemonConfig,
     store: &SwarmStore,
@@ -874,7 +874,8 @@ fn supervise_aeon(
     let Some(aeon_cfg) = &daemon_cfg.aeon else {
         return Ok(());
     };
-    if deps.ledger.daemon_polling_state()? == DaemonPollingState::Stopped {
+    let polling = deps.ledger.daemon_polling_state()?;
+    if polling == DaemonPollingState::Stopped {
         return Ok(());
     }
     let terminals = deps.launcher.list_terminals()?;
@@ -893,7 +894,8 @@ fn supervise_aeon(
     )?;
     if launched.is_none() {
         let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
-        let _sent = prompt_aeon_watch(daemon_cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+        let _sent =
+            prompt_aeon_watch(daemon_cfg, &services, aeon, polling, now, factory_aeon_watch_prompt(), &mut record)?;
     }
     Ok(())
 }
