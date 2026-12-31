@@ -97,9 +97,10 @@ export class Picker {
     return true;
   }
 
-  // Puts the list over `box`, which holds the reply field, while a name can be chosen.
-  over(t, box, mark) {
-    const { rows, at } = this;
+  // Puts the list over `box`, which holds the reply field `field`, while a name can be chosen for it.
+  over(t, box, mark, field) {
+    const { at } = this;
+    const rows = this.field === field ? this.rows : [];
     const { width, height } = globalThis.window.viewport_size();
     const zoom = settings().zoom || 1;
     const popup = Popup.new("inbox-names-anchor", box).anchor("bottom_left").w_full();

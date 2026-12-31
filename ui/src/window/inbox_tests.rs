@@ -61,12 +61,7 @@ fn open_inbox_window(
 /// Lets the page's timer run and draws the window, and fails if the page showed a notice.
 fn tick(cx: &mut gpui::VisualTestContext) {
     assert_eq!(crate::mods::shared("notice"), None);
-    cx.executor().advance_clock(std::time::Duration::from_millis(260));
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.simulate_next_frame(cx);
-        window.draw(cx).clear(cx);
-    });
+    frame_after(cx, 260);
 }
 
 fn once<T>(
@@ -387,7 +382,7 @@ fn inbox_list_closes(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("@");
     once_drawn(cx, "inbox-names");
     let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(20.)));
-    cx.simulate_event(gpui::ScrollWheelEvent { position: at, delta, ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: at, delta, ..Default::default() });
     once_gone(cx, "inbox-names");
     cx.simulate_input("a");
     once_drawn(cx, "inbox-names");
@@ -1063,29 +1058,332 @@ fn inbox_wheel(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup: a first item longer than the page.
-    let mut threads = three_notes();
-    threads[0].body = "A line.\n\n".repeat(100);
-    let (_view, _daemon, cx) = open_inbox(cx, threads);
+    let (_view, _daemon, cx) = open_inbox(cx, long_note_first());
     once_current(cx, "thr-1");
     let position = once_drawn(cx, "inbox-item").center();
     let gesture = |cx: &mut gpui::VisualTestContext, delta: f32| {
         for _ in 0..3 {
             let delta = ScrollDelta::Pixels(point(px(0.), px(delta)));
             cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
-            tick(cx);
         }
+        // The page times a gesture with the clock of the machine, and the feed with the one of the test.
         std::thread::sleep(std::time::Duration::from_millis(200));
+        slide_to_rest(cx);
     };
 
-    // Execute and Assert: a gesture that reaches the end stays there.
+    // Execute and Assert: a gesture that reaches an end stays there.
     gesture(cx, -5000.);
-    assert!(drawn(cx, "pin-thr-1").is_some());
-    gesture(cx, -5000.);
-    assert!(drawn(cx, "pin-thr-2").is_some(), "one gesture steps once");
+    assert!(drawn(cx, "pin-thr-2").is_none());
+    gesture(cx, -200.);
+    assert!(drawn(cx, "pin-thr-2").is_some() && drawn(cx, "pin-thr-3").is_none(), "one gesture steps once");
+    gesture(cx, 200.);
+    assert!(drawn(cx, "pin-thr-2").is_none());
     gesture(cx, 5000.);
-    assert!(drawn(cx, "pin-thr-1").is_some());
-    gesture(cx, 5000.);
-    assert!(drawn(cx, "pin-thr-1").is_some(), "there is no item before the first");
+    gesture(cx, 200.);
+    let pin = once_drawn(cx, "pin-thr-1");
+    assert!(pin.top() > px(0.) && drawn(cx, "pin-thr-2").is_none(), "there is no item before the first");
+}
+
+/// Three notes, of which the first is longer than the page.
+fn long_note_first() -> Vec<FakeThread> {
+    let mut threads = three_notes();
+    threads[0].body = "A line.\n\n".repeat(100);
+    threads
+}
+
+fn notch(cx: &mut gpui::VisualTestContext, lines: f32) {
+    let position = drawn(cx, "inbox-list").unwrap().origin - gpui::point(gpui::px(300.), gpui::px(-400.));
+    let delta = gpui::ScrollDelta::Lines(gpui::point(0., lines));
+    cx.simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+}
+
+/// Draws the first frames of a slide, up to 50 ms.
+fn begin_slide(cx: &mut gpui::VisualTestContext) {
+    frame_after(cx, 0);
+    frame_after(cx, 50);
+}
+
+#[test]
+fn a_key_a_notch_and_a_touchpad_slide_the_item_out_with_its_answer_bar_while_the_next_one_slides_in() {
+    with_a_runtime_dir("inbox_slides");
+}
+
+#[gpui::test]
+fn inbox_slides(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    if !running_alone("inbox_slides") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+    let [item, answer] = ["inbox-item", "inbox-answer"].map(|id| once_drawn(cx, id));
+    let height = item.size.height + answer.size.height;
+    let pull = |cx: &mut gpui::VisualTestContext, share: f32| {
+        let delta = ScrollDelta::Pixels(point(px(0.), height * share));
+        cx.simulate_event(ScrollEvent { position: item.center(), delta, ..Default::default() });
+    };
+    let inputs: [&dyn Fn(&mut gpui::VisualTestContext); 6] = [
+        &|cx| cx.simulate_keystrokes("j"),
+        &|cx| cx.simulate_keystrokes("up"),
+        &|cx| notch(cx, -3.),
+        &|cx| notch(cx, 3.),
+        &|cx| pull(cx, -0.25),
+        &|cx| pull(cx, 0.25),
+    ];
+
+    for (index, input) in inputs.into_iter().enumerate() {
+        let (from, to, side) = if index % 2 == 0 { ("thr-1", "thr-2", 1.) } else { ("thr-2", "thr-1", -1.) };
+        let parts = |cx: &mut gpui::VisualTestContext, id: &str| {
+            ["pin", "send"].map(|part| drawn(cx, &format!("{part}-{id}")).map(|bounds| bounds.top()))
+        };
+
+        // Execute
+        let rest = parts(cx, from);
+        input(cx);
+        begin_slide(cx);
+        let (leaving, arriving) = (parts(cx, from), parts(cx, to));
+        slide_to_rest(cx);
+
+        // Assert: each part of an item moves by the same share of the page.
+        for part in 0..2 {
+            let [rest, leaving, arriving] = [rest, leaving, arriving].map(|parts| parts[part].unwrap());
+            let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= px(1.);
+            let moved = (rest - leaving) * side;
+            assert!(moved > height * 0.1 && moved < height * 0.5, "input {index}: {rest:?} to {leaving:?}");
+            assert!(near(arriving, leaving + height * side), "input {index}: {leaving:?} and {arriving:?}");
+        }
+        assert_eq!((parts(cx, from), parts(cx, to)), ([None, None], rest), "input {index}");
+        assert!(drawn(cx, &format!("current-{to}")).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn a_burst_of_notches_goes_one_item_on_and_leaves_a_long_item_at_its_top() {
+    with_a_runtime_dir("inbox_burst");
+}
+
+#[gpui::test]
+fn inbox_burst(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_burst") {
+        return;
+    }
+    // Setup
+    let mut threads = three_notes();
+    threads[1].body = "A line.\n\n".repeat(100);
+    let (_view, _daemon, cx) = open_inbox(cx, threads);
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+    let rest = drawn(cx, "pin-thr-1");
+
+    // Execute
+    for _ in 0..3 {
+        notch(cx, -3.);
+        frame_after(cx, 60);
+    }
+    slide_to_rest(cx);
+
+    // Assert
+    assert_eq!((drawn(cx, "pin-thr-2"), drawn(cx, "pin-thr-3")), (rest, None));
+}
+
+#[test]
+fn a_notch_stays_at_the_end_of_a_long_item_and_a_step_back_shows_that_end() {
+    with_a_runtime_dir("inbox_long_item");
+}
+
+#[gpui::test]
+fn inbox_long_item(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_long_item") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_inbox(cx, long_note_first());
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+    let is_at_end = |cx: &mut gpui::VisualTestContext| {
+        let [item, content] = ["inbox-item", "inbox-content"].map(|id| drawn(cx, id).unwrap());
+        (content.bottom() - item.bottom()).abs() <= gpui::px(1.)
+    };
+    let at_first = is_at_end(cx);
+
+    // Execute and Assert
+    notch(cx, -500.);
+    slide_to_rest(cx);
+    assert!(!at_first && is_at_end(cx) && drawn(cx, "pin-thr-2").is_none());
+    notch(cx, -3.);
+    slide_to_rest(cx);
+    assert!(drawn(cx, "pin-thr-2").is_some());
+    cx.simulate_keystrokes("k");
+    slide_to_rest(cx);
+    assert!(drawn(cx, "pin-thr-2").is_none() && is_at_end(cx), "a step back enters at the end");
+    click(cx, "row-title-thr-3");
+    slide_to_rest(cx);
+    click(cx, "row-title-thr-1");
+    slide_to_rest(cx);
+    assert!(!is_at_end(cx), "an item that is chosen starts at its top");
+    notch(cx, -500.);
+    slide_to_rest(cx);
+    assert!(is_at_end(cx));
+    click(cx, "row-title-thr-1");
+    slide_to_rest(cx);
+    assert!(!is_at_end(cx), "a press on the title of the current item takes it back to its top");
+}
+
+#[test]
+fn a_held_space_does_not_pass_a_long_item() {
+    with_a_runtime_dir("inbox_held_space");
+}
+
+#[gpui::test]
+fn inbox_held_space(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_held_space") {
+        return;
+    }
+    // Setup
+    let mut threads = three_notes();
+    threads[1].body = "A line.\n\n".repeat(100);
+    let (_view, _daemon, cx) = open_inbox(cx, threads);
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+
+    // Execute
+    for _ in 0..4 {
+        cx.simulate_keystrokes("space");
+        frame_after(cx, 30);
+    }
+    slide_to_rest(cx);
+
+    // Assert
+    assert!(drawn(cx, "pin-thr-2").is_some() && drawn(cx, "pin-thr-3").is_none());
+}
+
+#[test]
+fn nothing_answers_an_item_while_it_slides_and_the_typed_text_stays() {
+    with_a_runtime_dir("inbox_moving_answers_nothing");
+}
+
+#[gpui::test]
+fn inbox_moving_answers_nothing(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_moving_answers_nothing") {
+        return;
+    }
+    // Setup
+    let poll = FakeThread::attaching("poll", "A poll", vec![("att-poll", poll())]);
+    let threads = vec![note_thread("thr-1"), poll, note_thread("thr-3")];
+    let (_view, daemon, cx) = open_inbox(cx, threads);
+    once_drawn(cx, "bar-att-thr-1-0");
+    slide_to_rest(cx);
+
+    // Execute: Enter in a reply field, keys, and presses, each during a slide.
+    cx.simulate_keystrokes("t");
+    cx.simulate_input("Half");
+    notch(cx, -3.);
+    cx.simulate_keystrokes("enter");
+    begin_slide(cx);
+    cx.simulate_keystrokes("y d p t 1 2");
+    for id in ["bar-att-thr-1-0", "row-att-thr-1-0", "row-att-poll-0", "dismiss-poll"] {
+        if let Some(button) = drawn(cx, id) {
+            cx.simulate_click(button.center(), gpui::Modifiers::default());
+        }
+    }
+    let pressed = ["bar-att-thr-1-0", "row-att-thr-1-0", "row-att-poll-0"].map(|id| drawn(cx, id).is_some());
+    slide_to_rest(cx);
+    cx.simulate_keystrokes("2");
+    let answered = once_changed(cx, &daemon, 1);
+    wait_out_the_pause(cx);
+    click(cx, "row-title-thr-1");
+    slide_to_rest(cx);
+    cx.simulate_keystrokes("t enter");
+
+    // Assert
+    assert_eq!(pressed, [true; 3], "a button was not on screen");
+    assert_eq!(answered, [verdict_on("att-poll", "choice", Some("Clones"), "")]);
+    assert_eq!(once_changed(cx, &daemon, 2)[1..], [reply_to("thr-1", "Half")]);
+}
+
+#[test]
+fn a_reply_field_gives_up_the_keyboard_when_its_item_leaves() {
+    with_a_runtime_dir("inbox_field_leaves");
+}
+
+#[gpui::test]
+fn inbox_field_leaves(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_field_leaves") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_reply(cx);
+
+    // Execute: a letter that answers, and that the field of the item before would take.
+    notch(cx, -3.);
+    slide_to_rest(cx);
+    cx.simulate_keystrokes("y");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-2", "ack", None, "")]);
+}
+
+#[test]
+fn with_reduced_motion_the_next_item_can_be_answered_after_one_frame() {
+    with_a_runtime_dir("inbox_reduced_motion");
+}
+
+#[gpui::test]
+fn inbox_reduced_motion(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_reduced_motion") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_drawn(cx, "bar-att-thr-1-0");
+    slide_to_rest(cx);
+    let rest = drawn(cx, "pin-thr-1");
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+
+    // Execute
+    cx.simulate_keystrokes("j");
+    frame_after(cx, 0);
+    let next = drawn(cx, "pin-thr-2");
+    cx.simulate_keystrokes("y");
+
+    // Assert
+    assert_eq!((next, drawn(cx, "pin-thr-1")), (rest, None));
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-2", "ack", None, "")]);
+}
+
+#[test]
+fn an_item_that_leaves_is_replaced_without_a_slide() {
+    with_a_runtime_dir("inbox_replaced_at_once");
+}
+
+#[gpui::test]
+fn inbox_replaced_at_once(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_replaced_at_once") {
+        return;
+    }
+    // Setup: the last item, whose place the one ahead of it takes.
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    slide_to_rest(cx);
+    let rest = drawn(cx, "pin-thr-1");
+    click(cx, "row-title-thr-3");
+    slide_to_rest(cx);
+
+    // Execute
+    daemon.answers().thread("thr-3").answer("done");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut first = None;
+    while first.is_none() && std::time::Instant::now() < deadline {
+        frame_after(cx, 16);
+        first = drawn(cx, "pin-thr-2");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // Assert
+    assert_eq!((first, drawn(cx, "pin-thr-3")), (rest, None));
 }
 
 #[test]
@@ -1453,6 +1751,7 @@ fn inbox_pins_work(cx: &mut gpui::TestAppContext) {
     let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
     click(cx, &format!("row-title-{ISSUE}"));
     once_current(cx, ISSUE);
+    slide_to_rest(cx);
 
     // Execute
     click(cx, &format!("pin-{ISSUE}"));

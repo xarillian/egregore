@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
-  setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
+  setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
   reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, pickupChoices, countPassingPickup,
   configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
@@ -439,6 +439,8 @@ export default class KitchenSink extends View {
     void pages();
     setPageCount(1);
     setFloatClearance({ right: 0, bottom: 0 });
+    if (snapPosition("cards").at) snapBy("cards", 1);
+    snapTo("cards", "one", "instant");
     void terminals();
     void resolvedConfig("s1");
     void configPlaces();
@@ -867,7 +869,8 @@ export default class KitchenSink extends View {
       .h(760)
       .bg("#111827")
       .text_color("#f8fafc")
-      .child(div().size(20).child(Terminal.new("agent", { terminal: "t1" })))
+      .child(div().size(20).child(Terminal.new("agent", { terminal: "t1" }))
+        .child(SnapScroll.new("cards", { items: ["one"] }).child(div())))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {
           this.events.push("size-change");
