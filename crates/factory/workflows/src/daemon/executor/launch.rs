@@ -448,8 +448,8 @@ impl Executor<'_> {
     }
 
     /// Brings the guarded files into the worktree `owned`, and returns whether they are there. While the archon is
-    /// occupied, nothing is written under its hands. One whose sandbox lacks a mount the merge needs is hibernated, so a
-    /// later pass finds the worktree free.
+    /// occupied, nothing is written under its hands. The terminal of one whose sandbox lacks a mount the merge needs is
+    /// closed, so a later pass finds the worktree free.
     fn bring_for_archon(
         &self,
         archons: &dyn ArchonMailbox,
@@ -463,7 +463,7 @@ impl Executor<'_> {
         let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, path)? else {
             return Ok(true);
         };
-        let left = attempt("hibernate archon", archons.hibernate(archon, self.now_epoch_secs))?;
+        let left = attempt("close the terminal of an archon", archons.close_terminal(archon))?;
         if left == ArchonActivity::Resting {
             self.log(&DaemonEvent::ArchonSandboxReplaced { conflict, archon, paths: &paths })?;
         }

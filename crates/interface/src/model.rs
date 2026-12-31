@@ -76,7 +76,7 @@ pub struct Agents {
     pub waiting: usize,
     /// The working agents that were asked to stop.
     pub stopping: usize,
-    /// Archons (long-lived persistent agents) currently working, starting, warm-idle, or attached.
+    /// Archons (long-lived persistent agents) that work or start.
     pub archons_active: usize,
     /// Total registered archons.
     pub archons_total: usize,

@@ -93,13 +93,12 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `archons` | table of tables |  | User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by archon name. `aeon` is the built-in resident archon. |
 | `archons.<name>.agent_wakes_per_day` | integer | `20` | Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone (`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events, the schedule, alarms, retries, and reoffers still wake the archon. |
-| `archons.<name>.context_limit` | integer |  | Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness. A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a smaller context window hands off at 80% of it. |
+| `archons.<name>.context_limit` | integer |  | Context tokens at which the harness compacts the archon's session. A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. |
 | `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
 | `archons.<name>.harness` | string |  | Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override it. Without either, the archon runs on every harness in turn. |
-| `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
 | `archons.<name>.implement_in` | list of strings | `[]` | Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there with `egregore worktree create`, commits, and opens pull requests. |
-| `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
+| `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (a Herdr terminal that opens at the first wake). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
 | `archons.<name>.memory_share` | float |  | Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it, only the shared `memory_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.model` | string |  | Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without it, the harness's `default_model`. |
 | `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
@@ -193,7 +192,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `github_app.installation_id` | integer |  | ID of the App's installation on the repositories egregore manages. |
 | `github_app.private_key_path` | string |  | Path to the App's private key file. A leading `~/` expands to the home directory. |
 | `harnesses` | table of tables |  | Harnesses on this machine, one table per harness name. Their order is the order of a role pool that has no `[[role_slots]]` entries. |
-| `harnesses.<name>.context_limit` | integer |  | Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session. Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000 and the model's context window. |
+| `harnesses.<name>.context_limit` | integer |  | Context tokens at which an agent on this harness compacts. Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000 and the model's context window. |
 | `harnesses.<name>.daytime_slots` | integer |  | Agents of this harness that may run at once during the daytime window. |
 | `harnesses.<name>.default_effort` | string | `""` | Reasoning effort a role pool entry on this harness runs at when it names none. |
 | `harnesses.<name>.default_model` | string | `""` | Model a role pool entry on this harness runs when it names none. |

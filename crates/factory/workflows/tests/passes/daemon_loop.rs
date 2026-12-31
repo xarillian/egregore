@@ -259,8 +259,10 @@ fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
 }
 
 #[test]
-fn a_paused_or_stopped_factory_with_work_ready_writes_to_no_forge_tracker_or_agent() -> TestResult {
-    for standby in [DaemonPollingState::Paused, DaemonPollingState::Stopped] {
+fn a_paused_or_stopped_factory_with_work_ready_does_none_of_it_and_only_a_paused_one_gives_the_aeon_its_mail()
+-> TestResult {
+    for (standby, mailed) in [(DaemonPollingState::Paused, vec!["send t-aeon"]), (DaemonPollingState::Stopped, vec![])]
+    {
         // Setup
         let factory = Factory::new("[aeon]\n", "[review]\nauto_merge = \"squash\"\n")?;
         factory.app.file(42, "Load the manifest");
@@ -278,21 +280,24 @@ fn a_paused_or_stopped_factory_with_work_ready_writes_to_no_forge_tracker_or_age
             controller.polling_changed(standby, &mut inhibitor);
             controller.stand_by();
             controller.stand_by();
-            let asked = (factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings());
-            on_standby = Some((asked, factory.log.with(" fault ")));
+            on_standby = Some((factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings()));
+            assert_eq!(factory.log.with(" fault "), Vec::<String>::new());
             set_polling(&factory, controller, DaemonPollingState::Polling)?;
             controller.tick(&mut inhibitor);
             Ok(())
         })?;
 
         // Assert
-        assert_eq!(on_standby, Some(((Vec::new(), Vec::new(), 0), Vec::new())), "{standby:?}");
+        let (writes_on_standby, journal_on_standby, namings) = on_standby.ok_or("the controller stood by")?;
+        assert_eq!((writes_on_standby, namings), (Vec::new(), 0), "{standby:?}");
+        assert_eq!(journal_on_standby, mailed, "{standby:?}");
         let (writes, journal) = (factory.writes(), factory.worktrees.take_journal());
         for write in ["claim_issue", "merge_pull_request"] {
             assert!(writes.iter().any(|call| call == write), "{standby:?}, {write} was ready: {writes:?}");
         }
         assert!(journal.iter().any(|entry| entry == "launch implement"), "{standby:?}: {journal:?}");
-        assert!(journal.iter().any(|entry| entry == "send t-aeon"), "{standby:?}, the aeon had news: {journal:?}");
+        let is_mailed_now = journal.iter().any(|entry| entry == "send t-aeon");
+        assert_eq!(is_mailed_now, mailed.is_empty(), "{standby:?}, the aeon has news once: {journal:?}");
     }
     Ok(())
 }
@@ -966,20 +971,20 @@ fn an_agent_that_continues_after_a_long_stop_gets_a_whole_stall_window() -> Test
 }
 
 #[test]
-fn a_pass_already_under_way_at_pause_holds_the_aeons_mail() -> TestResult {
+fn a_pass_already_under_way_at_stop_holds_the_aeons_mail() -> TestResult {
     // Setup
     let factory = Factory::new("[aeon]\n", "")?;
     factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
-    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_000)?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
 
     // Execute
     factory.pass(1_000)?;
-    let while_paused = factory.worktrees.take_journal();
+    let while_stopped = factory.worktrees.take_journal();
     factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_100)?;
     factory.pass(1_100)?;
 
     // Assert
-    assert_eq!(while_paused, Vec::<String>::new());
+    assert_eq!(while_stopped, Vec::<String>::new());
     assert_eq!(factory.worktrees.take_journal(), ["send t-aeon"]);
     Ok(())
 }

@@ -438,8 +438,8 @@ fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pic
 }
 
 #[test]
-fn a_once_run_launches_the_aeon_only_while_the_factory_is_neither_paused_nor_stopped() -> io::Result<()> {
-    for (before, launches) in [(None, 1), (Some("pause"), 0), (Some("stop"), 0)] {
+fn a_once_run_launches_the_aeon_unless_the_factory_is_stopped() -> io::Result<()> {
+    for (before, launches) in [(None, 1), (Some("pause"), 1), (Some("stop"), 0)] {
         // Setup
         let setup = Setup::new()?;
         let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));

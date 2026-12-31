@@ -13,6 +13,8 @@ mod agent_sockets;
 mod approvals;
 mod archon_mailbox;
 mod archon_room;
+mod archon_session;
+mod archon_watch;
 mod board_follow;
 mod board_store;
 mod commands;
@@ -27,6 +29,7 @@ mod issue_command;
 mod issue_desk;
 mod key_desk;
 mod live_machine;
+mod local_models;
 #[cfg(test)]
 mod logged_lines;
 mod memory_limit;
@@ -89,7 +92,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and attach.
+    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and terminals.
     Archon {
         #[command(subcommand)]
         action: commands::agent::AgentAction,

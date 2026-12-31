@@ -2053,6 +2053,10 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             daemon_action(machine.clone(), |a| Ok(daemon::Act::WakeArchon { name: a.string(0)?.to_owned() })),
         )
         .async_function(
+            "openArchonTerminal",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::OpenArchonTerminal { name: a.string(0)?.to_owned() })),
+        )
+        .async_function(
             "messageArchon",
             daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::MessageArchon { name: a.string(0)?.to_owned(), text: a.string(1)?.to_owned() })

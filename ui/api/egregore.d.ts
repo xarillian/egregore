@@ -270,8 +270,7 @@ export function daemon(): DaemonRead & {
  *  and a Play that waits is dropped then. It rejects for the same reasons as `reply`. */
 export function setDaemon(state: DaemonState): Promise<{ id: string | null }>;
 
-/** "attached" while you have its session open, and "warm_idle" while it rests in a session that stays loaded. */
-export type ArchonState = "sleeping" | "starting" | "working" | "warm_idle" | "attached" | "error";
+export type ArchonState = "sleeping" | "starting" | "working" | "error";
 
 /** A message or an event that waits for an archon. */
 export interface ArchonMail {
@@ -302,8 +301,6 @@ export interface ArchonActivity {
   /** The `full_name` that `configPlaces` gives it. */
   name: string;
   state: ArchonState;
-  /** Whether it has a session that you can open. */
-  has_session: boolean;
   /** When it wakes next, in milliseconds since the epoch, or null while only a new event or message wakes it. */
   next_wake_at: number | null;
   /** What waits for it, newest first. */
@@ -334,6 +331,12 @@ export function archons(): DaemonRead & { archons: ArchonActivity[]; changes: Ar
  *  null while such a wake already waits. `name` is the `full_name` of the archon. It rejects for the same reasons as
  *  `reply`. */
 export function wakeArchon(name: string): Promise<string | null>;
+
+/** Resolves with the address of the terminal that an archon's session runs in. Without one, the daemon first starts a
+ *  terminal that continues the session, which can take minutes for a local model. `name` is the `full_name` of the archon.
+ *  It rejects for the same reasons as `reply`. The terminal has the label `egregore.archon` with that name, and
+ *  `terminals` of the module "herdr" lists it a moment later. */
+export function openArchonTerminal(name: string): Promise<string>;
 
 /** Sends an archon a message, which reaches its mailbox when the undo time ends and wakes it. Returns what `undo` takes. */
 export function messageArchon(name: string, text: string): Promise<string>;

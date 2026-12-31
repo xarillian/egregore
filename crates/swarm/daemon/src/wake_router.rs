@@ -6,16 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use egregore_config::DaemonConfig;
 use egregore_config::persistent::{ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SwarmCapabilityConfig};
 use egregore_config::roles::ArchonModelCandidate;
-use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{Cooldown, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
-use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome, CooldownState,
     HoldReason, LocalDay, MailboxStatus, ManualWakeRequest, NetworkPolicy, PULL_REQUEST_SOURCE, PairwisePacer,
-    PeerRole, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision,
-    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy, WakeUsage,
+    PeerRole, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, TurnOutcome,
+    TurnUsage, WakeBatchRecord, WakeDecision, WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy, WakeUsage,
 };
-use egregore_swarm_runtime::worker_pool::HandoffCapture;
 use egregore_swarm_store::{
     FinishWakeBatch, NewWakeBatch, ReofferCountUpdate, SessionBinding, SwarmStore, TurnCompletionUpdate,
 };
@@ -51,7 +48,6 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
         lifecycle,
         network,
         slot_mode,
-        idle_ttl_secs: cfg.idle_ttl_secs,
         grants: grants_from_config(&cfg.swarm_grants),
         schedule,
         wake: WakePolicy {
@@ -147,6 +143,8 @@ fn retire_unconfigured_archons(store: &SwarmStore, config: &DaemonConfig, now_se
 /// Result returned by a [`WakeTurnExecutor`] after delivering one wake envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeTurnDelivery {
+    /// The session that the next wake resumes. After a success without one, it resumes the session that the store has,
+    /// and after an error without one, it starts a new session.
     pub session_id: Option<String>,
     pub terminal_address: Option<String>,
     pub harness: Option<String>,
@@ -157,23 +155,17 @@ pub struct WakeTurnDelivery {
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
     pub rate_limit_resets_at: Option<u64>,
-    /// The limits that the harness last reported during the turn. Empty when it reported none.
-    pub allowance: Vec<AllowanceLimit>,
-    pub handoff_captured: Option<HandoffCapture>,
 }
 
-/// Claimed wake batch ready for background execution and later settlement via [`WakeRouter::settle_prepared`].
+/// Claimed wake batch ready for delivery and later settlement via [`WakeRouter::settle_wake`].
 #[derive(Debug, Clone)]
 pub struct PreparedWake {
-    pub batch_id: String,
-    pub fired_at: u64,
-    pub plan: WakePlan,
-    pub agent: egregore_swarm_core::ArchonRecord,
+    pub batch: WakeBatchRecord,
     pub envelope: String,
     pub resumed_session_id: Option<String>,
 }
 
-/// Timestamps passed to [`WakeRouter::settle_prepared`] so callers cannot swap `now_secs` and
+/// Timestamps passed to [`WakeRouter::settle_wake`] so callers cannot swap `now_secs` and
 /// `default_cooldown_end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettleTiming {
@@ -262,15 +254,6 @@ impl WakeRouter {
         store.expire_stale_pending_items(cutoff, now_secs)
     }
 
-    /// Recovers turns interrupted by a previous daemon crash or restart.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if updating SQLite fails.
-    pub fn recover_interrupted_turns(&self, store: &SwarmStore, now_secs: u64) -> Result<usize> {
-        store.recover_interrupted_turns(now_secs)
-    }
-
     /// Evaluates one persistent agent, claims its batch and items when ready, advances any due
     /// schedule cursor, and returns a [`PreparedWake`] for synchronous or asynchronous execution.
     ///
@@ -351,25 +334,25 @@ impl WakeRouter {
         }
     }
 
-    /// Settles a previously prepared wake after its turn finishes, updating batch metrics, pacing,
+    /// Settles the wake of `batch` after its turn finishes, updating batch metrics, pacing,
     /// cooldowns, and session state.
     ///
     /// # Errors
     ///
     /// Returns an error if updating `store` or `runtime_state` fails.
-    pub fn settle_prepared(
+    pub fn settle_wake(
         &self,
         store: &SwarmStore,
         spec: &ArchonSpec,
-        prepared: &PreparedWake,
+        batch: &WakeBatchRecord,
         delivery: &WakeTurnDelivery,
         runtime_state: &dyn SwarmRuntimeState,
         timing: SettleTiming,
     ) -> Result<RouteOutcome> {
-        let batch_outcome = settle_batch(store, spec, prepared, delivery, runtime_state, timing)?;
+        let batch_outcome = settle_batch(store, spec, batch, delivery, runtime_state, timing)?;
         Ok(RouteOutcome::Dispatched {
-            batch_id: prepared.batch_id.clone(),
-            trigger: prepared.plan.trigger,
+            batch_id: batch.batch_id.clone(),
+            trigger: batch.trigger_kind,
             outcome: batch_outcome,
             error_text: delivery.error_text.clone(),
         })
@@ -403,24 +386,22 @@ impl WakeRouter {
                 ) {
                     Ok(delivery) => delivery,
                     Err(err) => WakeTurnDelivery {
-                        session_id: prepared.agent.active_session_id.clone(),
-                        terminal_address: prepared.agent.terminal_address.clone(),
-                        harness: prepared.agent.session_harness.clone(),
-                        model: prepared.agent.session_model.clone(),
+                        session_id: None,
+                        terminal_address: None,
+                        harness: None,
+                        model: None,
                         usage: TurnUsage::default(),
-                        context_tokens: prepared.agent.last_context_tokens,
+                        context_tokens: 0,
                         cost_microusd: 0,
                         outcome: TurnOutcome::Error,
                         error_text: Some(err.to_string()),
                         rate_limit_resets_at: None,
-                        allowance: Vec::new(),
-                        handoff_captured: None,
                     },
                 };
-                self.settle_prepared(
+                self.settle_wake(
                     store,
                     spec,
-                    &prepared,
+                    &prepared.batch,
                     &delivery,
                     runtime_state,
                     SettleTiming { now_secs, default_cooldown_end: now_secs.saturating_add(BASE_RETRY_DELAY_SECS) },
@@ -467,10 +448,8 @@ impl WakeRouter {
         store.set_agent_state(&spec.name, ArchonState::Working, Some(now_secs), now_secs)?;
 
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
-        let harness_changed =
-            chosen.is_some_and(|c| agent.session_harness.as_deref().is_some_and(|prev| prev != c.harness));
-        let starting_fresh = agent.active_session_id.is_none() || harness_changed;
-        let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
+        let resumed = chosen.map_or(agent.active_session_id.as_deref(), |chosen| agent.session_on(&chosen.harness));
+        let resumed_session_id = resumed.map(str::to_owned);
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
             now_epoch_secs: now_secs,
@@ -479,36 +458,25 @@ impl WakeRouter {
             agent_wakes_per_day: spec.agent_wakes_per_day,
             wake_usage,
             briefings: &briefings,
-            handoff_note,
-            last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
+            last_context_tokens: if resumed_session_id.is_some() { agent.last_context_tokens } else { 0 },
             context_limit: chosen.map_or(DEFAULT_CONTEXT_LIMIT, |c| c.context_limit.tokens()),
         }
         .render();
 
-        let resumed_session_id = if starting_fresh { None } else { agent.active_session_id.clone() };
-        Ok(PreparedWake {
-            batch_id: batch.batch_id,
-            fired_at: now_secs,
-            plan: plan.clone(),
-            agent: agent.clone(),
-            envelope,
-            resumed_session_id,
-        })
+        Ok(PreparedWake { batch, envelope, resumed_session_id })
     }
 }
 
 fn settle_batch(
     store: &SwarmStore,
     spec: &ArchonSpec,
-    prepared: &PreparedWake,
+    batch: &WakeBatchRecord,
     delivery: &WakeTurnDelivery,
     runtime_state: &dyn SwarmRuntimeState,
     timing: SettleTiming,
 ) -> Result<BatchOutcome> {
     let SettleTiming { now_secs, default_cooldown_end } = timing;
-    let batch_id = prepared.batch_id.as_str();
-    let plan = &prepared.plan;
-    let agent = &prepared.agent;
+    let batch_id = batch.batch_id.as_str();
     let items = store.list_items_for_batch(batch_id)?;
     let mut answered = 0_u32;
     let mut dismissed = 0_u32;
@@ -525,7 +493,7 @@ fn settle_batch(
 
     let (batch_outcome, untouched) = match delivery.outcome {
         TurnOutcome::Success => {
-            let reoffer_update = match plan.trigger {
+            let reoffer_update = match batch.trigger_kind {
                 TriggerKind::Reoffer => ReofferCountUpdate::Increment,
                 TriggerKind::Mailbox
                 | TriggerKind::Schedule
@@ -539,8 +507,8 @@ fn settle_batch(
             let outcome = if untouched > 0 && acted == 0 { BatchOutcome::Silent } else { BatchOutcome::Completed };
             (outcome, untouched)
         }
-        TurnOutcome::Error | TurnOutcome::Refused => {
-            let retry_delay = retry_backoff_secs(plan.retry_attempt);
+        TurnOutcome::Error => {
+            let retry_delay = retry_backoff_secs(batch.attempt);
             let untouched = store.release_untouched_batch_items(
                 batch_id,
                 now_secs.saturating_add(retry_delay),
@@ -555,10 +523,10 @@ fn settle_batch(
                 let model = delivery.model.clone().filter(|model| harness != "claude" && !model.is_empty());
                 let cooldown = Cooldown { harness: harness.clone(), model, until: cooldown_until };
                 // The operator can end the harness's cooldown while the turn runs, and the turn's limit is then old.
-                runtime_state.set_cooldown_unless_ended(&cooldown, prepared.fired_at)?;
+                runtime_state.set_cooldown_unless_ended(&cooldown, batch.fired_at)?;
             }
             // Leave out the cooldown's end, since the cooldown itself holds the wake and the operator can end it early.
-            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt));
+            let retry_at = now_secs.saturating_add(retry_backoff_secs(batch.attempt));
             let untouched = store.release_untouched_batch_items(batch_id, retry_at, ReofferCountUpdate::Keep)?;
             (BatchOutcome::RateLimited, untouched)
         }
@@ -582,7 +550,7 @@ fn settle_batch(
     // The daemon holds back all other work on a pull request while it has an open item, so no later mail would bring a
     // stranded one along.
     if matches!(batch_outcome, BatchOutcome::Failed | BatchOutcome::RateLimited)
-        && plan.retry_attempt >= spec.wake.max_retry_attempts
+        && batch.attempt >= spec.wake.max_retry_attempts
     {
         let next_eligible = now_secs.saturating_add(spec.wake.reoffer_after_secs);
         store.requeue_items_from(PULL_REQUEST_SOURCE, batch_id, next_eligible)?;
@@ -590,64 +558,34 @@ fn settle_batch(
 
     match delivery.outcome {
         TurnOutcome::Success => {
-            if let Some(handoff) = &delivery.handoff_captured {
-                store.save_handoff_note(&spec.name, &handoff.note, handoff.session_id.as_deref(), now_secs)?;
-                store.update_session(
-                    &spec.name,
-                    &SessionBinding {
-                        terminal_address: delivery.terminal_address.clone().or_else(|| agent.terminal_address.clone()),
-                        session_id: None,
-                        harness: delivery.harness.clone().or_else(|| agent.session_harness.clone()),
-                        model: delivery.model.clone().or_else(|| agent.session_model.clone()),
-                        updated_at: now_secs,
-                    },
-                )?;
-                store.record_turn_completion(
-                    &spec.name,
-                    &TurnCompletionUpdate {
-                        state: ArchonState::Sleeping,
-                        last_context_tokens: 0,
-                        turn_ended_at: now_secs,
-                        idle_until: None,
-                    },
-                )?;
-            } else {
-                store.update_session(
-                    &spec.name,
-                    &SessionBinding {
-                        terminal_address: delivery.terminal_address.clone().or_else(|| agent.terminal_address.clone()),
-                        session_id: delivery.session_id.clone().or_else(|| agent.active_session_id.clone()),
-                        harness: delivery.harness.clone().or_else(|| agent.session_harness.clone()),
-                        model: delivery.model.clone().or_else(|| agent.session_model.clone()),
-                        updated_at: now_secs,
-                    },
-                )?;
-                let (next_state, idle_until) = match spec.lifecycle {
-                    AgentLifecycle::Resident => (ArchonState::WarmIdle, None),
-                    AgentLifecycle::OnDemand if spec.idle_ttl_secs > 0 => {
-                        (ArchonState::WarmIdle, Some(now_secs.saturating_add(spec.idle_ttl_secs)))
-                    }
-                    AgentLifecycle::OnDemand => (ArchonState::Sleeping, None),
-                };
-                store.record_turn_completion(
-                    &spec.name,
-                    &TurnCompletionUpdate {
-                        state: next_state,
-                        last_context_tokens: delivery.context_tokens,
-                        turn_ended_at: now_secs,
-                        idle_until,
-                    },
-                )?;
-            }
+            let agent = store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?;
+            store.update_session(
+                &spec.name,
+                &SessionBinding {
+                    terminal_address: delivery.terminal_address.clone().or(agent.terminal_address),
+                    session_id: delivery.session_id.clone().or(agent.active_session_id),
+                    harness: delivery.harness.clone().or(agent.session_harness),
+                    model: delivery.model.clone().or(agent.session_model),
+                    updated_at: now_secs,
+                },
+            )?;
+            store.record_turn_completion(
+                &spec.name,
+                &TurnCompletionUpdate {
+                    state: ArchonState::Sleeping,
+                    last_context_tokens: delivery.context_tokens,
+                    turn_ended_at: now_secs,
+                },
+            )?;
         }
         TurnOutcome::Error => {
-            // Drop a broken session ID after a failed resume so retries start cleanly instead of failing forever.
-            if prepared.resumed_session_id.is_some() {
+            // A session that cannot be resumed would fail every retry.
+            if delivery.session_id.is_none() {
                 store.clear_active_session(&spec.name, now_secs)?;
             }
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
-        TurnOutcome::Refused | TurnOutcome::RateLimited => {
+        TurnOutcome::RateLimited => {
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
     }
@@ -700,13 +638,11 @@ mod tests {
     use egregore_config::DaemonConfig;
     use egregore_config::roles::ArchonModelCandidate;
     use egregore_contracts::{ContextLimit, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
-    use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState,
         ItemClosure, LocalDay, MailboxPriority, ManualWakeRequest, PULL_REQUEST_SOURCE, PeerRole, SlotAvailability,
-        TriggerKind, WakeSource,
+        TriggerKind, TurnOutcome, TurnUsage, WakeSource,
     };
-    use egregore_swarm_runtime::worker_pool::HandoffCapture;
     use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SessionBinding, SwarmStore};
     use jiff::tz::TimeZone;
 
@@ -719,7 +655,6 @@ mod tests {
         store: &'a SwarmStore,
         availability: (SlotAvailability, CooldownState),
         close_items: bool,
-        handoff: Option<HandoffCapture>,
         seen_envelopes: Vec<String>,
         seen_sessions: Vec<Option<String>>,
     }
@@ -805,7 +740,7 @@ mod tests {
             (listed, store.get_schedule("herald").expect("schedule").and_then(|cursor| cursor.next_due_at))
         };
         let first = sync(&hourly, 1_000);
-        store.set_agent_state("herald", ArchonState::Attached, None, 1_000).expect("state");
+        store.set_agent_state("herald", ArchonState::Sleeping, None, 1_000).expect("state");
 
         // Execute
         let left = sync(&cfg("[archons.scribe]\n"), 2_000);
@@ -821,7 +756,7 @@ mod tests {
         assert_eq!(none, (Vec::new(), None));
         assert_eq!(retired.retired_at, Some(2_000));
         assert_eq!(returned, (names(&["herald", "scribe"]), Some(12_600)));
-        assert_eq!((row.retired_at, row.state), (None, ArchonState::Attached));
+        assert_eq!((row.retired_at, row.state), (None, ArchonState::Sleeping));
     }
 
     #[test]
@@ -941,20 +876,12 @@ mod tests {
                 terminal_address: None,
                 harness: Some("claude".to_owned()),
                 model: Some("sonnet".to_owned()),
-                usage: TurnUsage {
-                    input_tokens: 1_000,
-                    cache_creation_tokens: 0,
-                    cache_read_tokens: 500,
-                    output_tokens: 100,
-                    thinking_tokens: 0,
-                },
+                usage: TurnUsage { input_tokens: 1_000, cache_read_tokens: 500, output_tokens: 100 },
                 context_tokens: 1_600,
                 cost_microusd: 50,
                 outcome: TurnOutcome::Success,
                 error_text: None,
                 rate_limit_resets_at: None,
-                allowance: Vec::new(),
-                handoff_captured: self.handoff.take(),
             })
         }
     }
@@ -968,7 +895,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-idle_ttl_secs = 300
 
 [archons.herald.wake]
 settle_secs = 60
@@ -1021,7 +947,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 2_000 }),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1076,7 +1001,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
             close_items: false,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1099,64 +1023,6 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn handoff_capture_clears_session_and_delivers_handoff_note_on_next_fresh_wake() {
-        // Setup
-        let cfg = herald_config();
-        let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
-        let spec = &specs[0];
-        let state = InMemorySwarmState::new();
-        for (idx, key) in ["msg-1", "msg-2"].into_iter().enumerate() {
-            let ts = 1_000 + u64::try_from(idx).expect("idx") * 1_000;
-            drop(
-                store
-                    .enqueue_item(&NewMailboxItem {
-                        agent_name: "herald".to_owned(),
-                        source: "divining".to_owned(),
-                        dedupe_key: key.to_owned(),
-                        priority: MailboxPriority::Waking,
-                        peer_id: Some("xarillian".to_owned()),
-                        peer_role: Some(PeerRole::Operator),
-                        thread_id: Some("thr-3".to_owned()),
-                        reply_channel: None,
-                        title: key.to_owned(),
-                        body: "Hello".to_owned(),
-                        payload_json: "{}".to_owned(),
-                        arrived_at: ts,
-                        next_eligible_at: ts,
-                    })
-                    .expect("enqueue"),
-            );
-        }
-        let mut router = WakeRouter::new(TimeZone::UTC);
-        let mut exec = ScriptedExecutor {
-            store: &store,
-            availability: (SlotAvailability::Open, CooldownState::Ready),
-            close_items: true,
-            handoff: Some(HandoffCapture {
-                note: "Open: review queue; discarded: old CI logs.".to_owned(),
-                session_id: Some("sess-1".to_owned()),
-            }),
-            seen_envelopes: Vec::new(),
-            seen_sessions: Vec::new(),
-        };
-
-        // Execute: first wake hits handoff and retires session; second wake starts fresh with handoff_note.
-        let _first = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("first");
-        let after_handoff = store.get_agent("herald").expect("agent").expect("present");
-        let _second = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("second");
-
-        // Assert
-        assert_eq!(after_handoff.state, ArchonState::Sleeping);
-        assert_eq!(after_handoff.active_session_id, None);
-        assert_eq!(after_handoff.handoff_note.as_deref(), Some("Open: review queue; discarded: old CI logs."));
-        assert_eq!(after_handoff.handoff_session_id.as_deref(), Some("sess-1"));
-        assert_eq!(exec.seen_sessions, vec![None, None]);
-        assert!(exec.seen_envelopes[1].contains("<<<HANDOFF:"));
-        assert!(exec.seen_envelopes[1].contains("Open: review queue; discarded: old CI logs."));
-    }
-
-    #[test]
     fn grants_pacing_schedule_advancement_backoff_and_utc_day_label_work_accurately() {
         // Setup
         let cfg = DaemonConfig::parse(
@@ -1167,7 +1033,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-idle_ttl_secs = 0
 swarm_grants = ["observe", "logs", "daemon_control", "swarm_control", "mailbox_ingress"]
 
 [archons.herald.schedule]
@@ -1216,7 +1081,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1232,7 +1096,7 @@ nighttime_slots = 1
         // Assert
         assert_eq!(grants.len(), 5);
         assert!(matches!(peer_wake, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
-        assert_eq!(after_cold.state, ArchonState::Sleeping, "idle_ttl_secs=0 transitions to Sleeping");
+        assert_eq!(after_cold.state, ArchonState::Sleeping);
         assert!(pacing.is_some_and(|p| p.next_wake_at == 2_200));
         assert!(matches!(sched_wake, RouteOutcome::Dispatched { trigger: TriggerKind::Schedule, .. }));
         assert_eq!(sched.last_fired_at, Some(1_900));
@@ -1265,10 +1129,7 @@ nighttime_slots = 1
         let expired = router.expire_stale(&store, day_two).expect("expire");
         assert_eq!(expired, 1);
 
-        // Verify warm session continuity (active_session_id passed when context < context limit)
-        // and daily wake counting across UTC day boundary.
-        let mut warm_spec = spec.clone();
-        warm_spec.idle_ttl_secs = 600;
+        // Verify that a wake resumes the session of the wake before it, and daily wake counting across UTC day boundary.
         drop(
             store
                 .enqueue_item(&NewMailboxItem {
@@ -1288,7 +1149,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue warm 1"),
         );
-        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two).expect("warm 1"));
+        drop(router.route_agent(&store, spec, &state, &mut exec, None, day_two).expect("warm 1"));
         drop(
             store
                 .enqueue_item(&NewMailboxItem {
@@ -1308,7 +1169,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue warm 2"),
         );
-        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
+        drop(router.route_agent(&store, spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
         assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
         let usage = super::load_wake_usage(
             &store,
@@ -1364,7 +1225,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-idle_ttl_secs = 0
 agent_wakes_per_day = 2
 
 [archons.herald.wake]
@@ -1396,7 +1256,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1474,7 +1333,7 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn interrupted_turn_recovery_failed_schedule_backoff_and_rate_limit_cooldown_work() {
+    fn a_scheduled_wake_that_outlived_the_daemon_settles_from_the_store_and_its_rate_limit_cools_the_harness() {
         // Setup
         let cfg = DaemonConfig::parse(
             r#"
@@ -1484,7 +1343,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-idle_ttl_secs = 300
 
 [archons.herald.schedule]
 every_minutes = 60
@@ -1504,7 +1362,7 @@ nighttime_slots = 1
         let state = InMemorySwarmState::new();
         let mut router = WakeRouter::new(TimeZone::UTC);
 
-        // Execute 1: prepare a scheduled wake (at 1000 + 3600 = 4600), simulate crash before settlement, recover.
+        // Execute: prepare a scheduled wake (at 1000 + 3600 = 4600), and settle it as a restarted daemon reads it.
         let prep = router
             .prepare_agent(
                 &store,
@@ -1515,24 +1373,14 @@ nighttime_slots = 1
                 4_600,
             )
             .expect("prep");
-        let super::PrepareOutcome::Ready(prepared) = prep else {
-            panic!("expected schedule ready");
-        };
         let sched_after_fire = store.get_schedule("herald").expect("sched").expect("present");
-        assert_eq!(sched_after_fire.next_due_at, Some(8_200), "schedule cursor advances immediately on fire");
-
-        let recovered = router.recover_interrupted_turns(&store, 4_650).expect("recover");
-        let agent_after_recover = store.get_agent("herald").expect("agent").expect("present");
-        assert_eq!(recovered, 1);
-        assert_eq!(agent_after_recover.state, ArchonState::Sleeping);
-
-        // Execute 2: settle a rate-limited turn with resets_at = 9_000 and verify claude enters harness cooldown.
+        let batches = store.recent_batches("herald", 1).expect("batches");
         let rate_limited_delivery = rate_limited_turn("claude", "sonnet", 9_000);
-        let outcome = router
-            .settle_prepared(
+        let outcome = WakeRouter::new(TimeZone::UTC)
+            .settle_wake(
                 &store,
                 spec,
-                &prepared,
+                &batches[0],
                 &rate_limited_delivery,
                 &state,
                 super::SettleTiming { now_secs: 4_700, default_cooldown_end: 5_000 },
@@ -1540,6 +1388,8 @@ nighttime_slots = 1
             .expect("settle");
 
         // Assert
+        assert!(matches!(prep, PrepareOutcome::Ready(_)), "{prep:?}");
+        assert_eq!(sched_after_fire.next_due_at, Some(8_200), "schedule cursor advances immediately on fire");
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
         assert!(state.is_harness_in_cooldown("claude", 8_999).expect("cooling until the reported reset"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
@@ -1558,8 +1408,6 @@ nighttime_slots = 1
             outcome: TurnOutcome::RateLimited,
             error_text: Some("limited".to_owned()),
             rate_limit_resets_at: Some(resets_at),
-            allowance: Vec::new(),
-            handoff_captured: None,
         }
     }
 
@@ -1599,7 +1447,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 9_000 }),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1607,7 +1454,7 @@ nighttime_slots = 1
         // Execute
         let timing = super::SettleTiming { now_secs: 1_100, default_cooldown_end: 3_000 };
         let turn = rate_limited_turn("claude", "sonnet", 9_000);
-        drop(router.settle_prepared(&store, spec, &prepared, &turn, &state, timing).expect("settle"));
+        drop(router.settle_wake(&store, spec, &prepared.batch, &turn, &state, timing).expect("settle"));
         let pending = store.list_pending_items("herald").expect("pending");
         let cooling = router.route_agent(&store, spec, &state, &mut exec, None, 1_400).expect("while cooling");
         exec.availability = ready;
@@ -1634,10 +1481,10 @@ nighttime_slots = 1
                 // Execute
                 let timing = super::SettleTiming { now_secs: 1_300, default_cooldown_end: 3_000 };
                 let turn = rate_limited_turn(harness, model, 9_000);
-                drop(router.settle_prepared(&store, &spec, &prepared, &turn, &state, timing).expect("settle"));
+                drop(router.settle_wake(&store, &spec, &prepared.batch, &turn, &state, timing).expect("settle"));
 
                 // Assert
-                assert_eq!(prepared.fired_at, 1_100);
+                assert_eq!(prepared.batch.fired_at, 1_100);
                 let cooldowns = state.cooldowns(1_300).expect("cooldowns");
                 assert_eq!(!cooldowns.is_empty(), cools, "{harness} ended at {ended_at}: {cooldowns:?}");
             }
@@ -1694,36 +1541,32 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn a_refused_wake_keeps_the_archons_session_and_a_failed_one_drops_it() {
-        // Setup: the outcome of a resumed wake, and the session the archon holds afterwards.
-        let cases = [(TurnOutcome::Refused, Some("sess-old")), (TurnOutcome::Error, None)];
-
-        for (outcome, expected) in cases {
+    fn a_failed_wake_keeps_a_session_that_can_be_resumed_and_drops_any_other() {
+        // Setup: the session that a failed wake leaves.
+        for left in [Some("sess-old"), None] {
             let store = SwarmStore::open_in_memory().expect("store");
             let (router, spec, prepared) = prepare_on_pi_session(&store, "pi");
             let delivery = WakeTurnDelivery {
-                session_id: Some("sess-old".to_owned()),
+                session_id: left.map(str::to_owned),
                 terminal_address: None,
                 harness: Some("pi".to_owned()),
                 model: Some("qwen".to_owned()),
                 usage: TurnUsage::default(),
                 context_tokens: 0,
                 cost_microusd: 0,
-                outcome,
+                outcome: TurnOutcome::Error,
                 error_text: Some("no turn".to_owned()),
                 rate_limit_resets_at: None,
-                allowance: Vec::new(),
-                handoff_captured: None,
             };
             let timing = super::SettleTiming { now_secs: 1_200, default_cooldown_end: 3_000 };
 
             // Execute
             let state = InMemorySwarmState::new();
-            router.settle_prepared(&store, &spec, &prepared, &delivery, &state, timing).expect("settle");
+            router.settle_wake(&store, &spec, &prepared.batch, &delivery, &state, timing).expect("settle");
 
             // Assert
             let agent = store.get_agent("herald").expect("get").expect("present");
-            assert_eq!(agent.active_session_id.as_deref(), expected, "{outcome:?}");
+            assert_eq!(agent.active_session_id.as_deref(), left);
         }
     }
 
@@ -1741,7 +1584,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1779,7 +1621,6 @@ nighttime_slots = 1
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
             close_items: true,
-            handoff: None,
             seen_envelopes: Vec::new(),
             seen_sessions: Vec::new(),
         };
@@ -1848,7 +1689,7 @@ nighttime_slots = 1
                 .expect("stale"),
         );
 
-        // Give herald an existing session whose context already reached its limit, plus an older handoff note.
+        // Give herald an existing session whose context already reached its limit.
         store
             .update_session(
                 "herald",
@@ -1861,21 +1702,17 @@ nighttime_slots = 1
                 },
             )
             .expect("session");
-        store.set_agent_state("herald", ArchonState::WarmIdle, Some(two_days_ago), two_days_ago).expect("warm");
+        store.set_agent_state("herald", ArchonState::Sleeping, Some(two_days_ago), two_days_ago).expect("warm");
         store
             .record_turn_completion(
                 "herald",
                 &egregore_swarm_store::TurnCompletionUpdate {
-                    state: ArchonState::WarmIdle,
+                    state: ArchonState::Sleeping,
                     last_context_tokens: DEFAULT_CONTEXT_LIMIT,
-                    idle_until: Some(now + 600),
                     turn_ended_at: two_days_ago,
                 },
             )
             .expect("tokens");
-        store
-            .save_handoff_note("herald", "Carry CODENAME-77 across rotation.", Some("sess-old"), two_days_ago)
-            .expect("handoff");
 
         // Execute
         let expired = router.expire_stale(&store, now).expect("expire");
@@ -1892,16 +1729,17 @@ nighttime_slots = 1
         let super::PrepareOutcome::Ready(prepared) = prep else {
             panic!("expected ready batch with recent item");
         };
+        let delivered = store.list_items_for_batch(&prepared.batch.batch_id).expect("items");
 
         // Settle with rate_limit_resets_at == now (not strictly in the future): must use default_cooldown_end.
         let at_boundary = rate_limited_turn("pi", "qwen", now);
         let default_end = now + 1_800;
         drop(
             router
-                .settle_prepared(
+                .settle_wake(
                     &store,
                     spec,
-                    &prepared,
+                    &prepared.batch,
                     &at_boundary,
                     &state,
                     super::SettleTiming { now_secs: now, default_cooldown_end: default_end },
@@ -1911,16 +1749,14 @@ nighttime_slots = 1
 
         // Assert
         assert_eq!(expired, 1, "only the 15-day-old item expires while the 2-day-old item stays pending");
-        assert_eq!(prepared.plan.waking_items.len(), 1, "two-day item stays pending while 15-day item expires");
+        assert_eq!(delivered.len(), 1, "two-day item stays pending while 15-day item expires");
         assert!(prepared.envelope.contains("Recent item"));
         assert!(!prepared.envelope.contains("Stale item"));
         assert_eq!(
             prepared.resumed_session_id.as_deref(),
             Some("sess-old"),
-            "a session over the limit without a new note is resumed"
+            "a session over the limit is resumed, and its harness compacts it"
         );
-        assert!(prepared.envelope.contains("egregore asks for a handoff note after this turn"));
-        assert!(!prepared.envelope.contains("Carry CODENAME-77"), "an older note is not repeated on resume");
         assert!(
             state.is_model_in_cooldown("pi", "qwen", now + 900).expect("cooling until default_end"),
             "reset timestamp equal to now must fall back to default_cooldown_end"

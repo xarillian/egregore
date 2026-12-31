@@ -1,4 +1,4 @@
-//! Builds the one sandbox an archon runs in, the same for a turn the daemon starts and for `egregore archon attach`.
+//! Builds the one sandbox an archon runs in.
 
 use std::path::PathBuf;
 
@@ -14,9 +14,13 @@ use egregore_swarm_runtime::agent_slice::{Agent, Shares};
 use egregore_swarm_runtime::git::main_checkout_root;
 use egregore_swarm_runtime::sandbox::{ArchonFolder, ArchonRoom, Sandbox, SandboxHost};
 
-use crate::persistent_runner::expand_tilde_path;
+use crate::archon_session::expand_tilde_path;
+
+/// Keeps Claude Code from showing a suggestion in an empty prompt box, where it looks like a draft of the operator.
+const NO_PROMPT_SUGGESTION: (&str, &str) = ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false");
 
 /// What goes before an archon's harness command.
+#[derive(Debug)]
 pub(crate) struct ArchonLaunch {
     /// Starts the archon in a systemd scope of its own, or nothing on a host without limits.
     pub(crate) scope: Vec<String>,
@@ -37,7 +41,8 @@ pub(crate) fn archon_launch(
     let host = host.with_machine_config(config);
     let name = &archon.name;
     let mut scope = host.agent_scope(Agent::Archon(name), Shares::of_archon(archon))?;
-    scope.env.insert(ARCHON_ENV.to_owned(), name.clone());
+    let (suggestion, off) = NO_PROMPT_SUGGESTION;
+    scope.env.extend([(ARCHON_ENV.to_owned(), name.clone()), (suggestion.to_owned(), off.to_owned())]);
     let read_only_paths: Vec<PathBuf> =
         archon.read_only_paths.iter().map(|path| expand_tilde_path(path, &host.home)).collect();
     let checkouts: Vec<PathBuf> = config

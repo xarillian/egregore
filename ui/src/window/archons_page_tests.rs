@@ -209,7 +209,7 @@ fn archons_page_adds(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_page_wakes_messages_and_dismisses_and_opens_a_session_once() {
+fn the_page_wakes_messages_and_dismisses_and_the_daemon_opens_only_a_missing_terminal() {
     with_an_archons_page("archons_page_acts");
 }
 
@@ -221,6 +221,7 @@ fn archons_page_acts(cx: &mut gpui::TestAppContext) {
     // Setup
     let daemon = daemon_with(&[]);
     daemon.answers().archons = vec![sleeping_archon()];
+    daemon.answers().terminals.insert("triage".into(), "t9".into());
     let mut page = open_archons(cx);
     page.press("archon-triage");
     for text in ["Read #7", "It is about you.", "Schedule", "Usage limit, 12 tokens"] {
@@ -229,18 +230,23 @@ fn archons_page_acts(cx: &mut gpui::TestAppContext) {
 
     // Execute
     page.press("archon-session");
-    page.run("page.open", serde_json::json!({ "name": "Archons" }));
+    page.until("the terminal", |_| changes(&daemon) == ["open_terminal triage"]);
+    crate::mods::publish_terminals(serde_json::json!([
+        { "address": "t9", "state": "live", "labels": { "egregore.archon": "triage" } },
+    ]));
+    page.press("archon-session");
     page.press("mail-item-1-dismiss");
     page.write("message-triage", "Check serde");
     page.press("message-send");
     page.press("archon-wake");
 
     // Assert
-    page.until("each change", |_| changes(&daemon).len() == 3);
-    assert_eq!(changes(&daemon), ["dismiss_mail triage item-1", "message_archon triage Check serde", "wake_archon triage"]);
+    page.until("each change", |_| changes(&daemon).len() == 4);
+    assert_eq!(
+        changes(&daemon),
+        ["open_terminal triage", "dismiss_mail triage item-1", "message_archon triage Check serde", "wake_archon triage"]
+    );
     page.shows("Working");
-    let tabs = page.view.update(page.cx, |this, _| this.model.active_space().unwrap().tabs.iter().map(|tab| tab.name.clone()).collect::<Vec<_>>());
-    assert_eq!(tabs.iter().filter(|name| *name == "triage").count(), 1, "{tabs:?}");
 }
 
 #[test]
@@ -292,7 +298,7 @@ fn archons_page_without_a_daemon(cx: &mut gpui::TestAppContext) {
     page.press("archon-triage");
 
     // Assert
-    for text in ["Asleep until the daemon starts", "The daemon is not running", "It has no session yet"] {
+    for text in ["Asleep until the daemon starts", "The daemon is not running"] {
         page.shows(text);
     }
 }

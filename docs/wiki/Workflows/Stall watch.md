@@ -130,14 +130,14 @@ The stall watch samples each agent once per pass, so it misses changes that come
 
 ## Archons
 
-An `on_demand` archon runs as a stdio worker instead of a Herdr terminal, so the daemon checks for stalls on the worker's stdout stream:
+The daemon checks the terminal of an [[Archons|archon]] every 2 seconds while the turn of a wake runs:
 
-- **Window:** Twice the `stall_minutes` of the candidate's harness (the window before a nudge plus the window after it).
-- **Progress:** Only a line that decodes to at least one harness event resets the timer. Non-protocol lines do not count as progress.
-- **Stop:** Writing the prompt and each wait for a decodable event each have a window of `stall_after` (twice `stall_minutes`). Writing any abort frame uses a 5-second timeout (capped at `stall_after` when shorter). When a window expires with no event, the worker is shut down and the batch fails with an error naming the harness and quiet duration. No nudge is sent because a hung turn cannot process one and a second response frame would confuse turn parsing.
-- **Retry:** A stopped turn is a failed batch and retries under the normal backoff and `max_retry_attempts`. The next wake envelope includes a `previous_error:` line explaining why the prior batch failed.
+- **Window:** Twice the `stall_minutes` of the harness that the archon runs on (the window before a nudge plus the window after it).
+- **Progress:** A change of the terminal's state, or a new entry in the session's transcript, starts the window again.
+- **Stop:** When the window ends without progress, the daemon closes the terminal, and the wake fails with an error that names the quiet time. The daemon sends no nudge. A terminal that asks the operator something, or that holds a draft of the operator, stays open.
+- **Retry:** The wake is retried under the normal backoff and `max_retry_attempts`, in a new terminal that resumes the session. The next wake envelope has a `previous_error:` line that says why the last one failed.
 
-The [[Aeon|aeon]] and an archon attached with `egregore archon attach` stay outside this check.
+A turn that the operator starts in the terminal has no such check, and neither has the [[Aeon|aeon]].
 
 ## See also
 

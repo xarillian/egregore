@@ -286,6 +286,17 @@ impl DiviningStore {
         self.read_events(cursor, limit, EventScope::All)
     }
 
+    /// Returns the `seq` of the newest thread event, or `0` on an empty board.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn latest_event_seq(&self) -> Result<Seq> {
+        let newest: i64 =
+            self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM thread_events", [], |row| row.get(0)).db()?;
+        Ok(Seq::new(to_u64(newest, "seq")?))
+    }
+
     /// Reads the events in `scope` with `seq > cursor`.
     fn read_events(&self, cursor: Cursor, limit: u32, scope: EventScope<'_>) -> Result<Vec<ThreadEvent>> {
         let (condition, value) = scope.condition();

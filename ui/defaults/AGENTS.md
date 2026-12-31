@@ -1621,8 +1621,9 @@ functions that change the board or an archon write anything.
 - `archons()` (`archons`: what each archon that the daemon runs does, with its next wake, its mail and its last 8 wakes;
   `changes`: what you did to one, while `undo` can take it back). `wakeArchon(name)`, `messageArchon(name, text)` and
   `dismissMail(name, item)` resolve with the id that `undo(id)` takes. A wake and a message reach the archon when the undo
-  time ends, and a dismissal applies at once. They reject as the board functions do. `name` is the `full_name` that
-  `configPlaces()` gives the archon.
+  time ends, and a dismissal applies at once. They reject as the board functions do. `openArchonTerminal(name)`
+  resolves with the address of the archon's terminal, and starts one that resumes its session when none is open. Its
+  terminal has the label `egregore.archon`. `name` is the `full_name` that `configPlaces()` gives the archon.
 - To replace the Inbox page, clone it with `mod.clone {"name": "inbox"}` or write a mod with its own `page` in
   `mod.json`. It needs only the functions above. egregore restores the shipped `inbox` folder on every start, so both
   pages are in the sidebar.

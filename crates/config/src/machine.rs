@@ -180,7 +180,7 @@ pub(crate) struct HarnessFields {
     /// Reasoning effort a role pool entry on this harness runs at when it names none.
     #[serde(default)]
     default_effort: String,
-    /// Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session.
+    /// Context tokens at which an agent on this harness compacts.
     /// Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000
     /// and the model's context window.
     context_limit: Option<u64>,

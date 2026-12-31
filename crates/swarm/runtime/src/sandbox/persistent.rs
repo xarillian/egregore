@@ -3,18 +3,20 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::fingerprint::fnv1a_64;
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
 use egregore_swarm_core::NetworkPolicy;
+use serde_json::{Map, Value, json};
 
 use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
-const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
+const HARNESS_AUTH_READ_ONLY: [&str; 9] = [
     ".claude/.credentials.json",
-    ".claude.json",
     ".pi/agent/auth.json",
     ".pi/agent/models.json",
     ".pi/agent/settings.json",
@@ -30,17 +32,14 @@ const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
 const ANTIGRAVITY_STATE: [&str; 2] = [".gemini/antigravity-cli", ".gemini/config/projects"];
 
 /// Host environment variables forwarded into a `--clearenv` sandbox when set.
-const BASE_ENV_ALLOWLIST: [&str; 9] = [
-    "HOME",
-    "PATH",
-    "LANG",
-    "TERM",
-    "XDG_STATE_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR",
-];
+const BASE_ENV_ALLOWLIST: [&str; 8] =
+    ["HOME", "PATH", "LANG", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
+
+/// What Herdr's terminals understand. The daemon's own `TERM` describes the terminal that the daemon runs in.
+const TERMINAL_TYPE: &str = "xterm-256color";
+
+/// The file in a home directory where Claude Code records the folders that its user trusts and the notices they accepted.
+const CLAUDE_STATE: &str = ".claude.json";
 
 /// The folder that holds everything one archon keeps between turns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +76,37 @@ impl ArchonFolder {
         self.0.join("worktrees")
     }
 
+    /// Records in the archon's own home what Claude Code asks before it takes a wake: that it may work in the archon's
+    /// workspace, and the notices that the operator accepted, which `operator_home` holds. Nothing else of the operator's
+    /// record reaches the archon.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the operator's record cannot be read, or the archon's cannot be written.
+    pub fn record_claude_answers(&self, operator_home: &Path) -> Result<()> {
+        let path = self.home().join(CLAUDE_STATE);
+        let mut state = own_json(&path)?;
+        let state = object_in(&mut state);
+        state["hasCompletedOnboarding"] = json!(true);
+        for notice in accepted_notices(&operator_home.join(CLAUDE_STATE))? {
+            state[notice] = json!(true);
+        }
+        let projects = object_in(&mut state["projects"]);
+        object_in(&mut projects[self.workspace().display().to_string()])["hasTrustDialogAccepted"] = json!(true);
+        replace_file(&path, &state.to_string())
+    }
+
+    /// Writes `text`, a wake that is too long for a command line, where the archon can read it, and returns the path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the file cannot be written.
+    pub fn write_long_wake(&self, text: &str) -> Result<PathBuf> {
+        let path = self.workspace().join("wake.md");
+        replace_file(&path, text)?;
+        Ok(path)
+    }
+
     /// Creates each directory that is missing.
     ///
     /// # Errors
@@ -93,6 +123,50 @@ impl ArchonFolder {
         }
         Ok(())
     }
+}
+
+/// Returns the names under which Claude Code recorded in `path` that its user saw or accepted a notice. An absent file and
+/// one that is not JSON hold none.
+fn accepted_notices(path: &Path) -> Result<Vec<String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let recorded: Map<String, Value> = serde_json::from_str(&text).unwrap_or_else(|_not_json| Map::new());
+    let is_notice = |name: &str| name.starts_with("hasSeen") || name.contains("Accepted");
+    Ok(recorded
+        .into_iter()
+        .filter(|(name, value)| *value == json!(true) && is_notice(name))
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// Reads the JSON at `path` in an archon's home, or an empty object when the file is absent or not JSON. The archon can
+/// write its home, so a symbolic link there counts as absent: it could name any file of the operator.
+fn own_json(path: &Path) -> Result<Value> {
+    if !fs::symlink_metadata(path).is_ok_and(|found| found.is_file()) {
+        return Ok(json!({}));
+    }
+    Ok(serde_json::from_str(&fs::read_to_string(path)?).unwrap_or_else(|_not_json| json!({})))
+}
+
+/// Returns the object in `value`, which an empty one replaces when it holds anything else.
+fn object_in(value: &mut Value) -> &mut Value {
+    if !value.is_object() {
+        *value = json!({});
+    }
+    value
+}
+
+/// Puts a file with `text` at `path`. It replaces a symbolic link there and does not follow it.
+fn replace_file(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension("new");
+    if new.symlink_metadata().is_ok() {
+        fs::remove_file(&new)?;
+    }
+    fs::OpenOptions::new().write(true).create_new(true).open(&new)?.write_all(text.as_bytes())?;
+    Ok(fs::rename(new, path)?)
 }
 
 /// What the sandbox of one archon gives it beside its own folder.
@@ -112,6 +186,33 @@ pub struct ArchonRoom<'a> {
     pub env_allowlist: BTreeMap<String, String>,
 }
 
+/// Returns a hash of `sandbox`, the command of an archon's sandbox, and `harness`, the command in it. It leaves out the
+/// values of the variables that the sandbox takes from the daemon's own environment, so a daemon that was started from
+/// another shell gives the same hash.
+#[must_use]
+pub fn launch_hash(sandbox: &[String], harness: &[String]) -> String {
+    let mut hashed = String::new();
+    let mut words = sandbox.iter();
+    while let Some(word) = words.next() {
+        hashed.push_str(word);
+        hashed.push('\0');
+        if word == "--setenv"
+            && let Some(key) = words.next()
+        {
+            hashed.push_str(key);
+            hashed.push('\0');
+            if BASE_ENV_ALLOWLIST.contains(&key.as_str()) {
+                let _inherited: Option<&String> = words.next();
+            }
+        }
+    }
+    for word in harness {
+        hashed.push_str(word);
+        hashed.push('\0');
+    }
+    format!("{:016x}", fnv1a_64(hashed.as_bytes()))
+}
+
 /// Builds the full sandbox wrapper prefix (`bwrap ... --`).
 pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
     let bwrap = host.bwrap.as_ref().ok_or_else(|| {
@@ -126,15 +227,8 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     let folder = ArchonFolder::new(&host.state_dir, room.agent_name);
     folder.create()?;
     let mut args = Args::default();
-    args.flags(&[
-        "--new-session",
-        "--die-with-parent",
-        "--unshare-pid",
-        "--unshare-ipc",
-        "--unshare-uts",
-        "--cap-drop",
-        "ALL",
-    ]);
+    // Leave out `--new-session`. It takes the harness off the terminal, so a resize of the terminal never reaches it.
+    args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
     if room.network == NetworkPolicy::None {
         args.flags(&["--unshare-net"]);
     }
@@ -227,6 +321,7 @@ fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_
             merged.insert(key.to_owned(), value);
         }
     }
+    merged.insert("TERM".to_owned(), TERMINAL_TYPE.to_owned());
     merged.insert("HOME".to_owned(), host.home.display().to_string());
     let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
     merged.insert(MANIFEST_DEFAULTS_ENV.to_owned(), defaults);
@@ -254,8 +349,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use egregore_swarm_core::NetworkPolicy;
+    use serde_json::{Value, json};
 
-    use super::{ArchonFolder, ArchonRoom};
+    use super::{ArchonFolder, ArchonRoom, launch_hash};
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -284,6 +380,25 @@ mod tests {
     }
 
     #[test]
+    fn the_hash_of_a_launch_changes_with_its_words_and_not_with_a_variable_of_the_daemons_shell() {
+        // Setup
+        let hash = |key: &str, value: &str, model: &str| {
+            let sandbox = ["bwrap", "--setenv", key, value].map(str::to_owned);
+            launch_hash(&sandbox, &["claude", "--model", model].map(str::to_owned))
+        };
+
+        // Execute
+        let [first, other_shell] = ["C.UTF-8", "en_CA.UTF-8"].map(|lang| hash("LANG", lang, "opus"));
+        let other_model = hash("LANG", "C.UTF-8", "sonnet");
+        let [one_archon, other_archon] = ["herald", "scribe"].map(|name| hash("EGREGORE_ARCHON", name, "opus"));
+
+        // Assert
+        assert_eq!(first, other_shell);
+        assert_ne!(first, other_model);
+        assert_ne!(one_archon, other_archon);
+    }
+
+    #[test]
     fn an_archon_has_its_own_home_a_writable_memory_directory_and_a_cleared_environment() {
         // Setup
         let dir = scratch("workspace");
@@ -309,7 +424,9 @@ mod tests {
 
         // Assert
         assert_eq!(args[0], "/usr/bin/bwrap");
-        assert!(args.iter().any(|a| a == "--new-session"));
+        assert!(!args.iter().any(|a| a == "--new-session"), "the harness must stay on its terminal");
+        assert!(args.windows(3).any(|w| w == ["--setenv", "TERM", "xterm-256color"]));
+        assert!(!args.iter().any(|a| a.ends_with("/.claude.json")), "the operator's trusted folders stay out");
         assert!(args.iter().any(|a| a == "--unshare-net"));
         assert!(args.iter().any(|a| a == "--clearenv"));
         assert!(args.windows(3).any(|w| w == ["--setenv", "CUSTOM_FLAG", "1"]));
@@ -432,6 +549,69 @@ mod tests {
         let mut names: Vec<_> = entries.map(|entry| entry.expect("entry").file_name()).collect();
         names.sort();
         assert_eq!(names, ["home", "sessions", "workspace", "worktrees"]);
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn trusting_the_workspace_keeps_what_the_harness_recorded_and_leaves_a_linked_file_alone() {
+        // Setup
+        let dir = scratch("trust");
+        let [recorded, linked] = ["herald", "smith"].map(|name| ArchonFolder::new(&dir, name));
+        for folder in [&recorded, &linked] {
+            folder.create().expect("create");
+        }
+        fs::write(recorded.home().join(".claude.json"), r#"{"numStartups":3,"projects":{"/other":{}}}"#)
+            .expect("state");
+        let operators = dir.join("operators.json");
+        fs::write(&operators, r#"{"secret":"kept"}"#).expect("operator's file");
+        std::os::unix::fs::symlink(&operators, linked.home().join(".claude.json")).expect("link");
+
+        // Execute
+        for folder in [&recorded, &linked] {
+            folder.record_claude_answers(&dir).expect("record");
+        }
+
+        // Assert
+        let state = |folder: &ArchonFolder| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(folder.home().join(".claude.json")).expect("read")).expect("JSON")
+        };
+        let trusted = |folder: &ArchonFolder| {
+            state(folder)["projects"][folder.workspace().to_str().expect("path")]["hasTrustDialogAccepted"].clone()
+        };
+        assert_eq!((trusted(&recorded), trusted(&linked)), (true.into(), true.into()));
+        assert_eq!(
+            (state(&recorded)["numStartups"].clone(), state(&linked)["secret"].clone()),
+            (3.into(), serde_json::Value::Null)
+        );
+        assert_eq!(fs::read_to_string(&operators).expect("read"), r#"{"secret":"kept"}"#);
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_archon_gets_the_notices_that_the_operator_accepted_and_nothing_else_of_their_claude_record() {
+        // Setup
+        let dir = scratch("notices");
+        let folder = ArchonFolder::new(&dir, "herald");
+        folder.create().expect("create");
+        let record = r#"{"codeModeCaveatsAcceptedV1":true,"hasSeenAutoModeEntryWarning":true,"bypassAccepted":false,
+            "autoUpdates":true,"oauthAccount":{"hasSeen":true},"projects":{"/repo":{"hasTrustDialogAccepted":true}}}"#;
+        fs::write(dir.join(".claude.json"), record).expect("operator's record");
+
+        // Execute
+        folder.record_claude_answers(&dir).expect("record");
+
+        // Assert
+        let recorded = fs::read_to_string(folder.home().join(".claude.json")).expect("read");
+        let workspace = folder.workspace().display().to_string();
+        let expected = json!({
+            "hasCompletedOnboarding": true,
+            "codeModeCaveatsAcceptedV1": true,
+            "hasSeenAutoModeEntryWarning": true,
+            "projects": { workspace: { "hasTrustDialogAccepted": true } },
+        });
+        assert_eq!(serde_json::from_str::<Value>(&recorded).expect("JSON"), expected);
 
         drop(fs::remove_dir_all(&dir));
     }

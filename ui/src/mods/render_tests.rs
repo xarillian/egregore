@@ -264,6 +264,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("daemon", move |_| Ok(to_host(&daemon)))
         .function("archons", move |_| Ok(to_host(&archons)))
         .async_function("wakeArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("openArchonTerminal", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("messageArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("dismissMail", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
@@ -1442,7 +1443,7 @@ fn the_undo_bar_names_each_change_of_an_archon_by_its_short_name(cx: &mut TestAp
     let change = |id: &str, kind: &str, archon: &str| json!({ "id": id, "kind": kind, "archon": archon, "undo_until": 0, "undo_ms": 5000 });
     let changes = [
         change("archon-1", "wake", "triage"),
-        change("archon-2", "message", "acme__app__docs"),
+        change("archon-2", "message", "acme__app___2e-js__docs"),
         change("archon-3", "dismiss", "triage"),
     ];
     values

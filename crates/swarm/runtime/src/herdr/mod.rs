@@ -20,8 +20,8 @@ use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
     HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, NotResumedCause, PaneManager,
-    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
-    is_busy_status,
+    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, archon_in,
+    is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -31,8 +31,10 @@ use crate::git::main_checkout_root;
 use crate::sandbox::{AgentRoom, Sandbox};
 
 mod app;
+mod archon;
 mod child;
 
+pub use archon::{ArchonStart, ArchonTerminal, Sent};
 pub use child::{ChildSpec, DaemonLabel};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -266,9 +268,7 @@ impl HerdrAdapter {
 
     /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
     fn not_resumed(&self, name: &str, cause: NotResumedCause, why: &str) -> LaunchOutcome {
-        let screen = self.last_screen(name).unwrap_or_default();
-        let shown = screen.lines().map(str::trim).rfind(|line| !line.is_empty());
-        let shown = shown.map(|line| format!(", and its terminal shows: {line}"));
+        let shown = self.last_line(name).map(|line| format!(", and its terminal shows: {line}"));
         LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()), cause }
     }
 
@@ -333,18 +333,46 @@ impl HerdrAdapter {
         self
     }
 
-    /// Returns the usage-limit notice on a resting agent's screen. Only agents and the aeon are read, and
+    /// Returns the usage-limit notice on a resting agent's screen. Only servitors and the aeon are read, and
     /// only at rest, which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
-        let builder = self.command_builder.as_deref()?;
-        let is_agent = terminal.labels.contains_key(HARNESS_LABEL) || is_aeon_terminal(terminal);
-        if !is_agent || is_busy_status(&terminal.status_state) {
+        // The limit of an archon is read once its turn ends, with `archon_usage_limit`.
+        if !runs_an_agent(terminal) || archon_in(terminal).is_some() || is_busy_status(&terminal.status_state) {
             return None;
         }
-        let rested_at = terminal.activity.status_since_epoch_secs?;
-        let screen = self.last_screen(&terminal.address)?;
-        builder.usage_limit_on_screen(&screen, rested_at)
+        self.usage_limit_since(&terminal.address, terminal.activity.status_since_epoch_secs?)
+    }
+
+    /// Returns the usage-limit notice on the screen of terminal `address`, whose agent rests since `rested_at`.
+    fn usage_limit_since(&self, address: &str, rested_at: u64) -> Option<UsageLimit> {
+        let builder = self.command_builder.as_deref()?;
+        builder.usage_limit_on_screen(&self.last_screen(address)?, rested_at)
+    }
+
+    /// Returns the last line on the screen of terminal `id` that is not blank.
+    #[must_use]
+    pub fn last_line(&self, id: &str) -> Option<String> {
+        let screen = self.last_screen(id)?;
+        screen.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
+    }
+
+    /// Returns the terminal that egregore itself runs in, or `None` outside Herdr.
+    #[must_use]
+    pub fn own_terminal(&self) -> Option<&str> {
+        self.own_terminal.as_deref()
+    }
+
+    /// Returns the terminals that `hc ls` lists with the arguments `filter`.
+    fn list(&self, filter: &[&str]) -> Result<Vec<HcTerminalEntry>> {
+        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).args(filter).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
+        }
+        let listed: HcListResponse = serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
+        Ok(listed.terminals)
     }
 
     /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.
@@ -455,26 +483,24 @@ impl HerdrPlace {
     }
 }
 
-/// Returns the tab id and sigil of an agent or aeon terminal whose tab still has Herdr's positional name.
+/// Returns whether `terminal` runs an agent that the daemon started, an archon, or the aeon.
+fn runs_an_agent(terminal: &TerminalInfo) -> bool {
+    terminal.labels.contains_key(HARNESS_LABEL) || archon_in(terminal).is_some() || is_aeon_terminal(terminal)
+}
+
+/// Returns the tab id and name of an agent's terminal whose tab still has Herdr's positional name.
 fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<(&'a str, &'a str)> {
-    if !terminal.labels.contains_key(HARNESS_LABEL) && !is_aeon_terminal(terminal) {
+    if !runs_an_agent(terminal) {
         return None;
     }
     let tab_id = terminal.labels.get(TAB_LABEL)?;
-    let name = terminal.name.as_deref()?;
+    let name = archon_in(terminal).or(terminal.name.as_deref())?;
     tabs.iter().find(|tab| &tab.id == tab_id).filter(|tab| tab.has_positional_name()).map(|_| (tab_id.as_str(), name))
 }
 
 impl HarnessLauncher for HerdrAdapter {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).output().map_err(Error::Io)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
-        }
-        let parsed: HcListResponse = serde_json::from_slice(&output.stdout)
-            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        parsed.terminals.into_iter().filter_map(|entry| self.terminal_info(entry).transpose()).collect()
+        self.list(&[])?.into_iter().filter_map(|entry| self.terminal_info(entry).transpose()).collect()
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
@@ -694,11 +720,18 @@ struct HcTerminalEntry {
     cwd: String,
     #[serde(default)]
     status: Option<HcStatusField>,
+    /// `live` or `finished`.
+    #[serde(default, rename = "state")]
+    life: String,
     #[serde(default)]
     labels: BTreeMap<String, String>,
 }
 
 impl HcTerminalEntry {
+    fn is_live(&self) -> bool {
+        self.life == "live"
+    }
+
     fn state(&self) -> &str {
         self.status.as_ref().map_or("", HcStatusField::state)
     }
@@ -721,6 +754,8 @@ struct HcTerminalDetail {
     created_ms: Option<u64>,
     status_ms: Option<u64>,
     finished_ms: Option<u64>,
+    #[serde(default)]
+    turn: u64,
     #[serde(default)]
     status: Option<HcStatusField>,
     #[serde(default)]
@@ -858,6 +893,8 @@ mod tests {
         assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &tabs), Some(("tb-a", "fxbg")));
         assert_eq!(unnamed_agent_tab(&terminal(&[("herdr.tab", "tb-a")], Some("fxbg")), &tabs), None);
         assert_eq!(unnamed_agent_tab(&terminal(&agent, None), &tabs), None);
+        let archon = [("egregore.archon", "billing-herald"), ("herdr.tab", "tb-a")];
+        assert_eq!(unnamed_agent_tab(&terminal(&archon, Some("herald-1")), &tabs), Some(("tb-a", "billing-herald")));
         assert_eq!(
             unnamed_agent_tab(&terminal(&[("egregore.harness", "claude"), ("herdr.tab", "tb-b")], Some("x")), &tabs),
             None

@@ -1,5 +1,6 @@
-//! Takes the limits that Claude Code shows in an agent's status line. Every agent's socket grants a `UsageDesk`, and
-//! the daemon keeps the last reading of each limit, whichever agent sent it, because all of them draw on one allowance.
+//! Takes the limits and the session's cost that Claude Code shows in an agent's status line. Every agent's socket grants a
+//! `UsageDesk`, and the daemon keeps the last reading of each limit, whichever agent sent it, because all of them draw on
+//! one allowance.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -20,13 +21,22 @@ use crate::wiring::now_epoch_secs;
 /// How long a report waits for the daemon. Claude Code draws the status line only once the command ends.
 const TAKEN_WITHIN: Duration = Duration::from_secs(1);
 
-/// Returns the `UsageDesk` of one agent, which keeps each new reading in `state`.
-pub(crate) fn usage_desk_client(state: InMemorySwarmState) -> usage_desk::Client {
-    capnp_rpc::new_client(UsageDeskServer { state, last: RefCell::default() })
+/// Returns the `UsageDesk` of `agent`, which keeps each new reading in `state`.
+pub(crate) fn usage_desk_client(state: InMemorySwarmState, agent: &str) -> usage_desk::Client {
+    capnp_rpc::new_client(UsageDeskServer { state, agent: agent.to_owned(), last: RefCell::default() })
+}
+
+/// What the status line of one agent shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatusLineReport {
+    pub(crate) limits: Vec<AllowanceLimit>,
+    /// What the session has cost since its process started, in millionths of a US dollar.
+    pub(crate) cost_microusd: u64,
 }
 
 struct UsageDeskServer {
     state: InMemorySwarmState,
+    agent: String,
     /// The agent's last report. Claude Code sends it again whenever it draws the status line, so an idle agent would
     /// otherwise put its old reading over the newer one of another agent.
     last: RefCell<Vec<AllowanceLimit>>,
@@ -52,28 +62,30 @@ impl usage_desk::Server for UsageDeskServer {
         params: usage_desk::ReportParams,
         _results: usage_desk::ReportResults,
     ) -> capnp::Result<()> {
-        let limits = read_limits(params.get()?.get_limits()?)?;
-        Ok(self.take(limits, now_epoch_secs())?)
+        let params = params.get()?;
+        self.take(read_limits(params.get_limits()?)?, now_epoch_secs())?;
+        Ok(self.state.report_session_cost(&self.agent, params.get_cost_microusd())?)
     }
 }
 
-/// Reports `limits` to the daemon at `socket`. Without a daemon, it does nothing.
+/// Sends `report` to the daemon at `socket`. Without a daemon, it does nothing.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when the daemon does not take the report within a second, and the daemon's own error when it
 /// refuses it.
-pub(crate) fn report_limits(socket: &Path, limits: &[AllowanceLimit]) -> Result<()> {
+pub(crate) fn report_status_line(socket: &Path, report: &StatusLineReport) -> Result<()> {
     call_if_live_within(socket, TAKEN_WITHIN, async |service: dc::divining_service::Client| {
-        Ok(send(&service, limits).await?)
+        Ok(send(&service, report).await?)
     })?;
     Ok(())
 }
 
-async fn send(service: &dc::divining_service::Client, limits: &[AllowanceLimit]) -> capnp::Result<()> {
+async fn send(service: &dc::divining_service::Client, shown: &StatusLineReport) -> capnp::Result<()> {
     let desk = service.usage_desk_request().send().promise.await?.get()?.get_desk()?;
     let mut report = desk.report_request();
-    write_list(report.get().init_limits(list_len(limits.len())), limits, write_limit);
+    report.get().set_cost_microusd(shown.cost_microusd);
+    write_list(report.get().init_limits(list_len(shown.limits.len())), &shown.limits, write_limit);
     report.send().promise.await?;
     Ok(())
 }
@@ -97,7 +109,7 @@ mod tests {
     fn a_new_reading_wins_even_when_it_is_lower_and_a_repeated_or_ended_one_does_not() {
         // Setup
         let state = InMemorySwarmState::new();
-        let desk = || UsageDeskServer { state: state.clone(), last: RefCell::default() };
+        let desk = || UsageDeskServer { state: state.clone(), agent: "herald".to_owned(), last: RefCell::default() };
         let (idle, busy) = (desk(), desk());
         let stored = |desk: &UsageDeskServer, limit: AllowanceLimit| {
             desk.take(vec![limit], NOW).expect("take");
@@ -121,7 +133,7 @@ mod tests {
     fn a_limit_with_a_group_is_refused() {
         // Setup
         let state = InMemorySwarmState::new();
-        let desk = UsageDeskServer { state: state.clone(), last: RefCell::default() };
+        let desk = UsageDeskServer { state: state.clone(), agent: "herald".to_owned(), last: RefCell::default() };
         let grouped = AllowanceLimit { group: Some("any name".to_owned()), ..hours(20, None) };
 
         // Execute

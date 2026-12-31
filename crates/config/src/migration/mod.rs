@@ -32,8 +32,8 @@ pub enum ConfigFile {
     Machine,
     /// A repository's project manifest, `.agents/egregore.toml`.
     Manifest,
-    /// An archon's own file, `<name>.toml`, on the machine or in a repository. No removed key was ever in one, so there
-    /// is nothing to migrate.
+    /// An archon's own file, `<name>.toml`, on the machine or in a repository. `egregore config migrate` does not rewrite
+    /// one, so a removed key there fails to load as an unknown field.
     Archon,
 }
 

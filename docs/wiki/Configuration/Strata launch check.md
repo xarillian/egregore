@@ -27,7 +27,11 @@ A refusal is a launch error, not a rate limit. The daemon logs it and tries agai
 
 When `serve` starts a server, Egregore writes a marker file next to the entry's lock file under `$XDG_STATE_HOME/egregore/strata`. The marker records that Egregore started the server, and its modification time records when an agent last used it. Egregore never stops a server that it finds running without a marker. The marker does not identify the server process, though. Suppose a daemon dies without cleaning up, for example after a crash or SIGKILL, and the maintainer later starts a server by hand with the same model at the same `base_url`, as after a reboot. Egregore then takes that server for its own and can stop it. The next launch on the model starts the server again.
 
-An agent uses a server when its terminal's `egregore.model` label names the entry's model. Every launch on the model and every check that finds such a terminal refreshes the marker.
+An agent uses a server when its terminal's `egregore.model` label names the entry's model. An [[Archons|archon]] uses it only during a turn, because its terminal stays open between them. Its next wake starts the server again, and so does opening a terminal for it when it has none. A message that the operator types into a resting archon does not start the server.
+
+The wake of an archon waits while its server starts. The other archons go on.
+
+ Every launch on the model and every check that finds such a terminal refreshes the marker.
 
 The daemon runs the entry's `stop` command for a marked server that no agent uses at these times:
 

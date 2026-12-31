@@ -4,7 +4,7 @@ use std::path::Path;
 
 use egregore_contracts::error::Result;
 use egregore_contracts::files::write_if_changed;
-use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
+use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
 use egregore_harness_core::{HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
@@ -24,10 +24,10 @@ pub fn build_command(spec: &LaunchSpec, identity: &AgentIdentityConfig, machine:
 }
 
 /// Returns the argv that starts `spec.harness` in the prepared environment without identity wrapping.
-pub(crate) fn harness_command(spec: &LaunchSpec, machine: &Machine) -> Result<Vec<String>> {
-    let extra_context = match (spec.harness, &spec.prompt) {
-        (HarnessKind::Antigravity | HarnessKind::Pi, PromptDelivery::SystemContext(text)) => Some(text.as_str()),
-        _ => None,
+fn harness_command(spec: &LaunchSpec, machine: &Machine) -> Result<Vec<String>> {
+    let extra_context = match spec.harness {
+        HarnessKind::Antigravity | HarnessKind::Pi => spec.system_context.as_deref(),
+        HarnessKind::Claude => None,
     };
     let launch = environment::prepare(&spec.environment, spec.harness, machine, extra_context)?;
     match spec.harness {
@@ -58,12 +58,8 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--name".to_owned(), spec.heading.clone()]);
     push_resumed_session(&mut cmd, "--resume", spec);
-    match &spec.prompt {
-        PromptDelivery::InitialMessage(prompt) => cmd.push(prompt.clone()),
-        PromptDelivery::SystemContext(prompt) => {
-            cmd.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
-        }
-    }
+    push_flag_if_set(&mut cmd, "--append-system-prompt", spec.system_context.as_deref().unwrap_or_default());
+    cmd.extend(spec.first_message.clone());
     cmd
 }
 
@@ -81,13 +77,11 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
     push_resumed_session(&mut cmd, "--resume", spec);
-    if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
-        cmd.extend(["--prompt-interactive".to_owned(), prompt.clone()]);
-    }
+    push_flag_if_set(&mut cmd, "--prompt-interactive", spec.first_message.as_deref().unwrap_or_default());
     cmd
 }
 
-pub(crate) fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
+fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
     let trimmed_model = model.trim();
     match mode.map(str::trim).filter(|m| !m.is_empty()) {
         Some("orchestrator") => {
@@ -116,11 +110,15 @@ fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnviro
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--thinking", &spec.effort);
+    if let Some(dir) = &spec.session_dir {
+        cmd.extend(["--session-dir".to_owned(), dir.display().to_string()]);
+    }
     // `--session-id` would start a new session where the ID names none.
     push_resumed_session(&mut cmd, "--session", spec);
-    if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
-        cmd.push(prompt.clone());
+    if spec.startup_network == StartupNetwork::Offline {
+        cmd.push("--offline".to_owned());
     }
+    cmd.extend(spec.first_message.clone());
     cmd
 }
 
@@ -130,7 +128,7 @@ fn push_resumed_session(cmd: &mut Vec<String>, flag: &str, spec: &LaunchSpec) {
 }
 
 /// Appends `flag value` unless `value` is blank, so a blank setting leaves the harness on its own default.
-pub(crate) fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
+fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
     if !value.trim().is_empty() {
         cmd.extend([flag.to_owned(), value.to_owned()]);
     }
@@ -150,9 +148,9 @@ mod tests {
 
     use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, CompactAt, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
-    use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
+    use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
     use egregore_harness_env::environment::{LaunchEnvironment, Machine};
     use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch};
@@ -176,7 +174,7 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
-            compaction: Compaction::At(400_000),
+            compaction: CompactAt(400_000),
             limits: None,
         }
     }
@@ -189,8 +187,11 @@ mod tests {
             mode: None,
             heading: "(#86) Title".to_owned(),
             cwd: PathBuf::from("/wt/issue-86"),
-            prompt: PromptDelivery::InitialMessage("Implement #86".to_owned()),
+            system_context: None,
+            first_message: Some("Implement #86".to_owned()),
             resume_session_id: None,
+            session_dir: None,
+            startup_network: StartupNetwork::Standard,
             environment: env_spec("implementation"),
         }
     }
@@ -203,8 +204,11 @@ mod tests {
             mode: mode.map(str::to_owned),
             heading: "aeon".to_owned(),
             cwd: PathBuf::from("/workspace"),
-            prompt: PromptDelivery::SystemContext("Run the factory".to_owned()),
+            system_context: Some("Run the factory".to_owned()),
+            first_message: None,
             resume_session_id: None,
+            session_dir: None,
+            startup_network: StartupNetwork::Standard,
             environment: env_spec("aeon"),
         }
     }
@@ -239,20 +243,35 @@ mod tests {
     }
 
     #[test]
-    fn claude_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+    fn claude_is_told_to_compact_at_the_agents_limit() {
         // Setup
-        let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "1000000")];
+        let mut agent = agent_spec(HarnessKind::Claude, "opus");
+        agent.environment.compaction = CompactAt(250_000);
 
-        for (compaction, expected) in cases {
-            let mut agent = agent_spec(HarnessKind::Claude, "opus");
-            agent.environment.compaction = compaction;
+        // Execute
+        let cmd = claude_command(&agent, &bare());
 
-            // Execute
-            let cmd = claude_command(&agent, &bare());
+        // Assert
+        assert!(cmd.windows(2).any(|w| w == ["--autocompact", "250000"]), "{cmd:?}");
+    }
 
-            // Assert
-            assert!(cmd.windows(2).any(|w| w == ["--autocompact", expected]), "{cmd:?}");
-        }
+    #[test]
+    fn an_archon_starts_with_its_standing_instructions_and_the_message_that_wakes_it() {
+        // Setup
+        let archon = |harness| LaunchSpec {
+            system_context: Some("Watch the queue".to_owned()),
+            session_dir: Some(PathBuf::from("/archons/herald/sessions")),
+            startup_network: StartupNetwork::Offline,
+            ..agent_spec(harness, "model")
+        };
+
+        // Execute
+        let claude = claude_command(&archon(HarnessKind::Claude), &bare());
+        let pi = pi_command(&archon(HarnessKind::Pi), Path::new("/state/heading.ts"), &bare());
+
+        // Assert
+        assert_eq!(claude[claude.len() - 3..], ["--append-system-prompt", "Watch the queue", "Implement #86"]);
+        assert_eq!(pi[pi.len() - 4..], ["--session-dir", "/archons/herald/sessions", "--offline", "Implement #86"]);
     }
 
     #[test]

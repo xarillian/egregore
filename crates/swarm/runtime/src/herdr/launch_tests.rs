@@ -37,8 +37,8 @@ impl HarnessCommandBuilder for Builder {
         text.contains("usage limit")
     }
 
-    fn usage_limit_on_screen(&self, _: &str, _: u64) -> Option<UsageLimit> {
-        None
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
+        screen.contains("usage limit").then(|| UsageLimit { notice: screen.to_owned(), resets_at: Some(rested_at) })
     }
 
     fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
@@ -234,6 +234,40 @@ fn a_session_without_a_transcript_or_that_ends_at_once_or_never_works_is_not_res
         assert_eq!(*cause, expected, "{why}");
     }
     assert_eq!([untouched.as_str(), &ended_closed, &resting_closed], ["", removed, removed]);
+    Ok(())
+}
+
+#[test]
+fn the_list_of_terminals_shows_the_usage_limit_of_an_agent_at_rest_and_of_no_archon() -> Result<()> {
+    // Setup
+    let dir = launch_dir("limit-shown");
+    let hc = dir.join("hc");
+    let script = r#"#!/bin/sh
+case "$1" in
+ls) echo '{"terminals":[{"address":"t1","cwd":"/"},{"address":"t2","cwd":"/"},{"address":"t3","cwd":"/"},{"address":"t4","cwd":"/"}]}' ;;
+get)
+    state=idle; label=egregore.harness
+    case "$3" in t2) state=working ;; t3) label=egregore.archon ;; t4) label=other ;; esac
+    echo "{\"address\":\"$3\",\"status_ms\":7000,\"status\":{\"state\":\"$state\"},\"labels\":{\"$label\":\"claude\"}}" ;;
+read) echo '{"text":"usage limit reached"}' ;;
+esac
+"#;
+    write_executable(&hc, script)?;
+    let adapter = HerdrAdapter::with_bin(hc.to_string_lossy(), Duration::ZERO, Duration::ZERO)
+        .with_command_builder(Arc::new(Builder));
+
+    // Execute
+    let terminals = adapter.list_terminals()?;
+
+    // Assert
+    let limits: Vec<_> = terminals
+        .iter()
+        .map(|terminal| {
+            (terminal.address.as_str(), terminal.activity.usage_limit.as_ref().map(|limit| limit.resets_at))
+        })
+        .collect();
+    assert_eq!(limits, [("t1", Some(Some(7))), ("t2", None), ("t3", None), ("t4", None)]);
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 

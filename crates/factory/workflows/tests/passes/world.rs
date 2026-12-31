@@ -1380,10 +1380,10 @@ impl ArchonMailbox for Archons {
         let occupied = lock(&self.occupied).contains(archon);
         Ok(if occupied { ArchonActivity::Occupied } else { ArchonActivity::Resting })
     }
-    fn hibernate(&self, archon: &str, _: u64) -> Result<ArchonActivity> {
+    fn close_terminal(&self, archon: &str) -> Result<ArchonActivity> {
         let activity = self.activity(archon)?;
         if activity == ArchonActivity::Resting {
-            lock(&self.journal).push(format!("hibernate {archon}"));
+            lock(&self.journal).push(format!("close {archon}"));
         }
         Ok(activity)
     }

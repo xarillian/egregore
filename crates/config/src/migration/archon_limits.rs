@@ -1,4 +1,5 @@
-//! The limits `[archons.<name>]` took as systemd values, which are now shares of the machine.
+//! The keys that `[archons.<name>]` no longer has: limits as systemd values, which are now shares of the machine, and how
+//! long the daemon kept a resting archon's process, which now lives in a terminal that stays open.
 
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -6,13 +7,18 @@ use super::{ConfigFile, Removal, Rewrite};
 use crate::error::Result;
 
 /// Each removed key, with the key that replaced it and what that one limits.
-const REMOVED: [(&str, Option<(&str, &str)>); 3] =
-    [("memory_max", Some(("memory_share", "memory"))), ("cpu_quota", Some(("cpu_share", "CPU"))), ("tasks_max", None)];
+const REMOVED: [(&str, Option<(&str, &str)>); 4] = [
+    ("memory_max", Some(("memory_share", "memory"))),
+    ("cpu_quota", Some(("cpu_share", "CPU"))),
+    ("tasks_max", None),
+    ("idle_ttl_secs", None),
+];
 
 pub(super) const ARCHON_LIMITS: Removal = Removal {
     file: ConfigFile::Machine,
     found: first_removed_limit,
-    replacement: "set memory_share or cpu_share, which are parts of the whole machine. tasks_max has no replacement",
+    replacement: "set memory_share or cpu_share, which are parts of the whole machine. tasks_max and \
+                  idle_ttl_secs have no replacement",
     rewrite: Rewrite::InPlace(delete_limits),
 };
 

@@ -102,7 +102,7 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 mod tests {
     use egregore_swarm_core::{
         ActionStatus, AgentLifecycle, AgentScheduleState, ArchonState, BatchOutcome, ItemClosure, MailboxPriority,
-        MailboxStatus, PacingRecord, PeerRole, TriggerKind, WakeSource,
+        MailboxStatus, PacingRecord, PeerRole, TriggerKind, WakeSource, WakeStart,
     };
     use egregore_test_support::TempDatabase;
 
@@ -212,16 +212,12 @@ mod tests {
             .record_turn_completion(
                 "delvetown",
                 &TurnCompletionUpdate {
-                    state: ArchonState::WarmIdle,
+                    state: ArchonState::Sleeping,
                     last_context_tokens: 42_000,
                     turn_ended_at: 1_200,
-                    idle_until: Some(4_200),
                 },
             )
             .expect("turn complete");
-        store
-            .save_handoff_note("delvetown", "Checked latency trends; discarded: flaky bench.", Some("sess-1"), 1_210)
-            .expect("handoff note");
         let final_row = store.get_agent("delvetown").expect("get").expect("present");
         let version: i64 = store
             .conn
@@ -229,22 +225,20 @@ mod tests {
             .expect("migration");
 
         // Assert
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(created.state, ArchonState::Sleeping);
         assert_eq!(failures, 1);
         assert_eq!((refused_day1_a, refused_day1_b, refused_day2), (1, 2, 1));
-        assert_eq!(final_row.state, ArchonState::WarmIdle);
+        assert_eq!(final_row.state, ArchonState::Sleeping);
         assert_eq!(final_row.active_session_id.as_deref(), Some("sess-1"));
         assert_eq!(final_row.last_context_tokens, 42_000);
-        assert_eq!(final_row.handoff_note.as_deref(), Some("Checked latency trends; discarded: flaky bench."));
-        assert_eq!(final_row.handoff_session_id.as_deref(), Some("sess-1"));
-        assert_eq!(final_row.idle_until, Some(4_200));
+        assert_eq!(final_row.last_turn_ended_at, Some(1_200));
         assert_eq!(final_row.consecutive_failures, 0);
         assert_eq!(store.list_agents().expect("list").len(), 1);
     }
 
     #[test]
-    fn an_upgrade_forgets_each_archons_session_once_and_keeps_its_handoff_note() {
+    fn an_upgrade_from_version_2_forgets_each_archons_session_once() {
         // Setup
         let path = TempDatabase::new("swarm-v3").expect("database");
         let bind = |store: &SwarmStore, session: &str| {
@@ -262,7 +256,6 @@ mod tests {
         let before = SwarmStore::open(&path).expect("open");
         drop(before.ensure_agent("delvetown", AgentLifecycle::OnDemand, 1_000).expect("ensure"));
         bind(&before, "sess-old").expect("session");
-        before.save_handoff_note("delvetown", "Thread 7 is open.", Some("sess-old"), 1_010).expect("note");
         let version_3 = "DELETE FROM schema_migrations WHERE component = 'swarm' AND version = 3";
         assert_eq!(before.conn.execute(version_3, []).expect("downgrade"), 1);
         drop(before);
@@ -277,8 +270,72 @@ mod tests {
         // Assert
         assert_eq!(after_upgrade, None);
         assert_eq!(session(&reopened).as_deref(), Some("sess-new"));
-        let row = reopened.get_agent("delvetown").expect("get").expect("present");
-        assert_eq!(row.handoff_note.as_deref(), Some("Thread 7 is open."));
+    }
+
+    #[test]
+    fn an_upgrade_from_version_3_puts_warm_and_attached_archons_to_rest_and_keeps_their_sessions() {
+        // Setup
+        let path = TempDatabase::new("swarm-v4").expect("database");
+        let version_3 = SwarmStore::open(&path).expect("open");
+        version_3
+            .conn
+            .execute_batch(
+                "DELETE FROM schema_migrations WHERE component = 'swarm' AND version = 4;
+                 DROP TABLE archons;
+                 CREATE TABLE archons (
+                     name TEXT PRIMARY KEY, lifecycle TEXT NOT NULL, state TEXT NOT NULL, terminal_address TEXT,
+                     active_session_id TEXT, session_harness TEXT, session_model TEXT,
+                     last_context_tokens INTEGER NOT NULL DEFAULT 0, handoff_note TEXT, handoff_session_id TEXT,
+                     last_wake_at INTEGER, last_turn_ended_at INTEGER, idle_until INTEGER,
+                     consecutive_failures INTEGER NOT NULL DEFAULT 0, refused_wakes_today INTEGER NOT NULL DEFAULT 0,
+                     refused_day_utc TEXT, updated_at INTEGER NOT NULL, retired_at INTEGER
+                 );
+                 INSERT INTO archons (name, lifecycle, state, active_session_id, handoff_note, updated_at) VALUES
+                     ('attached', 'on_demand', 'attached', 'sess-a', NULL, 1000),
+                     ('failed', 'on_demand', 'error', 'sess-f', NULL, 1000),
+                     ('warm', 'on_demand', 'warm_idle', 'sess-w', 'Thread 7 is open.', 1000);",
+            )
+            .expect("version 3");
+        drop(version_3);
+
+        // Execute
+        let upgraded = SwarmStore::open(&path).expect("upgrade");
+
+        // Assert
+        let rows = upgraded.list_agents().expect("list");
+        let archons: Vec<_> =
+            rows.iter().map(|row| (row.name.as_str(), row.state, row.active_session_id.as_deref())).collect();
+        let expected = [
+            ("attached", ArchonState::Sleeping, Some("sess-a")),
+            ("failed", ArchonState::Error, Some("sess-f")),
+            ("warm", ArchonState::Sleeping, Some("sess-w")),
+        ];
+        assert_eq!(archons, expected);
+    }
+
+    #[test]
+    fn a_wake_keeps_what_the_terminal_had_counted_when_it_was_sent() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let batch = store
+            .start_batch(&NewWakeBatch {
+                agent_name: "herald".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::Exempt,
+                fired_at: 1_000,
+                attempt: 1,
+            })
+            .expect("batch");
+        let start = WakeStart { turns: 4, cost_microusd: 8_736 };
+
+        // Execute
+        store.record_wake_start(&batch.batch_id, Some(start)).expect("start");
+
+        // Assert
+        let in_a_wake = store.archons_in_a_wake().expect("read");
+        assert_eq!(in_a_wake.iter().map(String::as_str).collect::<Vec<_>>(), ["herald"]);
+        let stored = store.get_batch(&batch.batch_id).expect("read").expect("present");
+        assert_eq!((batch.start, stored.start), (None, Some(start)));
     }
 
     #[test]
@@ -564,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn open_on_disk_state_updates_recovery_wake_counts_validation_and_briefing_removal() {
+    fn open_on_disk_state_updates_wake_counts_validation_and_briefing_removal() {
         // Setup
         let dir = std::env::temp_dir().join(format!("egregore-swarm-store-test-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
@@ -572,15 +629,12 @@ mod tests {
 
         // Execute
         let store = SwarmStore::open(&db_path).expect("open on disk creating parent dirs");
-        let empty_recovery = store.recover_interrupted_turns(1_000).expect("clean recovery");
 
         drop(store.ensure_agent("alpha", AgentLifecycle::OnDemand, 1_000).expect("alpha"));
-        drop(store.ensure_agent("beta", AgentLifecycle::OnDemand, 1_000).expect("beta"));
         store.set_agent_state("alpha", ArchonState::Working, Some(1_100), 1_100).expect("working");
         let alpha_working = store.get_agent("alpha").expect("get alpha").expect("present");
-        store.set_agent_state("alpha", ArchonState::WarmIdle, None, 1_200).expect("warm idle");
-        let alpha_warm = store.get_agent("alpha").expect("get alpha warm").expect("present");
-        store.set_agent_state("beta", ArchonState::Starting, Some(1_150), 1_150).expect("beta starting");
+        store.set_agent_state("alpha", ArchonState::Sleeping, None, 1_200).expect("at rest");
+        let alpha_at_rest = store.get_agent("alpha").expect("get alpha at rest").expect("present");
 
         let zero_wakes = store.count_wakes_since("alpha", 0).expect("zero wakes");
         drop(
@@ -610,10 +664,6 @@ mod tests {
         let recent_wakes = store.count_wakes_since("alpha", 1_200).expect("recent wakes");
         let future_wakes = store.count_wakes_since("alpha", 2_000).expect("future wakes");
 
-        let recovered_two = store.recover_interrupted_turns(1_500).expect("recover two");
-        let alpha_after_recover = store.get_agent("alpha").expect("alpha after").expect("present");
-        let beta_after_recover = store.get_agent("beta").expect("beta after").expect("present");
-
         let base_item = NewMailboxItem {
             agent_name: "alpha".to_owned(),
             source: "divining".to_owned(),
@@ -640,19 +690,15 @@ mod tests {
 
         // Assert
         assert!(db_path.is_file());
-        assert_eq!(empty_recovery, 0);
         assert_eq!(alpha_working.state, ArchonState::Working);
         assert_eq!(alpha_working.last_wake_at, Some(1_100));
-        assert_eq!(alpha_warm.state, ArchonState::WarmIdle);
-        assert_eq!(alpha_warm.last_wake_at, Some(1_100), "omitting wake_at preserves prior last_wake_at");
+        assert_eq!(alpha_at_rest.state, ArchonState::Sleeping);
+        assert_eq!(alpha_at_rest.last_wake_at, Some(1_100), "omitting wake_at preserves prior last_wake_at");
         assert_eq!(zero_wakes, 0);
         assert_eq!(all_wakes, 2);
         assert_eq!(agent_wakes, 1);
         assert_eq!(recent_wakes, 1);
         assert_eq!(future_wakes, 0);
-        assert_eq!(recovered_two, 2);
-        assert_eq!(alpha_after_recover.state, ArchonState::Sleeping);
-        assert_eq!(beta_after_recover.state, ArchonState::Sleeping);
         assert!(empty_agent.is_err());
         assert!(empty_source.is_err());
         assert!(empty_dedupe.is_err());
@@ -775,7 +821,7 @@ mod tests {
         let still_there = store2.get_batch("batch-old").expect("get again").expect("present");
 
         // Assert
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(upgraded.source, WakeSource::Exempt);
         assert_eq!(still_there.source, WakeSource::Exempt);
         assert_eq!(agent_count, 0);

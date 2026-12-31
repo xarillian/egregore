@@ -29,7 +29,7 @@ The `egregore` layout's sidebar holds search, the pages, the spaces, the usage o
 - **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab. A page with `"sidebar": "unlisted"` is left out of the sidebar and the search.
 - **Search.** `ctrl-shift-p` finds pages, issues by number or title, spaces, agents and commands.
 - **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. A harness that has no slots by day or by night in its `[harnesses.<name>]` table counts as one that no role runs on, whatever slots its `[[role_slots]]` entries have. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
-- **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first, and each archon that works now comes after it. A click on an archon opens [[#The Archons page]] at it. The daemon has no row, and a helper has one only while it is blocked.
+- **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first, and each [[Archons|archon]] with a terminal comes after it, also while it rests. A click shows the terminal. An archon that is waking and has no terminal yet has a row too, and a click on it opens [[#The Archons page]]. The daemon has no row, and a helper has one only while it is blocked.
 - **Daemon buttons.** Stop, Play, and Pause are at the right end of the tab row, in the `daemon-buttons` mod. The button of the current state is filled, and so is Play while it waits for the undo time. Without a daemon, no button is filled. Stop shows how many agents are still on their step. Another mod can take the place of the `daemon-buttons` block in a layout of the operator's own.
 - **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
 
@@ -106,13 +106,13 @@ The **Archons** page lists the aeon, the archons of this computer, and those of 
 - **Changes** collect until **Save**, as on [[#The Config page]], and one save covers every archon. Adding and removing an archon wait for **Save** too. A new archon gets a file and a prompt in `archons/` beside the machine config, or in `.agents/archons/` of its project. Remove deletes both, and the archon's `[[role_slots]]` and `[agents.<name>]` entries.
 - **Fallbacks.** An archon's harness and model are in its own settings until it has a fallback. The first fallback moves them into a `[[role_slots]]` entry and adds a second one. Removing the last fallback moves them back.
 - **Approvals.** When a project's archon asks for a host path or a permission, the same save writes the approval to the machine config. See [[Archons#What a project's archon may reach]].
-- **Activity.** **Wake now**, **Open session**, the mailbox, and the last wakes need a daemon. The settings do not.
+- **Activity.** **Wake now**, the mailbox, and the last wakes need a daemon. The settings do not. **Open session** shows the archon's terminal, and needs a daemon only when none is open. The daemon then starts one that resumes the session. See [[Archons#Open and watch an archon]].
 
 The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it ([[#The page of one issue|shared files]]). A mod of your own whose page is named Archons opens in its place.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, three that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, twelve functions that read egregore's daemon, ten that change the board, four that act on an archon, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These twelve read the daemon:
 
 | Function | Value |
 |---|---|
@@ -138,6 +138,8 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 `setDaemon(state)` rejects for the same reasons. Pause and Stop apply at once, and Play waits for the undo time. `undo` takes each of them back. See [[run#Play, Pause, and Stop from the window]].
 
 `wakeArchon(name)`, `messageArchon(name, text)`, and `dismissMail(name, item)` act on an archon as the operator, and reject for the same reasons. The daemon holds a wake and a message for the undo time, and dismisses an item at once. `undo` takes each back. See [[Archons#Wake, message, and dismiss]].
+
+`openArchonTerminal(name)` starts the archon's terminal when none is open, and resolves with its address once it is there, which can take minutes. It rejects for the same reasons, and `undo` does not take it back.
 
 `queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 

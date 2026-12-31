@@ -808,10 +808,7 @@ fn snapshot(
     let feed = ranked.iter().filter(|thread| thread.reminder.is_none()).map(to_board_feed_item).collect();
     let mut agents = Agents::from_counts(&swarm.agents);
     agents.archons_total = archons.len();
-    agents.archons_active = archons
-        .iter()
-        .filter(|row| matches!(row.state.as_str(), "starting" | "working" | "warm_idle" | "attached"))
-        .count();
+    agents.archons_active = archons.iter().filter(|row| matches!(row.state.as_str(), "starting" | "working")).count();
     let snap = Snapshot {
         feed,
         agents,
