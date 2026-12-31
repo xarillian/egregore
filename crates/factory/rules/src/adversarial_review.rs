@@ -438,6 +438,19 @@ fn reports(reviews: &[ChangeReview]) -> impl Iterator<Item = &ChangeReview> {
     reviews.iter().filter(|review| review.state == ReviewState::Reported)
 }
 
+/// Returns the reviewers with slots that the settings allow for a change of `author`, the name of a harness.
+#[must_use]
+pub fn reviewers_of(settings: &AdversarialReviewConfig, machine: &DaemonConfig, author: &str) -> Vec<PoolEntry> {
+    let pairs = match settings.reviewer_of(author) {
+        Reviewer::Pair(pair) => vec![pair],
+        Reviewer::Random if settings.random.is_empty() => {
+            machine.harnesses.iter().map(|pool| ReviewerPair { harness: pool.name.clone(), model: None }).collect()
+        }
+        Reviewer::Random => settings.random.clone(),
+    };
+    pairs.iter().filter_map(|pair| machine.reviewer_entry(pair)).collect()
+}
+
 /// Returns what reviews the change of `author`, the name of a harness, in review `id`. The same settings always give the same
 /// reviewer. `None` when no reviewer that the settings name has a harness with slots.
 #[must_use]
@@ -447,14 +460,7 @@ pub fn choose_reviewer(
     author: &str,
     id: &ReviewId,
 ) -> Option<PoolEntry> {
-    let pairs = match settings.reviewer_of(author) {
-        Reviewer::Pair(pair) => return machine.reviewer_entry(&pair),
-        Reviewer::Random if settings.random.is_empty() => {
-            machine.harnesses.iter().map(|pool| ReviewerPair { harness: pool.name.clone(), model: None }).collect()
-        }
-        Reviewer::Random => settings.random.clone(),
-    };
-    let mut entries: Vec<PoolEntry> = pairs.iter().filter_map(|pair| machine.reviewer_entry(pair)).collect();
+    let mut entries = reviewers_of(settings, machine, author);
     let count = u64::try_from(entries.len()).ok()?;
     let picked = fnv1a_64(id.to_string().as_bytes()).checked_rem(count)?;
     Some(entries.swap_remove(usize::try_from(picked).ok()?))

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
+use egregore_factory_rules::adversarial_review::reviewers_of;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::compose::ComposeProject;
@@ -1005,6 +1006,31 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
     findings
 }
 
+/// Warns when `[adversarial_review]` of `project` is on and `machine` has no slots for the reviewer of a harness that
+/// implements issues. The change then waits for the operator.
+#[must_use]
+pub fn check_adversarial_review(project: &ProjectConfig, machine: &DaemonConfig) -> DoctorFinding {
+    const CHECK: &str = "adversarial-review";
+    let settings = &project.adversarial_review;
+    if !settings.enabled {
+        return DoctorFinding::pass(CHECK, "off");
+    }
+    let implements = |author: &&str| machine.roles_on(author).contains(&Role::Implementation);
+    let authors = machine.harnesses.iter().map(|harness| harness.name.as_str()).filter(implements);
+    let unreviewed: Vec<&str> = authors.filter(|author| reviewers_of(settings, machine, author).is_empty()).collect();
+    if unreviewed.is_empty() {
+        return DoctorFinding::pass(CHECK, format!("on, with at most {} review(s) of each change", settings.reviews));
+    }
+    DoctorFinding::warn(
+        CHECK,
+        format!(
+            "changes by {} will wait for you, because their reviewer runs on a harness without slots. Set `by` in \
+             [adversarial_review.<harness>] to a harness with slots",
+            unreviewed.join(" and ")
+        ),
+    )
+}
+
 /// Checks each archon of the machine and its projects, and that no `[[role_slots]]` entry or `[agents.<name>]` table is
 /// for a project's archon that does not exist.
 #[must_use]
@@ -1101,7 +1127,7 @@ mod tests {
 
     use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
     use egregore_factory_rules::archon_checks::CheckedArchons;
-    use egregore_factory_rules::config::ManifestDefaults;
+    use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::environment::AgentsConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
@@ -1112,12 +1138,51 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        AgyHooks, CheckStatus, check_aeon_config, check_agy_hooks, check_app_permissions, check_archons,
-        check_compose_networks, check_git_version, check_issue_statuses, check_secret_scanner, check_strata,
-        check_worktree_stacks, run_doctor,
+        AgyHooks, CheckStatus, check_adversarial_review, check_aeon_config, check_agy_hooks, check_app_permissions,
+        check_archons, check_compose_networks, check_git_version, check_issue_statuses, check_secret_scanner,
+        check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
     use egregore_test_support::temp_socket_dir;
+
+    #[test]
+    fn a_reviewer_without_slots_is_a_warning_while_the_adversarial_review_is_on() {
+        // Setup
+        let claude = "[harnesses.claude]\ndefault_model = \"opus\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let antigravity =
+            "[harnesses.antigravity]\ndefault_model = \"gemini-pro\"\ndaytime_slots = 1\nnighttime_slots = 0\n";
+        let (one, both) = (claude.to_owned(), format!("{claude}{antigravity}"));
+        let on = "[adversarial_review]\nenabled = true\n";
+        let cases = [
+            ("", &one, CheckStatus::Pass, "off"),
+            (on, &one, CheckStatus::Warn, "changes by claude will wait"),
+            (on, &both, CheckStatus::Pass, "at most 1 review"),
+            (
+                &format!("{on}[adversarial_review.claude]\nby = \"claude\"\n"),
+                &one,
+                CheckStatus::Pass,
+                "at most 1 review",
+            ),
+            (
+                &format!("{on}[adversarial_review.claude]\nby = \"random\"\n"),
+                &one,
+                CheckStatus::Pass,
+                "at most 1 review",
+            ),
+        ];
+
+        for (manifest, machine, status, said) in cases {
+            let project = ProjectConfig::parse(manifest).expect("manifest");
+            let machine = DaemonConfig::parse(machine).expect("machine config");
+
+            // Execute
+            let finding = check_adversarial_review(&project, &machine);
+
+            // Assert
+            assert_eq!(finding.status, status, "{manifest}: {finding}");
+            assert!(finding.detail.contains(said), "{manifest}: {finding}");
+        }
+    }
 
     #[test]
     fn each_archon_gets_a_finding_and_so_does_a_setting_for_a_project_archon_without_a_file() {
