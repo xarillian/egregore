@@ -126,6 +126,14 @@ impl CodeForge for GitLabAdapter {
         Ok(resolve_approval_reviews(&head_sha, approvals.approved_by, &versions, &notes))
     }
 
+    fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/approve", self.encoded_project());
+        let url = format!("{}{path}", self.api_base_url);
+        let payload = serde_json::json!({ "sha": head_sha });
+        let response = self.apply_headers(self.agent.post(&url)).send_json(&payload).transport()?;
+        crate::http::read_head_guarded("POST", &path, response, Some(409))
+    }
+
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests/{number}/resource_label_events?per_page=100");

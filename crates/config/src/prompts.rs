@@ -174,6 +174,16 @@ pub const PROMPTS: &[Prompt] = &[
          ci_repair_workflow_failure if review triage sent the change back and no check failed."
     ),
     prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_operator_sent_back.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when the operator sent the change back",
+        "Asks the agent to read the reviews and comments on it",
+        Some("ci_repair_prompt"),
+        "The part of ci_repair_prompt that says that you sent the pull request back in the window, and what review \
+         triage said about it. egregore uses it instead of ci_repair_workflow_failure if you sent the change back and \
+         no check failed."
+    ),
+    prompt!(
         "crates/factory/workflows/src/prompts/conflict_repair_prompt.md",
         Reader::Roles(IMPLEMENTATION),
         "A pull request conflicts and no agent is on the branch, so the daemon launches one",
@@ -235,6 +245,15 @@ pub const PROMPTS: &[Prompt] = &[
         None,
         "Tells the implementing agent on a branch that review triage sent its change back. Names each rule that did, \
          with the answer that the judge leaned to. The agent fixes the code and pushes."
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/operator_sent_back_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "You send a running agent's pull request back in the window",
+        "Asks the agent to read the reviews and comments on it, and to push a fix",
+        None,
+        "Tells the implementing agent on a branch that you sent its pull request back in the window, and what review \
+         triage said about it. The agent reads the reviews and comments, changes what they ask for, and pushes."
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/conflict_message.md",
@@ -549,8 +568,12 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("episode", "The number of the current claim. If an issue is reopened and claimed again, it gets a new number."),
     ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
     ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
-    ("failure", "The text of ci_repair_workflow_failure, ci_repair_lint_failure, or ci_repair_sent_back."),
-    ("findings", "What each failed lint found, or each rule of review triage that sent the change back."),
+    (
+        "failure",
+        "The text of ci_repair_workflow_failure, ci_repair_lint_failure, ci_repair_sent_back, or \
+         ci_repair_operator_sent_back.",
+    ),
+    ("findings", "What each failed lint found, or what review triage said about the change."),
     ("head_ref", "The branch of the pull request."),
     ("head_sha", "The newest commit on the pull request's branch."),
     ("id", "The ID of the question, such as q-3."),

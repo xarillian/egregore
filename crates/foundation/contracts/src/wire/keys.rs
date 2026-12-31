@@ -55,6 +55,7 @@ fn write_need(mut builder: kc::key_need::Builder<'_>, need: &KeyNeed) {
         KeyLoss::Agents => kc::KeyLoss::Agents,
         KeyLoss::Triage => kc::KeyLoss::Triage,
         KeyLoss::Snags => kc::KeyLoss::Snags,
+        KeyLoss::Approvals => kc::KeyLoss::Approvals,
     });
 }
 
@@ -139,6 +140,7 @@ fn read_need(reader: kc::key_need::Reader<'_>) -> Result<KeyNeed> {
             kc::KeyLoss::Agents => KeyLoss::Agents,
             kc::KeyLoss::Triage => KeyLoss::Triage,
             kc::KeyLoss::Snags => KeyLoss::Snags,
+            kc::KeyLoss::Approvals => KeyLoss::Approvals,
         },
     })
 }
@@ -202,7 +204,7 @@ mod properties {
     }
 
     fn need() -> impl Strategy<Value = KeyNeed> {
-        let losses = vec![KeyLoss::Agents, KeyLoss::Triage, KeyLoss::Snags];
+        let losses = vec![KeyLoss::Agents, KeyLoss::Triage, KeyLoss::Snags, KeyLoss::Approvals];
         (any::<String>(), prop::sample::select(losses)).prop_map(|(project, loss)| KeyNeed { project, loss })
     }
 

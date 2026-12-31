@@ -140,7 +140,8 @@ fn an_added_issue_stays_in_the_queue_after_a_restart_and_a_removed_one_stays_out
     let published = Published::new("choices");
     let listed = |factory: &Factory| -> TestResult<Vec<String>> {
         let chosen = factory.ledger.chosen_issues()?;
-        let reading = Reading { polling: DaemonPollingState::Polling, chosen: &chosen, now_epoch_secs: 1_200 };
+        let reading =
+            Reading { chosen: &chosen, now_epoch_secs: 1_200, ..Published::reading(DaemonPollingState::Polling) };
         let issues = published.work.issues(&reading).ok_or("nothing was published")?;
         Ok(issues.into_iter().map(|issue| issue.issue).collect())
     };
@@ -270,7 +271,8 @@ fn a_start_waits_while_the_daemon_is_paused_and_says_so_until_play() -> TestResu
         failed = factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_100).err();
         controller.polling_changed(DaemonPollingState::Polling, &mut Inhibitor::default());
         let chosen = factory.ledger.chosen_issues().expect("choices");
-        let paused = Reading { polling: DaemonPollingState::Paused, chosen: &chosen, now_epoch_secs: 1_100 };
+        let paused =
+            Reading { chosen: &chosen, now_epoch_secs: 1_100, ..Published::reading(DaemonPollingState::Paused) };
         let issues = published.work.issues(&paused).expect("an observation publishes");
         let names: Vec<_> = issues.iter().flat_map(|issue| &issue.conditions).map(|held| held.name.clone()).collect();
         assert_eq!(names, ["starts_on_play"]);

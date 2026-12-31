@@ -368,6 +368,7 @@ impl Executor<'_> {
                     RepairCause::SentBack(verdict) => {
                         DaemonEvent::VerdictHandedOver { repo, pr_number, terminal, verdict }
                     }
+                    RepairCause::SentBackByOperator(_) => DaemonEvent::SendBackHandedOver { repo, pr_number, terminal },
                 })?;
             }
             MessagePurpose::Nudge(notice) => {

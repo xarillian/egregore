@@ -29,6 +29,7 @@ use egregore_factory_workflows::work_registry::{LocatedIssue, Reading, WorkRegis
 use egregore_swarm_server::SwarmHandle;
 
 use crate::off_thread::{off_thread, read_state};
+use crate::taking::Taking;
 use crate::wiring::now_epoch_secs;
 use crate::work_viewer::not_read;
 
@@ -96,14 +97,6 @@ impl PausedAgents {
     }
 }
 
-/// Whether actions are taken now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Taking {
-    Starting,
-    Open,
-    Stopping,
-}
-
 /// Takes the operator's actions on issues. Runs on a `LocalSet`, whose tasks end the undo times.
 #[derive(Clone)]
 pub(crate) struct IssueControl {
@@ -144,7 +137,7 @@ impl IssueControl {
 
     /// Takes `action` on the issue with `id` and returns the change.
     async fn act(&self, id: String, action: IssueAction) -> Result<u64> {
-        self.check_open()?;
+        self.taking.get().check_open()?;
         let (sources, undo_ms) = (Rc::clone(&self.sources), self.undo_ms());
         let located = sources.registry.locate(&id).ok_or_else(not_read)?;
         let located = located.ok_or_else(|| Error::Validation(format!("No project of the daemon has `{id}`.")))?;
@@ -159,7 +152,7 @@ impl IssueControl {
     }
 
     async fn bring_back_removed(&self, project: String) -> Result<Vec<u64>> {
-        self.check_open()?;
+        self.taking.get().check_open()?;
         let (repo, undo) = (RepoId::parse(&project)?, self.undo_time());
         let changes = self.with_ledger(move |ledger| ledger.bring_back_removed(&repo, undo)).await?;
         for change in &changes {
@@ -177,7 +170,7 @@ impl IssueControl {
     }
 
     async fn send_again(&self, id: u64) -> Result<()> {
-        self.check_open()?;
+        self.taking.get().check_open()?;
         let (undo, registry) = (self.undo_time(), self.sources.registry.clone());
         let change = self
             .with_ledger(move |ledger| {
@@ -211,10 +204,12 @@ impl IssueControl {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let registry = &self.sources.registry;
         let trackers = registry.trackers().ok_or_else(not_read)?;
-        let (chosen, open) =
-            read_state(&self.sources.db_path, |state| Ok((state.chosen_issues()?, state.open_issues()?))).await?;
+        let (chosen, changes, open) = read_state(&self.sources.db_path, |state| {
+            Ok((state.chosen_issues()?, state.pull_request_changes()?, state.open_issues()?))
+        })
+        .await?;
         let polling = self.sources.swarm.state.polling_state()?;
-        let reading = Reading { polling, chosen: &chosen, now_epoch_secs: now_epoch_secs() };
+        let reading = Reading { polling, chosen: &chosen, changes: &changes, now_epoch_secs: now_epoch_secs() };
         let listed: BTreeSet<String> =
             registry.issues(&reading).ok_or_else(not_read)?.into_iter().map(|issue| issue.id).collect();
         let mut found = Vec::new();
@@ -322,14 +317,6 @@ impl IssueControl {
 
     fn undo_ms(&self) -> u64 {
         as_ms((self.sources.swarm.undo_time)())
-    }
-
-    fn check_open(&self) -> Result<()> {
-        match self.taking.get() {
-            Taking::Open => Ok(()),
-            Taking::Starting => Err(Error::Validation("The daemon is starting.".to_owned())),
-            Taking::Stopping => Err(Error::Validation("The daemon is stopping.".to_owned())),
-        }
     }
 
     /// Returns what `done` holds, or logs its error, which no caller waits for.

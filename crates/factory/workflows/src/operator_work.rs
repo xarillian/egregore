@@ -5,6 +5,7 @@ use std::fmt;
 
 use egregore_contracts::graph::{GraphNode, GraphProgress, NodeMembership};
 use egregore_contracts::work::{LinesChanged, OperatorAsk, Step, WorkAgent, WorkForOperator, WorkReactions};
+use egregore_factory_rules::daemon::operator_send_back::send_back_refusal;
 use egregore_factory_rules::daemon::work_state::{
     HeldPullRequest, WorkState, issue_of_pull_request, pull_requests_held_for_operator,
 };
@@ -12,11 +13,12 @@ use egregore_factory_rules::daemon::world::{ProjectWorld, WorldView};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    FeedbackVerdict, IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy, TriageFeedback,
+    FeedbackVerdict, IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy, ShownPullRequest,
+    TriageFeedback,
 };
 
 use crate::daemon::{ProjectHandle, logged, tolerated};
-use crate::work_registry::work_id;
+use crate::work_registry::{pull_request_work_id, work_id};
 
 /// How long the answer of the tracker about the last verdict on an issue stands before the daemon asks it again.
 const ASK_AGAIN_SECS: u64 = 3600;
@@ -37,10 +39,20 @@ impl fmt::Debug for VerdictSource<'_> {
 /// What waits for the operator in one project, each list ordered by number.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OperatorWork {
-    pub(crate) pull_requests: Vec<WorkForOperator>,
+    pub(crate) pull_requests: Vec<HeldForOperator>,
     pub(crate) issues: Vec<WorkForOperator>,
     sizes: Sizes,
     feedback: BTreeMap<IssueId, Feedback>,
+}
+
+/// A pull request that is held for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldForOperator {
+    pub work: WorkForOperator,
+    /// The version that `work` shows.
+    pub shown: ShownPullRequest,
+    /// Why no agent can take it back, or `None` when one can.
+    pub no_agent: Option<String>,
 }
 
 /// What the forge answered for the size of each held pull request, by its number and head. The size is `None` when the
@@ -90,7 +102,7 @@ impl OperatorWorkSource<'_> {
         Ok(work)
     }
 
-    fn pull_requests(&self, sizes: &mut Sizes) -> Result<Vec<WorkForOperator>> {
+    fn pull_requests(&self, sizes: &mut Sizes) -> Result<Vec<HeldForOperator>> {
         let mut held = pull_requests_held_for_operator(self.view, self.project);
         if held.is_empty() {
             return Ok(Vec::new());
@@ -106,13 +118,13 @@ impl OperatorWorkSource<'_> {
         held: HeldPullRequest<'_>,
         stored: &ReviewVerdicts,
         sizes: &mut Sizes,
-    ) -> Result<WorkForOperator> {
+    ) -> Result<HeldForOperator> {
         let HeldPullRequest { pull_request: pr, hold } = held;
         let key = format!("#{}", pr.number);
         let size = self.size(pr, sizes)?;
-        Ok(WorkForOperator {
-            // A GitLab issue and merge request can share a number.
-            id: format!("pull_request:{}{key}", self.handle.repo),
+        let issue = issue_of_pull_request(self.view, self.project, pr);
+        let work = WorkForOperator {
+            id: pull_request_work_id(&self.handle.repo, pr.number),
             project: self.handle.repo.to_string(),
             key,
             title: pr.title.clone(),
@@ -121,7 +133,13 @@ impl OperatorWorkSource<'_> {
             reasons: hold_reasons(pr, stored),
             revision: pr.head_sha.clone(),
             reactions: WorkReactions::default(),
-            issue: issue_of_pull_request(self.view, self.project, pr).map(|issue| work_id(&self.handle.repo, &issue)),
+            issue: issue.as_ref().map(|issue| work_id(&self.handle.repo, issue)),
+        };
+        let repo = self.handle.repo.clone();
+        Ok(HeldForOperator {
+            work,
+            shown: ShownPullRequest { repo, number: pr.number, head_sha: pr.head_sha.clone(), issue },
+            no_agent: send_back_refusal(self.view, self.project, pr).map(|refusal| refusal.to_string()),
         })
     }
 

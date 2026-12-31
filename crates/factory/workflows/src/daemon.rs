@@ -369,6 +369,7 @@ fn run_recorded_pass(
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     publish_graphs_and_work(projects, (&view, &work), context, deps)?;
     observations::record_issues(deps, projects)?;
+    observations::drop_changes_of_closed_pull_requests(deps, &observed.snapshot)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)

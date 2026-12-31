@@ -232,6 +232,18 @@ pub(super) fn record_issues(deps: &DaemonDeps<'_>, projects: &[ProjectHandle<'_>
     Ok(())
 }
 
+/// Drops what the operator did to the pull requests of each project that are no longer open. Keeps all of a project whose
+/// open pull requests were not freshly read.
+pub(super) fn drop_changes_of_closed_pull_requests(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<()> {
+    for project in &snapshot.projects {
+        let Some(open_prs) = project.open_prs.as_ref() else { continue };
+        let open = open_prs.iter().map(|pr| pr.number).collect();
+        let dropped = deps.ledger.drop_changes_of_closed_pull_requests(&project.repo, &open);
+        deps.check(Some(&project.repo), "drop changes of closed pull requests", dropped)?;
+    }
+    Ok(())
+}
+
 /// Returns what decides which issues a project's tracker lists, so that a change to it reads every issue again.
 fn issue_source(config: &ProjectConfig) -> String {
     let tracker = &config.tracker;

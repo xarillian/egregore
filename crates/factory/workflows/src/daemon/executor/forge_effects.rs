@@ -7,7 +7,7 @@ use egregore_factory_rules::daemon::mentions::{MentionNotice, Unheard};
 use egregore_factory_rules::daemon::reconciler::{VerdictNotice, letter_key};
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
-use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
+use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, OperatorSendBack, RepairCause};
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
     Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, HoldPost, IssueId, LintHold, MergeBasis, RepoId,
@@ -177,8 +177,8 @@ impl Executor<'_> {
         attempt("record handed-over verdict", recorded)
     }
 
-    /// Records that an agent has `candidate`. The effect's key counts a change that review triage sent back, and its
-    /// verdict replaces the last one handed over, so an earlier verdict that returns on the same head is news again.
+    /// Records that an agent has `candidate`. The effect's key counts a change that review triage or the operator sent back,
+    /// and the verdict on it replaces the last one handed over, so an earlier verdict that returns on the same head is news again.
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
         let CiRepairCandidate { repo, pr_number, head_sha, cause, .. } = candidate;
         let ledger = self.deps.ledger;
@@ -188,10 +188,12 @@ impl Executor<'_> {
                     ledger.record_ci_repair_attempt(repo, *pr_number, head_sha, workflow_name, *failed_at_epoch_secs);
                 attempt("record CI repair attempt", recorded).map(drop)
             }
-            RepairCause::SentBack(verdict) => {
+            RepairCause::SentBack(verdict)
+            | RepairCause::SentBackByOperator(OperatorSendBack { verdict: Some(verdict), .. }) => {
                 let recorded = ledger.record_handed_over_verdict(repo, *pr_number, head_sha, verdict);
                 attempt("record handed-over verdict", recorded)
             }
+            RepairCause::SentBackByOperator(OperatorSendBack { verdict: None, .. }) => Ok(()),
         }
     }
 

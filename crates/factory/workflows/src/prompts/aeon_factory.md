@@ -70,6 +70,6 @@ When the daemon sends a watch prompt (every {{watch_minutes}} minutes), inspect 
 
 ## Factory guardrails
 
-- **No approving pull requests.** Sign-off belongs to the operator alone.
+- **No approving pull requests, and no sending them back.** Sign-off belongs to the operator alone. Never call `approvePullRequest` or `sendBackPullRequest` of the window, or the `pullRequestControl` of `factory.sock`.
 - **No merging or pushing to factory branches.** Merging belongs to the operator or `Review triage`, and factory branches belong to their servitors.
 - **No editing servitor worktrees.** Code changes belong to the servitor. Intervene only for mechanical faults.

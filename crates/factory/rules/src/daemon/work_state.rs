@@ -16,7 +16,7 @@ mod agreement;
 mod tests;
 
 pub use blocking::blocking_requests;
-pub use choice::UnchosenState;
+pub use choice::{PullRequestHead, UnchosenState};
 pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
@@ -28,6 +28,7 @@ use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
+use crate::daemon::operator_send_back::operator_sent_back;
 use crate::daemon::reconciler::{
     DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
     judgement_due, pickup_hold, review_hold, sent_back, unheard_verdict,
@@ -59,7 +60,8 @@ pub struct WorkState {
     pub conditions: Vec<Condition>,
     /// What it waits for while the daemon stands by: work that nothing else holds waits for a resume instead.
     pub standby_conditions: Vec<Condition>,
-    /// The open pull request of an issue at [`Step::PullRequest`].
+    /// The open pull request of an issue at [`Step::PullRequest`], or of one at [`Step::Implementation`] that the operator
+    /// sent back.
     pub pull_request: Option<u64>,
 }
 
@@ -80,7 +82,7 @@ pub fn state_of(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> Option
     let forecast = forecast_dispatch(world);
     let pass = Pass::new(&unchosen, &forecast, ResumeWork::planned(world));
     let state = pass.state_of(&ProjectIssues::read(&unchosen, unchosen.project(repo)?), issue)?;
-    state.under(world.chosen(repo, issue), world.snapshot.now_epoch_secs)
+    under_choices_of(world, repo, issue, &state)
 }
 
 /// Returns the state of every issue `world` shows, except those that the operator removed from the queue. `forecast`
@@ -111,11 +113,18 @@ fn under_choices(
     world: &WorldView<'_>,
     states: &BTreeMap<(RepoId, IssueId), UnchosenState>,
 ) -> BTreeMap<(RepoId, IssueId), WorkState> {
-    let now = world.snapshot.now_epoch_secs;
     states
         .iter()
-        .filter_map(|(key, state)| Some((key.clone(), state.under(world.chosen(&key.0, &key.1), now)?)))
+        .filter_map(|(key, state)| Some((key.clone(), under_choices_of(world, &key.0, &key.1, state)?)))
         .collect()
+}
+
+/// Returns `state` of `issue` under what the operator chose about it and did to its pull request.
+fn under_choices_of(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId, state: &UnchosenState) -> Option<WorkState> {
+    let now = world.snapshot.now_epoch_secs;
+    let changes = &world.ledger.pull_request_changes;
+    let change = state.pull_request.as_ref().and_then(|head| changes.get(&(repo.clone(), head.number)));
+    state.under(world.chosen(repo, issue), change.filter(|change| change.is_newer_than(now)), now)
 }
 
 /// Returns the state of every issue `world` shows, before what the operator chose about it. `forecast` divides the free
@@ -142,7 +151,17 @@ fn ledger_without_choices<'a>(world: &WorldView<'a>) -> Cow<'a, LedgerSnapshot> 
     if world.ledger.issue_choices.is_empty() {
         return Cow::Borrowed(world.ledger);
     }
-    Cow::Owned(LedgerSnapshot { issue_choices: BTreeMap::new(), ..world.ledger.clone() })
+    let standing_send_backs = Some(standing_send_backs(world));
+    Cow::Owned(LedgerSnapshot { issue_choices: BTreeMap::new(), standing_send_backs, ..world.ledger.clone() })
+}
+
+/// Returns the pull requests that the operator sent back and that are with an agent, or wait for one.
+fn standing_send_backs(world: &WorldView<'_>) -> BTreeSet<(RepoId, u64)> {
+    let stands = |(repo, number): &&(RepoId, u64)| {
+        let found = world.project(repo).and_then(|project| Some((project, project.open_pull_request(*number)?)));
+        found.is_some_and(|(project, pr)| operator_sent_back(world, project, pr).is_some())
+    };
+    world.ledger.pull_request_changes.keys().filter(stands).cloned().collect()
 }
 
 /// Returns the issue of the agent in `terminal`: the one its fingerprint is stored for, else the one of the open pull
@@ -293,8 +312,10 @@ impl<'p, 'w> Pass<'p, 'w> {
         let (step, mut waits) = if let Some(queued) = queued {
             (Step::Queued, self.queued_waits(project, queued))
         } else if let Some(pr) = issues.pull_requests.get(issue) {
-            pull_request = Some(pr.number);
-            (Step::PullRequest, self.pull_request_waits(issues, issue, pr))
+            pull_request = Some(PullRequestHead { number: pr.number, sha: pr.head_sha.clone() });
+            let is_sent_back = operator_sent_back(world, project, pr).is_some();
+            let step = if is_sent_back { Step::Implementation } else { Step::PullRequest };
+            (step, self.pull_request_waits(issues, issue, pr))
         } else if !(claimed && owes_spec(world, repo, issue)) && self.is_merged(issues, issue) {
             (Step::Merged, Vec::new())
         } else if let Some(spec) = standing_spec(world, repo, issue) {
@@ -513,12 +534,15 @@ impl<'p, 'w> Pass<'p, 'w> {
         let mut waits: Vec<Wait> =
             of_pull_request.into_iter().chain(of_issue).filter_map(|carried| self.stall_wait(carried)).collect();
         let has_stalled = !waits.is_empty();
+        let is_sent_back = operator_sent_back(world, project, pr).is_some();
         let repair_due = ci_repair(world, project, pr, &self.busy_branches);
         match &pr.ci {
             // Failed lints are repaired without waiting for a CI run that goes again.
             HeadCi::Unfinished if matches!(repair_due, Some(Ok(_))) => {}
             HeadCi::Unfinished => waits.push(Wait::Now(Condition::Ci)),
             HeadCi::Failed(_) => {}
+            // What keeps the head from merging waits for no one while an agent changes it.
+            HeadCi::Passed if is_sent_back => {}
             HeadCi::Passed => waits.extend(passed_waits(world, project, pr)),
             HeadCi::Other(conclusion) => {
                 waits.push(Wait::Now(Condition::CiInconclusive { conclusion: conclusion.clone() }));
@@ -551,7 +575,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         let stuck = agent.and_then(|agent| match agent {
             ImplementingAgent::Errored(agent) => Some(Condition::agent_errored(world, agent)),
             // Comment hand-over starts an agent for a new comment. Nothing starts one for a thread it already handled.
-            ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads && !has_stalled => {
+            ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads && !has_stalled && !is_sent_back => {
                 Some(Condition::no_agent(world))
             }
             ImplementingAgent::Absent
@@ -786,8 +810,8 @@ pub struct HeldPullRequest<'a> {
 
 /// Returns each open pull request of `project` that is held for the operator, whether or not it belongs to an issue.
 ///
-/// Includes one that review triage sent back to an agent which no longer takes it. Leaves out one that only its lints
-/// hold, since that hold has a thread on the board.
+/// Includes one that review triage sent back to an agent which no longer takes it. Leaves out one that the operator sent
+/// back, while it is with its agent, and one that only its lints hold, since that hold has a thread on the board.
 #[must_use]
 pub fn pull_requests_held_for_operator<'a>(
     world: &WorldView<'_>,
@@ -801,6 +825,7 @@ pub fn pull_requests_held_for_operator<'a>(
     open_prs
         .iter()
         .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
+        .filter(|pr| operator_sent_back(world, project, pr).is_none())
         .filter_map(|pr| {
             let waits = passed_waits(unchosen, project, pr);
             let unrepaired = ci_repair(unchosen, project, pr, &busy_branches).and_then(Result::err);
@@ -836,7 +861,8 @@ fn lints_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullR
     match project.uncleared_lints(pr) {
         None => (!project.lints_clear(pr) || project.lints_hold_pipeline(pr)).then_some(Condition::Lints),
         Some(status) if is_lint_failure(&status.verdict) => {
-            world.awaits_reapproval(&project.repo, pr).then_some(Condition::AwaitsReapproval)
+            let approved = if world.is_approved(project, pr) { Condition::Lints } else { Condition::AwaitsReapproval };
+            world.awaits_reapproval(&project.repo, pr).then_some(approved)
         }
         Some(status) => Some(Condition::HeldByLints { reason: status.verdict.description.clone() }),
     }
@@ -852,6 +878,8 @@ fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &O
     });
     Some(match ruled {
         None => Condition::ReviewTriage,
+        // Review triage passes a head that the maintainer approved, once it has read the approval.
+        Some(_) if world.is_approved(project, pr) => Condition::ReviewTriage,
         Some(_) if world.awaits_reapproval(&project.repo, pr) => Condition::AwaitsReapproval,
         Some(verdict) => Condition::HeldByReviewTriage { reason: verdict.description.clone() },
     })

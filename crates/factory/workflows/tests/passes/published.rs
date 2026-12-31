@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::WorkIssue;
 use egregore_factory_graph::GraphRegistry;
-use egregore_factory_rules::ports::ChosenIssues;
+use egregore_factory_rules::ports::{ChosenIssues, PullRequestChanges};
 use egregore_factory_workflows::daemon::PassContext;
 use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 use egregore_test_support::temp_socket_dir;
@@ -33,10 +33,11 @@ impl Published {
         }
     }
 
-    /// Returns `polling` with no choice of the operator.
+    /// Returns `polling` with nothing that the operator did.
     pub(crate) fn reading(polling: DaemonPollingState) -> Reading<'static> {
         static NOTHING: ChosenIssues = ChosenIssues::new();
-        Reading { polling, chosen: &NOTHING, now_epoch_secs: 0 }
+        static UNCHANGED: PullRequestChanges = PullRequestChanges::new();
+        Reading { polling, chosen: &NOTHING, changes: &UNCHANGED, now_epoch_secs: 0 }
     }
 
     /// Returns each published issue with its title and the names of its conditions.

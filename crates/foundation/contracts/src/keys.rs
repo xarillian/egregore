@@ -74,6 +74,8 @@ pub enum KeyLoss {
     Agents,
     Triage,
     Snags,
+    /// Approve in the window, which posts a review in the name of the operator.
+    Approvals,
 }
 
 /// Who needs a key, and what they lose without it.

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::conflict_handover::conflicts_with_default_branch;
 use crate::daemon::reconciler::has_repair_cause;
-use crate::daemon::work_state::{Condition, issue_of_pull_request};
+use crate::daemon::work_state::{Condition, issue_of_pull_request, pull_requests_held_for_operator};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{IssueId, OpenPullRequest, PullRequestOrigin};
@@ -61,12 +61,14 @@ pub(crate) fn repair_fingerprint(
 }
 
 /// Returns the issues in `project` the tracker is asked about: those of the open pull requests that need a repair which
-/// only `[pickup]` decides.
+/// only `[pickup]` decides, or that the operator can send back to an agent.
 #[must_use]
 pub fn issues_to_check(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+    let held: BTreeSet<u64> =
+        pull_requests_held_for_operator(world, project).iter().map(|held| held.pull_request.number).collect();
     let open_prs = project.open_prs.as_ref().into_iter().flatten();
     open_prs
-        .filter(|pr| needs_repair(world, project, pr))
+        .filter(|pr| needs_repair(world, project, pr) || held.contains(&pr.number))
         .filter(|pr| matches!(pickup_check(world, project, pr), Ok(PickupCheck::Due(_))))
         .filter_map(|pr| issue_of_pull_request(world, project, pr))
         .collect()

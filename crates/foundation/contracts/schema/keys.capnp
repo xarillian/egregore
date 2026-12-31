@@ -37,6 +37,8 @@ enum KeyLoss {
   agents @0;
   triage @1;
   snags @2;
+  # Approve in the window, which posts a review in the name of the operator.
+  approvals @3;
 }
 
 struct KeyNeed {

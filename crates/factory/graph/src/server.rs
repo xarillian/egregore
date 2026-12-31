@@ -1,5 +1,5 @@
 //! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server. `FactoryService` also hands
-//! out the `WorkViewer`, the `UsageViewer`, the `MetricsViewer`, the `PickupViewer`, and the `IssueControl` its caller
+//! out the `WorkViewer`, the `UsageViewer`, the `MetricsViewer`, the `PickupViewer`, the `IssueControl`, and the `PullRequestControl` its caller
 //! builds.
 
 use std::collections::BTreeMap;
@@ -74,6 +74,7 @@ pub struct CallerViewers {
     pub usage: fc::usage_viewer::Client,
     pub metrics: fc::metrics_viewer::Client,
     pub issues: fc::issue_control::Client,
+    pub pull_requests: fc::pull_request_control::Client,
     pub pickup: fc::pickup_viewer::Client,
 }
 
@@ -135,6 +136,15 @@ impl fc::factory_service::Server for FactoryServiceServer {
         mut results: fc::factory_service::IssueControlResults,
     ) -> capnp::Result<()> {
         results.get().set_control(self.viewers.issues.clone());
+        Ok(())
+    }
+
+    async fn pull_request_control(
+        self: Rc<Self>,
+        _params: fc::factory_service::PullRequestControlParams,
+        mut results: fc::factory_service::PullRequestControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.viewers.pull_requests.clone());
         Ok(())
     }
 }

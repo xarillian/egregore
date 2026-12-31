@@ -19,18 +19,24 @@ pub enum Secret {
     LinearClientSecret,
     GitLabToken,
     ForgejoToken,
+    /// The operator's own GitLab token, which only the daemon uses. Agents act with [`Self::GitLabToken`].
+    GitLabOperatorToken,
+    /// The operator's own Forgejo token, which only the daemon uses. Agents act with [`Self::ForgejoToken`].
+    ForgejoOperatorToken,
     TypesafeApiKey,
 }
 
 impl Secret {
     /// Every secret, in the order `egregore diagnose` lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::GitHubToken,
         Self::LinearApiKey,
         Self::LinearClientId,
         Self::LinearClientSecret,
         Self::GitLabToken,
         Self::ForgejoToken,
+        Self::GitLabOperatorToken,
+        Self::ForgejoOperatorToken,
         Self::TypesafeApiKey,
     ];
 
@@ -44,6 +50,8 @@ impl Secret {
             Self::LinearClientSecret => "LINEAR_CLIENT_SECRET",
             Self::GitLabToken => "GITLAB_TOKEN",
             Self::ForgejoToken => "FORGEJO_TOKEN",
+            Self::GitLabOperatorToken => "GITLAB_OPERATOR_TOKEN",
+            Self::ForgejoOperatorToken => "FORGEJO_OPERATOR_TOKEN",
             Self::TypesafeApiKey => "TYPESAFE_API_KEY",
         }
     }
@@ -55,6 +63,8 @@ impl Secret {
             Self::GitHubToken => &["GITHUB_TOKEN"],
             Self::GitLabToken => &["GL_TOKEN"],
             Self::ForgejoToken
+            | Self::GitLabOperatorToken
+            | Self::ForgejoOperatorToken
             | Self::LinearApiKey
             | Self::LinearClientId
             | Self::LinearClientSecret

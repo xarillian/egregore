@@ -436,6 +436,9 @@ impl DaemonEvent<'_> {
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => {
                 told(repo, *pr_number, format!("review triage is {}", verdict.describe()), terminal)
             }
+            Self::SendBackHandedOver { repo, pr_number, terminal } => {
+                told(repo, *pr_number, "the operator sent it back".to_owned(), terminal)
+            }
             Self::StackedBaseMessaged { repo, pr_number, underneath, terminal, merged } => {
                 let ending =
                     merged.map_or_else(|| "closed without merging".to_owned(), |sha| format!("merged as {sha}"));

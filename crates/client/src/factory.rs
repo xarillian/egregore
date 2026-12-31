@@ -8,11 +8,13 @@ use egregore_contracts::issue_control::{
 };
 use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery};
 use egregore_contracts::pickup::PickupChoices;
+use egregore_contracts::pull_request_control::{PullRequestAction, RecentPullRequestChange};
 use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::issue_control::{read_issue_change, read_issue_outside_queue};
 use egregore_contracts::wire::metrics::{read_answer, write_query};
 use egregore_contracts::wire::pickup::read_choices;
+use egregore_contracts::wire::pull_request_control::read_pull_request_change;
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
 use egregore_contracts::wire::work::{read_issue, read_item, read_mention_name, read_merged, read_work_for_operator};
@@ -310,4 +312,71 @@ pub async fn rpc_issues_outside_queue(
     req.get().set_query(query);
     let resp = req.send().promise.await?;
     resp.get()?.get_issues()?.iter().map(read_issue_outside_queue).collect()
+}
+
+async fn pull_request_control(service: &fc::factory_service::Client) -> Result<fc::pull_request_control::Client> {
+    Ok(service.pull_request_control_request().send().promise.await?.get()?.get_control()?)
+}
+
+/// Takes `action` on the held pull request `work` once the undo time ends, through `PullRequestControl`. `revision` is the
+/// head that the operator saw. Returns the change, which [`rpc_undo_pull_request_change`] takes.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and when the daemon does not take the action,
+/// such as when it has no login of the operator.
+pub async fn rpc_change_pull_request(
+    service: &fc::factory_service::Client,
+    work: &str,
+    revision: &str,
+    action: PullRequestAction,
+) -> Result<u64> {
+    macro_rules! ask {
+        ($request:ident) => {{
+            let mut req = pull_request_control(service).await?.$request();
+            req.get().set_work(work);
+            req.get().set_revision(revision);
+            Ok(req.send().promise.await?.get()?.get_change())
+        }};
+    }
+    match action {
+        PullRequestAction::Approve => ask!(approve_request),
+        PullRequestAction::SendBack => ask!(send_back_request),
+    }
+}
+
+/// Undoes `change` of a pull request that waits, or forgets one that was not applied, through `PullRequestControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and once the undo time ended.
+pub async fn rpc_undo_pull_request_change(service: &fc::factory_service::Client, change: u64) -> Result<()> {
+    let mut req = pull_request_control(service).await?.undo_request();
+    req.get().set_change(change);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Makes a `change` of a pull request that the daemon did not apply wait for a new undo time, through
+/// `PullRequestControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure, and when the daemon does not take the action.
+pub async fn rpc_send_pull_request_change_again(service: &fc::factory_service::Client, change: u64) -> Result<()> {
+    let mut req = pull_request_control(service).await?.send_again_request();
+    req.get().set_change(change);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Returns the changes of pull requests that wait or that the daemon applies now, and those not applied, from
+/// `PullRequestControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_pull_request_changes(service: &fc::factory_service::Client) -> Result<Vec<RecentPullRequestChange>> {
+    let resp = pull_request_control(service).await?.changes_request().send().promise.await?;
+    resp.get()?.get_changes()?.iter().map(read_pull_request_change).collect()
 }

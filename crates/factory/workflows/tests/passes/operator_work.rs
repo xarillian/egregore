@@ -4,8 +4,8 @@ use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::{LinesChanged, OperatorAsk, PullRequestHold, WorkForOperator};
 use egregore_factory_rules::ports::{
     FeedbackVerdict, HeadCi, IssueAction, IssueChoiceStore as _, IssueId, IssueReadiness, IssueTriageGate,
-    LedgerStore as _, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource, StatusVerdict, TriageFeedback,
-    TriageVerdict, TriageVerdictRecord, UndoTime,
+    LedgerStore as _, PullRequestChanges, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource,
+    StatusVerdict, TriageFeedback, TriageVerdict, TriageVerdictRecord, UndoTime,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -17,7 +17,7 @@ use crate::world::{Factory, Inhibitor, TestResult, lock};
 const SIZE: LinesChanged = LinesChanged { added: 1_204, removed: 86 };
 
 fn listed(published: &Published) -> TestResult<Vec<WorkForOperator>> {
-    Ok(published.work.for_operator().ok_or("nothing was published")?)
+    Ok(published.work.for_operator(&PullRequestChanges::new()).ok_or("nothing was published")?)
 }
 
 fn listed_ids(published: &Published) -> TestResult<Vec<String>> {

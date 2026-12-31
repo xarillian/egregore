@@ -480,7 +480,9 @@ fn a_second_page_asks_the_keyring_nothing_and_a_changed_need_or_identity_shows_a
     assert_eq!((second, asked_again), (first, asked));
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(needed, KeyState::Missing);
-    assert!(of_servitor.iter().all(|row| row.name != "GH_TOKEN"), "{of_servitor:?}");
+    let listed: Vec<_> =
+        of_servitor.iter().map(|row| row.name.as_str()).filter(|name| name.contains("LINEAR")).collect();
+    assert_eq!(listed, ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"]);
 }
 
 #[test]

@@ -528,7 +528,7 @@ fn stage_store(ledger_path: Option<&Path>) -> Result<Arc<dyn StageStore>> {
 }
 
 /// Returns the Forgejo API base URL a project names, requiring `host` in `[forge]` or `[tracker]`.
-fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
+pub(crate) fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
     config
         .forge
         .host

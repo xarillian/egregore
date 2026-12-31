@@ -106,6 +106,12 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         verdict: &'a StatusVerdict,
     },
+    /// An agent got a pull request that the operator sent back.
+    SendBackHandedOver {
+        repo: &'a RepoId,
+        pr_number: u64,
+        terminal: &'a str,
+    },
     AgentNudged {
         notice: &'a StallNotice,
     },

@@ -227,7 +227,7 @@ fn apply(tx: &Transaction<'_>, change: IssueChange) -> Result<IssueChange> {
     Ok(IssueChange { state, undo_until_ms: 0, ..change })
 }
 
-fn write_choice(tx: &Transaction<'_>, repo: &RepoId, issue: &IssueId, choice: &IssueChoice) -> Result<()> {
+pub(crate) fn write_choice(tx: &Transaction<'_>, repo: &RepoId, issue: &IssueId, choice: &IssueChoice) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO issue_choices (repo, tracker_kind, issue, choice_json) VALUES (?1, ?2, ?3, ?4)",
         params![repo.to_string(), issue.tracker().as_str(), issue.to_string(), to_json(choice)?],
@@ -236,7 +236,7 @@ fn write_choice(tx: &Transaction<'_>, repo: &RepoId, issue: &IssueId, choice: &I
     .db()
 }
 
-fn stored_choice(conn: &Connection, repo: &RepoId, issue: &IssueId) -> Result<Option<IssueChoice>> {
+pub(crate) fn stored_choice(conn: &Connection, repo: &RepoId, issue: &IssueId) -> Result<Option<IssueChoice>> {
     let json: Option<String> = conn
         .query_row(
             "SELECT choice_json FROM issue_choices WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3",
@@ -327,7 +327,7 @@ impl StoredChange {
     }
 }
 
-fn issue_key(repo: &str, kind: &str, issue: &str) -> Result<(RepoId, IssueId)> {
+pub(crate) fn issue_key(repo: &str, kind: &str, issue: &str) -> Result<(RepoId, IssueId)> {
     let kind = TrackerKind::parse(kind)
         .ok_or_else(|| Error::Database(format!("unknown tracker kind `{kind}` in a choice about an issue")))?;
     Ok((RepoId::parse(repo)?, IssueId::parse_for_tracker(issue, kind)?))
@@ -357,10 +357,10 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
 }
 
 /// Converts a time in milliseconds. A time past what SQLite holds is stored as the latest it holds.
-fn ms_to_sql(ms: u64) -> i64 {
+pub(crate) fn ms_to_sql(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-fn sql_to_ms(ms: i64) -> Result<u64> {
+pub(crate) fn sql_to_ms(ms: i64) -> Result<u64> {
     u64::try_from(ms).map_err(|err| Error::Database(format!("a negative time of a change: {err}")))
 }
