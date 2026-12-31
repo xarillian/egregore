@@ -258,9 +258,9 @@ fn refusal(err: &rusqlite::Error) -> Error {
     match err.sqlite_error_code() {
         Some(ErrorCode::OperationInterrupted) => ran_too_long(),
         Some(ErrorCode::AuthorizationForStatementDenied) => {
-            Error::Validation(format!("{ONE_SELECT} ({message}). {}", published_names()))
+            Error::Validation(format!("{ONE_SELECT} ({message}).\n{}", published_names()))
         }
-        _ if message.starts_with("no such") => Error::Validation(format!("{message}. {}", published_names())),
+        _ if message.starts_with("no such") => Error::Validation(format!("{message}.\n{}", published_names())),
         _ => Error::Validation(message),
     }
 }

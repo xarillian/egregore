@@ -41,6 +41,9 @@ export default class Metrics extends View {
     this.hovered = null;
     this.focused = null;
     this.isRead = false;
+    // Why the files are not watched, and why the last read of them failed.
+    this.unwatched = null;
+    this.unread = null;
     this.width = 1280;
     this.height = 800;
     // Where the page starts in the window, once a press has told it.
@@ -72,25 +75,31 @@ export default class Metrics extends View {
   // The files and the time --------------------------------------------------------
 
   async readFiles(cx) {
-    try {
-      // Watch first, so that no change is missed between the read and the watch.
-      await this.dashboards.watch(cx, cx => this.reread(cx));
-      this.failure = null;
-    } catch (error) {
-      this.failure = reasonOf(error);
-    }
+    const { unwatched } = this;
+    // Watch first, so that no change is missed between the read and the watch.
+    this.unwatched = await this.dashboards.watch(cx, cx => this.reread(cx)).then(() => null, reasonOf);
+    if (unwatched !== this.unwatched) cx.notify();
     await this.reread(cx);
   }
 
   async reread(cx) {
-    try {
-      const isChanged = await this.dashboards.read();
-      if (!isChanged && this.isRead) return;
-    } catch (error) {
-      this.failure = reasonOf(error);
-    }
+    const { unread } = this;
+    const isChanged = await this.readAgain();
+    if (!isChanged && this.isRead && unread === this.unread) return;
     this.isRead = true;
     this.change(cx);
+  }
+
+  // Reads every file again, and returns whether something in them changed.
+  async readAgain() {
+    try {
+      const isChanged = await this.dashboards.read();
+      this.unread = null;
+      return isChanged;
+    } catch (error) {
+      this.unread = reasonOf(error);
+      return false;
+    }
   }
 
   async followTime(cx) {
@@ -243,9 +252,10 @@ export default class Metrics extends View {
     localStorage.setItem(name, String(value));
   }
 
-  // Runs a change of what the page shows, which closes the name form.
+  // Runs a change of what the page shows, which closes the name form and asks again for what failed.
   go(cx, act) {
     this.closeNaming();
+    this.queries.retry();
     this.change(cx, act);
   }
 
@@ -341,21 +351,20 @@ export default class Metrics extends View {
     });
   }
 
-  async readAgain() {
-    await this.dashboards.read().catch(error => { this.failure = reasonOf(error); });
-  }
-
   undo(change, key, cx) {
     cx.spawn(async cx => {
       try {
         await this.dashboards.undo(change);
         // Back to the dashboard that was open before the change.
-        if (this.key === key) this.dropEditor();
-        else this.open(key);
+        if (this.key !== key) this.open(key);
       } catch (error) {
         notify({ title: "Could not undo", body: reasonOf(error), level: "error" });
       }
-      await this.reread(cx);
+      await this.readAgain();
+      // The editor can hold the chart that the undone change was made to.
+      this.checkEditor();
+      if (this.editor?.isLost) this.dropEditor();
+      this.change(cx);
     });
   }
 
@@ -492,7 +501,7 @@ export default class Metrics extends View {
   // The lines above the charts.
   get notes() {
     return [
-      ...(this.failure ? [{ text: this.failure, isFailure: true }] : []),
+      ...[this.unwatched, this.unread].filter(Boolean).map(text => ({ text, isFailure: true })),
       ...(this.readsUnrecorded ? [{ text: `Tokens are recorded since ${dayLabel(this.firstTokens.rows[0][0])}.` }] : []),
     ];
   }
@@ -502,9 +511,9 @@ export default class Metrics extends View {
     const line = text => div().py(16).text_color(t.muted).child(text);
     const notes = this.notes.map(({ text, isFailure }) => isFailure ? line(text).text_color(t.red_text) : line(text).pb(0).text_size(14));
     if (!dashboard) return this.isRead ? [...notes, line("There are no dashboards.")] : [];
-    if (dashboard.error) return [...notes, div().id("dashboard-error").py(16).text_color(t.red_text).child(`${dashboard.path} can't be read. ${dashboard.error}`)];
-    const last = dashboard.isShipped ? [] : [div().py(16).flex().child(controls.button("remove-dashboard", dashboard.hasOriginal ? "Restore the original" : "Remove dashboard",
+    const last = dashboard.isShipped || dashboard.text === null ? [] : [div().py(16).flex().child(controls.button("remove-dashboard", dashboard.hasOriginal ? "Restore the original" : "Remove dashboard",
       cx => { this.closeNaming(); this.removeDashboard(cx); }))];
+    if (dashboard.error) return [...notes, div().id("dashboard-error").py(16).text_color(t.red_text).child(`${dashboard.path} can't be read. ${dashboard.error}`), ...last];
     return [...notes, ...(this.drawn.length ? this.rows() : [line("This dashboard has no charts.")]), ...last];
   }
 

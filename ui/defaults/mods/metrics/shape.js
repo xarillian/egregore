@@ -105,7 +105,11 @@ export function shape(answer, chart, { today, more = {} }) {
   const found = columnsOf(answer, type);
   // A ratio over nothing is null.
   if (!found) return only(columns.length > 1 && rows.every(row => row.at(-1) === null) ? NOTHING : SHAPE[type]);
-  return { ...listed(answer, chart, found, { end: cutAt && isOwn(chart) ? null : today, more }), cutAt };
+  const drawn = listed(answer, chart, found, { end: cutAt && isOwn(chart) ? null : today, more });
+  // The query by skill has a row for each unused skill, and a grid leaves out what is 0.
+  const needsUse = type === "grid" || (!isOwn(chart) && drawn.by === "skill");
+  if (needsUse && drawn.list.every(({ value }) => !value)) return only(NOTHING);
+  return { ...drawn, cutAt };
 }
 
 // `end` is the last day to fill, or null when the answer may lack days that have rows.

@@ -129,6 +129,13 @@ test("an unused skill is listed with no uses", () => {
   expect(shaped.list.at(-1)).toMatchObject({ key: "socratic", value: 0 });
 });
 
+test("a list of skills without any use and a grid of zeros say that nothing is recorded", () => {
+  const skills = { type: "bars", query: { table: "skill_uses", measure: "uses", by: "skill" } };
+
+  expect(drawn(skills, { since: "2027-01-01" }).reason).toBe("Nothing recorded for this project and time.");
+  expect(drawn({ type: "grid", query: "select 'a' as agent, 'b' as skill, 0 as uses" }).reason).toBe("Nothing recorded.");
+});
+
 // ---------- What a chart draws ----------
 
 test("a filter keeps the order and the colors of the series, and Other holds the sum of the rest", () => {
@@ -510,6 +517,32 @@ test("a failed query shows the first line of its reason in its chart, and the ot
   expect(texts(chartNamed("Right")).join(" ")).toBe("Right 100");
 });
 
+test("a failed query is asked again when the person changes what the page shows or the draft", async () => {
+  await start();
+  await press("add-chart");
+  isHeld = true;
+  await choose("metrics-project", "acme");
+  for (let n = asked.length - 1; asked[n]; n++) { asked[n].settle(new Error("It ran longer than 5 seconds.")); await settled(); }
+  expect(find(draw(), "metrics-save").calls.on_click).toBeUndefined();
+
+  isHeld = false;
+  await press("metrics-wide");
+  expect(find(draw(), "metrics-save").calls.on_click).toBeDefined();
+});
+
+test("an error of a read goes away with the next read that works", async () => {
+  await start();
+  const read = page.dashboards.read;
+  page.dashboards.read = () => Promise.reject(new Error("The folder is gone."));
+  await page.reread(cx);
+  expect(shown()).toContain("The folder is gone.");
+
+  page.dashboards.read = read;
+  await page.reread(cx);
+  await settled();
+  expect(shown()).not.toContain("The folder is gone.");
+});
+
 test("the charts are asked again when the daemon comes back", async () => {
   isHeld = true;
   state = { running: false };
@@ -558,6 +591,16 @@ test("a file that cannot be read keeps its tab, says what is wrong, hides no oth
   await press("dashboard-odd.json");
   expect(shown()).toContain('"Pie" has the unknown type "pie"');
   expect(await readFile(join(home, "dashboards/bad.json"), "utf8")).toBe("{ nope");
+});
+
+test("a copy that cannot be read offers the original again", async () => {
+  await put("dashboards/metrics/usage.json", "{ nope");
+  await start();
+  expect(shown()).toMatch(/usage\.json can't be read/);
+  await press("remove-dashboard");
+
+  expect(await exists(join(home, "dashboards/metrics/usage.json"))).toBe(false);
+  expect(page.drawn[0].title).toBe("Tokens written");
 });
 
 test("what is wrong in a dashboard is named", () => {
@@ -641,6 +684,24 @@ test("removing and saving a chart can be undone, and restoring deletes the copy"
   expect(page.drawn[0].title).toBe("Tokens written");
 });
 
+test("undo keeps the draft of another chart, and closes the editor of the chart that it puts back", async () => {
+  await start();
+  await press(`edit-${page.drawn[0].id}`);
+  editor().title.type("Written");
+  await press("metrics-save");
+  const next = page.drawn[1];
+  await press(`edit-${next.id}`);
+  editor().title.type("My draft");
+  await press("metrics-undo");
+  expect(page.drawn[0].title).toBe("Tokens written");
+  expect(editor().chart).toMatchObject({ id: next.id, title: "My draft" });
+
+  await press("metrics-save");
+  await press(`edit-${page.drawn[1].id}`);
+  await press("metrics-undo");
+  expect(editor()).toBeNull();
+});
+
 test("SQL that the menus would write stays a query of the menus, and other text does not", async () => {
   await start();
   await press("add-chart");
@@ -719,6 +780,19 @@ test("a query of a person's own draws as each chart type, and joins work", async
     await press(`metrics-type-${type}`);
     expect(find(draw(), `${part}-${id}`)).toBeDefined();
   }
+});
+
+test("a grid of many rows and columns draws the first ones and says how many the table has", async () => {
+  await start();
+  await press("add-chart");
+  editor().sql.type("with recursive n(i) as (select 10 union all select i + 1 from n where i < 49) select 'r' || a.i, 'c' || b.i, 1 from n a, n b");
+  await pass(400);
+  await press("metrics-type-grid");
+  const said = texts(chartNamed("New chart"));
+
+  expect(said.filter(text => /^r\d\d$/.test(text))).toHaveLength(30);
+  expect(said.filter(text => /^c\d\d$/.test(text))).toHaveLength(16);
+  expect(said).toContain("10 more rows and 24 more columns in the table");
 });
 
 test("every chart but a number can be shown as a table", async () => {
