@@ -10,9 +10,9 @@ export const s = (name, key, type, def = null, more = {}) => ({ name, key: Array
 const FORGES = [["github", "GitHub"], ["gitlab", "GitLab"], ["forgejo", "Forgejo"]];
 export const EFFORT = [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]];
 export const HARNESSES = [["claude", "Claude Code"], ["antigravity", "Antigravity"], ["pi", "pi"]];
-export const ROLES = [["aeon", "Aeon"], ["spec", "Spec"], ["implementation", "Implementation"]];
-// The roles whose agents take slots. The aeon has its own page.
-export const SLOTTED = ROLES.filter(([role]) => role !== "aeon");
+export const ROLES = [["aeon", "Aeon"], ["spec", "Spec"], ["implementation", "Implementation"], ["reviewer", "Adversarial review"]];
+// The roles that take entries of `role_slots` on the Harnesses page. The aeon and the reviewer have pages of their own.
+export const SLOTTED = ROLES.filter(([role]) => role !== "aeon" && role !== "reviewer");
 const LINEAR_PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
 export const DEFAULT_JEV = "jev-1.14.0";
@@ -65,7 +65,7 @@ const GENERAL = (v, p) => [
   s("Show every finished issue", "graph.finished", "flag", false, { help: "The graph of issues shows every finished issue, and not only those that block an open one." }),
 ].filter(Boolean);
 
-const agentName = role => role === "aeon" ? "The aeon" : SLOTTED.some(([slotted]) => slotted === role) ? "The agent" : "The archon";
+const agentName = role => role === "aeon" ? "The aeon" : ROLES.some(([known]) => known === role) ? "The agent" : "The archon";
 export const ROLE = (v, p, role) => [
   s("Skills", ["agents", role, "skills"], "skills", [], { role, help: `${agentName(role)} can use these skills. ${p === null ? "egregore" : "egregore or Global"} adds the outlined ones.` }),
   s("Instruction files", ["agents", role, "context_files"], "list", [], { hint: p === null ? "~/path/to/file.md" : "path/to/file.md", help: `Paths to files that ${agentName(role).toLowerCase()} reads when it starts, in addition to the project's AGENTS.md or CLAUDE.md. ${p === null ? "Start each path with ~/ or /." : "Start each path from the project's folder."}` }),
@@ -95,6 +95,62 @@ function selfReview(v, p, harness) {
       && s("Deeper review for", "review.thorough_priorities", "some", priorities(v, p).slice(0, 1), { of: priorities(v, p).map(name => [name, name]), none: "None", help: "If an issue has one of these priorities, Claude Code runs `/code-review xhigh` in place of the level above." }),
   ].filter(Boolean);
 }
+
+// Who reviews the changes of each harness while no file says.
+const REVIEWED_BY = { claude: "antigravity", antigravity: "claude", pi: "claude" };
+const reviewerOf = (v, p, author) => v.value(p, ["adversarial_review", author, "by"]) ?? REVIEWED_BY[author];
+const usesRandom = (v, p) => HARNESSES.some(([author]) => reviewerOf(v, p, author) === "random");
+
+// The settings of who reviews the changes of `author`, a harness, as the cells of a table row.
+export function reviewerCells(v, p, author) {
+  const key = name => ["adversarial_review", author, name];
+  const by = reviewerOf(v, p, author);
+  // Global chose its model for Global's reviewer.
+  const isAnother = p !== null && by !== reviewerOf(v, null, author);
+  return [
+    s("Reviewed by", key("by"), "menu", REVIEWED_BY[author], { of: [...HARNESSES, ["random", "Random"]] }),
+    s("Model", key("model"), by === "random" ? "blank" : "model", "", {
+      from: by, falls: v.value(null, ["harnesses", by, "default_model"]), as: ({ value, fromGlobal }) => fromGlobal && isAnother ? null : value,
+    }),
+  ];
+}
+
+// The harnesses that implement issues.
+function implementers(v) {
+  const entries = v.slotsOf("implementation");
+  const runs = harness => !entries.length || entries.some(({ fields }) => fields.harness === harness && (fields.daytime_slots > 0 || fields.nighttime_slots > 0));
+  return HARNESSES.map(([harness]) => harness).filter(harness => hasSlots(v, harness) && runs(harness));
+}
+
+// A warning for each harness whose changes nobody can review yet.
+export const missingReviewers = (v, p) => implementers(v).map(author => [harnessName(author), reviewerOf(v, p, author)])
+  .filter(([, by]) => by !== "random" && !hasSlots(v, by))
+  .map(([author, by]) => `${harnessName(by)} cannot review changes by ${author} yet, because ${harnessName(by)} has no slots. Set them in Global, under Harnesses.`);
+
+const harnessOf = pair => pair.slice(0, pair.indexOf(":"));
+// A pair that `random` picks from, such as `pi:kimi/latest`, in words.
+export function pairName(pair) {
+  const model = pair.slice(pair.indexOf(":") + 1);
+  return `${harnessName(harnessOf(pair))}, ${model ? model.split("/").pop() : "default model"}`;
+}
+
+function skippedByRandom(v, p) {
+  const pairs = v.value(p, ["adversarial_review", "random"]) ?? [];
+  const idle = [...new Set(pairs.map(harnessOf))].filter(harness => !hasSlots(v, harness)).map(harnessName);
+  return idle.length ? `Random skips ${idle.join(" and ")} until you give ${idle.length > 1 ? "them" : "it"} slots in Global, under Harnesses.` : null;
+}
+
+const ADVERSARIAL = (v, p) => [
+  s("Adversarial review", "adversarial_review.enabled", "flag", false, { help: "When enabled, a second agent reviews each change before it opens for review. The implementation agent considers each finding and decides what to change." }),
+  ...(v.value(p, ["adversarial_review", "enabled"]) ? [
+    s("Reviewed by", [], "reviewers"),
+    usesRandom(v, p) && s("Random picks from", "adversarial_review.random", "pairs", [], { warning: skippedByRandom(v, p), help: "For each review, egregore picks one of these models at random. If the list is empty, it picks from the default models of the harnesses that have slots." }),
+    s("Reviews per change", "adversarial_review.reviews", "num", 1, { least: 1, help: "If this is more than 1, the change goes back to adversarial review after the implementation agent has considered the findings. The reviews end early if one finds nothing." }),
+    s("Steps", "adversarial_review.steps", "order", [], { hint: "Instruction", help: "The reviewer does these steps in order." }),
+    ...ROLE(v, p, "reviewer"),
+    ...ROLE_MORE("reviewer"),
+  ].filter(Boolean) : []),
+];
 
 // Each stage has its own thresholds, highest first. The last one catches every confidence below the others.
 const STAGES = {
@@ -332,6 +388,7 @@ const WORKFLOW = [
   step("issues", "Issue triage", "egregore", ISSUES, { rules: "issues" }),
   step("spec", "Spec", "agent", SPEC),
   step("build", "Implementation", "agent", (v, p, ui) => [...ROLE(v, p, "implementation"), ...selfReview(v, p, ui?.harness), ...ROLE_MORE("implementation")]),
+  step("adversarial", "Adversarial review", "agent", ADVERSARIAL),
   step("ci", "CI repair", "agent", () => [s("Wait before repairing", "ci.repair_delay_minutes", "num", 10, { unit: "min", by: 5 }), s("Attempts", "ci.max_repair_attempts", "num", 2)]),
   step("review", "Review triage", "egregore", REVIEW, { rules: "review" }),
   step("merge", "Merge", "egregore", () => [s("Merge passing changes", "review.auto_merge", "pick", "off", { of: [["off", "Never"], ["squash", "Squash"], ["merge", "Merge"], ["rebase", "Rebase"]] })]),
@@ -383,11 +440,14 @@ export function pageWarning(v, p, id) {
 // What the search finds: pages by name or group, and rows by name, page, or key.
 export function search(v, p, query, ui) {
   const has = text => text.toLowerCase().includes(query);
-  const cells = p === null ? [
+  const agentCells = p === null ? [
     ...v.slots().filter(slot => slot.fields.role !== "aeon").flatMap(slot => slotCells(v, slot).map(cell => ({ ...cell, column: cell.name, name: `${ROLES.find(([role]) => role === slot.fields.role)?.[1] ?? slot.fields.role}, ${cell.name.toLowerCase()}` }))),
     ...HARNESSES.flatMap(([harness, name]) => harnessCells(harness).map(cell => ({ ...cell, name: `${name}, ${cell.name.toLowerCase()}` }))),
   ] : [];
-  const rows = shown => [...rowsOf(v, p, shown, ui), ...(shown.id === "agents" ? cells : [])].filter(row => !["head", "named", "tabs"].includes(row.type));
+  const reviewers = HARNESSES.flatMap(([author, name]) => reviewerCells(v, p, author).map(cell => ({ ...cell, name: `Changes by ${name}, ${cell.name.toLowerCase()}` })));
+  // A page draws a table as one row, so the search finds the cells in its place.
+  const withCells = (shown, rows) => [...rows.flatMap(row => row.type === "reviewers" ? reviewers : [row]), ...(shown.id === "agents" ? agentCells : [])];
+  const rows = shown => withCells(shown, rowsOf(v, p, shown, ui)).filter(row => !["head", "named", "tabs", "blank"].includes(row.type));
   return {
     pages: pages(p).filter(shown => has(`${shown.name} ${groupOf(p, shown.id)}`)),
     rows: pages(p).map(shown => [shown, rows(shown).filter(row => has(`${shown.name} ${row.name} ${dotted(row.key)}`))]).filter(([, found]) => found.length),

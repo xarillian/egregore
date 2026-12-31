@@ -3,7 +3,9 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Popup, Textarea, TextView } from "gpui-base";
 import { settings } from "herdr";
 import { commandText, dotted, isUnder, listed, moved, same, tomlText, withEntry, withLevel, withoutEntry, words } from "./values.js";
+import { grid } from "./grid.js";
 import { baselineSkills, baseName, fullPath } from "./library.js";
+import { HARNESSES, missingReviewers, pairName, reviewerCells } from "./settings.js";
 
 export const icon = (name, size = 18) => svg(`mods/config/${name}.svg`).size(size).flex_none();
 let monoFont = "JetBrains Mono";
@@ -261,6 +263,26 @@ export class Controls {
       .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, path => set([...list, path]), { show: label, label })));
   }
 
+  // The harnesses and models that `random` picks from, each written as `<harness>:<model>`.
+  pairs(id, list, set) {
+    const { models } = this.page;
+    const options = HARNESSES.flatMap(([harness, name]) => {
+      const left = [["", "Default model"], ...models.of(harness).map(model => [model, model])].map(([model, label]) => [`${harness}:${model}`, label]).filter(([pair]) => !list.includes(pair));
+      return left.length ? [{ head: name }, ...left] : [];
+    });
+    return h_flex().flex_wrap().gap(6).items_center()
+      .children(list.map((pair, i) => this.chip(`${id}-${i}`, pairName(pair), { title: pair, remove: () => set(list.filter((_, j) => j !== i)) })))
+      .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, pair => set([...list, pair]), { show: "Add a model", label: "Add a model" })));
+  }
+
+  // Who reviews the changes of each harness, and a warning for each reviewer that cannot start.
+  reviewers(place) {
+    const { v } = this.page;
+    const rows = HARNESSES.map(([author, first]) => ({ first, cells: reviewerCells(v, place, author) }));
+    return v_flex().w_full().max_w(860).mt(10).child(grid(this.page, "reviewer-table", { name: "Changes by", heads: rows[0].cells, rows, place }))
+      .children(missingReviewers(v, place).map(text => this.alert(text)));
+  }
+
   // The MCP servers that a harness has by name, and those that the file defines itself.
   servers(id, row, list, set, held) {
     const { v, place, ui } = this.page;
@@ -384,6 +406,7 @@ export class Controls {
       case "hours": return this.hours(id, row, shown ?? [], items => set(items.length ? items : null));
       case "chain": return this.chain(id, row);
       case "skills": return this.skills(id, row, shown ?? [], items => set(items.length ? items : null), held);
+      case "pairs": return this.pairs(id, shown ?? [], items => set(items.length ? items : null));
       case "servers": return this.servers(id, row, shown ?? [], items => set(items.length ? items : null), held);
       case "cmd": return mono(div().w_full()).child(this.text(id, { value: commandText(shown), placeholder: row.hint, isCode: true, color: this.color, live: true, commit: text => { set(text.trim() ? words(text) : null); } }));
       case "toml": return this.lines(id, { value: tomlText(shown), isCode: true, live: true, placeholder: "key = \"value\"", commit: text => { set(text.trim() ? text : null); } });
@@ -431,6 +454,7 @@ export class Controls {
   // A row: the name, the control, the button that puts the default back, and the help below.
   row(row, { isStacked = false, place = this.page.place } = {}) {
     if (row.type === "head") return this.head(row);
+    if (row.type === "reviewers") return this.reviewers(place);
     const shown = this.shown(row, place);
     const { t } = this.page;
     const id = `set-${place ?? "global"}-${shown.id}`;
@@ -447,6 +471,7 @@ export class Controls {
       .when(Boolean(row.help), el => el.pt(14).pb(20).gap(10)).when(!row.help, el => el.py(9))
       .when(shown.isChanged, el => el.child(div().absolute().top(0).bottom(0).left(-13).w(3).bg(t[GOLD])))
       .child(line)
+      .when(Boolean(row.warning), el => el.child(this.alert(row.warning ?? "")))
       .when(Boolean(shown.refusal), el => el.child(div().id(`${id}-refusal`).mt(6).text_color(t.red_text).child(shown.refusal)))
       .when(Boolean(row.help), el => el.child(this.help(`${id}-help`, row.help ?? "")));
   }
@@ -536,6 +561,8 @@ export class Controls {
   setting(place, row, value) {
     const { v } = this.page;
     v.set(place, row.key, value);
+    // A model belongs to the harness that it was chosen for.
+    if (row.key[0] === "adversarial_review" && row.key[2] === "by") v.set(place, ["adversarial_review", row.key[1], "model"], null);
     if (row.key[0] !== "harnesses" || value === null) return;
     for (const key of ["daytime_slots", "nighttime_slots"]) if (v.value(null, ["harnesses", row.key[1], key]) === null) v.set(null, ["harnesses", row.key[1], key], 0);
   }

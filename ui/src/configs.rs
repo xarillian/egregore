@@ -274,6 +274,7 @@ fn reader(reader: Reader) -> &'static str {
         Reader::Roles(roles) if roles.contains(&Role::Aeon) => "aeon",
         Reader::Roles(roles) if roles.len() > 1 => "both",
         Reader::Roles(roles) if roles.contains(&Role::Spec) => "spec",
+        Reader::Roles(roles) if roles.contains(&Role::Reviewer) => "reviewer",
         Reader::Roles(_) => "implementation",
         Reader::SessionsWithHook(_) => "hook",
         Reader::DecisionModel => "judge",
@@ -347,6 +348,7 @@ pub(crate) mod tests {
             (Reader::Roles(&[Role::Spec, Role::Implementation]), "both"),
             (Reader::Roles(&[Role::Spec]), "spec"),
             (Reader::Roles(&[Role::Implementation]), "implementation"),
+            (Reader::Roles(&[Role::Reviewer]), "reviewer"),
             (Reader::SessionsWithHook("stop"), "hook"),
             (Reader::DecisionModel, "judge"),
         ];

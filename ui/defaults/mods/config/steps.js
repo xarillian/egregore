@@ -23,16 +23,17 @@ export const STEPS = [
   { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then restarts its session, then asks you.", isOff: never, prompts: ["nudge", "resume", "stalled_agent_section", "stalled_repair_prompt"] },
   { id: "build", name: "Implementation", who: "agent", column: 1, row: 4, what: "An agent writes the change in the issue's worktree.", isOff: never, page: "build", prompts: ["daemon_kickoff_prompt", "kickoff_spec_section", "kickoff_review_passes_section", "decisions_prompt", "implementation-flow", "commit-standards"] },
   { id: "comments", name: "Comments", who: "you", column: 0, row: 4, what: "Your comment on the issue or on the change goes to its agent.", isOff: never, prompts: ["comment_message", "comment_handover_prompt"] },
-  { id: "pr", name: "Pull request", who: "agent", column: 1, row: 5, what: "The agent opens it and ends its turn.", isOff: never, prompts: ["pr-authoring"] },
-  { id: "closed", name: "Closed, not merged", who: "you", column: 0, row: 5, what: "If you close a change without merging it, the issue goes to the backlog.", isOff: never },
-  { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 5, what: "An agent merges the target branch in and resolves the conflicts.", isOff: noRepair, prompts: ["conflict_message", "conflict_repair_prompt"] },
-  { id: "ci", name: "CI", who: "egregore", column: 1, row: 6, what: "The project's own checks and its lints.", isOff: never, page: "lints" },
-  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: noRepair, page: "ci", prompts: ["ci_repair_message", "lint_repair_message", "ci_repair_prompt"] },
-  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt", "verdict_message"] },
-  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: noRepair, prompts: ["sent_back_message", "ci_repair_prompt"] },
-  { id: "yours", name: "Review", who: "you", column: 2, row: 7, what: "Changes that review triage holds wait for you.", isOff: never },
-  { id: "merge", name: "Merge queue", who: "egregore", column: 1, row: 8, what: "Brings each passing branch up to date, then merges it.", isOff: (v, p) => (v.value(p, ["review", "auto_merge"]) ?? "off") === "off", page: "merge", prompts: ["branch_update_message"] },
-  { id: "merged", name: "Merged", who: null, column: 1, row: 9, what: "", isOff: never },
+  { id: "adversarial", name: "Adversarial review", who: "agent", column: 1, row: 5, what: "A second agent reviews the change. The implementation agent decides which findings to act on.", isOff: (v, p) => v.value(p, ["adversarial_review", "enabled"]) !== true, page: "adversarial", prompts: ["kickoff_adversarial_review_section", "reviewer_prompt", "nudge_no_report", "review_report_message", "review_over_message", "kickoff_reviews_so_far_section"] },
+  { id: "pr", name: "Pull request", who: "agent", column: 1, row: 6, what: "The agent opens it and ends its turn.", isOff: never, prompts: ["pr-authoring"] },
+  { id: "closed", name: "Closed, not merged", who: "you", column: 0, row: 6, what: "If you close a change without merging it, the issue goes to the backlog.", isOff: never },
+  { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 6, what: "An agent merges the target branch in and resolves the conflicts.", isOff: noRepair, prompts: ["conflict_message", "conflict_repair_prompt"] },
+  { id: "ci", name: "CI", who: "egregore", column: 1, row: 7, what: "The project's own checks and its lints.", isOff: never, page: "lints" },
+  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 7, what: "An agent fixes a failed check.", isOff: noRepair, page: "ci", prompts: ["ci_repair_message", "lint_repair_message", "ci_repair_prompt"] },
+  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 8, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt", "verdict_message"] },
+  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 8, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: noRepair, prompts: ["sent_back_message", "ci_repair_prompt"] },
+  { id: "yours", name: "Review", who: "you", column: 2, row: 8, what: "Changes that review triage holds wait for you.", isOff: never },
+  { id: "merge", name: "Merge queue", who: "egregore", column: 1, row: 9, what: "Brings each passing branch up to date, then merges it.", isOff: (v, p) => (v.value(p, ["review", "auto_merge"]) ?? "off") === "off", page: "merge", prompts: ["branch_update_message"] },
+  { id: "merged", name: "Merged", who: null, column: 1, row: 10, what: "", isOff: never },
 ];
 const ROWS = 1 + Math.max(...STEPS.map(step => step.row));
 
@@ -82,14 +83,16 @@ const ARROWS = [
   [[center(2), top(3)], [center(2), middle(2)], [right(1) + 2, middle(2)]],
   [[center(2), bottom(3)], [center(2), middle(4)], [right(1) + 2, middle(4)]],
   [[right(0), middle(4)], [left(1) - 2, middle(4)]],
+  // The findings of the adversarial review go back to the implementing agent.
+  around(5, 4, 12),
   // A closed change sends its issue to the backlog.
-  toLeft(5),
-  [[left(0), middle(5)], [4, middle(5)], [4, middle(1)], [left(0) - 2, middle(1)]],
-  there(5), back(5), there(6), back(6), there(7), back(7),
+  toLeft(6),
+  [[left(0), middle(6)], [4, middle(6)], [4, middle(1)], [left(0) - 2, middle(1)]],
+  there(6), back(6), there(7), back(7), there(8), back(8),
   // A repaired change goes through CI again, and so does one that the merge queue brought up to date.
-  toLeft(7),
-  [[center(0), top(7)], [center(0), middle(6) - 7], [left(1) - 2, middle(6) - 7]],
-  around(8, 6, 8),
+  toLeft(8),
+  [[center(0), top(8)], [center(0), middle(7) - 7], [left(1) - 2, middle(7) - 7]],
+  around(9, 7, 8),
 ];
 
 // Triage sends a failed issue to the backlog only when its setting moves it.
@@ -104,6 +107,7 @@ export function placeOf(issue) {
   if (has(issue, "not_ready", "under_specified")) return "backlog";
   if (has(issue, "start_with_operator")) return "issues";
   if (has(issue, "stalled_with_operator")) return "stall";
+  if (has(issue, "reviewing_change", "review_with_operator")) return "adversarial";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";

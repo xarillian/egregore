@@ -4,7 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { icon, mono } from "./controls.js";
 import { shipped } from "./shipped.js";
 
-const READERS = [["implementation", "Implementing agent"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
+const READERS = [["implementation", "Implementing agent"], ["reviewer", "Reviewer"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
   ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
 export const TEMPLATE_NAMES = { "pull-request": "Pull request", snag: "Snag", "comment-signature": "Comment signature" };
 // Placeholders that hold the text of a template.

@@ -199,6 +199,13 @@ impl<'a> ConfigPage<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Opens the menu `id` and picks its option at `index`, counting the names of groups.
+    #[track_caller]
+    fn pick(&mut self, id: &str, index: usize) {
+        self.press(id);
+        self.press(&format!("config-option-{index}"));
+    }
+
     /// Puts `text` in place of what the box `id` holds.
     #[track_caller]
     fn write(&mut self, id: &str, text: &str) {
@@ -645,6 +652,58 @@ fn config_page_edits_harnesses(cx: &mut gpui::TestAppContext) {
     let entry = "[[role_slots]]\nrole = \"implementation\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
     assert!(machine.contains(entry) && machine.matches("[[role_slots]]").count() == 1, "{machine}");
     assert!(machine.contains("[harnesses.claude]\nnighttime_slots = 1\ndaytime_slots = 0"), "{machine}");
+}
+
+#[test]
+fn adversarial_review_saves_a_reviewer_its_model_and_the_list_for_random() {
+    with_a_config_page("config_page_edits_the_adversarial_review");
+}
+
+#[gpui::test]
+fn config_page_edits_the_adversarial_review(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_edits_the_adversarial_review") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("acme/app", "adversarial");
+    let while_off = page.text();
+    // Returns what the project's file holds of the page after a save.
+    let saved = |page: &mut ConfigPage| {
+        page.until("the draft", |page| page.bounds("config-discard").is_some());
+        page.save();
+        let manifest = page_file("app/.agents/egregore.toml");
+        let (_, written) = manifest.split_once("[adversarial_review]\n").unwrap();
+        written.to_owned()
+    };
+
+    // Execute
+    page.press("set-acme/app-adversarial_review.enabled");
+    page.shows("Assume that the change is wrong");
+    page.press("set-acme/app-adversarial_review.reviews-less");
+    page.pick("set-acme/app-adversarial_review.claude.by", 0);
+    page.pick("set-acme/app-adversarial_review.claude.model", 2);
+    let with_a_model = saved(&mut page);
+    page.press("set-acme/app-adversarial_review.reviews-more");
+    page.pick("set-acme/app-adversarial_review.claude.by", 1);
+    let with_another_reviewer = saved(&mut page);
+    page.pick("set-acme/app-adversarial_review.claude.by", 3);
+    page.shows("Random picks from");
+    page.pick("set-acme/app-adversarial_review.random-new", 1);
+    page.shows("Claude Code, default model");
+    page.pick("set-acme/app-adversarial_review.random-new", 1);
+    page.shows("Claude Code, fable");
+    page.press("set-acme/app-adversarial_review.random-1-remove");
+    page.hides("Claude Code, fable");
+    let with_random = saved(&mut page);
+
+    // Assert
+    assert!(!while_off.contains("Changes by"), "{while_off}");
+    let on = |more: &str| format!("enabled = true\n{more}");
+    assert_eq!(with_a_model, on("reviews = 1\n\n[adversarial_review.claude]\nby = \"claude\"\nmodel = \"opus\"\n"));
+    assert_eq!(with_another_reviewer, on("reviews = 2\n\n[adversarial_review.claude]\nby = \"antigravity\"\n"));
+    let random = "reviews = 2\nrandom = [\"claude:\"]\n\n[adversarial_review.claude]\nby = \"random\"\n";
+    assert_eq!(with_random, on(random));
 }
 
 #[test]

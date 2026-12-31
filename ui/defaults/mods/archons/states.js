@@ -1,6 +1,6 @@
 // What the page says about each archon: what it is for, what it does now, and what can be done with it. Draws nothing, so
 // tests can run it alone.
-const RESERVED = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
+const RESERVED = ["spec", "implementation", "reviewer", "daemon", "operator", "swarm", "factory", "aeon"];
 const MINUTE = 60000;
 
 // The first plain line of the prompt says what an archon is for.
