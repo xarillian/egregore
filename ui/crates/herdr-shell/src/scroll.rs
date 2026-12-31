@@ -94,7 +94,7 @@ where
             .as_ref()
             .map(|owned| owned.handle.clone())
             .unwrap_or_else(|| scroll_handle_for(&self.id, window, cx));
-        let requested = self.owned_scroll.as_ref().and_then(|owned| owned.pending.take());
+        let pending = self.owned_scroll.as_ref().map(|owned| owned.pending.clone());
 
         // Preserve the caller-requested size on the wrapper, while keeping the
         // caller's element as the actual scroll-tracked layout container.
@@ -113,13 +113,14 @@ where
 
         // The wrapper's area has one content child, while script indices name
         // the content's children. Measure those without changing their layout.
-        let content = if let Some(index) = requested {
+        let content = if let Some(pending) = pending.filter(|pending| pending.get().is_some()) {
             let items = ScrollHandle::default();
             let measured = items.clone();
             let area = scroll_handle.clone();
             let axis = self.axis;
             content.track_scroll(&items).on_prepaint(move |_, window, _| {
-                let Some(child) = measured.bounds_for_item(index) else { return };
+                // Take the request here: an area can be laid out in a frame that does not draw it.
+                let Some(child) = pending.take().and_then(|index| measured.bounds_for_item(index)) else { return };
                 let viewport = area.bounds();
                 let mut offset = area.offset();
                 if axis.has_horizontal() {
