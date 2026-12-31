@@ -100,14 +100,14 @@ const STEP_NODES = { queued: "queue", spec: "spec", spec_review: "specreview", i
 
 // The step where one issue is. The first rule that matches decides.
 export function placeOf(issue) {
-  if (has(issue, "not_ready")) return "backlog";
+  if (has(issue, "not_ready", "under_specified")) return "backlog";
   if (has(issue, "start_with_operator")) return "issues";
   if (has(issue, "stalled_with_operator")) return "stall";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";
   if (has(issue, "answering_review")) return "fix";
-  if (issue.conditions.some(condition => condition.waits_on === "operator")) return "yours";
+  if (issue.conditions.some(({ name, waits_on }) => waits_on === "operator" && name !== "paused_by_operator")) return "yours";
   if (has(issue, "review_triage")) return "review";
   if (has(issue, "merge")) return "merge";
   return "ci";

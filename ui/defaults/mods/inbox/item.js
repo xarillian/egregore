@@ -3,7 +3,10 @@ import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { pages, work } from "egregore";
 import { run, setShared, settings, shared } from "herdr";
-import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, openText } from "./items.js";
+import { 
+  ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, openText, reasonList, sizeText,
+  workText,
+} from "./items.js";
 import { markMentions } from "./mentions.js";
 
 const DISABLED = 0.45;
@@ -50,14 +53,15 @@ export function textButton(t, id, { label, main = false, state, fill = t.raised 
     .child(label);
 }
 
-export function iconButton(t, id, { icon, label, on = false, state }, press) {
+// `from` is the mod whose folder has the icon.
+export function iconButton(t, id, { from = "inbox", icon, label, on = false, state }, press) {
   return pressable(t, id, state, press)
     .p(3)
     .tooltip(label)
     .accessibility_label(label)
     .when(on, (el) => el.bg(t.solid).text_color(t.solid_foreground))
     .when(!on && state !== "disabled", (el) => el.hover((s) => s.bg(t.hover)))
-    .child(svg(`mods/inbox/${icon}.svg`).size(18).flex_none());
+    .child(svg(`mods/${from}/${icon}.svg`).size(18).flex_none());
 }
 
 // The issues that have a page: none when no mod shows it.
@@ -202,11 +206,40 @@ export function dismissButton(t, place, page, thread, fill) {
   return textButton(t, `${place}-dismiss-${thread.id}`, { label: "Dismiss", fill, state: page.state }, (cx) => page.dismiss(thread, cx));
 }
 
-// The one answer to a pull request or an issue that is no thread, which the web page takes. It works without the daemon.
-export function openButton(t, place, work, page) {
-  if (!work.url) return [];
-  const label = openText(work);
-  return [textButton(t, `${place}-open-${work.id}`, { label, main: true, state: "enabled" }, (cx) => page.openWork(work, cx))];
+const APPROVE = { id: "approve", label: "Approve", press: (page, work, cx) => page.approveWork(work, cx) };
+const START_ANYWAY = { id: "start", label: "Start anyway", press: (page, work, cx) => page.startWork(work, cx) };
+const REMOVE = { id: "remove", label: "Remove", press: (page, work, cx) => page.removeWork(work, cx) };
+
+// The answers to a pull request or an issue that is no thread, the main one first. The web page takes the one that the
+// daemon does not, so that one works without the daemon.
+export function answersOf(work) {
+  if (work.issue && work.hold === "operator") return [APPROVE];
+  if (work.issue && work.kind === "under_specified_issue") return [START_ANYWAY, REMOVE];
+  const open = { id: "open", label: openText(work), press: (page, work, cx) => page.openWork(work, cx), needsNoDaemon: true };
+  return work.url ? [open] : [];
+}
+
+export function workButtons(t, place, work, page, fill) {
+  return answersOf(work).map(({ id, label, press, needsNoDaemon }, at) =>
+    textButton(t, `${place}-${id}-${work.id}`, { label, main: at === 0, fill, state: needsNoDaemon ? "enabled" : page.state },
+      (cx) => press(page, work, cx)));
+}
+
+function changed(t, size) {
+  const { added, removed } = sizeText(size);
+  return h_flex().gap(12).font_family(monospace()).text_size(20).font_semibold()
+    .child(div().text_color(t.ansi2).child(added))
+    .child(div().text_color(t.red_text).child(removed));
+}
+
+// Why a pull request or an issue that is no thread waits, what triage said about it, and how large it is.
+export function workBody(t, item) {
+  const { work, pages } = item;
+  const { id, reasons, size } = work;
+  return copy(item, workText(work)).id(`work-${id}`)
+    .when(reasons.length > 0, (el) => el.child(
+      div().id(`reasons-${id}`).child(markdown(`reasons-text-${id}`, reasonList(reasons), pages))))
+    .when(Boolean(size), (el) => el.child(changed(t, size).id(`size-${id}`)));
 }
 
 const tail = (t) => h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap();
@@ -293,6 +326,8 @@ function replyField(t, item, page) {
 export const barFrame = (t, page) =>
   h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
     .px(page.barPadding);
+
+export const workBar = (t, { work }, page) => barFrame(t, page).min_h(60).children(workButtons(t, "bar", work, page));
 
 export function answerBar(t, item, page) {
   const { thread, open, asks, refusing } = item;

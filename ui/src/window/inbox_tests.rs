@@ -1271,6 +1271,7 @@ fn work_for_operator(id: &str, key: &str, ask: OperatorAsk) -> WorkForOperator {
         reasons: vec!["It changes `the store`.".into(), "It has no test.".into()],
         revision: "1".into(),
         reactions: WorkReactions::default(),
+        issue: Some(format!("acme/app{key}")),
     }
 }
 
@@ -1316,7 +1317,7 @@ fn inbox_lists_work(cx: &mut gpui::TestAppContext) {
         .map(|part| once_drawn(cx, &format!("{part}-{PULL_REQUEST}")));
     cx.simulate_keystrokes("j");
     once_current(cx, ISSUE);
-    for part in ["work", "reasons", "from", "bar-open", "row-open", "row-issue", "dismiss", "current"] {
+    for part in ["work", "reasons", "from", "bar-start", "bar-remove", "row-start", "row-issue", "dismiss", "current"] {
         once_drawn(cx, &format!("{part}-{ISSUE}"));
     }
 
@@ -1354,10 +1355,44 @@ fn inbox_opens_work(cx: &mut gpui::TestAppContext) {
     }
     daemon.stop();
     once_drawn(cx, "inbox-error");
-    click(cx, &format!("row-open-{ISSUE}"));
+    click(cx, &format!("row-issue-{ISSUE}"));
     assert_eq!(cx.opened_url(), issue);
+    click(cx, &format!("row-open-{PULL_REQUEST}"));
+    assert_eq!(cx.opened_url(), pull_request);
+    click(cx, &format!("row-issue-{ISSUE}"));
     cx.simulate_keystrokes("y");
     assert_eq!(cx.opened_url(), pull_request);
+}
+
+#[test]
+fn an_under_specified_issue_is_started_or_removed_and_an_own_hold_is_approved_from_the_inbox() {
+    with_a_runtime_dir("inbox_answers_work");
+}
+
+#[gpui::test]
+fn inbox_answers_work(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_answers_work") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    let hold = OperatorAsk::HeldPullRequest { hold: PullRequestHold::Operator, size: None };
+    let vague = || work_for_operator("issue-8", "#8", OperatorAsk::UnderSpecifiedIssue);
+    daemon.answers().for_operator = Some(vec![work_for_operator(PULL_REQUEST, "#12", hold), under_specified_issue(), vague()]);
+    serve_queue(&daemon, vec![listed_issue("acme/app#7"), listed_issue("acme/app#8"), listed_issue("acme/app#12")]);
+    once_drawn(cx, "row-approve-pr-12");
+    wait_out_the_pause(cx);
+
+    // Execute: the bar of the first item with its key, and the buttons of the two issues in the list.
+    cx.simulate_keystrokes("y");
+    once_changed(cx, &daemon, 1);
+    click(cx, "row-start-issue-7");
+    once_changed(cx, &daemon, 2);
+    click(cx, "row-remove-issue-8");
+
+    // Assert
+    let expected = ["change_issue Release acme/app#12", "start_issue acme/app#7 triage", "change_issue RemoveFromQueue acme/app#8"];
+    assert_eq!(once_changed(cx, &daemon, 3), expected);
 }
 
 #[test]
@@ -1927,7 +1962,21 @@ fn serve_the_items_of_the_prototype() {
             "It does not say which mutation tests an agent runs.".into(),
             "**Open questions** lists two decisions with no answer.".into(),
         ];
+        vague.issue = Some("acme/egregore#544".into());
         answers.for_operator = Some(vec![held, vague]);
+        answers.issue_control.outside = [
+            (433, "Load an Obsidian vault as the memory of a project"),
+            (434, "Link the wiki pages of an Obsidian vault"),
+            (612, "Show the reason of a cooldown in the queue"),
+        ]
+        .map(|(number, title)| egregore_client::IssueOutsideQueue {
+            id: format!("acme/egregore#{number}"),
+            project: "acme/egregore".into(),
+            issue: format!("#{number}"),
+            title: title.into(),
+            is_removed: false,
+        })
+        .into();
         answers.items = items_of_the_prototype(now);
         answers.mention_names = mention_names();
         answers.answer_metrics = std::env::var_os("EGREGORE_SAMPLE_METRICS").map(|file| sample_metrics(file.as_ref()));

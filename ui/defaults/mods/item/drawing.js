@@ -2,12 +2,15 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { authorMark } from "./item.js";
-import { conditionText, placeOf, STEPS } from "./work.js";
+import { conditionText, isQuiet, placeOf, STEPS } from "./work.js";
 
 const ALL_SHARES = STEPS.reduce((sum, { share }) => sum + share, 0);
 
 // The mark of who acts. The Inbox names an agent by its role.
 export const markOf = (t, who) => authorMark(t, who === "agent" ? "servitor" : who);
+
+// The mark of who a condition waits for, or nothing for one that asks nobody to act.
+export const conditionMark = (t, condition) => (isQuiet(condition) ? [] : [div().flex_none().child(markOf(t, condition.waits_on))]);
 
 // The bar of steps with `step` marked. `id` starts the ids of its parts.
 export function stepBar(t, id, step, { line, gap, padding, textSize }) {
@@ -24,6 +27,6 @@ export function stepBar(t, id, step, { line, gap, padding, textSize }) {
 export function conditionList(t, id, conditions, { textSize }) {
   return v_flex().id(`${id}-conditions`).w_full().gap(3).text_size(textSize).children(conditions.map((condition) =>
     h_flex().w_full().items_start().gap(8)
-      .child(div().flex_none().pt(6).child(markOf(t, condition.waits_on)))
+      .child(div().flex_none().w(10).pt(6).children(conditionMark(t, condition)))
       .child(div().flex_1().min_w(0).child(conditionText(condition)))));
 }

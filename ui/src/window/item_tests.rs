@@ -534,6 +534,66 @@ fn item_unlisted(cx: &mut gpui::TestAppContext) {
     assert!(drawn(cx, "item-title").is_none());
 }
 
+#[test]
+fn the_page_starts_holds_and_pauses_its_issue() {
+    with_a_runtime_dir("item_acts");
+}
+
+#[gpui::test]
+fn item_acts(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_acts") {
+        return;
+    }
+    // Setup
+    const MENU: &str = "item-menu-acme/egregore#528";
+    let (_view, daemon, cx) = open_item(cx, startable(528), Vec::new());
+
+    // Execute and assert: what the page of a queued issue offers.
+    click(cx, "item-hold-acme/egregore#528");
+    once_changed(cx, &daemon, 1);
+    click(cx, MENU);
+    click(cx, &format!("{MENU}-start-skip-both"));
+    once_gone(cx, "item-act-acme/egregore#528");
+
+    // Execute and assert: what it offers once an agent works.
+    serve_item(&daemon, at_work(528));
+    once_gone(cx, MENU);
+    click(cx, "item-act-acme/egregore#528");
+    let expected = ["change_issue Hold acme/egregore#528", "start_issue acme/egregore#528 triage slots", "change_issue Pause acme/egregore#528"];
+    assert_eq!(once_changed(cx, &daemon, 3), expected);
+}
+
+#[test]
+fn the_page_approves_an_own_hold_and_starts_an_under_specified_issue_anyway() {
+    with_a_runtime_dir("item_answers_work");
+}
+
+#[gpui::test]
+fn item_answers_work(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_answers_work") {
+        return;
+    }
+    // Setup
+    let of_528 = |ask| WorkForOperator { issue: Some("acme/egregore#528".into()), ..work_for_operator("work", "#528", ask) };
+    let (_view, daemon, cx) = open_item(cx, waiting_with(startable(528), "under_specified"), Vec::new());
+    daemon.answers().for_operator = Some(vec![of_528(OperatorAsk::UnderSpecifiedIssue)]);
+
+    // Execute
+    once_drawn(cx, "item-tab-work");
+    click(cx, "bar-start-work");
+    once_changed(cx, &daemon, 1);
+    let mut held = waiting_with(work_item(528, Step::PullRequest), "held_by_operator");
+    held.issue.actions = vec![IssueActionKind::Release];
+    serve_item(&daemon, held);
+    daemon.answers().for_operator = Some(vec![of_528(OperatorAsk::HeldPullRequest { hold: PullRequestHold::Operator, size: None })]);
+    once_drawn(cx, "bar-approve-work");
+    click(cx, "bar-approve-work");
+
+    // Assert
+    let expected = ["start_issue acme/egregore#528 triage", "change_issue Release acme/egregore#528"];
+    assert_eq!(once_changed(cx, &daemon, 2), expected);
+}
+
 /// Returns the issues of the page's prototype, each at another step.
 fn items_of_the_prototype(now: u64) -> Vec<WorkItem> {
     let ago = |minutes: u64| now - minutes * 60;
@@ -558,6 +618,13 @@ fn items_of_the_prototype(now: u64) -> Vec<WorkItem> {
         item.issue.title = Some(title.into());
         item.issue.conditions = conditions;
         item.issue.labels = vec!["bug".into(), "p1".into()];
+        item.issue.actions = match step {
+            Step::Queued => vec![IssueActionKind::Start, IssueActionKind::Hold, IssueActionKind::RemoveFromQueue],
+            Step::Merged => Vec::new(),
+            Step::Spec | Step::SpecReview | Step::Implementation | Step::PullRequest => {
+                vec![IssueActionKind::Pause, IssueActionKind::Hold]
+            }
+        };
         item
     };
     let session = |stage: &str, number: u64| WorkAgent {
@@ -637,6 +704,11 @@ fn items_of_the_prototype(now: u64) -> Vec<WorkItem> {
             "open_blockers",
             "blocked by #528",
             WaitsOn::Egregore,
+        )]),
+        sample(544, "Have agents run the mutation tests once before opening a pull request", Step::Queued, vec![condition(
+            "under_specified",
+            "issue triage found it under-specified",
+            WaitsOn::Operator,
         )]),
     ]
 }

@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "place": "none",
+  "title": "Add an issue to the queue",
+  "overlay": { "kind": "dialog", "at": "top", "offset": 0.1, "width": 620 },
+  "palette": [
+    { "title": "Add an issue to the queue", "command": "mod.open", "args": { "name": "add-issue" }, "group": "Issue", "words": "queue start" }
+  ]
+}

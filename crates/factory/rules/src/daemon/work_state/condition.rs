@@ -388,6 +388,7 @@ impl Condition {
             Self::FingerprintLive { .. } => "fingerprint_live",
             Self::BarredArchon { .. } => "barred_archon",
             Self::NoLiveAeon => "no_live_aeon",
+            Self::NotReady { stage: Stage::UnderSpecified } => "under_specified",
             Self::NotReady { .. } => "not_ready",
             Self::UntrustedReady { .. } => "untrusted_ready",
             Self::NoAgent { .. } => "no_agent",

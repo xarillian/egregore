@@ -1,4 +1,7 @@
-use egregore_client::{EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, NodeMembership, NodePlacement};
+use egregore_client::{
+    EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, IssueActionKind, IssueOutsideQueue, NodeMembership,
+    NodePlacement,
+};
 
 /// Returns an issue of `acme/egregore` at `step` with a title of its own.
 fn queued(number: u64, step: Step) -> WorkItem {
@@ -692,4 +695,230 @@ fn home_answer_appears(cx: &mut gpui::TestAppContext) {
     // Assert
     assert!(after_the_press, "the first press answers nothing");
     once_drawn(cx, "first-att-thr-2-0");
+}
+
+/// Returns a queued issue that waits for nothing, with the actions that the daemon takes on it.
+fn startable(number: u64) -> WorkItem {
+    let mut item = queued(number, Step::Queued);
+    item.issue.actions = vec![IssueActionKind::Start, IssueActionKind::Hold, IssueActionKind::RemoveFromQueue];
+    item
+}
+
+/// Returns an issue that its agent works on.
+fn at_work(number: u64) -> WorkItem {
+    let mut item = queued(number, Step::Implementation);
+    item.issue.actions = vec![IssueActionKind::Pause, IssueActionKind::Hold];
+    item
+}
+
+/// Returns `item` with one condition named `name` that waits on the operator.
+fn waiting_with(mut item: WorkItem, name: &str) -> WorkItem {
+    item.issue.conditions =
+        vec![WorkCondition { name: name.into(), reason: name.into(), waits_on: WaitsOn::Operator, until: None }];
+    item
+}
+
+#[test]
+fn a_row_holds_and_releases_its_issue_and_pauses_and_resumes_it() {
+    with_a_runtime_dir("home_holds_and_pauses");
+}
+
+#[gpui::test]
+fn home_holds_and_pauses(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_holds_and_pauses") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_home(cx, vec![at_work(528), startable(530)], Vec::new());
+
+    // Execute: each second press takes back what the row shows as done.
+    for (count, button) in [(1, "hold"), (2, "hold"), (3, "act"), (4, "act")] {
+        click(cx, &format!("queue-{button}-acme/egregore#528"));
+        once_changed(cx, &daemon, count);
+        after_reads(cx, &daemon, 2);
+        tick(cx);
+    }
+
+    // Assert
+    let expected = ["Hold", "Release", "Pause", "Resume"].map(|action| format!("change_issue {action} acme/egregore#528"));
+    assert_eq!(board_changes(&daemon), expected);
+    assert!(drawn(cx, "queue-menu-acme/egregore#528").is_none(), "nothing starts or removes an issue at work");
+}
+
+#[test]
+fn a_paused_issue_is_not_under_needs_you() {
+    with_a_runtime_dir("home_paused_is_quiet");
+}
+
+#[gpui::test]
+fn home_paused_is_quiet(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_paused_is_quiet") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_home(cx, vec![waiting_with(at_work(528), "paused_by_operator"), asking(at_work(530))], Vec::new());
+
+    // Execute
+    click(cx, "queue-tab-operator");
+
+    // Assert
+    once_gone(cx, ROW_528);
+    assert!(drawn(cx, ROW_530).is_some());
+}
+
+#[test]
+fn the_more_menu_starts_an_issue_past_the_slots_and_then_offers_only_its_removal() {
+    with_a_runtime_dir("home_skips_slots");
+}
+
+#[gpui::test]
+fn home_skips_slots(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_skips_slots") {
+        return;
+    }
+    // Setup
+    const MENU: &str = "queue-menu-acme/egregore#528";
+    let (_view, daemon, cx) = open_home(cx, vec![startable(528)], Vec::new());
+
+    // Execute
+    click(cx, MENU);
+    let options = ["start", "start-skip-triage", "start-skip-slots", "start-skip-both", "remove"]
+        .map(|option| once_drawn(cx, &format!("{MENU}-{option}")).top());
+    click(cx, &format!("{MENU}-start-skip-slots"));
+    once_gone(cx, &format!("{MENU}-menu"));
+    once_gone(cx, "queue-act-acme/egregore#528");
+    click(cx, MENU);
+
+    // Assert
+    assert!(options.is_sorted(), "{options:?}");
+    once_drawn(cx, &format!("{MENU}-remove"));
+    assert!(drawn(cx, &format!("{MENU}-start")).is_none());
+    assert_eq!(board_changes(&daemon), ["start_issue acme/egregore#528 slots"]);
+}
+
+#[test]
+fn the_dialog_finds_and_adds_an_issue_and_its_row_removes_it_again() {
+    with_a_runtime_dir("home_adds_and_removes");
+}
+
+#[gpui::test]
+fn home_adds_and_removes(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_adds_and_removes") {
+        return;
+    }
+    // Setup
+    let (view, daemon, cx) = open_home(cx, vec![startable(528)], Vec::new());
+    let outside = |number: u64, title: &str| IssueOutsideQueue {
+        id: format!("acme/egregore#{number}"),
+        project: "acme/egregore".into(),
+        issue: format!("#{number}"),
+        title: title.into(),
+        is_removed: false,
+    };
+    daemon.answers().issue_control.outside = vec![outside(391, "Read the vault"), outside(433, "Load an Obsidian vault"), outside(434, "Link an Obsidian vault")];
+
+    // Execute: the second of the two that match.
+    click(cx, "queue-add");
+    once_drawn(cx, "add-acme/egregore#391");
+    cx.simulate_input("obsidian");
+    once_gone(cx, "add-acme/egregore#391");
+    once_drawn(cx, "add-acme/egregore#434");
+    cx.simulate_keystrokes("down enter");
+
+    // Assert: the dialog stays open, and no longer lists the issue.
+    once_drawn(cx, "queue-row-acme/egregore#434");
+    once_gone(cx, "add-acme/egregore#434");
+    assert!(drawn(cx, "add-acme/egregore#433").is_some());
+    cx.simulate_input(" none");
+    once_drawn(cx, "add-empty");
+    cx.simulate_keystrokes("escape");
+    once_gone(cx, "add-issue");
+    assert_eq!(open_overlays(&view, cx), Vec::<String>::new());
+
+    // Execute and assert: the removal.
+    click(cx, "queue-title-acme/egregore#434");
+    click(cx, "queue-remove-acme/egregore#434");
+    once_gone(cx, "queue-row-acme/egregore#434");
+    assert!(drawn(cx, ROW_528).is_some());
+    assert_eq!(board_changes(&daemon), ["change_issue AddToQueue acme/egregore#434", "change_issue RemoveFromQueue acme/egregore#434"]);
+}
+
+#[test]
+fn the_command_palette_opens_the_dialog_that_adds_an_issue() {
+    with_a_runtime_dir("palette_adds_issue");
+}
+
+#[gpui::test]
+fn palette_adds_issue(cx: &mut gpui::TestAppContext) {
+    if !running_alone("palette_adds_issue") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_home(cx, Vec::new(), Vec::new());
+    script(&view, cx, "app.palette", serde_json::json!({}));
+    once_drawn(cx, "palette-rows");
+
+    // Execute
+    cx.simulate_input("add an issue");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    once_drawn(cx, "add-issue");
+}
+
+#[test]
+fn an_open_row_approves_an_own_hold_and_starts_an_under_specified_issue_anyway() {
+    with_a_runtime_dir("home_row_answers");
+}
+
+#[gpui::test]
+fn home_row_answers(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_row_answers") {
+        return;
+    }
+    // Setup
+    let mut held = waiting_with(queued(528, Step::PullRequest), "held_by_operator");
+    held.issue.actions = vec![IssueActionKind::Release];
+    let (_view, daemon, cx) = open_home(cx, vec![held, waiting_with(startable(530), "under_specified")], Vec::new());
+
+    // Execute
+    click(cx, "queue-title-acme/egregore#528");
+    once_drawn(cx, "queue-approve-acme/egregore#528");
+    let hold = ["528", "530"].map(|number| drawn(cx, &format!("queue-hold-acme/egregore#{number}")));
+    click(cx, "queue-approve-acme/egregore#528");
+    once_changed(cx, &daemon, 1);
+    click(cx, "queue-title-acme/egregore#530");
+    click(cx, "queue-start-acme/egregore#530");
+
+    // Assert
+    let expected = ["change_issue Release acme/egregore#528", "start_issue acme/egregore#530 triage"];
+    assert_eq!(once_changed(cx, &daemon, 2), expected);
+    assert_eq!(hold, [None, None]);
+}
+
+#[test]
+fn without_a_daemon_the_buttons_of_an_issue_do_nothing() {
+    with_a_runtime_dir("home_acts_no_daemon");
+}
+
+#[gpui::test]
+fn home_acts_no_daemon(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_acts_no_daemon") {
+        return;
+    }
+    // Setup
+    let (_view, mut daemon, cx) = open_home(cx, vec![startable(528)], Vec::new());
+    daemon.stop();
+    once_drawn(cx, "home-error");
+
+    // Execute
+    click(cx, "queue-act-acme/egregore#528");
+    daemon.start();
+    once_gone(cx, "home-error");
+
+    // Assert
+    after_reads(cx, &daemon, 1);
+    assert_eq!(board_changes(&daemon), Vec::<serde_json::Value>::new());
+    assert_eq!(crate::mods::shared("notice"), None);
 }

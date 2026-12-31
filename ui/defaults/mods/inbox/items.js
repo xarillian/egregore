@@ -81,6 +81,7 @@ export function countOf(threads, held, work) {
 const HOLDS = {
   review_triage: "Review triage held this change for you. CI passes.",
   awaits_reapproval: "egregore updated this change after you approved it, so it needs your approval again. CI passes.",
+  operator: "You held this change for review. CI passes.",
 };
 const UNDER_SPECIFIED = "Issue triage marked this issue under-specified, so no agent started on it.";
 

@@ -11,10 +11,12 @@ use std::path::Path;
 
 /// The files of one mod that another mod uses too, as source, target, and files. A mod can only import from its own
 /// folder.
-const SHARED_FILES: [(&str, &str, &[&str]); 5] = [
+const SHARED_FILES: [(&str, &str, &[&str]); 7] = [
     ("inbox", "item", THREAD_FILES),
     ("inbox", "home", THREAD_FILES),
-    ("item", "home", &["drawing.js", "work.js"]),
+    ("item", "home", &["acts.js", "drawing.js", "work.js"]),
+    ("home", "item", &["menus.js"]),
+    ("home", "add-issue", &["keys.js"]),
     ("sheet-pane", "home", &["banner.js"]),
     ("config", "archons", CONFIG_FILES),
 ];
