@@ -69,8 +69,9 @@ enum Motion {
         /// The first frame of the slide, so that the first layout of an item costs no movement.
         start: Option<Instant>,
     },
-    /// The area follows a gesture.
+    /// The area follows a gesture that began at the place `from`.
     Gesture {
+        from: f64,
         direction: Direction,
         last: Instant,
     },
@@ -281,8 +282,9 @@ impl Position {
                 let drawn = (self.drawn + items).clamp(0.0, place(self.last));
                 // A gesture past an end moves nothing, so it must not count as a movement.
                 if drawn != self.drawn || self.is_moving() {
+                    let from = if let Motion::Gesture { from, .. } = self.motion { from } else { self.drawn };
                     self.drawn = drawn;
-                    self.motion = Motion::Gesture { direction, last: now };
+                    self.motion = Motion::Gesture { from, direction, last: now };
                 }
             }
             MotionPreference::Reduced => self.pull_still(items, direction, now),
@@ -318,15 +320,22 @@ impl Position {
 
     /// Ends a gesture whose fingers have left the touchpad. Its momentum can follow.
     pub(super) fn lift(&mut self, now: Instant) {
-        let Motion::Gesture { direction, .. } = self.motion else { return };
-        let began_on = self.to;
-        self.release();
-        let flick = (self.to == began_on).then_some(direction);
+        // The momentum of a swipe that was pulled back goes against the way it went, and must not go on to the item on
+        // the other side.
+        let flick = match self.motion {
+            Motion::Gesture { from, .. } => {
+                let (began_on, went) = (self.to, direction_of(self.drawn - from));
+                self.release();
+                (self.to == began_on).then_some(went)
+            }
+            Motion::StillGesture { pulled, .. } => pulled.map(direction_of),
+            Motion::Rest | Motion::Slide { .. } => return,
+        };
         self.momentum = Some(Momentum { flick, last: now });
     }
 
     /// Ends a gesture: slides on in its last direction if enough of the next item shows, or else back.
-    pub(super) fn release(&mut self) {
+    fn release(&mut self) {
         let Motion::Gesture { direction, .. } = self.motion else { return };
         let (above, below) = self.shown();
         let to = match direction {
@@ -378,7 +387,7 @@ impl Position {
         let shift = place(to) - place(before);
         self.to = to;
         self.drawn += shift;
-        if let Motion::Slide { from, .. } = &mut self.motion {
+        if let Motion::Slide { from, .. } | Motion::Gesture { from, .. } = &mut self.motion {
             *from += shift;
         }
     }
@@ -540,6 +549,37 @@ mod tests {
 
             // Assert
             prop_assert!(position.to().abs_diff(start) <= 1, "{position:?}");
+        }
+
+        #[test]
+        fn a_swipe_that_is_pulled_back_never_goes_to_the_item_on_the_other_side(
+            start in 1..7usize,
+            out in 0.01..0.9f64,
+            kept in 0.05..1.0f64,
+            momentum in prop::collection::vec((0.0..1.0f64, 0..149u64), 0..40),
+            direction in direction(),
+            preference in prop_oneof![Just(MotionPreference::Full), Just(MotionPreference::Reduced)],
+        ) {
+            // Setup
+            let (mut position, mut now) = (Position::new(8), Instant::now());
+            position.rest_on(start);
+            position.prefer(preference);
+            let sign = if direction == Direction::Next { 1.0 } else { -1.0 };
+
+            // Execute
+            position.begin();
+            position.pull(sign * out, now);
+            position.pull(-sign * out * (1.0 - kept), now);
+            position.lift(now);
+            for (items, ms) in momentum {
+                now += Duration::from_millis(ms);
+                apply(&mut position, Input::Pull(-sign * items), &mut now);
+            }
+            let_rest(&mut position, &mut now);
+
+            // Assert
+            let went = place(position.to()) - place(start);
+            prop_assert!(went == 0.0 || went == sign, "{position:?}");
         }
 
         #[test]

@@ -27,6 +27,7 @@ const HISTORY = "history";
 const FEED = "inbox-feed";
 // Where the `undo` mod tells which thread it took a reminder off.
 const REMINDER_UNDONE = "inbox.reminder_undone";
+// As `GESTURE_END` of the `SnapScroll` that holds the feed, so that both take the same events as one gesture.
 const GESTURE_ENDS = 150;
 const TICK = 250;
 const MERGED_ROWS = 14;
