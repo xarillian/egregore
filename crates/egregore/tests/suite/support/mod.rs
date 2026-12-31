@@ -4,6 +4,7 @@
 
 pub(crate) mod betterleaks;
 pub(crate) mod factory;
+pub(crate) mod window;
 
 use std::env;
 use std::ffi::OsString;

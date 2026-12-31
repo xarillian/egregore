@@ -5,9 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use egregore_contracts::window::WINDOW_ENV;
 use egregore_test_support::temp_socket_dir;
 
 use crate::isolated;
+use crate::support::window::open_window;
 use crate::support::write_stand_in;
 
 const FAKE_HC: &str = r#"case "$1 $5" in
@@ -47,6 +49,7 @@ impl ArchonHome {
         write_stand_in(&bin.join("hc"), FAKE_HC)?;
         let mut command = isolated::egregore(&self.0);
         command.args(args).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).current_dir(&self.0);
+        command.env(WINDOW_ENV, open_window(&self.0)?);
         Ok(command)
     }
 }
@@ -69,7 +72,7 @@ fn a_daemon_does_not_start_with_a_duplicate_archon_or_an_unapproved_grant_and_na
         home.write(file, text)?;
 
         // Execute
-        let started = home.egregore(&["daemon", "run", "--once"])?;
+        let started = home.egregore(&["daemon", "serve", "--once"])?;
 
         // Assert
         let said = String::from_utf8_lossy(&started.stderr);

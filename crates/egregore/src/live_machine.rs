@@ -1,7 +1,6 @@
 //! What a running daemon builds from its machine config, replaced as a whole when the config changes between passes.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egregore_contracts::window::window_socket;
@@ -15,17 +14,15 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, PolledProject};
-use egregore_interface::Update;
 use egregore_swarm_runtime::agent_limits::agent_limits_context;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
-use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
+use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 use tokio::sync::watch;
 
 use crate::credentials::{LocalCredentials, secret};
 use crate::held_secrets::HeldSecrets;
-use crate::interface::mode_choice;
 use crate::needed_secrets::{SecretNeed, needed_secrets, project_needs, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
@@ -75,7 +72,6 @@ pub(crate) struct MachineBuilder {
     pub(crate) config_path: Option<PathBuf>,
     /// The sandbox host before `[sandbox] read_only` applies.
     pub(crate) sandbox: SandboxHost,
-    pub(crate) aeon_place: AeonPlace,
     pub(crate) board_sockets: BoardSockets,
     pub(crate) own_egregore: PathBuf,
 }
@@ -85,7 +81,6 @@ impl MachineBuilder {
         let sandbox = self.sandbox.with_machine_config(config);
         let limits = agent_limits_context(&sandbox, None)?;
         let herdr = build_herdr_launcher(config, self.config_path.as_deref(), limits)?
-            .with_aeon_place(self.aeon_place)
             .with_board_sockets(self.board_sockets.clone())
             .with_sandbox(Sandbox::new(sandbox))
             .with_window(window_socket())
@@ -239,11 +234,9 @@ pub(crate) struct LiveMachine {
     /// sockets that serve those commands.
     pub(crate) issue_config: Live<DaemonConfig>,
     pub(crate) bridge: Live<Option<OperatorBridge>>,
-    /// The config whose slots tell the interface when an agent can next start.
+    /// The config whose slots tell the window when an agent can next start.
     pub(crate) slots: Live<DaemonConfig>,
     pub(crate) strata: LiveStrata,
-    /// The interface's update channel, when one runs.
-    pub(crate) interface: Option<Sender<Update>>,
 }
 
 impl LiveMachine {
@@ -273,10 +266,6 @@ impl LiveMachine {
         self.issue_config.replace(config.clone());
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
         self.slots.replace(config.clone());
-        if let Some(interface) = &self.interface {
-            // An interface that already closed has nothing left to redraw.
-            drop(interface.send(Update::Mode(mode_choice(config))));
-        }
         if self.builder.sandbox.systemd_run.is_some() {
             warnings.extend(relimit(config));
         }
@@ -350,7 +339,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::slice;
     use std::sync::Arc;
-    use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
     use egregore_factory_rules::config::ProjectConfig;
@@ -363,8 +351,7 @@ mod tests {
     };
     use egregore_factory_rules::secrets::Secret;
     use egregore_factory_rules::strata::StrataModel;
-    use egregore_interface::{ModeChoice, Update};
-    use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
+    use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
     use egregore_swarm_runtime::sandbox::SandboxHost;
     use egregore_swarm_runtime::secrets::{Keyring, SecretTools};
     use egregore_swarm_runtime::strata::{StrataEntries as _, StrataServer};
@@ -389,7 +376,6 @@ mod tests {
     struct Fixture {
         dir: PathBuf,
         live: LiveMachine,
-        updates: Receiver<Update>,
     }
 
     impl Fixture {
@@ -400,13 +386,11 @@ mod tests {
             let builder = MachineBuilder {
                 config_path: None,
                 sandbox: sandbox_host(&dir),
-                aeon_place: AeonPlace::OwnTab,
                 board_sockets: BoardSockets::new(|_| Ok(PathBuf::from("/nonexistent/board.sock"))),
                 own_egregore: dir.join("egregore"),
             };
             let machine = Live::new(builder.build(&config).expect("machine"));
             let server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
-            let (interface, updates) = mpsc::channel();
             let live = LiveMachine {
                 builder,
                 scope: ProjectScope::All,
@@ -418,9 +402,8 @@ mod tests {
                 slots: Live::new(config),
                 secrets: Arc::new(no_secrets(&dir)),
                 needs: Live::new(Vec::new()),
-                interface: Some(interface),
             };
-            Self { dir, live, updates }
+            Self { dir, live }
         }
 
         /// Records that egregore started a server for `served`, the part of a `local/<served>` model after the slash.
@@ -513,11 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
+    fn an_applied_config_replaces_every_live_value() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed = "cpu_share = 0.05\n[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n\
-                       [sandbox]\nread_only = [\"kept.lock\"]\n";
+        let changed = "cpu_share = 0.05\n[notify.herdr]\n[sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);
@@ -530,7 +512,6 @@ mod tests {
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
         assert!(format!("{:?}", machine.herdr).contains("CpuShare(0.05)"), "new launches follow cpu_share");
         assert!(fixture.live.bridge.current().is_some());
-        assert_eq!(fixture.updates.try_recv(), Ok(Update::Mode(ModeChoice::Night)));
     }
 
     #[test]
@@ -553,7 +534,6 @@ mod tests {
         assert_eq!(*fixture.live.slots.current(), parsed(&strata("old", 1)));
         assert_eq!(*fixture.live.issue_config.current(), parsed(&strata("old", 1)));
         assert_eq!(fixture.tended(), [entry("old", 1)]);
-        assert!(fixture.updates.try_recv().is_err());
     }
 
     #[test]

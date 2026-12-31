@@ -8,19 +8,17 @@ tags: [egregore/daemon]
 
 ## What bare `egregore` does
 
-| Where it runs | What it does |
-|---|---|
-| A plain console, or a terminal in Herdr, with no window open | Opens the window, which shows [[#Home page\|Home]] and runs the [[Daemon interface]] in a tab behind it |
-| A plain console, or a terminal in Herdr, with the window open | Raises the window and shows the interface in it |
-| A terminal of the window | Runs the interface in that terminal |
-| A machine without `egregore-ui` | Runs the interface in a Herdr terminal, and prints how to install the window |
-| No desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` | Runs the interface in a Herdr terminal |
+`egregore` opens the window on [[#Home page\|Home]], which shows the [[Aeon|aeon]]'s session, and starts the paused daemon behind it. When the window is open and its daemon runs, `egregore` only raises the window. `egregore daemon run` does the same with a daemon that polls.
 
-It looks for `egregore-ui` beside its own executable, then on `PATH`. The window's `interface.start` command puts the interface to the left of a running aeon's pane. Without one, the interface gets a tab in the space made for the directory `egregore` started in, or a new space. The pane closes when the interface ends.
+The window and the daemon run together or not at all. `egregore` starts neither, says why, and exits non-zero in these cases:
 
-Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. `egregore` passes `focus: false` to `interface.start` only when it opened the window. The daemon places the aeon with `beside`, and picks the pane that `[interface] show` names with `select: false`, so neither call changes the shown tab. Without a page called Home, the window shows its last tab.
+- `egregore-ui` is neither beside its own executable nor on `PATH`.
+- There is no desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`.
+- The machine config has no `[aeon]` table, or a project does not load.
 
-While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
+The window's `daemon.start` command runs the daemon in a terminal labelled `egregore.role=daemon`. No pane shows that terminal, and `egregore daemon log` prints what it says. The terminal carries the space made for the directory `egregore` started in, else the shown space or the first one, and the agents that the daemon starts appear in that space. `egregore` waits until the daemon answers. When the daemon ends first, `egregore` prints the last line that it wrote. A daemon that waits for an unlocked password manager for longer than a minute goes on starting after `egregore` exits.
+
+Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. Without a page called Home, the window shows its last tab.
 
 ## Sidebar
 
@@ -50,12 +48,10 @@ A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's ho
 
 The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.
 
-- **Lifetime.** A looping daemon in a terminal of the window keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
-- **Unlocking.** The window answers the connection with `{"ok":true,"unlocks":true}`. An earlier version leaves out `unlocks`, and the daemon then asks about a password manager in the terminal ([[Secrets#Unlocking in the window]]).
-- **Images.** The window draws no Kitty images, so the interface paints its composition in cell backgrounds there.
+- **Lifetime.** The daemon keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
 - **Commands.** `egregore-ui do` and `egregore-ui ls` in such a terminal go to the window that started it, unless `EGREGORE_UI_HOME` names another.
 
-A daemon in a terminal without `EGREGORE_WINDOW`, or in one that outlived its window, runs on its own.
+A daemon without `EGREGORE_WINDOW`, or whose window has closed, does not start.
 
 ## The Config page
 
@@ -189,7 +185,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 - **Count.** The red number in the sidebar counts the threads with an open attachment, and the pull requests and issues. A thread that is only to be read is listed and not counted.
 - **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits, a held pull request's included, or a newer pin or dismissal of a pull request or an issue. On a pull request or an issue, `y` presses its first button, and `n`, `t`, and the digits do nothing.
 - **Mentions.** `@` at the start of a word in the reply field opens a list of the aeon (when the [[Machine config]] turns it on), the agents that run, and the archons. More letters narrow it by name or by what the agent works on. The arrow keys move through it, **Enter** and **Tab** write the picked name, and **Escape** closes it. The page marks each mention in the operator's replies. When the typed name is work that no agent in the list does, no row is picked, so **Enter** sends the reply as typed. The field for the reason of a refusal has no list. See [[Divining bridges#Mentions]].
-- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
+- **Engagement.** The page records the events of the [[divining#Attention log]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
 A thread about an issue links the issue numbers in its text to the issues of its project. A thread about a pull request, or one whose [[divining#What a thread is about|reference]] has no kind, links only the issues with a `unique_key`, because on GitLab the number can also be that of a pull request. A link to an issue that `work()` lists opens [[#The page of one issue]]. Any other link opens the forge.
@@ -262,7 +258,6 @@ The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share on
 
 ## See also
 
-- [[Daemon interface]]
 - [[Herdr]]
 - [[run]]
 - [[Workspace and distribution]]

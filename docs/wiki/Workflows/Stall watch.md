@@ -127,7 +127,7 @@ Every other notice is a new limit and cools the harness down. This includes a no
 
 Ending a cooldown does not wake the paused agents. The stall watch still leaves each one alone until the reset time on its screen.
 
-The [[Daemon interface#Usage limits|daemon interface]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
+The sidebar of the [[Desktop window#Sidebar|window]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
 
 The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state, its foreground command, and its transcript.
 

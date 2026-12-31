@@ -849,10 +849,11 @@ The main ones:
   skip settled tabs).
 - Each start of the window shows the page called Home: the tab that has it, else a new one. The restored tabs stay
   behind it. Without a page of that name, the window shows its last tab.
-- egregore's interface: `interface.start {argv, folder, beside?, focus?}` runs `argv` by itself (its pane closes when it ends) to the left of
-  the pane showing the terminal `beside`, else in the space made for `folder`, or in a new one. A bare `egregore` calls it.
-- New spaces and tabs are shown at once. `focus: false` on `space.new`,
-  `tab.new` or `interface.start` keeps the shown space and the target space's selected tab (with no
+- egregore's daemon: `daemon.start {argv, folder}` runs `argv` in `folder`, in a terminal that no pane shows, and
+  returns `{terminal}`. While a daemon runs, it returns that daemon's terminal and starts nothing. A bare `egregore`
+  calls it.
+- New spaces and tabs are shown at once. `focus: false` on `space.new`
+  or `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new

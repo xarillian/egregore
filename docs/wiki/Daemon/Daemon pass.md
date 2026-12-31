@@ -22,7 +22,7 @@ When every harness that has slots in the current schedule window is cooling down
 
 The daemon logs one line when it stops and one when it starts again, and the first pass follows at once. Until then it runs no pass, so merges, branch updates, worktree cleanup, and aeon watch prompts wait too. During the stop the daemon still lists the terminals at every poll step. It holds the sleep inhibitor, as `keep_awake` decides, while any agent works, including one that resumes by itself, and it keeps the activity marks current, so the [[Stall watch|stall watch]] does not count the stop as quiet time for an agent that worked through it. A slot that frees does not end the stop.
 
-This usage-limit stop is separate from the operator's Pause and Stop. The ledger's polling state does not change, and a pause set before or during a stop stays in force after the limit resets. Resuming with Play in the [[Desktop window]], with `r` in the [[Daemon interface]], or with `egregore daemon run` runs one pass at once, and so does a question, reply, or verdict on the board. If no agent can start after that pass, the daemon stops again. A change to the machine config also waits for that pass, so resume to apply new slots during a stop.
+This usage-limit stop is separate from the operator's Pause and Stop. The ledger's polling state does not change, and a pause set before or during a stop stays in force after the limit resets. Resuming with Play in the [[Desktop window]] or with `egregore daemon run` runs one pass at once, and so does a question, reply, or verdict on the board. If no agent can start after that pass, the daemon stops again. A change to the machine config also waits for that pass, so resume to apply new slots during a stop.
 
 ## While polling is paused
 

@@ -111,20 +111,15 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
 
-/// What a new space or tab runs.
-enum Program {
-    /// In a shell that stays when it ends. With no argv, the shell alone.
-    InShell { argv: Option<Vec<String>>, task: Option<String> },
-    /// By itself, so its pane closes when it ends.
-    Alone(Vec<String>),
+/// What a new space or tab runs in a shell that stays when it ends. Without argv, it is the shell alone.
+struct Program {
+    argv: Option<Vec<String>>,
+    task: Option<String>,
 }
 
 impl Program {
     fn argv(self, on: Option<&str>) -> Option<Vec<String>> {
-        match self {
-            Self::InShell { argv, task } => AppWindow::agent_argv(argv, task.as_deref(), on),
-            Self::Alone(argv) => Some(argv),
-        }
+        AppWindow::agent_argv(self.argv, self.task.as_deref(), on)
     }
 }
 
@@ -3015,7 +3010,8 @@ impl AppWindow {
     /// Keeps the model true to core, on every listing: drops panes whose terminal
     /// is gone (ended while hidden, or while the app was closed) and places
     /// terminals labeled `herdr.space` that aren't shown (started by an
-    /// agent, a script, or before a restart). Returns whether anything changed.
+    /// agent, a script, or before a restart), except egregore's daemon, which has no pane. Returns whether anything
+    /// changed.
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // No fresh shells while quitting: the next start brings them back.
         if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3044,6 +3040,7 @@ impl AppWindow {
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
                 || self.closing_terminals.contains_key(addr)
+                || runs_daemon(record)
             {
                 continue;
             }
@@ -3457,30 +3454,39 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
-    /// Runs egregore's interface to the left of the pane showing terminal `beside`. Without one, uses the space on this
-    /// computer made for `folder`, or a new one.
-    fn start_interface(
-        &mut self,
-        argv: Vec<String>,
-        folder: String,
-        beside: Option<&str>,
-        selection: TabSelection,
-        window: &Window,
-    ) -> Result<Value, String> {
-        if let Some(neighbour) = beside.and_then(|terminal| self.model.pane_of(terminal)) {
-            let started = self.split(Some(neighbour.clone()), Axis::Row, Some(argv), Some(folder), window)?;
-            if let Some(pane) = Self::arg(&started, "pane") {
-                self.model.swap_panes(pane, &neighbour)?;
-                self.focus_model_pane(pane, selection);
+    /// Runs egregore's daemon (argv) in a terminal that no pane shows, and returns that terminal, or the one of the
+    /// daemon that runs already. Its space is the one on this computer made for `folder`, else the shown one or the
+    /// first. The agents that the daemon starts appear there.
+    fn start_daemon(&mut self, argv: Vec<String>, folder: String, window: &Window) -> Result<Value, String> {
+        self.require_document(None)?;
+        let (running, ended): (Vec<_>, Vec<_>) = self
+            .live
+            .iter()
+            .filter(|(_, record)| runs_daemon(record))
+            .partition(|(_, record)| record["state"] == "live");
+        if let Some((address, _)) = running.first() {
+            return Ok(json!({ "terminal": address }));
+        }
+        let ended: Vec<String> = ended.into_iter().map(|(address, _)| address.clone()).collect();
+        let local = || self.model.spaces.iter().filter(|space| space.machine.is_none());
+        let space = local()
+            .find(|space| space.folder == folder)
+            .or_else(|| self.model.active_space().filter(|space| space.machine.is_none()))
+            .or_else(|| local().next())
+            .ok_or("no space on this computer yet: make one first (space.new)")?;
+        let labels = json!({ "egregore.role": DAEMON, "herdr.space": space.id });
+        let display = crate::terminal::initial_display(window);
+        let terminal = self
+            .core
+            .run(argv, Some(folder), labels, None, None, display)
+            .map_err(|e| format!("cannot start the daemon: {e:#}"))?;
+        // Each start leaves the terminal of the daemon before it, which holds what that daemon printed last.
+        for address in ended {
+            if let Err(e) = self.core.call("terminal.kill", json!({ "terminal": address })) {
+                tracing::warn!("cannot remove the terminal of an ended daemon: {e:#}");
             }
-            return Ok(started);
         }
-        let program = Program::Alone(argv);
-        let space = self.model.spaces.iter().find(|s| s.machine.is_none() && s.folder == folder).map(|s| s.id.clone());
-        match space {
-            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, selection, window),
-            None => self.new_space("", Some(folder), Some("egregore"), program, None, selection, window),
-        }
+        Ok(json!({ "terminal": terminal }))
     }
 
     fn focus_model_pane(&mut self, pane: &str, selection: TabSelection) {
@@ -4196,23 +4202,20 @@ impl AppWindow {
                     name,
                     Self::owned(a, "folder"),
                     Self::arg(a, "tab"),
-                    Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
+                    Program { argv: Self::argv(a), task: Self::owned(a, "task") },
                     Self::owned(a, "machine").filter(|m| !m.is_empty()),
                     selection,
                     window,
                 );
                 self.answer(r);
             }
-            "interface.start" => {
+            "daemon.start" => {
                 let (Some(argv), Some(folder)) =
                     (Self::argv(a).filter(|argv| !argv.is_empty()), Self::owned(a, "folder"))
                 else {
-                    return self.fail("interface.start needs argv and folder");
+                    return self.fail("daemon.start needs argv and folder");
                 };
-                let Some(selection) = Self::tab_selection(a, "focus") else {
-                    return self.fail("interface.start focus is true or false");
-                };
-                let r = self.start_interface(argv, folder, Self::arg(a, "beside"), selection, window);
+                let r = self.start_daemon(argv, folder, window);
                 self.answer(r);
             }
             "space.close" => {
@@ -4299,7 +4302,7 @@ impl AppWindow {
                             "",
                             Self::owned(a, "folder"),
                             Some(name),
-                            Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
+                            Program { argv: Self::argv(a), task: Self::owned(a, "task") },
                             None,
                             selection,
                             window,
@@ -4308,7 +4311,7 @@ impl AppWindow {
                         Self::owned(a, "space"),
                         name,
                         Self::owned(a, "folder"),
-                        Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
+                        Program { argv: Self::argv(a), task: Self::owned(a, "task") },
                         selection,
                         window,
                     ),
@@ -4540,7 +4543,7 @@ impl AppWindow {
                             None,
                             &name,
                             Self::owned(a, "folder"),
-                            Program::InShell { argv, task: None },
+                            Program { argv, task: None },
                             TabSelection::Select,
                             window,
                         )
@@ -7300,6 +7303,13 @@ fn kill_targets(
         }
     }
     doomed
+}
+
+/// The `egregore.role` of the terminal that runs egregore's daemon.
+const DAEMON: &str = "daemon";
+
+fn runs_daemon(record: &Value) -> bool {
+    record.pointer("/labels/egregore.role").and_then(Value::as_str) == Some(DAEMON)
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
@@ -11157,7 +11167,7 @@ export default class Probe extends View {
     }
 
     include!("window/drag_tests.rs");
-    include!("window/interface_tests.rs");
+    include!("window/start_tests.rs");
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");

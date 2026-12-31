@@ -1,9 +1,9 @@
-//! Runs `egregore run --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
+//! Runs `egregore daemon serve --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
 
 use crate::isolated;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -46,8 +46,9 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     let ledger_path = dir.0.join("ledger.db");
     let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)
+        .expect("window")
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(&ledger_path)
@@ -65,7 +66,12 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     assert!(log.contains("list terminals   fault: Configuration error: `hc ls --json` failed"), "{log}");
 }
 
-/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `queue` after its tables,
+/// Returns whether the daemon logged a pass, which lists terminals first.
+fn has_passed(state_dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_to_string(state_dir.join("egregore/daemon.log"))?.contains("list terminals"))
+}
+
+/// Runs `egregore daemon serve --once` over one GitLab project `acme/billing` whose manifest holds `queue` after its tables,
 /// returning stderr and whether the daemon logged a pass.
 fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
     let dir = ScratchDir::new()?;
@@ -83,8 +89,8 @@ fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
     write_executable(&bin_dir.join("hc"), "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
     let state_dir = dir.0.join("state");
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)?
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))
@@ -95,7 +101,7 @@ fn run_billing(queue: &str) -> io::Result<(bool, String, bool)> {
         .stdin(Stdio::null())
         .output()?;
 
-    let passed = state_dir.join("egregore/daemon.log").exists();
+    let passed = has_passed(&state_dir)?;
     Ok((output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned(), passed))
 }
 
@@ -104,7 +110,7 @@ fn run_once_refuses_a_project_without_a_queue_section_before_any_pass() {
     let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
 
     assert!(!succeeded);
-    assert!(stderr.contains("egregore daemon run starts no project while any manifest lacks [queue]"), "{stderr}");
+    assert!(stderr.contains("egregore starts no project while any manifest lacks [queue]"), "{stderr}");
     assert!(stderr.contains("acme/billing: "), "{stderr}");
     assert!(!passed, "the daemon logs no pass");
 }
@@ -132,8 +138,9 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
         .expect("write config");
     let state_dir = dir.0.join("state");
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)
+        .expect("window")
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))
@@ -150,5 +157,5 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("acme/billing: tracker.maintainer is required"), "{stderr}");
-    assert!(!state_dir.join("egregore/daemon.log").exists(), "the daemon logs no pass");
+    assert!(!has_passed(&state_dir).expect("daemon.log"), "the daemon logs no pass");
 }

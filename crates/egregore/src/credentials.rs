@@ -17,13 +17,12 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::{Credential, PasswordManager, Secret, SecretsFile};
 use egregore_swarm_runtime::secrets::broker::{self, Issuer};
 use egregore_swarm_runtime::secrets::{
-    LockedManager, SecretTools, WhyUnread, from_environment, look_up_together, read_secrets_file, secrets_file_path,
+    SecretTools, WhyUnread, from_environment, look_up_together, read_secrets_file, secrets_file_path,
 };
 
 use crate::github_token::require_github_token;
 use crate::held_secrets::HeldSecrets;
 use crate::live_machine::Live;
-use crate::needed_secrets::SecretNeed;
 
 /// The secrets of this process, the daemon. Only the daemon sets it.
 static HELD: OnceLock<Arc<HeldSecrets>> = OnceLock::new();
@@ -43,21 +42,6 @@ pub(crate) fn hold_secrets() -> Result<Arc<HeldSecrets>> {
 /// Returns the revision of the daemon's keys, which grows with every change. Outside the daemon, no key changes.
 pub(crate) fn keys_revision() -> u64 {
     HELD.get().map_or(0, |held| held.revision())
-}
-
-/// Returns the question that asks the operator to unlock `locked`, with a line for each of `needs` it holds a secret
-/// for.
-pub(crate) fn unlock_question(locked: &LockedManager, needs: &[SecretNeed]) -> String {
-    let manager = locked.manager;
-    let lines: String = needs
-        .iter()
-        .filter(|need| locked.secrets.contains(&need.secret))
-        .map(|SecretNeed { secret, reason, without, .. }| format!("  {secret}: {reason}. Without it, {without}.\n"))
-        .collect();
-    format!(
-        "{manager} holds secrets that egregore needs now:\n{lines}Type y and press Enter to unlock {manager}, or press Enter \
-         to skip it:"
-    )
 }
 
 /// Returns `secret`: the environment first, then what the daemon holds or the secrets file, then the keyring.
@@ -368,12 +352,10 @@ fn no_github_app() -> Error {
 mod tests {
     use egregore_factory_rules::daemon::{DaemonConfig, Identity};
     use egregore_factory_rules::error::Error;
-    use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::{Credential, PasswordManager, Secret};
-    use egregore_swarm_runtime::secrets::{LockedManager, WhyUnread};
+    use egregore_swarm_runtime::secrets::WhyUnread;
 
-    use super::{LocalCredentials, explain_unread, served_or_local, served_or_own, unlock_question};
-    use crate::needed_secrets::{SecretNeed, Without};
+    use super::{LocalCredentials, explain_unread, served_or_local, served_or_own};
 
     #[test]
     fn only_the_servitor_needs_the_key_of_the_github_app() {
@@ -400,35 +382,6 @@ mod tests {
 
         // Assert
         assert_eq!(issued.expect_err("no app").to_string(), super::no_github_app().to_string());
-    }
-
-    #[test]
-    fn the_question_names_what_needs_the_secrets_what_fails_without_them_and_that_enter_skips() {
-        // Setup
-        let need = |secret, repo, why, without| SecretNeed {
-            secret,
-            project: RepoId::parse(repo).expect("repo"),
-            reason: format!("{repo} {why}"),
-            without,
-        };
-        let needs = [
-            need(Secret::ForgejoToken, "xarillian/island-survival", "is on Forgejo", Without::NoAgents),
-            need(Secret::LinearApiKey, "acme/widgets", "files snags in Linear", Without::NoSnags),
-            need(Secret::TypesafeApiKey, "acme/widgets", "triages with Jev", Without::NoTriage),
-        ];
-        let secrets = vec![Secret::ForgejoToken, Secret::LinearApiKey];
-
-        // Execute
-        let asked = unlock_question(&LockedManager { manager: PasswordManager::Bitwarden, secrets }, &needs);
-
-        // Assert
-        assert_eq!(
-            asked,
-            "Bitwarden holds secrets that egregore needs now:\n  FORGEJO_TOKEN: xarillian/island-survival is on \
-             Forgejo. Without it, agents cannot work on it.\n  LINEAR_API_KEY: acme/widgets files snags in Linear. \
-             Without it, its agents' snags are not filed.\nType y and press Enter to unlock Bitwarden, or press Enter \
-             to skip it:"
-        );
     }
 
     #[test]

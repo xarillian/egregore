@@ -1,5 +1,5 @@
 ---
-summary: Writes each project's dependency graph JSON from its tracker, viewed interactively in Panel::Graph of the daemon interface.
+summary: Writes each project's dependency graph as JSON from its tracker, which Home in the window draws.
 tags: [egregore/commands]
 ---
 # graph
@@ -10,7 +10,7 @@ Usage: `egregore graph [--all] [--config <path>] [--dir <path>]`
 
 The command prints the path of each drawing. It leaves a file alone when it already holds the same graph. The output carries no timestamp, so a rerun against an unchanged tracker changes nothing.
 
-Interactive viewing lives inside the [[Daemon interface]]: press `g` to switch the main panel to `Panel::Graph`, which reads snapshots from `factory`'s `GraphViewer` Cap'n Proto capability (`factory.sock`). The earlier Herdr mod and `--herdr` flag are retired.
+The **Graph** view of [[Desktop window#Home page|Home]] draws the graph of the queue.
 
 ## Which issues are listed
 
@@ -26,31 +26,21 @@ A finished issue shows only when it blocks an open issue. `[graph] finished = tr
 
 ## What the graph shows
 
-- **Boxes:** Each issue shows its key, status, title, and what holds it, drawn with ANSI box-drawing characters in `Panel::Graph`.
+- **Boxes:** Each issue shows its key, status, title, and what holds it.
 - **Arrows:** Each arrow is one blocking relation, from the blocker to the issue it blocks, routed orthogonally.
 - **Stages:** Columns run left to right, and each issue sits right of every issue that blocks it.
 - **Outside issues:** An issue outside the project that blocks a listed issue is marked as `outside`.
 - **Cycles:** Issues that block each other in a cycle share a column. A cycle does not stop the build.
 - **Loose issues:** Issues that neither block nor wait on another sit on a shelf below the graph.
 
-## Navigation in `Panel::Graph`
-
-| Key | Action |
-|---|---|
-| `←`, `→`, `↑`, `↓` | Move focus to a neighbor node or pan the view |
-| `j`, `k` | Cycle through nodes |
-| `Tab`, `Shift+Tab` | Switch between project graphs |
-| `0`, `Home` | Reset selection and scroll |
-| `l`, `m` | Switch to Log or Board panel |
-
 ## Daemon
 
-At the end of each pass, and at each observation of a paused daemon, `egregore daemon run` rebuilds every project's graph in the default folder and updates `GraphRegistry` served by `GraphViewer`. It writes the drawing only when it changed. A failed tracker read logs a fault and leaves the drawing as it was.
+At the end of each pass, and at each observation of a paused daemon, the daemon rebuilds every project's graph in the default folder and updates `GraphRegistry` served by `GraphViewer`. It writes the drawing only when it changed. A failed tracker read logs a fault and leaves the drawing as it was.
 
 ## See also
 
 - [[run]]
 - [[Daemon pass]]
-- [[Daemon interface]]
+- [[Desktop window]]
 - [[Capabilities and IPC]]
 - [[Project manifest]]

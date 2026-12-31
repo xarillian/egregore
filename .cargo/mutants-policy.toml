@@ -31,7 +31,6 @@ divining = ["crates/divining"]
 oneironautics = ["oneironautics"]
 swarm = ["crates/swarm"]
 factory = ["crates/factory"]
-interface = ["crates/interface"]
 xtask = ["xtask"]
 egregore = ["crates/client", "crates/egregore", "crates/integration"]
 # `ui/` is a Cargo workspace of its own, and its directories are relative to it.
@@ -66,8 +65,6 @@ egregore-factory-forge = 80
 egregore-factory-graph = 80
 egregore-factory-workflows = 80
 egregore-harness-adapters = 80
-egregore-interface = 80
-egregore-style = 80
 egregore-swarm-daemon = 80
 egregore-swarm-runtime = 80
 egregore-swarm-server = 80

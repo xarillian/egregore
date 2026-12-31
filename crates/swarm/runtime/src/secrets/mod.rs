@@ -5,10 +5,8 @@ mod bitwarden;
 pub mod broker;
 mod keyring;
 mod onepassword;
-mod terminal;
 
 pub use keyring::Keyring;
-pub use terminal::Terminal;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -25,11 +23,10 @@ use egregore_config::secrets::{PasswordManager, Secret, SecretSource, SecretsFil
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::keys::Password;
 
-use self::terminal::Answer;
 use crate::logged_command::exit_by;
 use crate::xdg_path;
 
-/// How long a password manager or the keyring may take, unless it asks the operator on this terminal.
+/// How long a password manager or the keyring may take, unless it asks the operator itself.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// How often a wait for such a program checks whether it ended.
@@ -112,8 +109,6 @@ pub struct SecretTools {
     pub session: Option<String>,
     /// How `op` signs in.
     pub op_sign_in: OpSignIn,
-    /// Where [`resolve_file`] asks before it starts a password manager.
-    pub terminal: Terminal,
 }
 
 /// How the 1Password CLI signs in.
@@ -146,7 +141,6 @@ impl Default for SecretTools {
             keyring: Keyring::system(),
             session,
             op_sign_in: OpSignIn::from_variables(|name| env::var_os(name)),
-            terminal: Terminal::Absent,
         }
     }
 }
@@ -154,28 +148,14 @@ impl Default for SecretTools {
 /// Resolves `wanted` from `file`, skipping secrets the file does not name, and opens 1Password and Bitwarden at most
 /// once each.
 ///
-/// Asks `question` on the terminal of `tools` before it starts a [`LockedManager`]. A password manager that the operator
-/// skips, that is missing, or that fails leaves its secrets unset and is named in [`Resolved::unread`].
+/// A password manager that is missing or that fails leaves its secrets unset and is named in [`Resolved::unread`]. One
+/// that [`locked_managers`] lists asks the operator itself, so leave its secrets out of `wanted`.
 #[must_use]
-pub fn resolve_file(
-    file: &SecretsFile,
-    wanted: &[Secret],
-    tools: &SecretTools,
-    question: impl Fn(&LockedManager) -> String,
-) -> Resolved {
-    let sorted = Sorted::of(file, wanted);
-    let locked = sorted.locked(tools);
-    let unlock = |manager| match locked.iter().find(|locked| locked.manager == manager) {
-        Some(locked) => ask_to_unlock(&tools.terminal, manager, &question(locked)),
-        None => Ok(()),
-    };
-    let Sorted { values, one_password, bitwarden } = sorted;
+pub fn resolve_file(file: &SecretsFile, wanted: &[Secret], tools: &SecretTools) -> Resolved {
+    let Sorted { values, one_password, bitwarden } = Sorted::of(file, wanted);
     let mut resolved = Resolved { values, unread: Vec::new() };
-    let read = unlock(PasswordManager::OnePassword).and_then(|()| Ok(onepassword::read_all(&tools.op, &one_password)?));
-    resolved.keep(&one_password, read);
-    let read = unlock(PasswordManager::Bitwarden)
-        .and_then(|()| Ok(bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)?));
-    resolved.keep(&bitwarden, read);
+    resolved.keep(&one_password, onepassword::read_all(&tools.op, &one_password));
+    resolved.keep(&bitwarden, bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden));
     resolved
 }
 
@@ -186,17 +166,10 @@ pub struct LockedManager {
     pub secrets: Vec<Secret>,
 }
 
-/// Returns the password managers that [`resolve_file`] asks to unlock before it resolves `wanted` from `file`.
+/// Returns the password managers that have to be unlocked before [`resolve_file`] resolves `wanted` from `file`.
 #[must_use]
 pub fn locked_managers(file: &SecretsFile, wanted: &[Secret], tools: &SecretTools) -> Vec<LockedManager> {
     Sorted::of(file, wanted).locked(tools)
-}
-
-fn ask_to_unlock(terminal: &Terminal, manager: PasswordManager, question: &str) -> std::result::Result<(), WhyUnread> {
-    match terminal.ask(manager, question)? {
-        Answer::Unlock => Ok(()),
-        Answer::Skip => Err(WhyUnread::Skipped),
-    }
 }
 
 /// What a password manager gave for each entry asked of it: the value, or why there is none.
@@ -252,10 +225,10 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    fn keep(&mut self, entries: &[(Secret, &str)], read: std::result::Result<ReadEntries, WhyUnread>) {
+    fn keep(&mut self, entries: &[(Secret, &str)], read: Result<ReadEntries>) {
         match read {
             Ok(read) => self.take(read),
-            Err(why) => self.unread.push(Unread { secrets: secrets_of(entries), why }),
+            Err(err) => self.unread.push(Unread { secrets: secrets_of(entries), why: err.into() }),
         }
     }
 

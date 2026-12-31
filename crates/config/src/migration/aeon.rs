@@ -27,18 +27,13 @@ pub(super) const TABLE: Removal = Removal {
     rewrite: Rewrite::InPlace(rename_table),
 };
 
-pub(super) const SHOW: Removal = Removal {
+pub(super) const INTERFACE: Removal = Removal {
     file: ConfigFile::Machine,
-    found: find_legacy_show,
-    replacement: "set show = \"aeon\"",
-    rewrite: Rewrite::InPlace(rename_show),
-};
-
-pub(super) const INTERFACE_SETTINGS: Removal = Removal {
-    file: ConfigFile::Machine,
-    found: find_aeon_interface_settings,
-    replacement: "move `show` and `interface_mode` to `[interface]`",
-    rewrite: Rewrite::InPlace(move_interface_settings),
+    found: |table| {
+        INTERFACE_KEYS.iter().find_map(|(name, key)| has_nested(table, name, key).then(|| format!("[{name}].{key}")))
+    },
+    replacement: "the window replaced the terminal interface, so delete it",
+    rewrite: Rewrite::InPlace(delete_interface),
 };
 
 pub(super) const ROLE_SLOTS: Removal = Removal {
@@ -96,56 +91,29 @@ fn has_demiurge_models(table: &toml::Table) -> bool {
     has_nested(table, "demiurge", "harness") || has_nested(table, "demiurge", "models")
 }
 
-fn find_legacy_show(table: &toml::Table) -> Option<String> {
-    for section in ["aeon", "demiurge"] {
-        if table.get(section).and_then(toml::Value::as_table).and_then(|t| t.get("show")).and_then(toml::Value::as_str)
-            == Some("demiurge")
-        {
-            return Some(format!("[{section}] show = \"demiurge\""));
-        }
-    }
-    None
-}
+/// The settings of the terminal interface that egregore had before its window, in every table that held them.
+const INTERFACE_KEYS: [(&str, &str); 6] = [
+    ("interface", "show"),
+    ("interface", "interface_mode"),
+    ("aeon", "show"),
+    ("aeon", "interface_mode"),
+    ("demiurge", "show"),
+    ("demiurge", "interface_mode"),
+];
 
-fn find_aeon_interface_settings(table: &toml::Table) -> Option<String> {
-    let aeon = table.get("aeon").and_then(toml::Value::as_table)?;
-    for key in ["show", "interface_mode"] {
-        if aeon.contains_key(key) {
-            return Some(format!("[aeon].{key}"));
-        }
-    }
-    None
-}
-
-/// Moves `show` and `interface_mode` from `[aeon]` into `[interface]`, keeping `[aeon]` even if bare.
-fn move_interface_settings(document: &mut DocumentMut) -> Result<Vec<String>> {
-    let mut moved: Vec<(&str, Item)> = Vec::new();
-    if let Some(aeon) = document.get_mut("aeon").and_then(Item::as_table_mut) {
-        for key in ["show", "interface_mode"] {
-            if let Some(item) = aeon.remove(key) {
-                moved.push((key, item));
-            }
-        }
-        // Keep a bare [aeon] header, since the table alone turns the aeon on.
-        aeon.set_implicit(false);
-    }
-    if moved.is_empty() {
-        return Ok(Vec::new());
-    }
-    let interface =
-        document.entry("interface").or_insert_with(|| Item::Table(Table::new())).as_table_mut().ok_or_else(|| {
-            Error::Config("[interface] is not a table, so [aeon] settings cannot move into it".to_owned())
-        })?;
-    interface.set_implicit(false);
+/// Deletes the settings of the terminal interface. Keeps a bare `[aeon]`, since the table alone turns the aeon on.
+fn delete_interface(document: &mut DocumentMut) -> Result<Vec<String>> {
     let mut changes = Vec::new();
-    for (key, item) in moved {
-        if interface.contains_key(key) {
-            return Err(Error::Config(format!(
-                "both [aeon].{key} and [interface].{key} exist in the machine config. Remove [aeon].{key} by hand"
-            )));
+    for (name, key) in INTERFACE_KEYS {
+        let Some(table) = document.get_mut(name).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        if table.remove(key).is_some() {
+            changes.push(format!("Deleted [{name}].{key}, because egregore has no terminal interface now."));
         }
-        interface.insert(key, item);
-        changes.push(format!("Moved [aeon].{key} to [interface].{key}."));
+        if name == "interface" && table.is_empty() {
+            document.remove(name);
+        }
     }
     Ok(changes)
 }
@@ -172,21 +140,6 @@ fn rename_table(document: &mut DocumentMut) -> Result<Vec<String>> {
     }
     rename_key_in_place(document.as_table_mut(), "demiurge", "aeon");
     Ok(vec!["Renamed [demiurge] to [aeon].".to_owned()])
-}
-
-/// Replaces `show = "demiurge"` with `show = "aeon"` under `[aeon]` (or `[demiurge]` if still present).
-fn rename_show(document: &mut DocumentMut) -> Result<Vec<String>> {
-    let mut changes = Vec::new();
-    for section in ["aeon", "demiurge"] {
-        if let Some(table) = document.get_mut(section).and_then(Item::as_table_like_mut)
-            && let Some(show) = table.get_mut("show").and_then(Item::as_value_mut)
-            && show.as_str() == Some("demiurge")
-        {
-            set_preserving_decor(show, "aeon");
-            changes.push(format!("Changed [{section}] show from \"demiurge\" to \"aeon\"."));
-        }
-    }
-    Ok(changes)
 }
 
 /// Updates every `role_slots` entry with `role = "demiurge"` to `role = "aeon"`.

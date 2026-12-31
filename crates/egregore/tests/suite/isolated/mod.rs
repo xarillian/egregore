@@ -8,6 +8,7 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
@@ -18,9 +19,18 @@ use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV};
 use egregore_harness_env::identity::default_tool_dir;
 use egregore_harness_env::tool_wrappers::{WRAPPER_GUARD_ENV, strip_wrapper_dirs};
 
+use crate::support::window::open_window;
+
 /// Returns a command for the egregore binary under test whose home is `home`.
 pub(crate) fn egregore(home: &Path) -> Command {
     binary(env!("CARGO_BIN_EXE_egregore"), home)
+}
+
+/// Returns a command that runs the daemon of the binary under test behind an open window, with the home `home`.
+pub(crate) fn daemon(home: &Path) -> io::Result<Command> {
+    let mut command = egregore(home);
+    command.args(["daemon", "serve"]).env(WINDOW_ENV, open_window(home)?);
+    Ok(command)
 }
 
 /// Returns a command for `program`, a copy of the binary under test, whose home is `home`.

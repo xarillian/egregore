@@ -32,6 +32,8 @@ export class FilterPanel extends drafting(Object) {
     this.before = {};
     this.matches = new Matches();
     this.removed = new Removed();
+    // The table that each project gets, from its first change until everything is saved.
+    this.chosen = new Map();
     // Why the last change was not saved.
     this.refusal = null;
     this.startDrafting(cx);
@@ -66,6 +68,7 @@ export class FilterPanel extends drafting(Object) {
   }
 
   put(queue) {
+    this.chosen.set(this.project, queue);
     this.v.setTable(this.project, QUEUE, queue);
   }
 
@@ -124,6 +127,7 @@ export class FilterPanel extends drafting(Object) {
         this.refusal = await this.write();
         cx.notify();
       }
+      this.chosen.clear();
       this.isSaving = false;
       cx.notify();
     });
@@ -144,8 +148,11 @@ export class FilterPanel extends drafting(Object) {
       const refused = v.refusals()[0]?.reason;
       if (refused) return refused;
       const { places } = await saveConfig(v.changes(), v.seen());
+      const isChanged = version !== v.version;
       v.load({ places, error: null });
       v.settle(sent);
+      // A choice made while the file was written can say what the file said before, which is then no change to it.
+      if (isChanged) for (const [project, queue] of this.chosen) v.setTable(project, QUEUE, queue);
       return null;
     } catch (error) {
       return version === v.version ? error.message : null;

@@ -54,7 +54,7 @@ A pull request that opened or changed while the daemon was down gets its lines o
 
 Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a machine config, a manifest, or the archon files of a project that were reloaded or refused (see [[run#Machine config changes]] and [[run#Manifest changes]]), a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again, and reaching and leaving the shared memory limit.
 
-The [[Daemon interface]] shows when the last pass ended, when the next one starts, and the queue, so no line repeats them.
+The daemon tells the [[Desktop window]] when the last pass ended, when the next one starts, and what is in the queue, so no line repeats them.
 
 ## Failed review triage runs
 

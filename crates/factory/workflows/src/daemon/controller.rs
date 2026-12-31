@@ -123,7 +123,7 @@ where
         }
     }
 
-    /// Returns when an agent can next start if none can at `now`, and records that time for the interface. A failed
+    /// Returns when an agent can next start if none can at `now`, and records that time for the window. A failed
     /// read is logged and counts as agents being able to start.
     fn find_stop(&mut self, now: u64) -> Option<u64> {
         let stop = launch_stop(self.projects.config(), self.deps.runtime_state, now).unwrap_or_else(|err| {

@@ -103,8 +103,6 @@ The hold ends once 60 seconds pass without a reading at the limit. Held work sta
 
 The daemon log has one line when the limit is reached and one when it ends (see [[Daemon log and console]]), and [[status|`egregore status`]] shows how long the limit has lasted. Resting agents that keep their memory can hold the slice above 90% with no process left to stop. In that case, close an agent to free memory.
 
-`egregore daemon run --once` reads the slice once, before it starts an agent.
-
 ### Memory pressure on one agent
 
 The shared memory limit holds back new agents. It says nothing about whether a running agent can act: agents can work while the slice is at the limit, and resting agents can keep it there without end. The [[Stall watch#Time under memory pressure|stall watch]] therefore uses another reading, the `full` line of `memory.pressure` in the scope of each servitor. That line counts the time in which every process of the scope that had work waited for memory.

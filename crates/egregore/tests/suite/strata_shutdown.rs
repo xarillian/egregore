@@ -87,15 +87,16 @@ impl Drop for ScratchDir {
     }
 }
 
-fn start_daemon(dir: &Path, base_url: &str, mode: &str) -> io::Result<Child> {
+fn start_daemon(dir: &Path, base_url: &str, mode: &[&str]) -> io::Result<Child> {
     let stop = dir.join("bin/stop.sh");
     let config = format!(
         "[strata.\"{MODEL}\"]\nserve = [\"true\"]\nstop = [\"{}\"]\nbase_url = \"{base_url}\"\n",
         stop.display()
     );
     fs::write(dir.join("config.toml"), config)?;
-    isolated::egregore(dir)
-        .args(["daemon", "run", mode, "--config"])
+    isolated::daemon(dir)?
+        .args(mode)
+        .arg("--config")
         .arg(dir.join("config.toml"))
         .arg("--ledger")
         .arg(dir.join("ledger.db"))
@@ -123,7 +124,7 @@ fn the_daemon_stops_a_server_unused_for_its_idle_minutes_at_startup_and_the_one_
     dir.mark_started(31).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--foreground").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), &[]).expect("daemon");
     let stopped_at_startup = wait_until(Duration::from_secs(20), || dir.stop_calls() == 1 && !dir.marked_started());
     dir.mark_started(0).expect("marker");
     signal(&daemon, "TERM").expect("SIGTERM");
@@ -144,7 +145,7 @@ fn a_once_run_leaves_a_server_used_within_its_idle_minutes() {
     dir.mark_started(29).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--once").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), &["--once"]).expect("daemon");
     let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
 
     // Assert
@@ -162,7 +163,7 @@ fn a_once_run_stops_a_server_unused_for_its_idle_minutes() {
     dir.mark_started(31).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--once").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), &["--once"]).expect("daemon");
     let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
 
     // Assert
@@ -180,7 +181,7 @@ fn only_a_second_sigint_ends_a_daemon_stuck_stopping_its_server() {
     dir.write_fakes(&format!("while [ -e '{}' ]; do sleep 0.1; done", hold.display())).expect("fakes");
     let strata = serving_strata().expect("strata");
     dir.mark_started(0).expect("marker");
-    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--foreground").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), &[]).expect("daemon");
     assert!(wait_until(Duration::from_secs(20), || dir.asked_hc()), "the daemon starts");
 
     // Execute

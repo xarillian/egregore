@@ -25,7 +25,6 @@ egregore-factory-workflows = { workspace = true }
 egregore-harness-adapters = { workspace = true }
 egregore-harness-core = { workspace = true }
 egregore-harness-env = { workspace = true }
-egregore-interface = { workspace = true }
 egregore-ipc = { workspace = true }
 egregore-swarm-core = { workspace = true }
 egregore-swarm-daemon = { workspace = true }

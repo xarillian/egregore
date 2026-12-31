@@ -214,9 +214,6 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `harnesses.<name>.nighttime_slots` | integer |  | Agents of this harness that may run at once outside the daytime window. |
 | `harnesses.<name>.stall_minutes` | integer | `30` | Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it. |
 | `identity` | string |  | Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as `servitor` and any other machine as `operator`. Allowed: `operator`, `servitor`. |
-| `interface` | table |  | Terminal interface presentation settings (`show` and `interface_mode`). |
-| `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
-| `interface.show` | string | `"daemon"` | Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or the aeon. egregore's own window shows its Home page in front of that tab. Allowed: `daemon`, `aeon`. |
 | `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
 | `max_session_stalls` | integer | `2` | Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the operator after the last. At `1`, it asks after the first. |
 | `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux. |

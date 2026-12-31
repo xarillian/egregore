@@ -240,7 +240,10 @@ fn filter_takes_everything(cx: &mut gpui::TestAppContext) {
 
     // Assert
     assert!(!has_rows);
-    once_saved(cx, "app", FILTER_MANIFEST);
+    once(cx, "the labels in the file", |_| {
+        let saved = page_file("app/.agents/egregore.toml");
+        (saved.contains("labels = [\"agent\"]") && !saved.contains("unfiltered")).then_some(())
+    });
     assert_eq!(queue_questions(&daemon)[2], r#"count_passing acme/app {"unfiltered":true}"#);
 }
 

@@ -14,7 +14,7 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 /// Flags choosing where `egregore run` and `egregore status` look for their projects.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct ProjectScopeArgs {
     /// Use the machine config's `[projects]` tables wherever the command starts.
     #[arg(long)]

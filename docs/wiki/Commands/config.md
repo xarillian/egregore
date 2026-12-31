@@ -36,7 +36,7 @@ The command applies these rewrites:
 | Either file | `passes` as one list, under `[review]` in the manifest or `[defaults.review]` in the machine config | Rewritten as `[review.passes]` or `[defaults.review.passes]`, with a list for each harness. If any step starts with `/`, the list goes to `claude` only, and `antigravity` and `pi` get their defaults, since the command may not exist there. Otherwise all three keys get the list, so an empty list still means no self-review. |
 | Either file | `[demiurge] spec_review_minutes` and `[spec] review_minutes` | Deleted. A spec waits until it is approved or denied. See [[Spec review gate]]. |
 | Machine config | `[demiurge]` | Renamed to `[aeon]` in place, keeping comments and a bare header. Refused if `[aeon]` already exists. |
-| Machine config | `[aeon] show = "demiurge"` or `[demiurge] show = "demiurge"` | Changed to `show = "aeon"`. |
+| Machine config | `show` and `interface_mode` under `[interface]`, `[aeon]`, or `[demiurge]` | Deleted. They set the terminal interface that the [[Desktop window]] replaced. |
 | Machine config | `[[role_slots]]` with `role = "demiurge"` | Changed to `role = "aeon"` (table and inline array forms). |
 | Either file | `[agents.demiurge]` | Renamed to `[agents.aeon]` in place, keeping nested subtables and comments. Refused if `[agents.aeon]` already exists. |
 | Manifest | `[pickup]` | Renamed to `[queue]` with its keys and comments. The command refuses a manifest that has both. |

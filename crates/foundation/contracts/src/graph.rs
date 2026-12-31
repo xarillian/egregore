@@ -1,4 +1,4 @@
-//! Dependency graph snapshot types shared between `crates/factory/graph`, `interface`, and Cap'n Proto RPC.
+//! Dependency graph snapshot types shared between `crates/factory/graph` and Cap'n Proto RPC.
 
 /// Progress state of an issue node in a dependency graph snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

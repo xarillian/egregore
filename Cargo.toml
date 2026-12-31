@@ -9,7 +9,6 @@ members = [
     "crates/foundation/*",
     "crates/harness/*",
     "crates/integration",
-    "crates/interface",
     "crates/swarm/*",
     "oneironautics",
     "xtask",
@@ -44,9 +43,7 @@ egregore-fulltext = { path = "crates/foundation/fulltext" }
 egregore-harness-adapters = { path = "crates/harness/adapters" }
 egregore-harness-core = { path = "crates/harness/core" }
 egregore-harness-env = { path = "crates/harness/env" }
-egregore-interface = { path = "crates/interface" }
 egregore-ipc = { path = "crates/foundation/ipc" }
-egregore-style = { path = "crates/foundation/style" }
 egregore-swarm-core = { path = "crates/swarm/core" }
 egregore-swarm-daemon = { path = "crates/swarm/daemon" }
 egregore-swarm-runtime = { path = "crates/swarm/runtime" }
@@ -64,7 +61,6 @@ futures-util = { version = "0.3", default-features = false, features = ["io"] }
 jiff = "1"
 notify = "7"
 proptest = "1"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 ring = "0.17"
 rustix = { version = "1.1", features = ["fs", "process"] }
 schemars = "1"

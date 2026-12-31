@@ -13,9 +13,6 @@ poll_interval_secs = 300 # seconds
 
 [aeon]
 effort = \"high\" # raise for hard weeks
-
-[interface]
-show = \"daemon\"
 ";
 
 fn machine(name: &str) -> SettingsFile {

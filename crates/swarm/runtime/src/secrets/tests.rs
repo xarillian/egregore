@@ -13,8 +13,8 @@ use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{
-    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, SecretValues, Terminal, UnlockFailure, Unread,
-    WhyUnread, locked_managers, look_up, look_up_together, read_secrets_file, resolve_file, unlock,
+    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, SecretValues, UnlockFailure, Unread,
+    locked_managers, look_up, look_up_together, read_secrets_file, resolve_file, unlock,
 };
 use crate::build_stamp::BuildStamp;
 
@@ -73,7 +73,7 @@ fn bw_calls(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join("bw-calls")).ok()
 }
 
-/// The fake password managers, with an operator who agrees to unlock both.
+/// The fake password managers.
 fn tools(dir: &Path) -> SecretTools {
     SecretTools {
         op: fake_op(dir),
@@ -81,14 +81,13 @@ fn tools(dir: &Path) -> SecretTools {
         keyring: Keyring::Absent,
         session: None,
         op_sign_in: OpSignIn::Operator,
-        terminal: Terminal::Scripted("y\n"),
     }
 }
 
 /// Resolves every secret `file` names.
 fn resolve_all(file: &SecretsFile, tools: &SecretTools) -> Resolved {
     let wanted: Vec<Secret> = file.entries().map(|(secret, _)| secret).collect();
-    resolve_file(file, &wanted, tools, |manager: &LockedManager| format!("Unlock {}?", manager.manager))
+    resolve_file(file, &wanted, tools)
 }
 
 #[test]
@@ -156,45 +155,6 @@ fn a_missing_password_manager_leaves_only_its_own_secrets_unset_and_says_so() {
 }
 
 #[test]
-fn any_answer_but_y_skips_bitwarden_without_starting_it() {
-    for answer in ["\n", "n\n", "yes please\n", ""] {
-        // Setup
-        let dir = scratch("skip-bw");
-        let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nGITLAB_TOKEN=glpat-x").expect("parses");
-        let tools = SecretTools { terminal: Terminal::Scripted(answer), ..tools(&dir) };
-
-        // Execute
-        let resolved = resolve_all(&file, &tools);
-
-        // Assert
-        let skipped = Unread { secrets: vec![Secret::LinearApiKey], why: WhyUnread::Skipped };
-        assert_eq!(resolved.unread, [skipped], "{answer:?}");
-        assert_eq!(resolved.unread[0].failure(), None, "{answer:?}");
-        assert_eq!(resolved.values.get(Secret::GitLabToken), Some("glpat-x"), "{answer:?}");
-        assert_eq!(bw_calls(&dir), None, "{answer:?}");
-    }
-}
-
-#[test]
-fn skipping_1password_never_starts_op_and_leaves_only_its_secrets_unset() {
-    // Setup
-    let dir = scratch("skip-op");
-    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
-        .expect("parses");
-    // An open session reads Bitwarden without a question, so the answer reaches 1Password alone.
-    let tools = SecretTools { terminal: Terminal::Scripted("\n"), session: Some("s3".to_owned()), ..tools(&dir) };
-
-    // Execute
-    let resolved = resolve_all(&file, &tools);
-
-    // Assert
-    let skipped = Unread { secrets: vec![Secret::TypesafeApiKey], why: WhyUnread::Skipped };
-    assert_eq!(resolved.unread, [skipped]);
-    assert_eq!(resolved.values.get(Secret::LinearApiKey), Some("pw-linear"));
-    assert!(!dir.join("op-runs").exists(), "op never started");
-}
-
-#[test]
 fn a_manager_is_locked_only_for_wanted_secrets_and_bitwarden_only_without_an_open_session() {
     // Setup
     let dir = scratch("locked");
@@ -237,21 +197,6 @@ fn op_signs_in_unattended_only_with_a_service_account_or_connect_variable_that_h
 }
 
 #[test]
-fn a_1password_service_account_is_read_without_a_terminal() {
-    // Setup
-    let dir = scratch("service-account");
-    let file = SecretsFile::parse("TYPESAFE_API_KEY=op://Private/Typesafe/credential").expect("parses");
-    let tools = SecretTools { op_sign_in: OpSignIn::Unattended, terminal: Terminal::Absent, ..tools(&dir) };
-
-    // Execute
-    let resolved = resolve_all(&file, &tools);
-
-    // Assert
-    assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
-    assert!(resolved.unread.is_empty(), "{:?}", resolved.unread);
-}
-
-#[test]
 fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
     // Setup
     let dir = scratch("wrong-password");
@@ -266,30 +211,6 @@ fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
     let failures: Vec<String> = resolved.unread.iter().filter_map(Unread::failure).collect();
     assert_eq!(failures, ["Bitwarden did not unlock (`bw unlock` failed), so LINEAR_API_KEY is not set"]);
     assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
-}
-
-#[test]
-fn without_a_terminal_no_password_manager_starts_and_each_is_a_failure() {
-    // Setup
-    let dir = scratch("no-terminal");
-    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
-        .expect("parses");
-    let tools = SecretTools { terminal: Terminal::Absent, ..tools(&dir) };
-
-    // Execute
-    let resolved = resolve_all(&file, &tools);
-
-    // Assert
-    let failures: Vec<String> = resolved.unread.iter().filter_map(Unread::failure).collect();
-    assert_eq!(
-        failures,
-        [
-            "there is no terminal to ask on whether to unlock 1Password, so TYPESAFE_API_KEY is not set",
-            "there is no terminal to ask on whether to unlock Bitwarden, so LINEAR_API_KEY is not set",
-        ]
-    );
-    assert_eq!(bw_calls(&dir), None);
-    assert!(!dir.join("op-runs").exists(), "op never started");
 }
 
 /// A fake `bw` that opens its vault for the text `sesame`, and records what each call was handed: its arguments, its
@@ -586,7 +507,7 @@ fn a_password_manager_whose_secrets_were_not_asked_for_never_starts() {
         .expect("parses");
 
     // Execute
-    let resolved = resolve_file(&file, &[Secret::TypesafeApiKey], &tools(&dir), |locked| locked.manager.to_string());
+    let resolved = resolve_file(&file, &[Secret::TypesafeApiKey], &tools(&dir));
 
     // Assert
     assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));

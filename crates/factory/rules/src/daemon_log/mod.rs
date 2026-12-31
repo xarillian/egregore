@@ -401,7 +401,7 @@ pub enum DaemonEvent<'a> {
         denial: &'a SpecDenial,
         terminal: &'a str,
     },
-    /// A startup step of the daemon's interface finished, saying what it found.
+    /// A startup step of the daemon finished, saying what it found.
     StartupStep {
         step: &'a str,
         outcome: &'a str,

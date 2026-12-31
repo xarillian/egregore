@@ -35,7 +35,7 @@ The wake of an archon waits while its server starts. The other archons go on.
 
 The daemon runs the entry's `stop` command for a marked server that no agent uses at these times:
 
-- At startup, and as a `--once` run exits, once the server has gone unused for `idle_stop_minutes`. A looping daemon may hold the server, or a launch may have readied it for a pi terminal that Herdr has not opened yet, so a recently used server keeps running.
+- At startup, once the server has gone unused for `idle_stop_minutes`. Another daemon may hold the server, or a launch may have readied it for a pi terminal that Herdr has not opened yet, so a recently used server keeps running.
 - Every minute while a looping daemon runs, once the server has gone unused for `idle_stop_minutes`.
 - At once, when a looping daemon exits on SIGINT, SIGTERM, or SIGHUP. Herdr sends SIGHUP and then SIGTERM when the daemon's terminal closes, so more SIGHUP and SIGTERM signals do not cut this round short. A second SIGINT, as from Ctrl-C pressed twice, ends the daemon at once with status 1.
 

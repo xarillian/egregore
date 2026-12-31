@@ -1038,46 +1038,35 @@ fn migrate_drops_a_role_table_that_held_only_exclude_mcp_servers_and_keeps_an_em
 }
 
 #[test]
-fn demiurge_table_and_show_rename_to_aeon_preserving_comments_and_bare_header() {
+fn a_demiurge_table_is_renamed_to_aeon_with_its_comments_even_when_bare() {
     // Setup
-    let old = "# Top comment.\n\n# Aeon settings.\n[demiurge]\nshow = \"demiurge\" # focus agent\n";
-    let bare = "[demiurge]\n";
-    let aeon_show = "[aeon]\nshow = \"demiurge\"\n";
+    let old = "# Top comment.\n\n# Aeon settings.\n[demiurge]\nwatch_minutes = 20 # often\n";
 
     // Execute
-    let migrated_old = migrate(ConfigFile::Machine, old).expect("migrate old");
-    let migrated_bare = migrate(ConfigFile::Machine, bare).expect("migrate bare");
-    let migrated_show = migrate(ConfigFile::Machine, aeon_show).expect("migrate aeon show");
+    let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
+    let bare = migrate(ConfigFile::Machine, "[demiurge]\n").expect("migrate bare");
 
     // Assert
-    let loaded = DaemonConfig::parse(&migrated_old.text).expect("loads");
-    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
-    assert!(migrated_old.text.contains("# Aeon settings.\n[aeon]"), "{}", migrated_old.text);
-    assert!(migrated_old.text.contains("[interface]"), "{}", migrated_old.text);
-    assert!(migrated_old.text.contains("show = \"aeon\" # focus agent"), "{}", migrated_old.text);
-    assert!(migrated_bare.text.contains("[aeon]"), "{}", migrated_bare.text);
-    assert!(DaemonConfig::parse(&migrated_bare.text).expect("bare loads").aeon.is_some());
-    assert_eq!(
-        DaemonConfig::parse(&migrated_show.text).expect("show loads").interface.show,
-        crate::aeon::ShownPane::Aeon
-    );
+    assert!(migrated.text.contains("# Aeon settings.\n[aeon]\nwatch_minutes = 20 # often"), "{}", migrated.text);
+    assert!(DaemonConfig::parse(&bare.text).expect("bare loads").aeon.is_some());
 }
 
 #[test]
-fn aeon_interface_settings_migrate_into_interface_table_keeping_bare_aeon() {
-    // Setup
-    let old = "[aeon]\nshow = \"aeon\"\ninterface_mode = \"night\"\n";
+fn settings_of_the_terminal_interface_are_refused_on_load_and_deleted_by_migrate_which_keeps_a_bare_aeon() {
+    for (old, kept) in [
+        ("[aeon]\nshow = \"aeon\"\ninterface_mode = \"night\"\n", "[aeon]\n"),
+        ("[demiurge]\nshow = \"demiurge\"\n", "[aeon]\n"),
+        ("[aeon]\n\n[interface]\nshow = \"aeon\"\ninterface_mode = \"night\"\n", "[aeon]\n"),
+    ] {
+        // Execute
+        let refused = DaemonConfig::parse(old);
+        let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
 
-    // Execute
-    let refused = DaemonConfig::parse(old).expect_err("removed").to_string();
-    let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
-    let loaded = DaemonConfig::parse(&migrated.text).expect("loads");
-
-    // Assert
-    assert!(refused.contains("[aeon].show") && refused.contains("[interface]"), "{refused}");
-    assert!(loaded.aeon.is_some());
-    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
-    assert_eq!(loaded.interface.interface_mode, crate::aeon::InterfaceMode::Night);
+        // Assert
+        assert!(refused.is_err(), "{old}");
+        assert!(migrated.text.ends_with(&format!("machine.schema.json\n{kept}")), "{}", migrated.text);
+        assert!(DaemonConfig::parse(&migrated.text).expect("loads").aeon.is_some());
+    }
 }
 
 #[test]
@@ -1237,10 +1226,9 @@ fn a_machine_config_and_a_manifest_that_need_every_rewrite_at_once_load_after_on
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
-    let after_another = ["move `show` and `interface_mode` to `[interface]`", "name the table [queue] instead"];
-    assert_eq!(unread, after_another, "one needs [demiurge] renamed first, and one reads what [tracker] moves");
+    assert_eq!(unread, ["name the table [queue] instead"], "it reads what [tracker] moves");
     assert!(second.iter().all(|migration| migration.changes.is_empty()), "{second:?}");
-    assert_eq!(machine.interface.show, crate::aeon::ShownPane::Aeon);
+    assert!(machine.aeon.is_some());
     assert!(machine.agents[&Role::Aeon].no_context && machine.agents.contains_key(&Role::Spec));
     assert_eq!(manifest.review.thorough_priorities, ["now", "next"], "the moved names are the manifest's own");
     assert_eq!(manifest.review.passes.claude, ["Read the diff."], "the manifest's own list stays");

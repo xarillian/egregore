@@ -60,21 +60,9 @@ For the operator's GitHub token, `gh auth token` comes last.
 | `[snags]` that names a Linear team | The identity's Linear secrets | The project's snags are not filed |
 | A project that triages with Jev in the daemon, which is so when the daemon triages its issues in the queue or [[triage review#Where it runs\|judges its pull requests]] | `TYPESAFE_API_KEY` | The project's triage fails |
 
-A project that waits is left out of every pass, and the daemon runs for the others. This also holds with `--once`. The daemon warns `Agents cannot work on <repo>: <reason>`, and connects the project when the key arrives.
+A project that waits is left out of every pass, and the daemon runs for the others. The daemon warns `Agents cannot work on <repo>: <reason>`, and connects the project when the key arrives.
 
-A daemon in a terminal of the [[Desktop window]] has the window ask for a password manager that is locked. See [[#Unlocking in the window]]. Any other daemon asks in its terminal. Before a password manager starts, it names what needs the password manager and asks whether to unlock it:
-
-```
-Bitwarden holds secrets that egregore needs now:
-  FORGEJO_TOKEN: acme/widgets is on Forgejo. Without it, agents cannot work on it.
-Type y and press Enter to unlock Bitwarden, or press Enter to skip it:
-```
-
-- **`y`:** the password manager starts and asks for its own password or approval. Egregore never reads a password that you type in the terminal.
-- **Enter alone, any other answer, or end of input:** the password manager never starts, and its secrets stay unset.
-- **Ctrl-C:** Egregore stops.
-
-Egregore asks nothing for Bitwarden when `BW_SESSION` is set, or for 1Password when `OP_SERVICE_ACCOUNT_TOKEN` or `OP_CONNECT_TOKEN` is set. When stdin or stderr is not a terminal, Egregore starts no password manager that it has to ask about, and it warns about each secret left unset. For such a daemon, set the values in the environment or as literals in `secrets.env`.
+When a password manager that the daemon needs is locked, the window asks you to unlock it. See [[#Unlocking in the window]]. Egregore asks nothing for Bitwarden when `BW_SESSION` is set, or for 1Password when `OP_SERVICE_ACCOUNT_TOKEN` or `OP_CONNECT_TOKEN` is set.
 
 The daemon never asks again by itself. When a config or manifest edit needs a secret that a password manager still holds, the project waits, and the warning says to unlock the password manager in **Config**, under **Keys**, or to restart Egregore. The daemon finds what needs a secret in the manifest of each checkout, while review triage uses the manifest on the default branch. A checkout that is behind its default branch can therefore leave `TYPESAFE_API_KEY` unread. The error then names the checkout. Update it. The daemon reads the manifest again before its next pass.
 
@@ -98,7 +86,7 @@ The daemon makes every change and starts every password manager. The window read
 
 ### Unlocking in the window
 
-When a daemon in the window needs a locked password manager at startup, a request covers the window until you unlock it or skip it. It names each key, what needs it, and what stops without it. After you skip it, the key stays marked on the Keys page, where **Unlock** opens the request again. Saving a reference that a project needs opens it too.
+When the daemon needs a locked password manager at startup, a request covers the window until you unlock it or skip it. It names each key, what needs it, and what stops without it. After you skip it, the key stays marked on the Keys page, where **Unlock** opens the request again. Saving a reference that a project needs opens it too.
 
 The request has the keyboard for as long as it is open, and it stays open with what you typed while the daemon refuses or does not answer a read. It closes when nothing needs the password manager any more, when you skip it, or when the daemon stops. If you skip the request of a start while the daemon answers no read, it closes at once, and it opens again if the start still waits when the daemon answers.
 

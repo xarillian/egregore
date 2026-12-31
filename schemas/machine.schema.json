@@ -1612,40 +1612,6 @@
       ],
       "description": "Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as\n`servitor` and any other machine as `operator`."
     },
-    "interface": {
-      "additionalProperties": false,
-      "description": "Terminal interface presentation settings (`show` and `interface_mode`).",
-      "properties": {
-        "interface_mode": {
-          "default": "auto",
-          "description": "Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.",
-          "oneOf": [
-            {
-              "enum": [
-                "day",
-                "night"
-              ],
-              "type": "string"
-            },
-            {
-              "const": "auto",
-              "description": "Day on a light terminal background, night on a dark one, and day when the terminal does not say.",
-              "type": "string"
-            }
-          ]
-        },
-        "show": {
-          "default": "daemon",
-          "description": "Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or\nthe aeon. egregore's own window shows its Home page in front of that tab.",
-          "enum": [
-            "daemon",
-            "aeon"
-          ],
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "keep_awake": {
       "default": "computer",
       "description": "What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.",

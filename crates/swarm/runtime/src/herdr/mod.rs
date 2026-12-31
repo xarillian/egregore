@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,10 +32,8 @@ use crate::sandbox::{AgentRoom, ReviewerRoom, Sandbox};
 
 mod app;
 mod archon;
-mod child;
 
 pub use archon::{ArchonStart, ArchonTerminal, Sent};
-pub use child::{ChildSpec, DaemonLabel};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -54,7 +52,6 @@ pub struct HerdrAdapter {
     start_timeout: Duration,
     poll_interval: Duration,
     command_builder: Option<Arc<dyn HarnessCommandBuilder>>,
-    aeon_place: AeonPlace,
     board_sockets: Option<BoardSockets>,
     sandbox: Option<Sandbox>,
     /// The `PATH=...` assignment each launched agent starts with.
@@ -83,16 +80,6 @@ impl fmt::Debug for BoardSockets {
     }
 }
 
-/// Where an aeon the adapter launches appears in the Herdr window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AeonPlace {
-    /// A tab of its own in the space of the terminal the daemon runs in.
-    #[default]
-    OwnTab,
-    /// A pane beside the terminal the daemon runs in, in the same tab.
-    BesideDaemon,
-}
-
 impl Default for HerdrAdapter {
     fn default() -> Self {
         Self::with_bin("hc", DEFAULT_START_TIMEOUT, POLL_INTERVAL)
@@ -110,7 +97,6 @@ impl HerdrAdapter {
             start_timeout,
             poll_interval,
             command_builder: None,
-            aeon_place: AeonPlace::OwnTab,
             board_sockets: None,
             sandbox: None,
             agent_path: None,
@@ -122,13 +108,6 @@ impl HerdrAdapter {
     #[must_use]
     pub fn with_command_builder(mut self, builder: Arc<dyn HarnessCommandBuilder>) -> Self {
         self.command_builder = Some(builder);
-        self
-    }
-
-    /// Puts an aeon the adapter launches at `place`.
-    #[must_use]
-    pub const fn with_aeon_place(mut self, place: AeonPlace) -> Self {
-        self.aeon_place = place;
         self
     }
 
@@ -375,6 +354,28 @@ impl HerdrAdapter {
         self.hc_json::<HcScreen>(&["read", "--json", id]).map(|screen| screen.text)
     }
 
+    /// Puts the operator's terminal on terminal `name` and waits until they detach.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when `hc` cannot start.
+    pub fn attach(&self, name: &str) -> Result<ExitStatus> {
+        Ok(Command::new(&self.hc_bin).args(["attach", name]).status()?)
+    }
+
+    /// Returns whether terminal `address` is gone or its program has ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when `hc get` fails, or [`Error::Io`] when `hc` cannot start.
+    pub fn has_ended(&self, address: &str) -> Result<bool> {
+        match self.read_terminal_detail(address) {
+            Ok(detail) => Ok(detail.finished_ms.is_some()),
+            Err(Error::TerminalGone(_)) => Ok(true),
+            Err(failure) => Err(failure),
+        }
+    }
+
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
         self.read_terminal_detail(id).ok()
     }
@@ -514,11 +515,7 @@ impl HarnessLauncher for HerdrAdapter {
         let builder = self.command_builder()?;
         builder.preflight()?;
         let agent_cmd = self.in_window(builder.build_aeon_command(spec)?);
-        let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
-        let place = match beside {
-            Some(_) => None,
-            None => self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?,
-        };
+        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = self.hc_run(&spec.name, &spec.cwd);
         cmd.args([
             "--label",
@@ -533,24 +530,13 @@ impl HarnessLauncher for HerdrAdapter {
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
-        // Show it at once, so a prompt it opens with, such as a folder trust question, has a pane to answer in.
-        let shown = beside.as_ref().map(|anchor| {
-            self.get_terminal_detail(&spec.name)
-                .ok_or_else(|| Error::Config(format!("no terminal {}", spec.name)))
-                .and_then(|detail| self.show_beside(&detail.address, anchor))
-        });
-
         let start = Instant::now();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
                 let msg = detail.msg().unwrap_or("");
                 if matches!(state, "working" | "idle") {
-                    let tab = match &shown {
-                        Some(Ok(())) => TabNaming::Named,
-                        Some(Err(err)) => TabNaming::Pending { reason: format!("not shown beside the daemon: {err}") },
-                        None => self.name_tab(place.as_ref(), &spec.name),
-                    };
+                    let tab = self.name_tab(place.as_ref(), &spec.name);
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" {
@@ -753,10 +739,6 @@ struct HcScreen {
 #[derive(Debug, Deserialize)]
 struct HcTerminalDetail {
     address: String,
-    #[serde(default)]
-    cols: Option<u16>,
-    #[serde(default)]
-    rows: Option<u16>,
     parent: Option<String>,
     created_ms: Option<u64>,
     status_ms: Option<u64>,

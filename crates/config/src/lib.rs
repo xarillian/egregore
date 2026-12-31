@@ -40,7 +40,6 @@ pub mod template;
 pub mod templates;
 pub mod undo;
 
-pub use aeon::InterfaceConfig;
 pub use archon_files::{ArchonFiles, MachineText};
 pub use egregore_contracts::error::{self, Error, Result};
 pub use machine::{

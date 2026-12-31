@@ -12,7 +12,7 @@ use egregore_contracts::KeepAwake;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
-use crate::aeon::{AeonConfig, InterfaceConfig};
+use crate::aeon::AeonConfig;
 use crate::archon_files::ArchonFiles;
 use crate::config::ManifestDefaults;
 use crate::context_limit::validate_context_limits;
@@ -345,9 +345,6 @@ pub struct DaemonConfig {
     pub decision: Option<DecisionConfig>,
     /// Turns the aeon on and sets its effort and watch interval.
     pub aeon: Option<AeonConfig>,
-    /// Terminal interface presentation settings (`show` and `interface_mode`).
-    #[serde(default)]
-    pub interface: InterfaceConfig,
     /// User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by
     /// archon name. `aeon` is the built-in resident archon.
     #[serde(default, deserialize_with = "keyed")]

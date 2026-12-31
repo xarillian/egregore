@@ -12,14 +12,13 @@ The Cargo workspace contains 34 crates, and nine subsystems hold 33 of them. Eig
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
-| `crates/foundation/` (8), `crates/config/` (1) | `betterleaks`, `build-commit`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, the commit that `--version` prints, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
+| `crates/foundation/` (7), `crates/config/` (1) | `betterleaks`, `build-commit`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, the commit that `--version` prints, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, and shared test fixtures. |
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
 | `crates/swarm/` (5) | `core`, `store`, `runtime`, `daemon`, `server` | Generic agent, slot pool, archon (long-lived persistent agent) wake policy and pacing engine, durable `swarm` SQLite tables in `egregore.db` (`store`), hardened `bwrap` profiles, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, `WakeRouter`, `aeon` lifecycle supervision, and attenuated `SwarmService` RPC. |
 | `crates/factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and the `factory.sock` server with `GraphViewer`; the durable factory tables in `egregore.db`; triage rules, lints, and queue filters; issue, spec, PR, CI repair, and merge queue workflows. |
-| `crates/interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `crates/foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |
-| `crates/client/` (1) | `egregore-client` | The client side of `divining.sock`, `swarm.sock`, and `factory.sock`, which links no store and no SQLite, for the CLI, the terminal interface, and `ui/`. See [[Capabilities and IPC#The client]]. |
+| `crates/client/` (1) | `egregore-client` | The client side of `divining.sock`, `swarm.sock`, and `factory.sock`, which links no store and no SQLite, for the CLI and `ui/`. See [[Capabilities and IPC#The client]]. |
 | `crates/egregore/`, `crates/integration/` (2) | `egregore`, `integration` | Thin CLI binary wiring subsystems, RPC host (`DaemonRpcHost`), and hooks, plus walking-skeleton integration tests. |
 
 Two crates sit outside the subsystems. `xtask/` holds the development commands. `fuzz/` holds the fuzz targets and is not a workspace member, because `cargo fuzz` needs nightly and the workspace's checks run on the pinned stable toolchain.
@@ -58,10 +57,10 @@ A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix w
 
 The workspace enforces a strict subsystem dependency DAG in `xtask/src/crate_boundaries.rs`, run by `cargo xtask crate-boundaries`, `.githooks/pre-commit`, and the `CI` workflow. It reads the packages of the root workspace and of `ui/`:
 
-- `crates/foundation/*` and `crates/config` depend only on each other. Every rule below that allows `crates/foundation/*` allows `crates/config`. `crates/foundation/style` is restricted to `crates/interface/`, `crates/egregore/`, and `crates/integration/`.
+- `crates/foundation/*` and `crates/config` depend only on each other. Every rule below that allows `crates/foundation/*` allows `crates/config`.
 - `crates/harness/*` depends only on `crates/foundation/*`.
 - `oneironautics/` and `crates/swarm/` depend only on `crates/foundation/*` and `crates/harness/*`.
-- `crates/divining/`, `crates/factory/`, and `crates/interface/` depend only on `crates/foundation/*` (never `crates/harness/*`).
+- `crates/divining/` and `crates/factory/` depend only on `crates/foundation/*` (never `crates/harness/*`).
 - `crates/client/` depends on `crates/foundation/*`, `crates/divining/`, and `crates/swarm/`.
 - `ui/` depends on `crates/foundation/*` and `crates/client/`.
 - `crates/divining/`, `crates/swarm/`, and `crates/factory/` may depend on `crates/client/` for tests only, to call their own sockets.

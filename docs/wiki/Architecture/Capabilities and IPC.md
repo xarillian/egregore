@@ -33,7 +33,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | `crates/divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl` and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
-| `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
+| `ui` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
 | The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo), `SwarmObserver` (the counts of stopping agents), and `ArchonControl` (what the archons do) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer` (one `select` on the [[Published tables]]), `QueueViewer` (questions about a [[Queue filter]]), `IssueControl`, and `PullRequestControl` on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. It acts on an archon only through `ArchonControl.wakeArchon`, `messageArchon`, `dismissMail`, and `undoArchonChange`, changes a single issue only through `IssueControl`, and approves or sends back a held pull request only through `PullRequestControl`. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
@@ -47,7 +47,7 @@ Each caller receives only the capability its role requires. Operations outside t
 
 ## Transport and threading
 
-`capnp-rpc` clients are `!Send` and live on a single `tokio::task::LocalSet`. Inside `crates/egregore`, `DaemonRpcHost` (`crates/egregore/src/interface.rs`) spawns one dedicated `tokio` current-thread runtime and `LocalSet` thread (`egregore-rpc`) that hosts:
+`capnp-rpc` clients are `!Send` and live on a single `tokio::task::LocalSet`. Inside `crates/egregore`, `DaemonRpcHost` (`crates/egregore/src/rpc_host.rs`) spawns one dedicated `tokio` current-thread runtime and `LocalSet` thread (`egregore-rpc`) that hosts:
 
 - `divining.sock` (`DiviningService`, pinning unpinned caller writes to `(operator_name(), AuthorRole::Operator)`)
 - `swarm.sock` (`SwarmService`)
@@ -71,7 +71,7 @@ Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow call
 
 ## The client
 
-`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, `factory.sock`, and `keys.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI, the terminal interface, and the window call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
+`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, `factory.sock`, and `keys.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI and the window call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
 
 The client and the servers share the conversions between Rust types and the wire, so each conversion lives beside the type it converts. A struct's writer and reader sit in one file, where a property test checks them against each other.
 
@@ -117,5 +117,5 @@ All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run unde
 - [[Workspace and distribution]]
 - [[Servitor sandbox]]
 - [[divining]]
-- [[Daemon interface]]
+- [[Desktop window]]
 - [[Secrets]]

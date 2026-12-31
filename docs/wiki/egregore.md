@@ -29,7 +29,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | How another agent reviews a change before its pull request | [[Adversarial review]], [[review]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]], [[spec submit]] |
-| Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[divine]], [[Daemon interface]] |
+| Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[divine]], [[Desktop window]] |
 | Tables or tuning data | [[SQLite ledger]] |
 | How agents remember across sessions | [[oneironautics]], [[Searching the log]], [[memory CLI]], [[Dreams and notes]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
@@ -109,7 +109,7 @@ One note per `egregore` command.
 - [[triage review]]: Judges a pull request against fixed rules and classifiers, and posts the Review triage status.
 - [[run]]: Plays, pauses, stops, and quits the dispatch and cleanup daemon (`egregore daemon run`, `pause`, `stop`, `resume`, and `quit`), prints its log, and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
-- [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
+- [[graph]]: Writes each project's dependency graph as JSON.
 - [[config]]: Rewrites machine configs and manifests (`egregore config migrate`), prints effective keys (`show`), schemas (`schema`), and docs (`explain`).
 - [[hook]]: Lists every hook, handles them for Claude, Antigravity, and pi, and says which ones CI must repeat.
 - [[prompt]]: Lists every prompt Egregore sends to a model, and prints one.
@@ -162,7 +162,6 @@ The orchestrator agent.
 - [[Archons]]: How an archon changes a project, opens pull requests, and hears of work on them.
 - [[Aeon configuration]]: The `[aeon]` table and the model fallback chain.
 - [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the self-review steps that implementing prompts carry.
-- [[Daemon interface]]: The full-screen terminal interface drawn with ratatui, with swappable log, board, and dependency graph panels.
 
 ### Chorus
 

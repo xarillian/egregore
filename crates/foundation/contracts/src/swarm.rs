@@ -372,7 +372,7 @@ pub fn board_name(terminal: &TerminalInfo) -> Option<&str> {
     terminal.name.as_deref().filter(|_| terminal.labels.contains_key(HARNESS_LABEL))
 }
 
-/// Returns whether `terminal` is the terminal running the egregore daemon interface.
+/// Returns whether `terminal` is the terminal running the egregore daemon.
 #[must_use]
 pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
     terminal.name.as_deref() == Some(DAEMON_TERMINAL_NAME)

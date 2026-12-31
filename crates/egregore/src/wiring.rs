@@ -350,7 +350,7 @@ fn require_queue_sections(loaded: &[LoadedProject]) -> Result<()> {
         return Ok(());
     }
     Err(Error::Config(format!(
-        "egregore daemon run starts no project while any manifest lacks [queue]. Missing from:{}\nAdd [queue] to \
+        "egregore starts no project while any manifest lacks [queue]. Missing from:{}\nAdd [queue] to \
          each with the filters it should pick up by, or unfiltered = true to take every issue the tracker lists.",
         missing.concat()
     )))

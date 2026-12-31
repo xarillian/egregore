@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 | Command | Note |
 |---|---|
-| `egregore` | [[Aeon]], [[Daemon interface]] |
+| `egregore` | [[Aeon]], [[Desktop window]] |
 | `egregore daemon run`, `pause`, `stop`, `resume`, `end-cooldown`, `quit`, `log` | [[run]] |
 | `egregore archon list`, `status`, `enqueue`, `answer`, `dismiss`, `alarm`, `brief`, `mute`, `wake`, `attach`, `tail` | [[Aeon]], [[Capabilities and IPC]] |
 | `egregore worktree create` | [[Archons]] |
@@ -17,7 +17,7 @@ tags: [egregore/commands]
 | `egregore state` | [[state]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
 | `egregore pr open`, `egregore pr merge-default` | [[file and open]] |
-| `egregore spec submit`, `egregore spec review`, `egregore spec show`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Daemon interface]] |
+| `egregore spec submit`, `egregore spec review`, `egregore spec show`, `egregore spec pending` | [[spec submit]], [[Spec review gate]] |
 | `egregore review request`, `egregore review submit`, `egregore review answer` | [[review]], [[Adversarial review]] |
 | `egregore triage issue`, `egregore triage review`, `egregore triage lints` | [[triage issue]], [[triage review]], [[Decision-model lints]] |
 | `egregore snag` | [[report]] |

@@ -26,7 +26,6 @@ mod fake_terminals;
 mod fake_work;
 mod github_token;
 mod held_secrets;
-mod interface;
 mod issue_command;
 mod issue_control;
 mod issue_desk;
@@ -50,6 +49,8 @@ mod queue_viewer;
 mod repeated_failure;
 mod rounds;
 mod rpc;
+mod rpc_host;
+mod served_log;
 mod snag_desk;
 mod snag_filing;
 mod taking;
@@ -77,7 +78,7 @@ pub(crate) enum OutputFormat {
     name = "egregore",
     version = VERSION,
     about = "Egregore is a software factory for agent-driven development",
-    long_about = "Egregore is a software factory for agent-driven development. Opens egregore's window with the paused daemon's interface and the aeon beside it, when run with no subcommand. In a terminal of that window, or without a desktop, runs the interface in this terminal."
+    long_about = "Egregore is a software factory for agent-driven development. With no subcommand, opens egregore's window on its Home page and starts the paused daemon behind it. Without a desktop, starts nothing."
 )]
 struct Cli {
     /// Path to the daemon config TOML (defaults to ~/.config/egregore/config.toml).
@@ -162,7 +163,7 @@ enum Commands {
     Diagnose(commands::diagnose::DiagnoseArgs),
     /// Summarize token usage and ledger statistics.
     Tally(commands::tally::TallyArgs),
-    /// Install the head of `main` over the running binary, and over an `oneironautics` or `egregore-ui` installed beside it.
+    /// Install the head of `main`: `egregore`, its window `egregore-ui`, and `oneironautics`.
     Update,
     /// List the hooks agents run (list).
     Hook {
@@ -202,7 +203,7 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     let Some(command) = cli.command else {
-        return commands::workspace::handle_workspace(cli.config.as_deref(), cli.ledger.as_deref());
+        return commands::workspace::handle_workspace(cli.config, cli.ledger);
     };
 
     match command {
@@ -277,7 +278,7 @@ mod tests {
             "egregore divine verdict att-3 --verdict ack --note text",
             "egregore triage issue o/r 3",
             "egregore sync --repo o/r",
-            "egregore daemon run --once",
+            "egregore daemon run --all",
         ];
 
         for command in commands {
@@ -308,8 +309,7 @@ mod tests {
         // Setup
         let cases: &[&[&str]] = &[
             &["egregore", "daemon", "run"],
-            &["egregore", "daemon", "run", "--once"],
-            &["egregore", "daemon", "run", "--paused"],
+            &["egregore", "daemon", "run", "--all", "--interval-secs", "60"],
             &["egregore", "daemon", "pause"],
             &["egregore", "daemon", "stop"],
             &["egregore", "daemon", "resume", "t3"],
