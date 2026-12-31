@@ -245,7 +245,7 @@ fn home_empty_inbox(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_held_pull_request_is_the_first_item_once_no_thread_asks_and_its_button_waits_before_it_opens_the_web_page() {
+fn a_held_pull_request_is_the_first_item_once_no_thread_asks_and_its_buttons_wait_before_they_answer_it() {
     with_a_runtime_dir("home_held_pull_request");
 }
 
@@ -264,11 +264,15 @@ fn home_held_pull_request(cx: &mut gpui::TestAppContext) {
 
     // Execute and assert: a press right after the button appears, one after the pause, and the title.
     daemon.answers().threads.retain(|thread| thread.id == "read");
-    once_drawn(cx, "first-open-pr-12");
-    click(cx, "first-open-pr-12");
-    assert_eq!(cx.opened_url(), None);
-    click_answer(cx, "first-open-pr-12");
-    assert_eq!(cx.opened_url(), Some("https://forge.example/acme/app/12".to_owned()));
+    once_drawn(cx, "first-approve-pr-12");
+    click(cx, "first-send-back-pr-12");
+    after_reads(cx, &daemon, 1);
+    assert_eq!(board_changes(&daemon), Vec::<serde_json::Value>::new());
+    click_answer(cx, "first-send-back-pr-12");
+    once_gone(cx, "first-title-pr-12");
+    assert_eq!(board_changes(&daemon), ["send_back_pull_request pr-12 1"]);
+    daemon.undo_newest_pull_request_change();
+    once_drawn(cx, "first-title-pr-12");
     click(cx, "first-title-pr-12");
     once_current(cx, "pr-12");
     once_tab_named(&view, cx, "Inbox");
@@ -881,10 +885,14 @@ fn home_row_answers(cx: &mut gpui::TestAppContext) {
     let mut held = waiting_with(queued(528, Step::PullRequest), "held_by_operator");
     held.issue.actions = vec![IssueActionKind::Release];
     let (_view, daemon, cx) = open_home(cx, vec![held, waiting_with(startable(530), "under_specified")], Vec::new());
+    daemon.answers().for_operator = Some(vec![WorkForOperator { issue: Some("acme/egregore#528".into()), ..held_pull_request() }]);
 
     // Execute
     click(cx, "queue-title-acme/egregore#528");
     once_drawn(cx, "queue-approve-acme/egregore#528");
+    assert!(drawn(cx, "queue-send-back-acme/egregore#528").is_none());
+    assert!(drawn(cx, "queue-size-acme/egregore#528").is_some());
+    wait_out_the_pause(cx);
     let hold = ["528", "530"].map(|number| drawn(cx, &format!("queue-hold-acme/egregore#{number}")));
     click(cx, "queue-approve-acme/egregore#528");
     once_changed(cx, &daemon, 1);
@@ -892,7 +900,7 @@ fn home_row_answers(cx: &mut gpui::TestAppContext) {
     click(cx, "queue-start-acme/egregore#530");
 
     // Assert
-    let expected = ["change_issue Release acme/egregore#528", "start_issue acme/egregore#530 triage"];
+    let expected = ["approve_pull_request pr-12 1", "start_issue acme/egregore#530 triage"];
     assert_eq!(once_changed(cx, &daemon, 2), expected);
     assert_eq!(hold, [None, None]);
 }

@@ -2,7 +2,7 @@
 //! egregore runs live (gpui-shell), plus the `herdr` module they import.
 
 use crate::{daemon, layout::Node, links};
-use egregore_contracts::issue_control::IssueActionKind;
+use egregore_contracts::{issue_control::IssueActionKind, pull_request_control::PullRequestAction};
 use gpui::App;
 use herdr_shell::{
     Capabilities, ExecuteGrant, HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, NetworkGrant,
@@ -1416,6 +1416,14 @@ fn change_issue(
     daemon_action(machine, move |a| Ok(daemon::Act::ChangeIssue { id: a.string(0)?.to_owned(), action }))
 }
 
+/// The host function that takes `action` on the held pull request that a mod gives.
+fn change_pull_request(
+    machine: Option<String>,
+    action: PullRequestAction,
+) -> impl Fn(&HostArguments) -> Result<Performed, HostError> + 'static {
+    daemon_action(machine, move |a| Ok(daemon::Act::ChangePullRequest { work: from_host(a.value(0)?), action }))
+}
+
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     let terminal = args.string(0)?;
     let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
@@ -1997,6 +2005,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
         .function("workForOperator", daemon_reader(reads.clone(), machine.clone(), daemon::Key::ForOperator))
         .function("issueChanges", daemon_reader(reads.clone(), machine.clone(), daemon::Key::IssueChanges))
+        .function("pullRequestChanges", daemon_reader(reads.clone(), machine.clone(), daemon::Key::PullRequestChanges))
         .function("mentionNames", daemon_reader(reads.clone(), machine.clone(), daemon::Key::MentionNames))
         .function("usage", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Usage))
         .async_function(
@@ -2101,6 +2110,8 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             "bringBackRemoved",
             daemon_action(machine.clone(), |a| Ok(daemon::Act::BringBackRemoved { project: a.string(0)?.to_owned() })),
         )
+        .async_function("approvePullRequest", change_pull_request(machine.clone(), PullRequestAction::Approve))
+        .async_function("sendBackPullRequest", change_pull_request(machine.clone(), PullRequestAction::SendBack))
         .async_function(
             "issuesOutsideQueue",
             daemon_action(machine.clone(), |a| Ok(daemon::Act::IssuesOutsideQueue { query: a.string(0)?.to_owned() })),

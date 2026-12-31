@@ -388,7 +388,7 @@ fn item_follows_steps(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_held_pull_request_shows_why_and_a_link_and_cannot_be_approved_here() {
+fn a_pull_request_that_only_the_lints_hold_shows_why_and_a_link_and_cannot_be_approved_here() {
     with_a_runtime_dir("item_held_pull_request");
 }
 
@@ -400,8 +400,8 @@ fn item_held_pull_request(cx: &mut gpui::TestAppContext) {
     // Setup
     let mut item = work_item(528, Step::PullRequest);
     item.issue.conditions = vec![WorkCondition {
-        name: "held_by_review_triage".into(),
-        reason: "review triage holds it: the change is larger than 1,500 lines".into(),
+        name: "held_by_lints".into(),
+        reason: "the lints hold it: a TODO".into(),
         waits_on: WaitsOn::Operator,
         until: None,
     }];
@@ -564,7 +564,7 @@ fn item_acts(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_page_approves_an_own_hold_and_starts_an_under_specified_issue_anyway() {
+fn the_page_answers_a_held_pull_request_and_starts_an_under_specified_issue_anyway() {
     with_a_runtime_dir("item_answers_work");
 }
 
@@ -587,10 +587,10 @@ fn item_answers_work(cx: &mut gpui::TestAppContext) {
     serve_item(&daemon, held);
     daemon.answers().for_operator = Some(vec![of_528(OperatorAsk::HeldPullRequest { hold: PullRequestHold::Operator, size: None })]);
     once_drawn(cx, "bar-approve-work");
-    click(cx, "bar-approve-work");
+    click(cx, "bar-send-back-work");
 
     // Assert
-    let expected = ["start_issue acme/egregore#528 triage", "change_issue Release acme/egregore#528"];
+    let expected = ["start_issue acme/egregore#528 triage", "send_back_pull_request work 1"];
     assert_eq!(once_changed(cx, &daemon, 2), expected);
 }
 

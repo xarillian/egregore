@@ -139,7 +139,7 @@ import {
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
   setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, issueChanges, issuesOutsideQueue, start, pause, resume, hold,
-  release, addToQueue, removeFromQueue, bringBackRemoved, reply, answer, react, removeReaction, remind, removeReminder,
+  release, addToQueue, removeFromQueue, bringBackRemoved, approvePullRequest, sendBackPullRequest, pullRequestChanges, reply, answer, react, removeReaction, remind, removeReminder,
   reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, pickupChoices, countPassingPickup,
   configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
@@ -460,6 +460,7 @@ export default class KitchenSink extends View {
     void mergedPullRequests(1);
     void workForOperator();
     void issueChanges();
+    void pullRequestChanges();
     void mentionNames();
     void usage();
     void terminalRows("t1", 0, 5);
@@ -534,6 +535,8 @@ export default class KitchenSink extends View {
       await addToQueue("acme/app#4");
       await removeFromQueue("acme/app#4");
       await bringBackRemoved("acme/app");
+      await approvePullRequest({ id: "pull_request:acme/app#12", revision: "abc" });
+      await sendBackPullRequest({ id: "pull_request:acme/app#12", revision: "abc" });
       await issuesOutsideQueue("store");
       await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
       await pickupChoices("acme/app");

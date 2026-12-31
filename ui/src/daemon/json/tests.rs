@@ -1,15 +1,17 @@
 use super::{
-    for_operator, graph, inbox, issue_change_id, issue_changes, issues_outside_queue, read_archon_change_id,
-    read_daemon_change_id, read_issue_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
+    for_operator, graph, inbox, issue_change_id, issue_changes, issues_outside_queue, pull_request_change_id,
+    pull_request_changes, read_archon_change_id, read_daemon_change_id, read_issue_change_id,
+    read_pull_request_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
 };
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, Dismissal,
     EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, IssueActionKind,
     IssueChangeState, IssueOutsideQueue, LinesChanged, Message, MessageId, NodeMembership, NodePlacement, OperatorAsk,
-    ParentKind, ParentRef, PullRequestHold, RankedThread, RecentIssueChange, Reminder, RequestedFile, Seq, SpecRuling,
-    SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent,
-    WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion,
-    WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
+    ParentKind, ParentRef, PullRequestAction, PullRequestChangeState, PullRequestHold, RankedThread, RecentIssueChange,
+    RecentPullRequestChange, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId,
+    ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
+    WorkForOperator, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkReactionKind, WorkReactionUndo,
+    WorkReactions, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -501,6 +503,49 @@ fn a_change_of_an_issue_names_the_function_that_made_it_and_where_it_stands() {
 }
 
 #[test]
+fn a_change_of_a_pull_request_names_the_function_that_made_it_and_why_it_was_not_applied() {
+    // Setup
+    let approval = RecentPullRequestChange {
+        id: 3,
+        work: "pull_request:acme/app#12".into(),
+        project: "acme/app".into(),
+        pull_request: "#12".into(),
+        issue: Some("#4".into()),
+        action: PullRequestAction::Approve,
+        undo_until_ms: 9_000,
+        undo_ms: 8_000,
+        state: PullRequestChangeState::NotApplied { reason: "The forge refused it.".into() },
+    };
+    let states = [PullRequestChangeState::Waiting, PullRequestChangeState::Applying, PullRequestChangeState::Applied];
+    let sent_back = states.map(|state| RecentPullRequestChange {
+        issue: None,
+        action: PullRequestAction::SendBack,
+        state,
+        ..approval.clone()
+    });
+
+    // Execute
+    let refused = pull_request_changes(&[approval]);
+    let sent_back = pull_request_changes(&sent_back);
+
+    // Assert
+    assert_eq!(
+        refused,
+        json!([{
+            "id": "pull-request-3", "work": "pull_request:acme/app#12", "project": "acme/app", "pull_request": "#12",
+            "issue": "#4", "action": "approvePullRequest", "state": "not_applied", "reason": "The forge refused it.",
+            "undo_until": 9_000, "undo_ms": 8_000,
+        }])
+    );
+    let shown = [0, 1, 2].map(|at| {
+        let change = &sent_back[at];
+        (&change["action"], &change["state"], &change["reason"], &change["issue"])
+    });
+    let expected = ["waiting", "applying", "applied"].map(|state| (json!("sendBackPullRequest"), json!(state)));
+    assert_eq!(shown, expected.each_ref().map(|(action, state)| (action, state, &Value::Null, &Value::Null)));
+}
+
+#[test]
 fn an_issue_outside_the_queue_says_whether_the_operator_removed_it() {
     // Setup
     let outside = IssueOutsideQueue {
@@ -537,5 +582,15 @@ proptest! {
         prop_assert_eq!((read_daemon_change_id(&written), read_archon_change_id(&written)), (None, None));
         prop_assert_eq!((read_work_reaction_id(&written), written.parse::<u64>().ok()), (None, None));
         prop_assert_eq!(read_issue_change_id(&work_reaction_id(id)), None);
+    }
+
+    #[test]
+    fn the_undo_id_of_a_change_of_a_pull_request_reads_back_and_is_no_other_kind_of_id(id: u64) {
+        let written = pull_request_change_id(id);
+
+        prop_assert_eq!(read_pull_request_change_id(&written), Some(id));
+        prop_assert_eq!((read_daemon_change_id(&written), read_archon_change_id(&written)), (None, None));
+        prop_assert_eq!((read_work_reaction_id(&written), read_issue_change_id(&written)), (None, None));
+        prop_assert_eq!((written.parse::<u64>().ok(), read_pull_request_change_id(&issue_change_id(id))), (None, None));
     }
 }

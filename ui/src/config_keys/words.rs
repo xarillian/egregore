@@ -107,7 +107,7 @@ pub(super) fn request(page: &KeyPage, manager: PasswordManager) -> (Vec<String>,
             losses.push(format!("egregore uses the {} key {place}", label(&row.name)));
             continue;
         }
-        for loss in [KeyLoss::Triage, KeyLoss::Agents, KeyLoss::Snags] {
+        for loss in [KeyLoss::Triage, KeyLoss::Agents, KeyLoss::Approvals, KeyLoss::Snags] {
             if row.needs.iter().any(|need| need.loss == loss) {
                 let stops = without(loss, &projects_that(page, row, |own| own == loss).join(" and "));
                 if !losses.contains(&stops) {
@@ -133,6 +133,7 @@ fn without(loss: KeyLoss, projects: &str) -> String {
     match loss {
         KeyLoss::Triage => format!("Jev cannot judge the work in {projects}"),
         KeyLoss::Agents => format!("agents cannot work on {projects}"),
+        KeyLoss::Approvals => format!("you cannot approve held pull requests of {projects} in the window"),
         KeyLoss::Snags => format!("agents' snags are not filed for {projects}"),
     }
 }

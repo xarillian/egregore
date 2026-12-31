@@ -35,6 +35,7 @@ const SHORT = {
   just_added: "Added",
   paused_by_operator: "Paused",
   held_by_operator: "Held for you",
+  approving: "Approving",
   under_specified: "Under-specified",
 };
 const ASKING = ["question", "spec_with_operator", "start_with_operator", "stalled_with_operator"];
@@ -58,6 +59,7 @@ const STARTS = [
   { id: "start-skip-slots", name: "Start, skip slots", action: "start", options: { skip: ["slots"] } },
   { id: "start-skip-both", name: "Start, skip both", action: "start", options: { skip: ["triage", "slots"] } },
 ];
+const RELEASE = { id: "release", name: "Remove the hold", action: "release" };
 const REMOVE = { id: "remove", name: "Remove from the queue", action: "removeFromQueue" };
 // Each of these asks the operator for an answer that a hold does not change.
 const WITHOUT_HOLD = ["under_specified", "held_by_review_triage", "held_by_operator"];
@@ -75,8 +77,11 @@ export function holdShown(issue) {
   return can(issue, "hold") ? { action: "hold", isOn: false } : null;
 }
 
-// What the More menu of an issue offers.
-export const moreActs = (issue) => [...STARTS, REMOVE].filter(({ action }) => can(issue, action));
+// What the More menu of an issue offers. The hold is there while it has no button.
+export function moreActs(issue) {
+  const acts = holdShown(issue) ? [...STARTS, REMOVE] : [...STARTS, RELEASE, REMOVE];
+  return acts.filter(({ action }) => can(issue, action));
+}
 
 // Whether a subject can be the issue or its pull request. One of unknown kind can be either.
 function canBe(item, { project, issue, kind }) {
@@ -114,7 +119,8 @@ export function specAndQuestions(items, first) {
 
 const HOLDS = ["held_by_review_triage", "held_by_lints"];
 
-// The condition that holds the pull request for a review of the operator on the forge.
+// The condition that holds the pull request, for one that `workForOperator()` does not list, such as one that only the
+// lints hold.
 export const holdOf = ({ conditions }) => conditions.find(({ name }) => HOLDS.includes(name)) ?? null;
 
 function waitingView(questions, work, hold) {
@@ -124,8 +130,7 @@ function waitingView(questions, work, hold) {
 }
 
 // What `workForOperator()` lists of an issue that the operator can answer on its page.
-export const answerableWork = (work, id) =>
-  work.find(({ issue, kind, hold }) => issue === id && (kind === "under_specified_issue" || hold === "operator")) ?? null;
+export const answerableWork = (work, id) => work.find(({ issue }) => issue === id) ?? null;
 
 // The tabs of the page, in order. `waits` marks those that wait for the operator. `work` is what `answerableWork` found.
 export function viewsOf(item, { spec, questions }, work = null) {

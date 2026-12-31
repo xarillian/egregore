@@ -2,7 +2,8 @@
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import {
-  answer, mentionNames, react, release, removeFromQueue, reply, start, thread, undo, waitingAnswers, work,
+  answer, approvePullRequest, mentionNames, react, removeFromQueue, reply, sendBackPullRequest, start, thread, undo,
+  waitingAnswers, work,
 } from "egregore";
 import { checking, notify, settings } from "herdr";
 import { knownIssues } from "./item.js";
@@ -64,6 +65,7 @@ export class AnsweringPage {
     this.held = holdAnswers(this.held, this.answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
     const { issues } = work();
+    this.issuesById = new Map(issues.map((issue) => [issue.id, issue]));
     this.pages = issuePages(issues);
     this.uniquePages = issuePages(issues.filter((issue) => issue.unique_key));
     this.known = new Map(knownIssues().filter(({ url }) => url).map((issue) => [issue.url, issue]));
@@ -153,7 +155,11 @@ export class AnsweringPage {
   }
 
   approveWork(work, cx) {
-    this.takeOut(work.id, () => release(work.issue), "Could not approve", cx);
+    this.takeOut(work.id, () => approvePullRequest(work), "Could not approve", cx);
+  }
+
+  sendBackWork(work, cx) {
+    this.takeOut(work.id, () => sendBackPullRequest(work), "Could not send back", cx);
   }
 
   startWork(work, cx) {

@@ -88,8 +88,6 @@ const UNDER_SPECIFIED = "Issue triage marked this issue under-specified, so no a
 // Why a pull request or an issue waits for the operator.
 export const workText = ({ hold }) => HOLDS[hold] ?? UNDER_SPECIFIED;
 
-export const openText = ({ kind }) => (kind === "held_pull_request" ? "Open pull request" : "Open issue");
-
 // The reasons as a Markdown list. A reason of several lines stays one entry.
 export const reasonList = (reasons) => reasons.map((reason) => `- ${reason.replaceAll("\n", "\n  ")}`).join("\n");
 

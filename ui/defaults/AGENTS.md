@@ -1660,6 +1660,11 @@ functions that change the board or an archon write anything.
   before it stopped, which `sendAgain(id)` sends). `issuesOutsideQueue(query)` resolves with the open issues that the queue
   does not list, and `bringBackRemoved(project)` lets the filter decide again about those that the operator removed. The
   shipped `add-issue` mod is the dialog that adds one, and `mod.open {"name": "add-issue"}` opens it.
+- `approvePullRequest(work)` and `sendBackPullRequest(work)` answer a held pull request of `workForOperator()` as the
+  operator, for real: the first posts an approving review on the forge in their name, and the pull request can merge
+  after it. Pass the item that you drew, since its `revision` names the version that they saw. Both take effect when the
+  undo time ends. `pullRequestChanges()` (`changes`) lists those that `undo(id)` can take back, and those not applied,
+  with the `reason`, which `sendAgain(id)` sends.
 - All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
   the value is not current, else null). The daemon is asked for each only while a loaded copy reads
   it. Right after the daemon starts, `work()`, `workItem()`, and `workForOperator()` say in `error` that it has not read its projects yet,
