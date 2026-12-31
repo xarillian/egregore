@@ -94,7 +94,7 @@ export default class Config extends SettingsPage {
       if (page.id === "skills") return ["skills", "exclude_skills"].includes(listed);
       if (page.id === "commands") return listed === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
-      if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
+      if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path) || v.isIssueTemplate(place, change.path);
       if (page.id === "files") return isDocument(change.path) && v.ownerOf(change.path)?.root === root;
       if (page.rules) return change.path.startsWith(`${root}/${RULE_FOLDERS[page.rules]}/`);
       return false;

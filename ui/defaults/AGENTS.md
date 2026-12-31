@@ -1616,7 +1616,7 @@ functions that change the board, an issue, or an archon write anything.
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
 - `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
-  egregore reads, its triage rules, lints, instruction files, templates, skills, commands and `archons`). It is a lot to take on
+  egregore reads, its triage rules, lints, instruction files, templates, issue templates, skills, commands and `archons`). It is a lot to take on
   each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
   changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
   them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.

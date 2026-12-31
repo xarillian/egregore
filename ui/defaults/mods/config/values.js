@@ -28,6 +28,7 @@ const TABLES_OF_KEYS = [["schedule"], ["watch", "factory"]];
 // The tables that do something even when they are empty. Each has a key with a default, which has a value once the table is
 // there.
 const SET_WHEN_EMPTY = { aeon: "aeon.watch_minutes", "notify.herdr": "notify.herdr.action" };
+const NEW_ISSUE = "# Description\n\n";
 const NEW_PROMPT = "# Goal\n\n\n\n# Ask the operator when\n\n- \n";
 // The base of a change whose table someone else changed. No file holds it, so the change stays refused.
 const OVERTAKEN = "\0overtaken";
@@ -36,6 +37,8 @@ const startsWith = (key, start) => same(key.slice(0, start.length), start);
 
 const idOf = change => "text" in change ? change.path : `${change.path}\n${JSON.stringify(change.key)}`;
 const isText = change => "text" in change;
+// This computer has no issue templates, because a forge reads them from a repository.
+const issueTemplatesOf = place => place?.issue_templates?.files ?? [];
 // Whether a change writes the table at `key` of the file at `path`, or something in it.
 export const isUnder = (change, { path, key }) => change.path === path && change.key !== undefined && same(change.key.slice(0, key.length), key);
 export const isDocument = path => /\/(AGENTS|CLAUDE)\.md$/.test(path);
@@ -116,7 +119,7 @@ export class Values {
     for (const place of this.known()) {
       // A rule is read as fields, and only a delete of its file asks for its text.
       if (place.rules.some(rule => rule.path === path)) return "";
-      const file = [...place.documents, ...place.lists].find(file => file.path === path);
+      const file = [...place.documents, ...place.lists, ...issueTemplatesOf(place)].find(file => file.path === path);
       if (file) return file.text;
       const template = place.templates.find(template => template.path === path);
       if (template) return template.source === "file" ? template.text : null;
@@ -660,6 +663,38 @@ export class Values {
     for (const [id, change] of this.draft) if (change.path === file.path) this.draft.delete(id);
     if (file.isNew) this.touch();
     else this.put({ path: file.path, text: null });
+  }
+
+  // Issue templates -----------------------------------------------------------
+
+  // The file that a new issue template called `name` gets.
+  issueTemplatePath(project, name) {
+    const file = name.replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "");
+    return file && `${this.place(project).issue_templates.folder}/${file}.md`;
+  }
+
+  // Why no issue template can be called `name`, or null.
+  refusedIssueTemplate(project, name) {
+    const path = this.issueTemplatePath(project, name).toLowerCase();
+    if (!path) return "Use at least one letter or number.";
+    // The file of a deleted template is there until Save.
+    const taken = [...issueTemplatesOf(this.livePlace(project)), ...this.changes()];
+    return taken.some(file => file.path.toLowerCase() === path) ? "This name is taken." : null;
+  }
+
+  // Drafts an issue template, and returns its path. GitLab names a template after its file, and the other forges list only
+  // one whose front matter has a name and a description.
+  addIssueTemplate(project, name) {
+    const path = this.issueTemplatePath(project, name);
+    const quoted = JSON.stringify(name);
+    const isNamedByFile = this.value(project, ["forge", "kind"]) === "gitlab";
+    this.setText(path, isNamedByFile ? NEW_ISSUE : `---\nname: ${quoted}\nabout: ${quoted}\n---\n\n${NEW_ISSUE}`);
+    return path;
+  }
+
+  isIssueTemplate(project, path) {
+    const place = this.livePlace(project);
+    return issueTemplatesOf(place).some(file => file.path === path) || folderOf(path) === place?.issue_templates?.folder;
   }
 
   // Texts ---------------------------------------------------------------------

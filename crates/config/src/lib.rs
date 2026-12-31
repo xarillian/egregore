@@ -14,6 +14,7 @@ pub mod decision;
 pub mod edit;
 pub mod environment;
 pub mod issue_status;
+pub mod issue_templates;
 pub(crate) mod keyed;
 pub mod labels;
 pub mod library;

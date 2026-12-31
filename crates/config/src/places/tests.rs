@@ -270,6 +270,45 @@ fn a_new_pull_request_template_goes_where_the_forge_reads_it() {
 }
 
 #[test]
+fn issue_templates_come_from_where_the_forge_reads_them_and_are_called_what_they_say() {
+    // Setup
+    let dir = scratch("issue-templates");
+    let machine = machine_with_a_project(&dir, "", "");
+    let folder = dir.join("app/.github/ISSUE_TEMPLATE");
+    write(&folder.join("bug.md"), "---\nname: \"Bug: a crash\"\nabout: Something broke\n---\n\n# Steps\n");
+    write(&folder.join("plain.md"), "# What\n");
+    write(&folder.join("config.yml"), "blank_issues_enabled: false\n");
+    write(&dir.join("app/.gitlab/issue_templates/Other.md"), "# Other\n");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let templates = places[1].issue_templates.as_ref().expect("a project has issue templates");
+    assert_eq!(templates.folder, folder);
+    assert_eq!(templates.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["Bug: a crash", "plain"]);
+    assert_eq!(places[0].issue_templates, None);
+}
+
+#[test]
+fn a_new_issue_template_goes_to_the_first_folder_of_the_forge_or_to_the_one_in_use() {
+    // Setup
+    let forgejo = "[forge]\nkind = \"forgejo\"\nhost = \"https://git.example\"\n";
+    let dir = scratch("issue-template-folder");
+    let machine = machine_with_a_project(&dir, "", forgejo);
+    let folder = || read(&machine).remove(1).issue_templates.expect("a project has issue templates").folder;
+
+    // Execute
+    let without_any = folder();
+    write(&dir.join("app/.gitea/ISSUE_TEMPLATE/bug.md"), "# Steps\n");
+    let with_one = folder();
+
+    // Assert
+    assert_eq!(without_any, dir.join("app/.forgejo/ISSUE_TEMPLATE"));
+    assert_eq!(with_one, dir.join("app/.gitea/ISSUE_TEMPLATE"));
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_named_and_the_rest_stays_editable() {
     // Setup
     let dir = scratch("unreadable");

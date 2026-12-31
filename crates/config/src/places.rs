@@ -18,6 +18,7 @@ use crate::config::{
 };
 use crate::edit::Step;
 use crate::error::{Error, Result};
+use crate::issue_templates::{IssueTemplates, issue_template_paths};
 use crate::library::{LibraryEntry, Shelf, user_servers};
 use crate::migration::ConfigFile;
 use crate::project_archons::PROJECT_ARCHONS_DIR;
@@ -220,6 +221,8 @@ pub struct Place {
     pub documents: Vec<TextFile>,
     pub lists: Vec<TextFile>,
     pub templates: Vec<PlacedTemplate>,
+    /// `None` for the machine, which has no issue templates.
+    pub issue_templates: Option<IssueTemplates>,
     pub skills: Vec<LibraryEntry>,
     pub commands: Vec<LibraryEntry>,
     /// Names of the MCP servers in the operator's own Claude Code setup.
@@ -356,6 +359,7 @@ fn project_place(
     let mut unreadable = Vec::new();
     let documents = text_files(documents(&repo, &root, texts, listing), texts, &mut unreadable);
     let lists = text_files(LISTS.iter().map(|list| root.join(list)), texts, &mut unreadable);
+    let issue_templates = text_files(issue_template_paths(&root, forge, texts), texts, &mut unreadable);
     let mut place = Place {
         error: loaded.err().map(Error::into_reason).or_else(|| unreadable.into_iter().next()),
         warning,
@@ -364,6 +368,7 @@ fn project_place(
         documents,
         lists,
         templates: project_templates(&scope, texts)?,
+        issue_templates: Some(IssueTemplates::new(&root, forge, issue_templates)),
         path,
         project: Some(repo),
         ..Place::default()

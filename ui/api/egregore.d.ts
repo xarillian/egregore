@@ -101,6 +101,8 @@ export interface ConfigPlace {
   /** `.agents/guardrails` and `.agents/protected`. */
   lists: { path: string; text: string }[];
   templates: ConfigTemplate[];
+  /** The issue templates that the project's forge reads, and the folder for a new one. Null for this computer. */
+  issue_templates: { folder: string; files: { path: string; name: string; text: string }[] } | null;
   skills: LibraryEntry[];
   commands: LibraryEntry[];
   /** The names of the MCP servers that a harness finds by itself. */

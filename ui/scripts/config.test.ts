@@ -11,7 +11,7 @@ const MANIFEST = "/app/.agents/egregore.toml";
 const file = (value: unknown) => ({ value, source: "file" });
 const fallback = (value: unknown) => ({ value, source: "egregore" });
 const place = (project: string | null, path: string, settings: object) => ({
-  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], skills: [], commands: [], servers: [], archons: [],
+  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], issue_templates: null, skills: [], commands: [], servers: [], archons: [],
 });
 
 function values(manifest: object = {}, machine: object = {}) {
@@ -47,6 +47,22 @@ test("a reset of a key that the file sets is a change, and one of a key that it 
   v.set(APP, ["review", "max_diff_lines"], null);
 
   expect(v.changes()).toEqual([{ path: MANIFEST, key: ["review", "runs"], value: null }]);
+});
+
+test("a new issue template has a name that its forge can list, and no name is used twice", () => {
+  const added = (kind: string) => {
+    const v = new Values();
+    const issue_templates = { folder: "/app/templates", files: [{ path: "/app/templates/Bug.md", name: "Bug", text: "" }] };
+    v.load({ places: [place(null, CONFIG, {}), { ...place(APP, MANIFEST, { "forge.kind": file(kind) }), issue_templates }], error: null });
+    return { v, path: v.addIssueTemplate(APP, "Crash: on start") };
+  };
+
+  const [github, gitlab] = [added("github"), added("gitlab")];
+
+  expect(github.path).toBe("/app/templates/Crash-on-start.md");
+  expect(github.v.text(github.path)).toStartWith('---\nname: "Crash: on start"\nabout: "Crash: on start"\n---\n');
+  expect(gitlab.v.text(gitlab.path)).toStartWith("# ");
+  expect(["bug", "Crash on start", "?!", "Idea"].map(name => github.v.refusedIssueTemplate(APP, name))).toEqual(["This name is taken.", "This name is taken.", "Use at least one letter or number.", null]);
 });
 
 test("a setting that Global gives projects is written under defaults", () => {

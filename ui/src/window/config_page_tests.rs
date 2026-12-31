@@ -499,6 +499,40 @@ fn config_page_edits_templates(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn an_issue_template_is_added_and_deleted_on_the_page() {
+    with_a_config_page("config_page_adds_issue_templates");
+}
+
+#[gpui::test]
+fn config_page_adds_issue_templates(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_adds_issue_templates") {
+        return;
+    }
+    // Setup
+    let folder = config_home().join("app/.github/ISSUE_TEMPLATE");
+    let (old, new) = (folder.join("old.md"), folder.join("Bug-report.md"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&old, "---\nname: Chore template\nabout: Upkeep\n---\n").unwrap();
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("acme/app", "templates");
+
+    // Execute
+    page.press("new-issue-template");
+    page.write("issue-template-name", "Bug report");
+    page.press("issue-template-add");
+    page.press(&format!("template-{}", old.display()));
+    page.press("template-delete");
+    page.until("the old template to go", |page| page.bounds(&format!("template-{}", old.display())).is_none());
+    let before_save = (new.exists(), old.exists());
+    page.save();
+
+    // Assert
+    assert_eq!(before_save, (false, true));
+    assert!(std::fs::read_to_string(&new).unwrap().starts_with("---\nname: \"Bug report\"\n"));
+    assert!(!old.exists());
+}
+
+#[test]
 fn the_page_opens_from_a_command_from_an_old_tab_and_on_global_without_a_project() {
     with_a_config_page("config_page_opens");
 }

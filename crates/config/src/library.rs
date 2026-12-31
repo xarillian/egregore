@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::declared_env::{resolve_manifest_path, skills_in};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::places::Texts;
@@ -130,9 +131,13 @@ fn description(file: &Path) -> String {
         description: String,
     }
     let text = fs::read_to_string(file).unwrap_or_else(|_| String::new());
-    let front_matter = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")).map(|(matter, _)| matter);
-    let parsed = front_matter.and_then(|matter| serde_yaml_ng::from_str(matter).ok());
-    parsed.map_or_else(String::new, |matter: FrontMatter| matter.description.trim().to_owned())
+    front_matter(&text).map_or_else(String::new, |matter: FrontMatter| matter.description.trim().to_owned())
+}
+
+/// Returns the YAML front matter of `text`, or `None` when it has none that reads as a `T`.
+pub(crate) fn front_matter<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let (matter, _) = text.strip_prefix("---\n")?.split_once("\n---")?;
+    serde_yaml_ng::from_str(matter).ok()
 }
 
 #[cfg(test)]

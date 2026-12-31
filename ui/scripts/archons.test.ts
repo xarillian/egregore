@@ -25,7 +25,7 @@ const docs = (given: object = {}, more: object = {}) => archon("docs", given, {
   full_name: "acme__app__docs", path: `${APP_FOLDER}/docs.toml`, prompt: { path: `${APP_FOLDER}/docs.md`, text: "Write the docs.\n" }, ...more,
 });
 const place = (project: string | null, path: string, given: object, archons: object[]) => ({
-  project, root: project && "/app", path, error: null, warning: null, settings: given, ci: null, rules: [], documents: [], lists: [], templates: [],
+  project, root: project && "/app", path, error: null, warning: null, settings: given, ci: null, rules: [], documents: [], lists: [], templates: [], issue_templates: null,
   skills: [], commands: [], servers: [], archons,
 });
 
