@@ -263,7 +263,7 @@ test("the lints page warns of a local judge only where CI would ask it, as the p
 });
 
 test("snags for another repository take the priorities that egregore gives every repository", () => {
-  const shown = (target: string) => rowsOf(values({ "snags.target": file(target), "labels.priority": file(["now", "soon", "later"]) }), APP, pages(APP).find(page => page.id === "snags"))
+  const shown = (target: string) => rowsOf(values({ "snags.file_issues": file(true), "snags.target": file(target), "labels.priority": file(["now", "soon", "later"]) }), APP, pages(APP).find(page => page.id === "snags"))
     .find(row => row.name === "Priority of a repair").def;
 
   expect(shown("tracker")).toBe("soon");
@@ -585,8 +585,8 @@ test("a search finds the cells of the table of reviewers", () => {
 
 // Configs that bring every conditional row onto a page.
 const VARIANTS = [
-  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true, "adversarial_review.enabled": true },
-  { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev", "adversarial_review.enabled": true, "adversarial_review.pi.by": "random" }, { "lint.backend": "local", "classifier.backend": "local" },
+  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.file_issues": true, "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true, "adversarial_review.enabled": true },
+  { "tracker.kind": "forgejo", "snags.file_issues": true, "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev", "adversarial_review.enabled": true, "adversarial_review.pi.by": "random" }, { "lint.backend": "local", "classifier.backend": "local" },
 ];
 const MACHINE = { identity: file("servitor"), "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
 
@@ -613,6 +613,8 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^role_slots\[\]\.mode$/, "the Archons page, because only the aeon and the archons take one"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
+  [/^projects\.<name>\.agents\.<name>\.(skills|exclude_skills|commands)$/, "the tables of the Skills and Commands pages"],
+  [/^projects\.<name>\.agents\./, "the machine config file alone: the page draws the agents of Global and of the project's own file"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
   [/^tracker\.states\./, "the rows of the other spelling, `tracker.ready_state` and its like"],
   [/^(triage|review|lint)\.thresholds\[\]\./, "the row of the list, such as `lint.thresholds`"],
