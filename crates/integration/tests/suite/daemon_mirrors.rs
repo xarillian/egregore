@@ -749,7 +749,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
 #[test]
 fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&assignee_id=None&per_page=100") => (
+        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&assignee_id=None&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 2,
@@ -763,7 +763,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ),
         (
             "GET",
-            "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&assignee_id=None&per_page=100",
+            "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&assignee_id=None&per_page=100&page=1",
         ) => (
             200,
             serde_json::json!([{
@@ -871,7 +871,7 @@ fn gitlab_with_closed_claimed_issue(req: &support::RecordedRequest) -> (u16, Str
             serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
                 .to_string(),
         ),
-        ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
+        ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 15,
