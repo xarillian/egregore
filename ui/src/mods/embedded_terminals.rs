@@ -5,7 +5,10 @@
 
 use super::{Request, request};
 use crate::terminal::TerminalView;
-use gpui::{AnyElement, App, Entity, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, Window, div};
+use gpui::{
+    AnyElement, App, ElementId, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity,
+    Window, div,
+};
 use herdr_shell::{ComponentArgs, HostValue};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -80,7 +83,8 @@ pub(super) fn terminal_component(
             return div().into_any_element();
         };
         let id = args.id();
-        let drawn = window.use_keyed_state(id.to_owned(), cx, |_, _| DrawnTerminal::new(copy, id));
+        let state_id = ElementId::NamedInteger(SharedString::from(id.to_owned()), copy);
+        let drawn = window.use_keyed_state(state_id, cx, |_, _| DrawnTerminal::new(copy, id));
         drawn.read(cx).show(address);
         let view = EMBEDDED.with_borrow(|embedded| embedded.get(&(copy, id.to_owned()))?.view.as_ref()?.upgrade());
         let terminal = view.map(|view| crate::window::shown_terminal(&view, cx));
