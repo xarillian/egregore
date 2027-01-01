@@ -55,6 +55,10 @@ The app's core (the model, the shared document, commands, and mod APIs) stays sm
 - `defaults/AGENTS.md` is written into `~/.config/egregore-ui` on every start, and is how agents learn what the window can do. A change to a command, setting, layout or mod feature, or file updates it in the same commit. `cargo xtask ui check` tests that it names every command and `settings.json` key.
 - `docs/commands.md` is generated. Run `cargo xtask ui docs` after changing a command.
 
+## Text
+
+New text that the window shows goes in `defaults/locales/en-US/<mod>.ftl`, and the mod draws it with `message(id, values)`. Start each ID with the name of the mod. Use Fluent's selectors for plurals, never code. List a new file in `SHIPPED` in `src/messages.rs`.
+
 ## What ships in the box
 
 `defaults/` is built into the app: mods, `layouts/*.json`, `keys.json` (Linux, Windows) and `keys.macos.json`. Shipped layouts and mods are replaced on start, and edited versions are moved to personal copies. `keys.json` is installed when missing. A file that matches an earlier shipped original byte for byte is upgraded, and an edited one is never replaced. Keep originals in `src/keys/shipped/` when changing defaults.

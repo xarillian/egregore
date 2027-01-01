@@ -222,7 +222,7 @@ export class Controls {
     const commit = text => { if (text.trim()) add(text.trim()); };
     return h_flex().w_full().max_w(420).gap(4)
       .child(this.text(id, { value: "", placeholder: hint ?? "", commit, adds: true }, el => el.flex_1().min_w(150)))
-      .child(this.press(`${id}-add`, () => {}, { label: `Add to ${name}` }).px(10).h(35).flex().items_center().bg(t.raised).text_color(this.color).hover(s => s.bg(t.hover))
+      .child(this.press(`${id}-add`, () => {}, { label: `Add to ${name}` }).px(10).h(35).flex().items_center().bg(t.raised).text_color(this.color ?? t.foreground).hover(s => s.bg(t.hover))
         .on_mouse_down("left", (_e, cx) => fields.submit(id, cx)).child("Add"));
   }
 

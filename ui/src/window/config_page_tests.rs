@@ -489,7 +489,7 @@ fn config_page_edits_templates(cx: &mut gpui::TestAppContext) {
 
     // Execute
     page.write(&format!("template-{}", folder.display()), "By {{nobody}}");
-    page.shows("egregore does not fill in {{nobody}}.");
+    page.shows("Nothing fills in {{nobody}}.");
     page.go("acme/app", "templates");
     page.shows("From Global");
     page.save();
@@ -995,4 +995,63 @@ fn config_page_links_placeholders(cx: &mut gpui::TestAppContext) {
 
     // Assert
     page.shows("Agents end every comment");
+}
+
+#[test]
+fn a_person_adds_a_placeholder_in_global_that_a_project_gets_and_deletes_it_again() {
+    with_a_config_page("config_page_adds_a_placeholder");
+}
+
+#[gpui::test]
+fn config_page_adds_a_placeholder(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_adds_a_placeholder") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("global", "placeholders");
+
+    // Execute
+    page.write("own-new", "{{team}}");
+    page.press("own-new-add");
+    page.write("own-text-team", "Platform");
+    page.shows("1 change");
+    page.save();
+    let added = page_file("egregore/templates/placeholders.ftl");
+    page.go("acme/app", "placeholders");
+    page.until("the placeholder of Global", |page| page.bounds("global-team").is_some());
+    let is_deletable_in_the_project = page.bounds("own-delete-team").is_some();
+    page.go("global", "placeholders");
+    page.press("own-delete-team");
+    page.save();
+
+    // Assert
+    assert_eq!(added, "team = Platform\n");
+    assert!(!is_deletable_in_the_project);
+    assert!(page.bounds("own-team").is_none() && page.bounds("own-delete-agent_marker").is_none());
+    assert_eq!(page_file("egregore/templates/placeholders.ftl"), "");
+}
+
+#[test]
+fn a_placeholder_with_a_name_of_egregores_is_refused_on_the_page() {
+    with_a_config_page("config_page_refuses_a_placeholder");
+}
+
+#[gpui::test]
+fn config_page_refuses_a_placeholder(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_refuses_a_placeholder") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("acme/app", "placeholders");
+
+    // Execute
+    page.write("own-new", "model");
+    page.press("own-new-add");
+
+    // Assert
+    page.shows("so pick another name");
+    page.press("own-delete-model");
+    page.until("no draft", |page| page.bounds("savebar").is_none());
 }

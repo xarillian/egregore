@@ -149,7 +149,7 @@ fn watched(rel: &Path) -> bool {
     match first {
         "mods" => mod_file_counts(parts),
         "layouts" | "themes" => true,
-        "settings.json" | "keys.json" | "programs.json" => parts.next().is_none(),
+        "settings.json" | "keys.json" | "programs.json" | "messages.ftl" => parts.next().is_none(),
         _ => false,
     }
 }

@@ -7,6 +7,11 @@
  *  error. */
 export function apiVersion(): 1;
 
+/** The text of the message `id` from `locales/en-US`, or the person's own from `messages.ftl`, with each `{ $name }` in it
+ *  replaced by that field of `values`. Throws for an ID that does not exist and for a value that is missing. Call it while
+ *  drawing, so that a change to `messages.ftl` shows at once. */
+export function message(id: string, values?: Record<string, string | number>): string;
+
 /** One egregore config file: its path, and every setting in force by its dotted key, defaults included,
  *  e.g. settings["aeon.effort"]. */
 export interface ConfigSettings {
@@ -73,7 +78,7 @@ export interface ConfigTemplate {
   source: "file" | "defaults" | "egregore";
   /** The text in force when the place has no file of its own. */
   inherited: string;
-  /** The placeholders in `text` that egregore does not fill in. */
+  /** The placeholders in `text` that nothing fills in. */
   unfilled: string[];
   /** Why egregore cannot use the file, or null. */
   error: string | null;
@@ -101,6 +106,9 @@ export interface ConfigPlace {
   /** `.agents/guardrails` and `.agents/protected`. */
   lists: { path: string; text: string }[];
   templates: ConfigTemplate[];
+  /** The placeholders that the person added here. `texts` is the text of each, by name. A change to `path` whose key is a
+   *  name sets its text. `error` says why egregore cannot use the file, or is null. */
+  placeholders: { path: string; texts: Record<string, string>; error: string | null };
   skills: LibraryEntry[];
   commands: LibraryEntry[];
   /** The names of the MCP servers that a harness finds by itself. */

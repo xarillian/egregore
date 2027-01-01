@@ -11,6 +11,7 @@ import { Flow } from "./flow.js";
 import { gridCell } from "./grid.js";
 import { Harnesses } from "./harnesses.js";
 import { SettingsPage } from "./page.js";
+import { Placeholders } from "./placeholders.js";
 import { Rules } from "./rules.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
 import { Templates } from "./templates.js";
@@ -24,7 +25,7 @@ export default class Config extends SettingsPage {
     this.start(cx);
     this.navDivider = new Divider("nav", "left", { rest: 320 });
     this.flow = new Flow(this);
-    this.parts = { ...this.parts, harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
+    this.parts = { ...this.parts, harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this), placeholders: new Placeholders(this) };
     this.ui = { ...this.ui, part: HOME.global, heads: {}, node: null, rule: null, doc: null, template: null, harness: null, used: new Set(), q: "" };
   }
 
@@ -97,6 +98,7 @@ export default class Config extends SettingsPage {
       if (page.id === "commands") return listed === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
       if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
+      if (page.id === "placeholders") return change.path === v.livePlace(place)?.placeholders.path;
       if (page.id === "files") return isDocument(change.path) && v.ownerOf(change.path)?.root === root;
       if (page.rules) return change.path.startsWith(`${root}/${RULE_FOLDERS[page.rules]}/`);
       return false;
@@ -150,7 +152,7 @@ export default class Config extends SettingsPage {
     const alerts = [own?.error, page.id === "project" ? own?.warning : null, warning].filter(Boolean);
     const drawn = {
       flow: () => this.flow.draw(), agents: () => parts.harnesses.draw(), skills: () => parts.library.draw("skills"), commands: () => parts.library.draw("commands"),
-      files: () => parts.documents.draw(), templates: () => parts.templates.draw(), prompts: () => this.prompts.draw(), placeholders: () => this.prompts.glossary(),
+      files: () => parts.documents.draw(), templates: () => parts.templates.draw(), prompts: () => this.prompts.draw(), placeholders: () => parts.placeholders.draw(),
     };
     return [
       h_flex().w_full().mb(14).items_center().justify_between().child(title).when(page.id === "flow", el => el.child(this.flow.legend())),

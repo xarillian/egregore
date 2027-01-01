@@ -1959,6 +1959,12 @@ fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModul
     (herdr_module(inst, copy, reads), egregore)
 }
 
+/// Answers `message(id, values)`.
+fn message(a: &HostArguments) -> HostResult {
+    let values = a.get(1).map_or(Value::Null, from_host);
+    crate::messages::message(a.string(0)?, &values).map(HostValue::Str).map_err(HostError::new)
+}
+
 fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
     let module = HostModule::new("egregore")
         .function("apiVersion", |_| Ok(to_host(&json!(MOD_API_VERSION))))
@@ -1979,6 +1985,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             move |_| Ok(needs_key(&reads))
         })
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .function("message", |a| message(&a))
         .async_function("projectAt", |a| Ok(answered(crate::configs::project_at(a.string(0)?.into()))))
         .async_function("previewConfig", |a| Ok(answered(crate::configs::preview(from_host(a.value(0)?)))))
         .async_function("saveConfig", |a| {
