@@ -125,6 +125,8 @@ test("a thread is about its parent, or the issue of its spec", () => {
   expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4", kind: null });
   for (const kind of ["issue", "pull_request"])
     expect(subjectOf(thread("one", { parent_ref: "acme/app#4", parent_kind: kind }), null)).toEqual({ project: "acme/app", issue: "#4", kind });
+  expect(subjectOf(thread("one", { parent_ref: "acme/appOPS-7", parent_kind: "issue" }), null)).toEqual({ project: "acme/app", issue: "OPS-7", kind: "issue" });
+  expect(subjectOf(thread("one", { parent_ref: "acme/APPOPS-7", parent_kind: "issue" }), null, ["acme/APP"])).toEqual({ project: "acme/APP", issue: "OPS-7", kind: "issue" });
   expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7", kind: "issue" });
   expect(subjectOf(thread("one", { parent_ref: "release" }), null)).toBe(null);
 });
@@ -132,12 +134,13 @@ test("a thread is about its parent, or the issue of its spec", () => {
 test("only issues of the thread's project with a page become links, and none in code or in another link", () => {
   const issues = [
     { project: "acme/app", issue: "#4", url: "https://x/4" }, { project: "acme/app", issue: "#5", url: null },
+    { project: "acme/app", issue: "OPS-7", url: "https://linear.app/ops/OPS-7" },
     { project: "acme/other", issue: "#6", url: "https://y/6" },
   ];
   const linked = (text: string) => linkIssues(text, issuePages(issues).get("acme/app"));
 
-  expect(linked("#4, (#4) and #5, #6, #44")).toBe("[#4](https://x/4), ([#4](https://x/4)) and #5, #6, #44");
-  for (const text of ["`#4`", "``a ` #4``", "```\n#4\n```", "~~~sh\n#4\n~~~", "```\n#4", "[#4](https://z)", "https://z/#4", "a#4"])
+  expect(linked("#4, (#4), OPS-7 and #5, #6, #44, UTF-8")).toBe("[#4](https://x/4), ([#4](https://x/4)), [OPS-7](https://linear.app/ops/OPS-7) and #5, #6, #44, UTF-8");
+  for (const text of ["`#4`", "`OPS-7`", "``a ` #4``", "```\n#4\n```", "~~~sh\n#4\n~~~", "```\n#4", "[#4](https://z)", "https://z/#4", "https://linear.app/ops/OPS-7", "a#4", "foo-OPS-7"])
     expect(linked(text)).toBe(text);
   expect(linked("```\n#4\n```\n#4")).toBe("```\n#4\n```\n[#4](https://x/4)");
   expect(issuePages(issues).has(undefined)).toBe(false);
@@ -163,10 +166,11 @@ test("a thread about an issue links it, and any other thread only when no pull r
 });
 
 test("a title becomes Markdown only for a link, with its own marks kept as text", () => {
-  const pages = new Map([["#4", "https://x/4"]]);
+  const pages = new Map([["#4", "https://x/4"], ["OPS-7", "https://linear.app/ops/OPS-7"]]);
 
   expect(linkTitle("Fix a*b in #5", pages)).toBe(null);
   expect(linkTitle("Fix a*b in #4", pages)).toBe("Fix a\\*b in [#4](https://x/4)");
+  expect(linkTitle("Fix a-b in OPS-7", pages)).toBe("Fix a\\-b in [OPS-7](https://linear.app/ops/OPS-7)");
 });
 
 test("a spec that a thread's body repeats is left out of the body, and any other body stays whole", () => {

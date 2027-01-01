@@ -81,7 +81,7 @@ export class AnsweringPage {
   // What a page draws of a listed thread.
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
-    const subject = subjectOf(listed, info);
+    const subject = subjectOf(listed, info, [...this.pages.keys()]);
     return {
       id: listed.id,
       thread: listed,

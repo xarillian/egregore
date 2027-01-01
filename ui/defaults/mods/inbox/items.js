@@ -152,13 +152,28 @@ export function bodyOf(thread, info) {
 
 const specOf = (info) => info?.attachments.find(({ kind }) => kind === "spec_draft");
 
-// The issue or pull request a thread is about: its project, its key such as "#12", and which of the two it is, or null
-// when that is not known.
-export function subjectOf(thread, info) {
+const LINEAR_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+
+function splitParentRef(ref, projects) {
+  const numbered = /^([^#\s]+)(#\d+)$/.exec(ref);
+  if (numbered) return { project: numbered[1], issue: numbered[2] };
+  const known = [...projects].sort((a, b) => b.length - a.length);
+  for (const project of known) {
+    if (!ref.startsWith(project)) continue;
+    const issue = ref.slice(project.length);
+    if (LINEAR_KEY.test(issue)) return { project, issue };
+  }
+  const linear = /^([^\s#]+?\/[^\s/#]*?[a-z0-9_-])([A-Z][A-Z0-9]*-\d+)$/.exec(ref);
+  return linear ? { project: linear[1], issue: linear[2] } : null;
+}
+
+// The issue or pull request a thread is about: its project, its key such as "#12" or "OPS-7", and which of the two it
+// is, or null when that is not known.
+export function subjectOf(thread, info, projects = []) {
   const spec = specOf(info);
   if (spec) return { project: spec.repo, issue: spec.issue, kind: "issue" };
-  const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
-  return issue ? { project, issue, kind: thread.parent_kind ?? null } : null;
+  const found = splitParentRef(thread.parent_ref ?? "", projects);
+  return found ? { ...found, kind: thread.parent_kind ?? null } : null;
 }
 
 // The issue pages that a thread about `subject` links its issue numbers to. Unless that is an issue, a number in the
@@ -182,7 +197,10 @@ const CODE = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![
 const LINK = /!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>\s]+>|https?:\/\/\S+/;
 // Code and links, which keep the text that they quote.
 export const QUOTED = new RegExp(`${CODE.source}|${LINK.source}`);
-const PARTS = new RegExp(`${QUOTED.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
+const ISSUE_KEY = /(?<![\w/&#])#\d+\b|(?<![\w/&#-])[A-Z][A-Z0-9]*-\d+\b/;
+const PARTS = new RegExp(`${QUOTED.source}|${ISSUE_KEY.source}`, "gm");
+const TITLE_KEY = new RegExp(ISSUE_KEY.source, "g");
+const escapeMarkdown = (text) => text.replace(/[\\`*_{}[\]()+.!|<>~-]/g, "\\$&");
 
 // Links each issue number that has a page. Code and links stay as they are.
 export function linkIssues(markdown, pages) {
@@ -191,8 +209,16 @@ export function linkIssues(markdown, pages) {
 
 // A plain title as Markdown with its issue numbers linked, or null when none has a page.
 export function linkTitle(title, pages) {
-  if (!title.match(/#\d+\b/g)?.some((key) => pages.has(key))) return null;
-  return linkIssues(title.replace(/[\\`*_{}[\]()+.!|<>~-]/g, "\\$&"), pages);
+  if (!title.match(TITLE_KEY)?.some((key) => pages.has(key))) return null;
+  let out = "", last = 0;
+  for (const match of title.matchAll(TITLE_KEY)) {
+    const [key] = match;
+    const url = pages.get(key);
+    if (!url) continue;
+    out += `${escapeMarkdown(title.slice(last, match.index))}[${key}](${url})`;
+    last = match.index + key.length;
+  }
+  return out + escapeMarkdown(title.slice(last));
 }
 
 // The lines of a file's diff in runs of one kind. `kind` is "+", "-", or "@".

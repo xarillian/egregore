@@ -154,6 +154,12 @@ test("a thread is about its issue, about a question of its agents, or about its 
   expect(needs({ pull_request: { number: 7 } })).toEqual(["own", "asked", "draft", "sent", "pull-7", "pull-7-by-aeon", "start"]);
   expect(needs({})).toEqual(["own", "asked", "draft", "sent", "start"]);
   expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual(["issue-7", "issue-7-by-aeon"]);
+  expect(needsOf(
+    item({ project: "acme/APP", issue: "OPS-7", questions: [] }),
+    [thread("lin-own", { parent_ref: "acme/APPOPS-7", parent_kind: "issue" }), thread("lin-other", { parent_ref: "acme/APPOPS-8", parent_kind: "issue" })],
+    new Map(),
+    () => null,
+  ).map(({ id }: any) => id)).toEqual(["lin-own"]);
 });
 
 test("a thread of unknown kind is about its issue or pull request only when they cannot share a number, unless it has the spec", () => {
