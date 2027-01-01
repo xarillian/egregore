@@ -76,7 +76,7 @@ function drawing(t, { boxes, edges }, page) {
 }
 
 function looseIssues(t, issues, page) {
-  const room = page.width - 2 * PADDING;
+  const room = Math.max(0, page.width - 2 * PADDING);
   const across = Math.max(1, Math.floor((room + LOOSE.gap) / (LOOSE.width + LOOSE.gap)));
   const width = Math.floor((room - (across - 1) * LOOSE.gap) / across);
   return [
