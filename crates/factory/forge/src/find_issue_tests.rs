@@ -135,7 +135,8 @@ fn gitlab_finds_open_issues_outside_the_filter_and_says_which_have_no_stage() {
     let expected =
         [(IssueId::GitLab(UNSTAGED), Stage::Triage, false), (IssueId::GitLab(SENT_BACK), Stage::UnderSpecified, true)];
     assert_eq!(found, expected);
-    let query = format!("/projects/acme%2Fapp/issues?state=opened&iids[]={UNSTAGED}&iids[]=8&iids[]=9&per_page=100");
+    let query =
+        format!("/projects/acme%2Fapp/issues?state=opened&iids[]={UNSTAGED}&iids[]=8&iids[]=9&per_page=100&page=1");
     assert!(server.requests().iter().any(|request| request.path == query));
 }
 
