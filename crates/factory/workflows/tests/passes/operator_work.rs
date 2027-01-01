@@ -3,9 +3,9 @@
 use egregore_contracts::DaemonPollingState;
 use egregore_contracts::work::{LinesChanged, OperatorAsk, PullRequestHold, WorkForOperator};
 use egregore_factory_rules::ports::{
-    FeedbackVerdict, HeadCi, IssueAction, IssueChoiceStore as _, IssueId, IssueReadiness, IssueTriageGate,
-    LedgerStore as _, PullRequestChanges, RepoId, SentBackBy, SlotGate, Stage, StartChoice, StatusSource,
-    StatusVerdict, TriageFeedback, TriageVerdict, TriageVerdictRecord, UndoTime,
+    ChosenIssues, FeedbackVerdict, HeadCi, IssueAction, IssueChoiceStore as _, IssueId, IssueReadiness,
+    IssueTriageGate, LedgerStore as _, PullRequestChanges, RepoId, SentBackBy, SlotGate, Stage, StartChoice,
+    StatusSource, StatusVerdict, TriageFeedback, TriageVerdict, TriageVerdictRecord, UndoTime,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -17,7 +17,7 @@ use crate::world::{Factory, Inhibitor, TestResult, lock};
 const SIZE: LinesChanged = LinesChanged { added: 1_204, removed: 86 };
 
 fn listed(published: &Published) -> TestResult<Vec<WorkForOperator>> {
-    Ok(published.work.for_operator(&PullRequestChanges::new()).ok_or("nothing was published")?)
+    Ok(published.work.for_operator(&ChosenIssues::new(), &PullRequestChanges::new()).ok_or("nothing was published")?)
 }
 
 fn listed_ids(published: &Published) -> TestResult<Vec<String>> {
@@ -132,11 +132,19 @@ fn an_issue_that_triage_sent_back_leaves_once_the_operator_removes_or_starts_it(
         let undo = UndoTime { from_ms: 1_010_000, length_ms: 1_000_000 };
         factory.ledger.change_issue(&factory.app.repo, &IssueId::GitHub(42), action, undo)?;
 
-        // Execute
+        // Execute: immediate read before the next pass, then after the pass.
+        let chosen = factory.ledger.chosen_issues()?;
+        let immediate: Vec<String> = published
+            .work
+            .for_operator(&chosen, &PullRequestChanges::new())
+            .ok_or("nothing was published")?
+            .into_iter()
+            .map(|work| work.id)
+            .collect();
         factory.pass_with(1_060, &published.context())?;
 
         // Assert
-        assert_eq!((before.len(), listed_ids(&published)?), (1, Vec::new()), "{action:?}");
+        assert_eq!((before.len(), immediate, listed_ids(&published)?), (1, Vec::new(), Vec::new()), "{action:?}");
     }
     Ok(())
 }

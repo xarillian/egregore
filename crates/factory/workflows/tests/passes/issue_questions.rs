@@ -193,7 +193,8 @@ fn an_issue_that_the_operator_sent_back_waits_for_them_again_only_once_triage_se
     let bench = Bench::new("ask-inbox")?;
     let published = Published::new("ask-inbox");
     let park = || bench.factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
-    let waiting = || published.work.for_operator(&PullRequestChanges::new()).map(|work| work.len());
+    let waiting =
+        || published.work.for_operator(&Default::default(), &PullRequestChanges::new()).map(|work| work.len());
     bench.factory.app.offer(42, "Doubtful manifest");
     bench.pass(1_000)?;
     bench.factory.specs.answer_issue_question("thr-1", &IssueAnswer::SendBack { note: String::new() })?;

@@ -21,7 +21,9 @@ use egregore_factory_rules::ports::{
 };
 
 use crate::daemon::{ProjectHandle, is_read_in_full};
-use crate::operator_work::{HeldForOperator, OperatorWork, OperatorWorkSource, VerdictSource};
+use crate::operator_work::{
+    HeldForOperator, OperatorWork, OperatorWorkSource, UnderSpecifiedForOperator, VerdictSource, issue_is_answered,
+};
 
 /// The last published work of each polled project. The pass thread writes it and the RPC thread reads it, and every
 /// clone shares it.
@@ -217,10 +219,10 @@ impl WorkRegistry {
     }
 
     /// Returns what waits for the operator, held pull requests before issues and each by project and number, or `None`
-    /// before the first publication. Leaves out a pull request that `changes` took from the operator since. The
-    /// operator's reactions are not in it.
+    /// before the first publication. Leaves out pull requests that `changes` took from the operator since, and issues
+    /// that `chosen` removed or started since. The operator's reactions are not in it.
     #[must_use]
-    pub fn for_operator(&self, changes: &PullRequestChanges) -> Option<Vec<WorkForOperator>> {
+    pub fn for_operator(&self, chosen: &ChosenIssues, changes: &PullRequestChanges) -> Option<Vec<WorkForOperator>> {
         self.read(|published| {
             let still_held = published.iter().flat_map(|(repo, project)| {
                 let is_held = move |held: &&HeldForOperator| {
@@ -229,7 +231,13 @@ impl WorkRegistry {
                 };
                 project.for_operator.pull_requests.iter().filter(is_held).map(|held| &held.work)
             });
-            still_held.chain(published.values().flat_map(|project| &project.for_operator.issues)).cloned().collect()
+            let still_waiting = published.iter().flat_map(|(repo, project)| {
+                let is_waiting = move |waiting: &&UnderSpecifiedForOperator| {
+                    !issue_is_answered(chosen.get(&(repo.clone(), waiting.issue.clone())))
+                };
+                project.for_operator.issues.iter().filter(is_waiting).map(|waiting| &waiting.work)
+            });
+            still_held.chain(still_waiting).cloned().collect()
         })
     }
 

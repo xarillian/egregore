@@ -13,8 +13,8 @@ use egregore_factory_rules::daemon::world::{ProjectWorld, WorldView};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    FeedbackVerdict, IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy, ShownPullRequest,
-    TriageFeedback,
+    ChosenIssue, FeedbackVerdict, IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy,
+    ShownPullRequest, TriageFeedback,
 };
 
 use crate::daemon::{ProjectHandle, logged, tolerated};
@@ -40,9 +40,21 @@ impl fmt::Debug for VerdictSource<'_> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OperatorWork {
     pub(crate) pull_requests: Vec<HeldForOperator>,
-    pub(crate) issues: Vec<WorkForOperator>,
+    pub(crate) issues: Vec<UnderSpecifiedForOperator>,
     sizes: Sizes,
     feedback: BTreeMap<IssueId, Feedback>,
+}
+
+/// An under-specified issue that waits for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnderSpecifiedForOperator {
+    pub(crate) issue: IssueId,
+    pub(crate) work: WorkForOperator,
+}
+
+/// Returns whether the operator removed or started an under-specified issue, taking it out of the inbox.
+pub(crate) fn issue_is_answered(chosen: Option<&ChosenIssue>) -> bool {
+    chosen.is_some_and(|chosen| chosen.is_left_out() || chosen.has_start())
 }
 
 /// A pull request that is held for the operator.
@@ -159,7 +171,11 @@ impl OperatorWorkSource<'_> {
         Ok(answer.flatten())
     }
 
-    fn issues(&self, nodes: &[GraphNode], feedback: &mut BTreeMap<IssueId, Feedback>) -> Result<Vec<WorkForOperator>> {
+    fn issues(
+        &self,
+        nodes: &[GraphNode],
+        feedback: &mut BTreeMap<IssueId, Feedback>,
+    ) -> Result<Vec<UnderSpecifiedForOperator>> {
         let mut marked: Vec<(IssueId, &GraphNode)> =
             nodes.iter().filter_map(|node| Some((self.marked_issue(node)?, node))).collect();
         if marked.is_empty() {
@@ -184,7 +200,7 @@ impl OperatorWorkSource<'_> {
             else {
                 continue;
             };
-            issues.push(WorkForOperator {
+            let work = WorkForOperator {
                 id: format!("issue:{}", work_id(&self.handle.repo, &issue)),
                 project: self.handle.repo.to_string(),
                 key: node.key.clone(),
@@ -195,7 +211,8 @@ impl OperatorWorkSource<'_> {
                 revision: at.to_string(),
                 reactions: WorkReactions::default(),
                 issue: Some(work_id(&self.handle.repo, &issue)),
-            });
+            };
+            issues.push(UnderSpecifiedForOperator { issue, work });
         }
         Ok(issues)
     }
@@ -213,7 +230,7 @@ impl OperatorWorkSource<'_> {
 
     /// Returns whether the operator removed or started `issue`.
     fn is_answered(&self, issue: &IssueId) -> bool {
-        self.view.chosen(&self.handle.repo, issue).is_some_and(|chosen| chosen.is_left_out() || chosen.has_start())
+        issue_is_answered(self.view.chosen(&self.handle.repo, issue))
     }
 
     fn is_started(&self, issue: &IssueId) -> bool {

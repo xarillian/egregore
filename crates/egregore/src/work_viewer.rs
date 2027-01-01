@@ -17,7 +17,6 @@ use egregore_contracts::work::{
 use egregore_contracts::{AEON_TERMINAL_NAME, Error, Result, SpecReview};
 use egregore_divining_domain::{Question, SpecRecord, WorkReaction};
 use egregore_divining_server::StoreHandle;
-use egregore_factory_ledger::StateReader;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_factory_rules::ports::{Change, ChosenIssues, IssueId, PullRequestChanges, RepoId};
@@ -117,8 +116,8 @@ impl fc::work_viewer::Server for WorkViewerServer {
         _params: fc::work_viewer::ForOperatorParams,
         mut results: fc::work_viewer::ForOperatorResults,
     ) -> capnp::Result<()> {
-        let changes = read_state(&self.sources.db_path, StateReader::pull_request_changes).await?;
-        let mut work = self.sources.registry.for_operator(&changes).ok_or_else(not_read)?;
+        let (chosen, changes) = self.sources.operator_changes().await?;
+        let mut work = self.sources.registry.for_operator(&chosen, &changes).ok_or_else(not_read)?;
         if work.is_empty() {
             results.get().init_work(0);
             return Ok(());
