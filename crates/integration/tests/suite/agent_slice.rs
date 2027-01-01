@@ -272,7 +272,8 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     // Keep the file out of `/tmp`, which can be a tmpfs, whose files the kernel cannot reclaim.
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("page-cache-{}", std::process::id()));
     fs::File::create(&file)?.set_len(512 << 20)?;
-    let read = format!("cat '{}' > /dev/null; {OWN_CGROUP}; exec sleep 600", file.display());
+    // Read the file again and again, because the kernel takes page cache from the slice when the machine runs low on memory.
+    let read = format!("{OWN_CGROUP}; while cat '{}' > /dev/null; do sleep 0.1; done", file.display());
 
     // Execute
     let mut holder =
@@ -282,12 +283,13 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     let full = SliceScopes::new(&anonymous.name).memory();
     let scope = printed_cgroup(&mut reader)?;
     let scopes = SliceScopes::new(&cached.name);
+    let nearly_full = 230 << 20;
     let reading = || -> TestResult<(u64, SliceMemory)> {
         let in_use = fs::read_to_string(scope.with_file_name("memory.current"))?.trim().parse()?;
         Ok((in_use, scopes.memory()?.ok_or("the slice does not run")?))
     };
     // The kernel can count the page cache in `memory.current` before it does in `memory.stat`.
-    let cache = once_applied(reading, |(_, memory)| !memory.is_at_limit(None));
+    let cache = once_applied(reading, |(in_use, memory)| *in_use >= nearly_full && !memory.is_at_limit(None));
     for child in [&mut holder, &mut reader] {
         child.kill()?;
         child.wait()?;
@@ -299,7 +301,7 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     let full = full?.ok_or("the slice does not run")?;
     assert!(full.is_at_limit(None), "{full:?}");
     let (in_use, reclaimable) = cache?;
-    assert!(in_use >= 230 << 20, "the page cache left {in_use} bytes in use");
+    assert!(in_use >= nearly_full, "the page cache left {in_use} bytes in use");
     assert!(!reclaimable.is_at_limit(None), "{reclaimable:?}");
     Ok(())
 }
