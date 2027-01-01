@@ -451,6 +451,8 @@ impl PersistentRunner {
         if let Some(earlier) = machine.herdr.archon_terminal(&archon.name)? {
             machine.herdr.kill_and_remove(&earlier.address)?;
         }
+        // Clear the dead terminal's reported session and process cost so the new terminal never inherits them.
+        services.runtime_state.forget_sessions(&archon.name)?;
         let address = launch.start(&machine.herdr, wake, resumed)?;
         let binding = SessionBinding {
             terminal_address: Some(address.clone()),

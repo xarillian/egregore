@@ -106,6 +106,10 @@ pub struct Model {
     pub spaces: Vec<Space>,
     /// The selected space.
     pub active: Option<String>,
+    /// The pages opened in this window. Each is a tab that no space holds, so the shared document leaves them out.
+    pub pages: Vec<Tab>,
+    /// The page shown in place of the selected space's tab.
+    pub page: Option<String>,
     pub recent: Vec<Recent>,
     /// Each pane's live folder, for its display name.
     pub pane_folders: BTreeMap<String, String>,
@@ -256,8 +260,35 @@ impl Model {
         self.active_index().map(|i| &self.spaces[i])
     }
 
+    /// The shown page, else the selected tab of the selected space.
     pub fn active_tab(&self) -> Option<&Tab> {
-        self.active_space()?.active_tab()
+        self.shown_page().or_else(|| self.active_space()?.active_tab())
+    }
+
+    pub fn shown_page(&self) -> Option<&Tab> {
+        self.page.as_deref().and_then(|id| self.pages.iter().find(|page| page.id == id))
+    }
+
+    /// The selected tab of the selected space, or `None` while a page is shown.
+    pub fn selected_tab(&self) -> Option<&Tab> {
+        self.active_tab().filter(|tab| !self.is_in_page(&tab.id))
+    }
+
+    /// Whether `node` is a page or a node inside one.
+    pub fn is_in_page(&self, node: &str) -> bool {
+        self.pages.iter().any(|page| page.id == node || page.root.find(node).is_some())
+    }
+
+    /// Opens a page and shows it.
+    pub fn add_page(&mut self, page: Tab) {
+        self.page = Some(page.id.clone());
+        self.pages.push(page);
+    }
+
+    /// Selects a space and shows its tab in place of a page.
+    pub fn select_space(&mut self, id: &str) {
+        self.active = Some(id.to_owned());
+        self.page = None;
     }
 
     pub fn space(&self, id: &str) -> Option<&Space> {
@@ -268,8 +299,13 @@ impl Model {
         self.spaces.iter_mut().find(|p| p.id == id)
     }
 
+    /// The tabs of every space, then the pages.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.spaces.iter().flat_map(|p| p.tabs.iter())
+        self.spaces.iter().flat_map(|p| p.tabs.iter()).chain(&self.pages)
+    }
+
+    fn tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).chain(&mut self.pages)
     }
 
     pub fn tab(&self, id: &str) -> Option<&Tab> {
@@ -277,7 +313,7 @@ impl Model {
     }
 
     pub fn tab_mut(&mut self, id: &str) -> Option<&mut Tab> {
-        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.id == id)
+        self.tabs_mut().find(|c| c.id == id)
     }
 
     /// The space holding a tab or a node inside one.
@@ -290,8 +326,8 @@ impl Model {
         self.tabs().find(|c| c.root.find(node).is_some())
     }
 
-    fn tab_of_mut(&mut self, node: &str) -> Option<&mut Tab> {
-        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.root.find(node).is_some())
+    pub fn tab_of_mut(&mut self, node: &str) -> Option<&mut Tab> {
+        self.tabs_mut().find(|c| c.root.find(node).is_some())
     }
 
     /// Adds a space at the end and selects it.
@@ -322,29 +358,36 @@ impl Model {
     }
 
     pub fn add_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab) {
-        self.insert_space(id, name, folder, ctx, true);
+        self.insert_space(id, name, folder, Some(ctx), true);
     }
 
     /// Adds a space without showing it; with no space shown yet, it is shown.
     pub fn add_space_unshown(&mut self, id: &str, name: &str, folder: &str, ctx: Tab) {
-        self.insert_space(id, name, folder, ctx, false);
+        self.insert_space(id, name, folder, Some(ctx), false);
     }
 
-    fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab, show: bool) {
-        let show = show || self.active_index().is_none();
-        let active = Some(ctx.id.clone());
+    /// Adds a space that has no tab yet, without showing it; with no space shown yet, it is shown.
+    pub fn add_empty_space(&mut self, id: &str, folder: &str) {
+        self.insert_space(id, "", folder, None, false);
+    }
+
+    fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Option<Tab>, show: bool) {
+        let nothing_active = self.active_index().is_none();
+        let active = ctx.as_ref().map(|tab| tab.id.clone());
         self.spaces.push(Space {
             id: id.to_owned(),
             name: name.to_owned(),
             folder: folder.to_owned(),
             machine: None,
             kind: SpaceKind::Plain,
-            tabs: vec![ctx],
+            tabs: ctx.into_iter().collect(),
             active,
             rest: Default::default(),
         });
         self.recent.retain(|r| r.name != name);
         if show {
+            self.select_space(id);
+        } else if nothing_active {
             self.active = Some(id.to_owned());
         }
     }
@@ -361,7 +404,7 @@ impl Model {
 
     fn insert_tab(&mut self, space: &str, ctx: Tab, select: bool) -> bool {
         let Some(p) = self.space_mut(space) else { return false };
-        if !select {
+        if !select && p.active.is_some() {
             p.tabs.push(ctx);
             return true;
         }
@@ -443,9 +486,9 @@ impl Model {
         Ok(())
     }
 
-    /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
-    pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
-        let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
+    /// Removes a pane, and its tab with the last one. Returns whether the tab closed.
+    pub fn remove_pane(&mut self, pane_id: &str) -> bool {
+        let Some(c) = self.tab_of_mut(pane_id) else { return false };
         c.root.remove(pane_id);
         // One pane left is all there is to show: the zoom ends with the split.
         if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
@@ -459,29 +502,23 @@ impl Model {
                 c.before.retain(|p| here.contains(p));
                 c.focused = c.before.pop().or_else(|| here.first().cloned());
             }
-            return (false, false);
+            return false;
         }
         let id = c.id.clone();
-        let (_, space_closed) = self.remove_tab(&id);
-        (true, space_closed)
+        self.remove_tab(&id);
+        true
     }
 
-    /// Removes a tab. Returns its terminal addresses and whether its space closed.
-    pub fn remove_tab(&mut self, ctx: &str) -> (Vec<String>, bool) {
-        let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return (vec![], false) };
-        let p = &mut self.spaces[pi];
+    /// Removes a tab, and returns its terminal addresses. Its space stays, also without a tab.
+    pub fn remove_tab(&mut self, ctx: &str) -> Vec<String> {
+        let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else { return vec![] };
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
         let removed = p.tabs.remove(ci);
         if p.active.as_deref() == Some(ctx) {
             // The tab that slides into the slot, or the last one.
             p.active = p.tabs.get(ci).or(p.tabs.last()).map(|c| c.id.clone());
         }
-        let closed = p.tabs.is_empty();
-        if closed {
-            let id = p.id.clone();
-            self.remove_space(&id);
-        }
-        (addresses(&removed.root), closed)
+        addresses(&removed.root)
     }
 
     /// Removes a space (remembered in `recent`). Returns its terminal addresses.
@@ -498,16 +535,21 @@ impl Model {
         p.tabs.iter().flat_map(|c| addresses(&c.root)).collect()
     }
 
-    /// The focused pane of the selected space's selected tab.
+    /// The focused pane of the shown page, else of the selected space's selected tab.
     pub fn focused_pane(&self) -> Option<String> {
         self.active_tab()?.focused_pane()
     }
 
-    /// Selects a tab and its space. Shown again, a settled tab is back.
+    /// Selects a tab and its space, or shows a page. Shown again, a settled tab is back.
     pub fn select_tab(&mut self, ctx: &str) -> bool {
+        if self.pages.iter().any(|page| page.id == ctx) {
+            self.page = Some(ctx.to_owned());
+            return true;
+        }
         let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else { return false };
         p.select(ctx);
-        self.active = Some(p.id.clone());
+        let space = p.id.clone();
+        self.select_space(&space);
         self.unsettle(ctx);
         true
     }
@@ -918,20 +960,79 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_pane_closes_tab_then_space_and_remembers_it() {
+    fn a_space_stays_shown_when_its_last_tab_closes_and_takes_a_new_tab() {
+        // Setup
         let mut m = model_with_one();
-        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
-        m.add_space("p2", "web", "/src/web", Tab::new("c3", "deploy", "x3", "t3"));
-        assert_eq!(m.active.as_deref(), Some("p2"));
-        assert_eq!(m.remove_pane("x3"), (true, true));
-        assert_eq!(m.active.as_deref(), Some("p1"));
-        assert_eq!(m.recent, [Recent { name: "web".into(), folder: "/src/web".into() }]);
-        // A tab closes with its last pane; the space stays while it has another.
-        assert_eq!(m.remove_pane("x2"), (true, false));
-        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
-        // Opening it again takes it off the recent list.
-        m.add_space("p4", "web", "/src/web", Tab::new("c4", "x", "x4", "t4"));
+        m.add_space("p2", "web", "/src/web", Tab::new("c2", "deploy", "x2", "t2"));
+
+        // Execute
+        let tab_closed = m.remove_pane("x2");
+        let shown_without_tabs = (m.active.clone(), m.active_tab().is_none(), m.recent.clone());
+        m.add_tab("p2", Tab::new("c3", "", "x3", "t3"));
+
+        // Assert
+        assert!(tab_closed);
+        assert_eq!(shown_without_tabs, (Some("p2".into()), true, vec![]));
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c3"));
+    }
+
+    #[test]
+    fn a_removed_space_is_recent_until_it_opens_again() {
+        // Setup
+        let mut m = model_with_one();
+        m.add_space("p2", "web", "/src/web", Tab::new("c2", "deploy", "x2", "t2"));
+
+        // Execute
+        let closed = m.remove_space("p2");
+        let (active, recent) = (m.active.clone(), m.recent.clone());
+        m.add_space("p3", "web", "/src/web", Tab::new("c3", "", "x3", "t3"));
+
+        // Assert
+        assert_eq!(closed, ["t2"]);
+        assert_eq!(active.as_deref(), Some("p1"));
+        assert_eq!(recent, [Recent { name: "web".into(), folder: "/src/web".into() }]);
         assert!(m.recent.is_empty());
+    }
+
+    #[test]
+    fn a_page_is_shown_until_a_space_or_tab_is_selected_and_is_in_no_space() {
+        // Setup
+        let mut m = model_with_one();
+        let page = |id: &str| {
+            let content = Content::Mod { name: id.into(), props: Value::Null };
+            Tab::with_pane(id, id, Node::block(format!("{id}-pane"), content))
+        };
+        let shown = |m: &Model| m.active_tab().unwrap().id.clone();
+
+        // Execute
+        m.add_page(page("home"));
+        m.add_page(page("inbox"));
+        let opened = (shown(&m), m.selected_tab().is_none(), m.active.clone());
+        m.focus_pane("home-pane");
+        let back = shown(&m);
+        m.select_tab("c1");
+        let selected = shown(&m);
+        m.select_tab("home");
+        m.select_space("p1");
+
+        // Assert
+        assert_eq!(opened, ("inbox".into(), true, Some("p1".into())));
+        assert_eq!((back.as_str(), selected.as_str(), shown(&m).as_str()), ("home", "c1", "c1"));
+        assert!(m.space_of("home-pane").is_none());
+        assert_eq!(m.space("p1").unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_space_added_unshown_leaves_the_page_shown() {
+        // Setup
+        let mut m = Model::default();
+        m.add_page(Tab::new("home", "Home", "x", "t"));
+
+        // Execute
+        m.add_space_unshown("p1", "", "/a", Tab::new("c1", "", "x1", "t1"));
+
+        // Assert
+        assert_eq!((m.page.as_deref(), m.active.as_deref()), (Some("home"), Some("p1")));
     }
 
     #[test]
@@ -945,7 +1046,7 @@ mod tests {
         // It has no terminal: nothing to restart or kill, and the tab survives
         // its terminal pane closing.
         assert_eq!(m.address_of("x2"), None);
-        assert_eq!(m.remove_pane("x1"), (false, false));
+        assert!(!m.remove_pane("x1"));
         assert_eq!(m.tab("c1").unwrap().root.panes().len(), 1);
     }
 
@@ -1069,7 +1170,7 @@ mod tests {
         let mut m = model_with_one();
         assert!(m.split("x1", Axis::Row, "x9", "t9"));
         assert_eq!(m.focused_pane().as_deref(), Some("x9"));
-        assert_eq!(m.remove_pane("x9"), (false, false));
+        assert!(!m.remove_pane("x9"));
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
         // The arrangement keeps the tab's id with one pane left.
         assert_eq!(m.active_tab().unwrap().root.id, "c1");

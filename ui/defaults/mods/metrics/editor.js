@@ -98,12 +98,12 @@ export class Editor {
     return !this.isLost && !this.isTyping && !this.isSaving && !this.error && this.isAnswered;
   }
 
-  draw({ isBeside }) {
+  draw({ isBeside, length }) {
     const { page, chart } = this;
     const { t } = page;
     const isMenus = !isOwn(chart);
     const el = v_flex().id("metrics-editor").role("complementary").accessibility_label("Edit chart").flex_none().p(16).gap(12).overflow_y_scroll();
-    return (isBeside ? el.w(EDITOR_WIDTH).h_full().border_l_2() : el.w_full().h(`${100 * EDITOR_SHARE}%`).border_t_2()).border_color(t.foreground)
+    return (isBeside ? el.w(length).h_full().border_l_2() : el.w_full().h(length).border_t_2()).border_color(t.foreground)
       .child(page.controls.field("Title", this.box("metrics-title", Input.new(this.title).w_full())))
       .child(this.types())
       .children(isMenus ? this.choices() : [])

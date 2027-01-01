@@ -771,15 +771,18 @@ const rounded = value => Math.round(value * 100) / 100;
 
 // Moves one threshold, and keeps it between its neighbours.
 export function moved(levels, i, to) {
-  const top = i ? levels[i - 1].at_least - 0.01 : 1;
-  const low = (levels[i + 1].at_least || 0) + 0.01;
+  const top = i ? rounded(levels[i - 1].at_least - 0.01) : 1;
+  const low = rounded((levels[i + 1].at_least || 0) + 0.01);
+  if (low > top) return levels;
   return levels.map((level, j) => j === i ? { ...level, at_least: rounded(Math.min(top, Math.max(low, to))) } : level);
 }
 
 // Adds a threshold below the last one above 0.
 export function withLevel(levels, result) {
   const low = levels.at(-2)?.at_least ?? 1;
-  return [...levels.slice(0, -1), { at_least: rounded(low * 0.75), result }, levels.at(-1)];
+  if (low <= 0.01) return levels;
+  const next = Math.max(0.01, Math.min(rounded(low - 0.01), rounded(low * 0.75)));
+  return [...levels.slice(0, -1), { at_least: next, result }, levels.at(-1)];
 }
 
 // Text ------------------------------------------------------------------------

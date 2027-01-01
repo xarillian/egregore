@@ -33,9 +33,8 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -
     let agents: Vec<AgentObservation> =
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger, &sessions)).collect();
     let finished = finished_terminals(deps, snapshot)?;
-    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, at))?;
+    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, &models, at))?;
     log_changes(deps.log, &changes)?;
-    record_models(deps, &snapshot.terminals, &models)?;
     // A closed agent's request has no agent to continue.
     deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&snapshot.terminals))?;
     for project in &snapshot.projects {
@@ -44,22 +43,6 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -
         log_changes(deps.log, &deps.check(Some(&project.repo), "record pull requests", observed)?)?;
     }
     diff.projects.iter().try_for_each(|project| log_labels(deps.log, project))
-}
-
-/// Records the models that answered the agent of each terminal on the terminal's open run.
-fn record_models(
-    deps: &DaemonDeps<'_>,
-    terminals: &[TerminalInfo],
-    models: &BTreeMap<String, BTreeMap<String, u64>>,
-) -> Result<()> {
-    for terminal in terminals {
-        let answered = terminal.name.as_ref().and_then(|name| models.get(name));
-        for (model, at) in answered.into_iter().flatten() {
-            let recorded = deps.ledger.record_run_model(&terminal.address, model, *at);
-            deps.check(None, "record the models of agents", recorded)?;
-        }
-    }
-    Ok(())
 }
 
 /// Asks the launcher when each terminal with an open run finished, for those `snapshot` no longer lists. A terminal it

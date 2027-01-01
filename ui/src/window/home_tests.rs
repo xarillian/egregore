@@ -732,10 +732,10 @@ fn home_aeon_size(cx: &mut gpui::TestAppContext) {
     let (view, _daemon, cx) = open_home(cx, two_queued(), Vec::new());
     list_the_aeon(&view, cx);
     view.update_in(cx, |this, window, cx| {
-        let space = this.model.active_space().unwrap().id.clone();
         let home = this.model.active_tab().unwrap().id.clone();
-        this.model.add_tab(&space, super::Tab::new("aeon-tab", "", "aeon-pane", "t9"));
-        this.model.add_tab(&space, super::Tab::new("other-tab", "", "other-pane", "t8"));
+        this.model.add_empty_space("space", "");
+        this.model.add_tab("space", super::Tab::new("aeon-tab", "", "aeon-pane", "t9"));
+        this.model.add_tab("space", super::Tab::new("other-tab", "", "other-pane", "t8"));
         this.model.select_tab(&home);
         this.sync(window, cx);
     });

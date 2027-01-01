@@ -194,7 +194,7 @@ those files or the generated guide. The app rewrites them on start.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
   `"page": {"name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": true}` in
-  `mod.json` adds a sidebar page, which `page.open {name}` shows in a tab.
+  `mod.json` adds a sidebar page, which `page.open {name}` shows in place of the tabs.
   A page of your own replaces egregore's page of the same name.
   Set `"api_version": 1` in every new mod's `mod.json`. The window does not load
   a mod that names a version it does not support. `mod-api-changelog.md` in the

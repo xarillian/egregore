@@ -312,7 +312,9 @@ test("without a harness in use the sidebar has no Usage heading", async () => {
 test("a harness without a source has its name alone, tokens in its card, and no row while folded", async () => {
   // Setup
   const world = workspace();
-  world.usage = [claude(), harness("pi", { tokens: [{ role: "other", archon: null, output: 772 }] })];
+  world.usage = [claude(), harness("pi", { tokens: [
+    { role: "outside", archon: null, output: 1772 }, { role: "bespoke", archon: null, output: 772 },
+  ] })];
   const h = await sidebar(world);
 
   // Execute
@@ -321,7 +323,7 @@ test("a harness without a source has its name alone, tokens in its card, and no 
   // Assert
   const row = find(open, "usage-pi");
   expect([texts(row), fills(row), row.calls.tooltip]).toEqual([["pi"], [], ["pi"]]);
-  expect(texts(h.card("pi"))).toEqual(["pi", "Last 7 days", "Tokens written", "Bespoke or non-egregore", "1k"]);
+  expect(texts(h.card("pi"))).toEqual(["pi", "Last 7 days", "Tokens written", "Non-egregore", "2k", "Bespoke", "1k"]);
   expect(find(folded, "usage-pi")).toBeUndefined();
   expect(texts(find(folded, "usage-claude"))).toEqual(["62%"]);
   expect(find(folded, "usage-claude").calls.tooltip).toEqual(["Claude Code, 62% of the weekly limit used"]);

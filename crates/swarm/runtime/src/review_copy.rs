@@ -39,12 +39,19 @@ pub(crate) fn remove(copy: &Path) -> Result<()> {
 
 /// Returns `url` without the user and password of an HTTP address.
 fn without_sign_in(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://").filter(|(scheme, _)| scheme.starts_with("http")) else {
+    let is_http = |scheme: &str| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let Some((scheme, rest)) = url.split_once("://").filter(|(scheme, _)| is_http(scheme)) else {
         return url.to_owned();
     };
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, path) = match rest.split_once('/') {
+        Some((host, path)) => (host, Some(path)),
+        None => (rest, None),
+    };
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    format!("{scheme}://{host}/{path}")
+    match path {
+        Some(path) => format!("{scheme}://{host}/{path}"),
+        None => format!("{scheme}://{host}"),
+    }
 }
 
 #[cfg(test)]
@@ -83,13 +90,22 @@ mod tests {
     #[test]
     fn only_an_http_address_loses_its_sign_in() {
         // Setup
-        let urls =
-            ["https://t@h.example/a/b", "git@github.com:acme/app.git", "ssh://git@h.example/a@b", "/srv/a@b.git"];
+        let urls = [
+            "https://t@h.example/a/b",
+            "HTTPS://u:p@h.example/a/b",
+            "https://u:p@h.example",
+            "git@github.com:acme/app.git",
+            "ssh://git@h.example/a@b",
+            "/srv/a@b.git",
+        ];
 
         // Execute
         let kept = urls.map(without_sign_in);
 
         // Assert
-        assert_eq!(kept, ["https://h.example/a/b", urls[1], urls[2], urls[3]]);
+        assert_eq!(
+            kept,
+            ["https://h.example/a/b", "HTTPS://h.example/a/b", "https://h.example", urls[3], urls[4], urls[5]]
+        );
     }
 }

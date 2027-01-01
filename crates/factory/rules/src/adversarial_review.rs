@@ -359,10 +359,12 @@ fn closes_issue(text: &str) -> bool {
 
 /// Returns whether `word` is such as `#12`, `acme/app#12`, `OPS-7`, or the URL of an issue.
 fn is_issue_reference(word: &str) -> bool {
-    let is_number = |text: &str| text.starts_with(|ch: char| ch.is_ascii_digit());
-    let word = word.trim_start_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#');
+    let is_number = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
+    let word = word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#');
     let by_key = word.split_once('-').is_some_and(|(key, number)| {
-        !key.is_empty() && key.chars().all(|ch| ch.is_ascii_alphanumeric()) && is_number(number)
+        key.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && key.chars().all(|ch| ch.is_ascii_alphanumeric())
+            && is_number(number)
     });
     let by_url = ["/issues/", "/issue/", "/work_items/"].iter().any(|path| word.contains(path));
     by_key || by_url || word.split_once('#').is_some_and(|(_, number)| is_number(number))

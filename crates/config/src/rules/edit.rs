@@ -93,7 +93,11 @@ pub(super) fn yaml_value(value: &serde_json::Value) -> Value {
 }
 
 fn yaml_number(number: &serde_json::Number) -> Number {
-    number.as_i64().map_or_else(|| Number::from(number.as_f64().unwrap_or(f64::NAN)), Number::from)
+    number
+        .as_i64()
+        .map(Number::from)
+        .or_else(|| number.as_u64().map(Number::from))
+        .unwrap_or_else(|| Number::from(number.as_f64().unwrap_or(f64::NAN)))
 }
 
 /// Returns `text` with the change, or `None` when `style` cannot hold the value or the file has no lines to change.

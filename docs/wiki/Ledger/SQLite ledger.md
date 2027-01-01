@@ -57,7 +57,7 @@ WHERE repo = 'owner/repo' AND (issue = '#42' OR pull_request IN (
 ORDER BY runs.id;
 ```
 
-The daemon reads the newest request of each transcript every 5 seconds and records its model in the next pass or observation. A model is missing when it answered only between two reads, or when the run ended before the next pass.
+The daemon reads new transcript bytes every 5 seconds from each reported session's own transcript, keeping a per-file offset so mid-round model switches are not missed, and records the observed models in `run_models` on the next pass or observation even if the run has already ended. A model is missing only when a session never reported its transcript path or ended before a 5-second read saw its response.
 
 `step_changes` needs care in a query:
 

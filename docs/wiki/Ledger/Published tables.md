@@ -26,12 +26,13 @@ A kind of work is an agent, a harness, a project, and an issue. No table holds t
 
 ## How a query runs
 
-The window sends the SQL to the daemon over `MetricsViewer` on `factory.sock`. The daemon (`crates/egregore/src/metrics_viewer.rs`) then takes these steps:
+The window sends the SQL to the daemon over `MetricsViewer` on `factory.sock`. The daemon (`crates/egregore/src/metrics_viewer.rs`) keeps one isolated in-memory database holding only the published tables and takes these steps for each query:
 
-1. It creates the published tables, empty, in an in-memory database, and compiles the SQL there. SQLite reports each table that the query reads.
+1. It compiles the SQL on the in-memory database under a read-only authorizer and `PRAGMA query_only = ON`. SQLite reports each published table that the query reads.
 2. It refuses any statement that is not one `select` on the published tables, and any parameter other than `:since` and `:project`.
-3. It reads those tables from `memory.db`, the ledger, the board, and the skill folders, and inserts their rows.
-4. It runs the query on the copy.
+3. It checks whether the machine config or the backing SQLite files (`egregore.db` and `memory.db`, tracked by file identity and `PRAGMA data_version`) changed since the previous query, and clears only the affected cached tables.
+4. For each table that the query reads and that is not currently cached, it reads rows from `memory.db`, the ledger, the board, or the skill folders and replaces that table in the in-memory copy. The `skills` table refreshes its installed skill names on every query so added or deleted skill folders appear immediately.
+5. It runs the query on the isolated in-memory copy.
 
 The query runs on a copy because an authorizer cannot keep a query away from the stores. SQLite authorizes a read by the name of its table, and `with tokens as (select content from events) select * from tokens` gives the text of conversations the name of a published table. The connection of a query holds nothing but the copy.
 
@@ -49,7 +50,7 @@ Queries wait for each other in a queue of their own, with a connection of their 
 
 - **Projects:** a project in the [[Machine config|machine config]] has the name of its repository, such as `egregore`. It keeps its `owner/repo` when two configured projects share the name, or when the name is `other`. A repository outside the config keeps its `owner/repo`. A session in the directory of no configured project is in `other`, and so is a snag that names no `owner/repo`. A change to the config can change a published name.
 - **Issues and pull requests:** each value includes its project, such as `egregore#528`, or `egregore/OPS-7` for a Linear issue. A session in `other` has no issue, because the log holds only the number.
-- **Agents:** `spec`, `implementation`, `reviewer`, `ci-repair`, `conflict-repair`, `comment-handover`, `aeon`, and `archon:<name>`. Any other session is `bespoke` when egregore started it, `outside` when it did not, and `other` when that is unknown.
+- **Agents:** `spec`, `implementation`, `reviewer`, `ci-repair`, `conflict-repair`, `comment-handover`, `aeon`, and `archon:<name>`. Any other session is `bespoke` when the log records that egregore started it, and `outside` when it does not. A session in a plain Herdr terminal, or from before the log had an `origin`, is `outside` too.
 - **Times:** each one is in the time zone of the daemon's machine. A duration across a clock change is an hour off.
 
 `:project` takes an `owner/repo` or a published name.

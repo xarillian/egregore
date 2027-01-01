@@ -182,9 +182,10 @@ export class Controls {
     const fit = n => Math.min(most, Math.max(least, n));
     const put = n => set(isPercent ? Math.min(100, Math.max(least, n)) / 100 : fit(Math.round(n * x)));
     const type = text => {
-      const n = Number(text.trim());
-      if (!text.trim()) set(null);
-      else if (n >= 0) put(n);
+      const trimmed = text.trim();
+      const n = Number(trimmed);
+      if (!trimmed) set(null);
+      else if (Number.isFinite(n) && n >= 0) put(n);
     };
     return h_flex().items_center().gap(row.isCompact ? 6 : 8).child(this.number(id, {
       shown: String(shown), label: row.name, placeholder: none, isWide: (none ?? "").length > 2, isCompact: row.isCompact, type,
@@ -200,10 +201,11 @@ export class Controls {
     const lines = value.map(({ at_least, result }, i) => h_flex().items_center().gap(12)
       .child(h_flex().w(206).flex_none().items_center().gap(8).children(i === last ? [`Below ${percent(value[i - 1]?.at_least ?? 1)}%`] : [
         div().w(56).child("At least"),
-        this.number(`${id}-${i}`, { shown: String(percent(at_least)), label: `threshold ${i + 1}, ${row.name}`, step: way => set(moved(value, i, at_least + way * 0.05)), type: text => { if (Number(text) > 0) set(moved(value, i, Number(text) / 100)); } }), "%"]))
+        this.number(`${id}-${i}`, { shown: String(percent(at_least)), label: `threshold ${i + 1}, ${row.name}`, step: way => set(moved(value, i, at_least + way * 0.05)), type: text => { const n = Number(text); if (Number.isFinite(n) && n > 0) set(moved(value, i, n / 100)); } }), "%"]))
       .child(this.select(`${id}-${i}-result`, row.of, result, picked => withResult(i, picked), { width: 210, label: `${row.name}, result ${i + 1}` }))
       .when(i < last && last > 1, el => el.child(this.iconButton(`${id}-${i}-remove`, "x", "Remove", () => set(value.filter((_, j) => j !== i)), { label: `Remove threshold ${i + 1}, ${row.name}` }))));
-    return v_flex().items_start().gap(8).children(lines).child(this.button(`${id}-add`, "Add a threshold", () => set(withLevel(value, row.of[1][0]))));
+    const canAdd = (value.at(-2)?.at_least ?? 1) > 0.01;
+    return v_flex().items_start().gap(8).children(lines).child(this.button(`${id}-add`, "Add a threshold", () => set(withLevel(value, row.of[1][0])), { isOff: !canAdd }));
   }
 
   // Lists ---------------------------------------------------------------------
@@ -426,7 +428,7 @@ export class Controls {
       case "named": return this.adder(id, { name: row.name, hint: row.hint, add: name => { if (!v.names(null, row.key).includes(name)) v.set(null, row.first(name), row.first(name).at(-1) === "serve" ? [] : ""); } });
       case "file": return this.fileLines(id, row);
       // A GitHub ID is a number to the file. Other text stays, so that egregore can say what is wrong with it.
-      case "id": return this.text(id, { value: String(shown ?? ""), color: this.color, live: true, commit: text => { set(/^\d+$/.test(text.trim()) ? Number(text) : text.trim() || null); } });
+      case "id": return this.text(id, { value: String(shown ?? ""), color: this.color, live: true, commit: text => { const trimmed = text.trim(); const n = Number(trimmed); set(/^\d+$/.test(trimmed) && Number.isSafeInteger(n) ? n : trimmed || null); } });
       default: return this.text(id, { value: String(shown ?? ""), placeholder: row.hint, color: this.color, live: true, commit: text => { set(text.trim() || null); } });
     }
   }

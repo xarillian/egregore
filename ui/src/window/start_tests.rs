@@ -78,7 +78,7 @@ fn two_saved_tabs() -> crate::mirror::Document {
 }
 
 #[test]
-fn each_start_shows_home_in_front_of_the_restored_tabs_and_a_later_read_leaves_the_chosen_tab() {
+fn each_start_shows_home_in_place_of_the_restored_tabs_and_a_later_read_leaves_the_chosen_tab() {
     in_own_process("start_on_home");
 }
 
@@ -94,24 +94,51 @@ fn start_on_home(cx: &mut gpui::TestAppContext) {
     // Execute
     serve_layout(&view, &saved, 1, cx);
     let started = shown_and_all_tabs(&view, cx);
-    let with_home = view.update(cx, |this, _| {
-        this.model.select_tab("tab-work");
-        crate::mirror::Document::capture(&this.model, None)
-    });
-    serve_layout(&view, &with_home, 2, cx);
+    view.update(cx, |this, _| this.model.select_tab("tab-work"));
+    serve_layout(&view, &saved, 2, cx);
     let after_a_reconnect = shown_and_all_tabs(&view, cx);
-    start_again(&view, &with_home, cx);
+    start_again(&view, &saved, cx);
     let started_again = shown_and_all_tabs(&view, cx);
 
     // Assert
     let all = ["work", "notes", "Home"].map(String::from).to_vec();
-    let sorted = |(shown, mut tabs): (String, Vec<String>)| {
-        tabs.sort_by_key(|tab| all.iter().position(|name| name == tab));
-        (shown, tabs)
+    assert_eq!(started, ("Home".into(), all.clone()));
+    assert_eq!(after_a_reconnect, ("work".into(), all.clone()));
+    assert_eq!(started_again, ("Home".into(), all));
+}
+
+#[test]
+fn a_start_removes_the_page_tabs_of_an_older_layout_and_keeps_the_space_that_held_them() {
+    in_own_process("start_with_page_tabs");
+}
+
+#[gpui::test]
+fn start_with_page_tabs(cx: &mut gpui::TestAppContext) {
+    use crate::{layout::{Content, Node}, model::{Model, Tab}};
+    if !running_alone("start_with_page_tabs") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
+    let mod_tab = |id: &str| {
+        let content = Content::Mod { name: id.into(), props: serde_json::Value::Null };
+        Tab::with_pane(&format!("tab-{id}"), id, Node::block(format!("p-{id}"), content))
     };
-    assert_eq!(sorted(started), ("Home".into(), all.clone()));
-    assert_eq!(sorted(after_a_reconnect), ("work".into(), all.clone()));
-    assert_eq!(sorted(started_again), ("Home".into(), all.clone()), "the second start uses the tab of the first");
+    let mut saved = Model::default();
+    saved.add_space("pages", "", "/home", mod_tab("inbox"));
+    saved.add_tab("pages", mod_tab("metrics"));
+    saved.add_space("work", "", "/work", mod_tab("start-probe"));
+    saved.add_tab("work", mod_tab("home"));
+
+    // Execute
+    serve_layout(&view, &crate::mirror::Document::capture(&saved, None), 1, cx);
+
+    // Assert
+    let left: Vec<_> = view.update(cx, |this, _| {
+        this.model.spaces.iter().map(|space| (space.id.clone(), space.tabs.iter().map(|tab| tab.name.clone()).collect::<Vec<_>>())).collect()
+    });
+    assert_eq!(left, [("pages".to_owned(), vec![]), ("work".to_owned(), vec!["start-probe".to_owned()])]);
+    assert_eq!(shown_and_all_tabs(&view, cx).0, "Home");
 }
 
 #[test]
@@ -148,7 +175,7 @@ fn start_before_a_machine(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_first_start_without_a_space_makes_one_for_home() {
+fn a_first_start_shows_home_without_a_space() {
     in_own_process("start_without_a_space");
 }
 
@@ -247,7 +274,7 @@ fn start_daemon_unseen(cx: &mut gpui::TestAppContext) {
     });
     accept_layout_changes(&view, core, cx);
     start_again(&view, &two_saved_tabs(), cx);
-    let daemon = |state: &str| json!({ "state": state, "labels": { "egregore.role": "daemon", "herdr.space": "space" } });
+    let daemon = |state: &str| json!({ "state": state, "labels": { "egregore.role": "daemon", "egregore.agents-space": "space" } });
     view.update(cx, |this, _| this.live.insert("t-ended".into(), daemon("ended")));
     let start = |cx: &mut gpui::VisualTestContext| {
         let args = json!({ "argv": ["egregore", "daemon", "serve"], "folder": "/elsewhere" });
@@ -271,11 +298,37 @@ fn start_daemon_unseen(cx: &mut gpui::TestAppContext) {
     assert_eq!(again["terminal"], "t-daemon", "{again}");
     let [(run, params), (kill, ended)] = &made[..] else { panic!("{made:?}") };
     assert_eq!((run.as_str(), &params["argv"]), ("terminal.run", &json!(["egregore", "daemon", "serve"])));
-    assert_eq!(params["labels"], json!({ "egregore.role": "daemon", "herdr.space": "space" }));
+    assert_eq!(params["labels"], json!({ "egregore.role": "daemon", "egregore.agents-space": "space" }));
     assert_eq!((kill.as_str(), &ended["terminal"]), ("terminal.kill", &json!("t-ended")));
     assert!(!calls.lock().unwrap().iter().any(|(method, _)| method == "terminal.run"), "the second start runs nothing");
     let pane = view.update(cx, |this, _| this.model.pane_of("t-daemon"));
     assert_eq!((pane, shown_and_all_tabs(&view, cx).0), (None, "Home".to_owned()));
+}
+
+#[test]
+fn a_daemon_started_before_any_space_exists_gets_one_for_its_folder() {
+    in_own_process("start_daemon_first");
+}
+
+#[gpui::test]
+fn start_daemon_first(cx: &mut gpui::TestAppContext) {
+    if !running_alone("start_daemon_first") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
+    accept_layout_changes(&view, starting_core(), cx);
+    let args = serde_json::json!({ "argv": ["egregore", "daemon", "serve"], "folder": "/work" });
+
+    // Execute
+    let started = view.update_in(cx, |this, window, cx| this.run_as("daemon.start", args, false, window, cx));
+
+    // Assert
+    assert_eq!(started["terminal"], "t1", "{started}");
+    let spaces = view.update(cx, |this, _| {
+        this.model.spaces.iter().map(|space| (space.folder.clone(), space.tabs.len())).collect::<Vec<_>>()
+    });
+    assert_eq!(spaces, [("/work".to_owned(), 0)]);
 }
 
 #[test]

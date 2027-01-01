@@ -140,6 +140,17 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_started ON sessions (project, st
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions (parent_session_id);
 ";
 
+/// Partial covering indexes on `events` and `requests` that keep metrics and usage scans off event content.
+const METRICS_INDEXES: &str = r"
+CREATE INDEX IF NOT EXISTS idx_events_skill ON events (tool, session_id, at) WHERE kind = 'skill';
+CREATE INDEX IF NOT EXISTS idx_events_tool_call ON events (session_id, call_id, at, tool) WHERE kind = 'tool_call';
+CREATE INDEX IF NOT EXISTS idx_events_tool_result
+  ON events (session_id, call_id, outcome IS NULL, seq, outcome) WHERE kind = 'tool_result';
+CREATE INDEX IF NOT EXISTS idx_requests_at ON requests (at, session_id, output_tokens);
+";
+
+const METRICS_INDEX_COUNT: i64 = 4;
+
 /// Usage report views, created after column migrations because they read `sessions.role`.
 const VIEWS: &str = r"
 CREATE VIEW IF NOT EXISTS session_roles AS
@@ -218,6 +229,8 @@ pub fn open_log(path: &Path) -> Result<Connection> {
         // SQLite ignores foreign_keys inside a transaction, so it stays off while the upgrade drops tables.
         conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         upgrade_schema(&mut conn)?;
+    } else {
+        ensure_metrics_indexes(&mut conn)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(conn)
@@ -252,6 +265,7 @@ fn upgrade_schema(conn: &mut Connection) -> Result<()> {
     tx.execute_batch(SCHEMA)?;
     add_missing_columns(&tx)?;
     tx.execute_batch(INDEXES)?;
+    tx.execute_batch(METRICS_INDEXES)?;
     tx.execute_batch(VIEWS)?;
     if predates_dream_notes {
         tx.execute_batch(REBUILD_TEXT_INDEXES)?;
@@ -316,6 +330,23 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
         .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0))
         .optional()?;
     Ok(found.is_some())
+}
+
+/// Creates [`METRICS_INDEXES`] on an existing schema-v5 log without triggering a backup or full migration.
+fn ensure_metrics_indexes(conn: &mut Connection) -> Result<()> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
+         ('idx_events_skill', 'idx_events_tool_call', 'idx_events_tool_result', 'idx_requests_at')",
+        [],
+        |row| row.get(0),
+    )?;
+    if present >= METRICS_INDEX_COUNT {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(METRICS_INDEXES)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {
@@ -389,5 +420,36 @@ mod tests {
 
         // Assert
         assert!(path.is_err());
+    }
+
+    #[test]
+    fn reopening_a_v5_log_adds_missing_metrics_indexes_without_a_backup() {
+        // Setup
+        let dir = egregore_test_support::temp_socket_dir("log-metrics-indexes");
+        let path = dir.join("memory.db");
+        let conn = super::open_log(&path).expect("create log");
+        conn.execute_batch(
+            "DROP INDEX idx_events_skill;
+             DROP INDEX idx_events_tool_call;
+             DROP INDEX idx_events_tool_result;
+             DROP INDEX idx_requests_at;",
+        )
+        .expect("drop indexes");
+        drop(conn);
+
+        // Execute
+        let reopened = super::open_log(&path).expect("reopen log");
+        let count: i64 = reopened
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
+                 ('idx_events_skill', 'idx_events_tool_call', 'idx_events_tool_result', 'idx_requests_at')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("index count");
+
+        // Assert
+        assert_eq!(count, super::METRICS_INDEX_COUNT);
+        assert!(!super::beside(&path, "before-v5").exists());
     }
 }

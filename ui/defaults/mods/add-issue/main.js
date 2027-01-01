@@ -1,7 +1,7 @@
 // The dialog that adds an issue to the queue: the open issues that the queue does not list, found by title or number.
 // It stays open after an addition. The Queue of Home and the command palette open it.
 import { View, div } from "gpui-kit";
-import { h_flex, Input, InputState, v_flex } from "gpui-base";
+import { h_flex, Input, InputState, ScrollHandle, v_flex } from "gpui-base";
 import { addToQueue, issuesOutsideQueue, work } from "egregore";
 import { checking, closeOverlay, notify, props, theme } from "herdr";
 import { keyWriter, projectNames } from "./keys.js";
@@ -18,9 +18,10 @@ export default class AddIssue extends View {
     // The issues whose addition the daemon has not answered. It asks their tracker first.
     this.adding = new Set();
     this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
     if (checking()) return;
     this.input = InputState.new({ placeholder: "Title or number" });
-    this.input.on("change", (_event, cx) => { this.at = 0; this.search(cx); });
+    this.input.on("change", (_event, cx) => { this.at = 0; this.scroll.scroll_to_item(0); this.search(cx); });
     this.input.on("submit", (_event, cx) => this.add(this.found[this.at], cx));
     this.input.focus();
     this.search(cx);
@@ -61,8 +62,8 @@ export default class AddIssue extends View {
   key(event, cx) {
     const count = Math.max(1, this.found.length);
     if (event.key === "escape") closeOverlay(props().overlay);
-    else if (event.key === "down") this.at = (this.at + 1) % count;
-    else if (event.key === "up") this.at = (this.at + count - 1) % count;
+    else if (event.key === "down") { this.at = (this.at + 1) % count; this.scroll.scroll_to_item(this.at); }
+    else if (event.key === "up") { this.at = (this.at + count - 1) % count; this.scroll.scroll_to_item(this.at); }
     else return;
     cx.stop_propagation();
     cx.notify();
@@ -95,6 +96,6 @@ export default class AddIssue extends View {
       .child(div().flex_none().px(14).pt(14).text_size(18).font_semibold().child("Add an issue to the queue"))
       .child(div().flex_none().p(14).child(h_flex().h(36).px(8).items_center().bg(t.raised).border_2().border_color(t.ring)
         .when(Boolean(this.input), (el) => el.child(Input.new(this.input).flex_1().h_full().accessibility_label("Search")))))
-      .child(v_flex().id("add-list").role("list_box").w_full().flex_shrink(1).min_h(0).max_h(LIST_HEIGHT).overflow_y_scroll().children(this.list(t)));
+      .child(v_flex().id("add-list").role("list_box").w_full().flex_shrink(1).min_h(0).max_h(LIST_HEIGHT).overflow_y_scroll().track_scroll(this.scroll).children(this.list(t)));
   }
 }

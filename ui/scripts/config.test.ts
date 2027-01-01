@@ -106,17 +106,23 @@ test("a new rule counts as one change", () => {
 
 test("a threshold stays between its neighbours", () => {
   const levels = [{ at_least: 0.8, result: "pass" }, { at_least: 0.5, result: "warn" }, { at_least: 0, result: "fail" }];
+  const tight = [{ at_least: 0.02, result: "pass" }, { at_least: 0.01, result: "warn" }, { at_least: 0, result: "fail" }];
 
   expect(moved(levels, 0, 0.1)[0].at_least).toBe(0.51);
   expect(moved(levels, 1, 0.95)[1].at_least).toBe(0.79);
   expect(moved(levels, 1, -1)[1].at_least).toBe(0.01);
   expect(moved(levels, 0, 2)[0].at_least).toBe(1);
+  expect(moved(tight, 1, 0.05)).toEqual(tight);
 });
 
 test("a new threshold goes below the last one above zero", () => {
   const levels = withLevel([{ at_least: 0.8, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
+  const atTwo = withLevel([{ at_least: 0.02, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
+  const atOne = withLevel([{ at_least: 0.01, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
 
   expect(levels.map(level => level.at_least)).toEqual([0.8, 0.6, 0]);
+  expect(atTwo.map(level => level.at_least)).toEqual([0.02, 0.01, 0]);
+  expect(atOne.map(level => level.at_least)).toEqual([0.01, 0]);
 });
 
 test("a command keeps the words that quotes hold together", () => {
@@ -186,12 +192,16 @@ test("a search finds settings by name and key, and pages by name and group", () 
   expect(search(v, APP, "no such thing")).toEqual({ pages: [], rows: [] });
 });
 
-test("the states of an issue are shown for Linear alone", () => {
+test("GitHub has a status for its backlog, and Linear has one for each step of an issue", () => {
   const names = (kind: string) => rowsOf(values({ "tracker.kind": file(kind) }), APP, pages(APP).find(page => page.id === "project")).map(row => row.name);
 
-  expect(names("linear")).toContain("Backlog");
-  expect(names("github")).not.toContain("Backlog");
+  expect(names("linear")).toEqual(expect.arrayContaining(["Backlog", "Status for ready issues"]));
+  expect(names("github")).toContain("Backlog");
+  expect(names("github")).not.toContain("Status for ready issues");
   expect(names("github")).toContain("Priorities, highest first");
+  expect(names("gitlab")).toContain("Issues address");
+  expect(names("forgejo")).toContain("Issues address");
+  expect(names("github")).not.toContain("Issues address");
 });
 
 test("every page belongs to one group", () => {
@@ -269,7 +279,7 @@ test("the lints page warns of a local judge only where CI would ask it, as the p
 });
 
 test("snags for another repository take the priorities that egregore gives every repository", () => {
-  const shown = (target: string) => rowsOf(values({ "snags.target": file(target), "labels.priority": file(["now", "soon", "later"]) }), APP, pages(APP).find(page => page.id === "snags"))
+  const shown = (target: string) => rowsOf(values({ "snags.file_issues": file(true), "snags.target": file(target), "labels.priority": file(["now", "soon", "later"]) }), APP, pages(APP).find(page => page.id === "snags"))
     .find(row => row.name === "Priority of a repair").def;
 
   expect(shown("tracker")).toBe("soon");
@@ -591,8 +601,8 @@ test("a search finds the cells of the table of reviewers", () => {
 
 // Configs that bring every conditional row onto a page.
 const VARIANTS = [
-  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true, "adversarial_review.enabled": true },
-  { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev", "adversarial_review.enabled": true, "adversarial_review.pi.by": "random" }, { "lint.backend": "local", "classifier.backend": "local" },
+  {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.file_issues": true, "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true, "adversarial_review.enabled": true },
+  { "tracker.kind": "forgejo", "snags.file_issues": true, "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev", "adversarial_review.enabled": true, "adversarial_review.pi.by": "random" }, { "lint.backend": "local", "classifier.backend": "local" },
 ];
 const MACHINE = { identity: file("servitor"), "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
 
@@ -619,6 +629,8 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^role_slots\[\]\.mode$/, "the Archons page, because only the aeon and the archons take one"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
+  [/^projects\.<name>\.agents\.<name>\.(skills|exclude_skills|commands)$/, "the tables of the Skills and Commands pages"],
+  [/^projects\.<name>\.agents\./, "the machine config file alone: the page draws the agents of Global and of the project's own file"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
   [/^tracker\.states\./, "the rows of the other spelling, `tracker.ready_state` and its like"],
   [/^(triage|review|lint)\.thresholds\[\]\./, "the row of the list, such as `lint.thresholds`"],

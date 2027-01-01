@@ -364,11 +364,21 @@ fn candidates<'a>(
 /// Returns the project whose issue or pull request the thread is about, else the one whose board holds the thread.
 fn thread_project<'a>(snapshot: &'a WorldSnapshot, mention: &Mention) -> Option<&'a ProjectWorld> {
     let parent = mention.parent_ref.as_deref().unwrap_or_default();
-    let of_parent = snapshot.projects.iter().filter(|project| parent.starts_with(&project.repo.to_string()));
+    let of_parent = snapshot.projects.iter().filter(|project| parent_names_project(parent, project));
     // One repository's name can start another's, and a Linear reference has no separator after it.
     of_parent
         .max_by_key(|project| project.repo.to_string().len())
         .or_else(|| snapshot.projects.iter().find(|project| project.repo.board_slug() == mention.board))
+}
+
+fn parent_names_project(parent: &str, project: &ProjectWorld) -> bool {
+    let Some(rest) = parent.strip_prefix(&project.repo.to_string()) else {
+        return false;
+    };
+    let is_number = |digits: &str| !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit());
+    rest.is_empty()
+        || rest.strip_prefix('#').is_some_and(is_number)
+        || IssueId::parse_for_tracker(rest, project.tracker).is_ok()
 }
 
 /// Returns the live agent that does `work`. An agent whose issue has a submitted spec has finished, so the implementing
@@ -826,6 +836,20 @@ mod tests {
         // Assert
         let expected = ["acme/app", "acme/app-web", "acme/other", "acme/app"];
         assert_eq!(projects, expected.map(|project| Some(project.to_owned())));
+    }
+
+    #[test]
+    fn a_parent_reference_of_an_unlisted_repository_does_not_match_a_shorter_prefix() {
+        // Setup
+        let mut snapshot = world(["acme/app", "acme/other"].map(|project| agent(project, "#12")).into());
+        snapshot.projects.retain(|project| project.repo.to_string() != "acme/app-web");
+        let thread = mention("acme-other", Some("acme/app-web#3"));
+
+        // Execute
+        let project = resolved(&snapshot, &thread, "issue-12").map(|(project, _)| project);
+
+        // Assert
+        assert_eq!(project.as_deref(), Some("acme/other"));
     }
 
     #[test]

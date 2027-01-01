@@ -106,21 +106,46 @@ pub struct Plan {
 ///
 /// Returns [`Error::Config`] when a file cannot be read.
 pub fn plan(machine: &MachineFiles, changes: &[Change]) -> Result<Plan> {
+    let mut on_disk = OnDisk::default();
     let all: Vec<usize> = (0..changes.len()).collect();
-    let attempt = Attempt::of(machine, changes, &all)?;
+    let attempt = Attempt::of(machine, changes, &all, &mut on_disk)?;
     let Some(refusal) = attempt.refusal else {
         return Ok(attempt.into_plan(Vec::new()));
     };
-    let (accepted, refusals) = sort_out(machine, changes, refusal)?;
-    Ok(Attempt::of(machine, changes, &accepted)?.into_plan(refusals))
+    let (accepted, refusals) = sort_out(machine, changes, refusal, &mut on_disk)?;
+    Ok(Attempt::of(machine, changes, &accepted, &mut on_disk)?.into_plan(refusals))
+}
+
+/// Caches on-disk reads across every validation attempt in one [`plan`] call so `sort_out` sees a consistent snapshot
+/// without re-reading the same files repeatedly.
+#[derive(Default)]
+struct OnDisk {
+    raw: Texts,
+    cached: BTreeMap<PathBuf, Option<String>>,
+}
+
+impl OnDisk {
+    fn read(&mut self, path: &Path) -> Result<Option<String>> {
+        if let Some(text) = self.cached.get(path) {
+            return Ok(text.clone());
+        }
+        let text = self.raw.read(path)?;
+        self.cached.insert(path.to_path_buf(), text.clone());
+        Ok(text)
+    }
 }
 
 /// Separates the changes that load together from the ones that are refused, given the `joint` refusal of all of them.
-fn sort_out(machine: &MachineFiles, changes: &[Change], joint: Refusal) -> Result<(Vec<usize>, Vec<Refusal>)> {
+fn sort_out(
+    machine: &MachineFiles,
+    changes: &[Change],
+    joint: Refusal,
+    on_disk: &mut OnDisk,
+) -> Result<(Vec<usize>, Vec<Refusal>)> {
     // The newest change comes last. When any of several changes could go, it is the one to name.
     for index in (0..changes.len()).rev() {
         let others: Vec<usize> = (0..changes.len()).filter(|other| *other != index).collect();
-        if Attempt::of(machine, changes, &others)?.refusal.is_none() {
+        if Attempt::of(machine, changes, &others, on_disk)?.refusal.is_none() {
             return Ok((others, vec![Refusal { change: Some(index), ..joint }]));
         }
     }
@@ -134,7 +159,7 @@ fn sort_out(machine: &MachineFiles, changes: &[Change], joint: Refusal) -> Resul
             let mut with = accepted.clone();
             with.push(index);
             with.sort_unstable();
-            if let Some(refusal) = Attempt::of(machine, changes, &with)?.refusal {
+            if let Some(refusal) = Attempt::of(machine, changes, &with, on_disk)?.refusal {
                 refused.insert(index, Refusal { change: Some(index), ..refusal });
                 waiting.push(index);
             } else {
@@ -167,19 +192,18 @@ impl Attempt {
         Plan { files: self.files, refusals, texts: self.texts }
     }
 
-    fn of(machine: &MachineFiles, changes: &[Change], chosen: &[usize]) -> Result<Self> {
+    fn of(machine: &MachineFiles, changes: &[Change], chosen: &[usize], on_disk: &mut OnDisk) -> Result<Self> {
         let mut by_path: BTreeMap<&Path, Vec<&Change>> = BTreeMap::new();
         for change in chosen.iter().filter_map(|index| changes.get(*index)) {
             by_path.entry(change.path()).or_default().push(change);
         }
-        let on_disk = Texts::default();
         let mut attempt = Self { files: Vec::new(), refusal: None, texts: Texts::default() };
         // The machine config comes first, since it says which projects there are.
         let machine_changes = by_path.remove_entry(machine.config.as_path());
         let machine_before = on_disk.read(&machine.config)?;
         let mut scope = Scope::of(machine, machine_before.as_deref());
         for (path, changes) in machine_changes.into_iter().chain(by_path) {
-            attempt.apply(&scope, path, &changes, &on_disk)?;
+            attempt.apply(&scope, path, &changes, on_disk)?;
             if path == machine.config {
                 scope.add_projects(attempt.texts.read(path)?.as_deref());
             }
@@ -194,7 +218,7 @@ impl Attempt {
     }
 
     /// Applies `changes` to the file at `path`, and leaves the file out when they are refused.
-    fn apply(&mut self, scope: &Scope, path: &Path, changes: &[&Change], on_disk: &Texts) -> Result<()> {
+    fn apply(&mut self, scope: &Scope, path: &Path, changes: &[&Change], on_disk: &mut OnDisk) -> Result<()> {
         let before = on_disk.read(path)?;
         match scope.target(path).and_then(|target| after(&target, before.as_deref(), changes)) {
             Ok(after) => {

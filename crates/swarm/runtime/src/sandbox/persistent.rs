@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -159,14 +160,22 @@ fn object_in(value: &mut Value) -> &mut Value {
     value
 }
 
-/// Puts a file with `text` at `path`. It replaces a symbolic link there and does not follow it.
+/// Puts a file with `text` at `path`. It replaces a symbolic link there and does not follow it. Uses a unique sibling
+/// temp name so a directory planted by the archon or a concurrent write cannot block replacement.
 fn replace_file(path: &Path, text: &str) -> Result<()> {
-    let new = path.with_extension("new");
-    if new.symlink_metadata().is_ok() {
-        fs::remove_file(&new)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".new.{}.{:x}", std::process::id(), RandomState::new().hash_one(path)));
+    let new = path.with_file_name(name);
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&new)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&new, path));
+    if written.is_err() {
+        drop(fs::remove_file(&new));
     }
-    fs::OpenOptions::new().write(true).create_new(true).open(&new)?.write_all(text.as_bytes())?;
-    Ok(fs::rename(new, path)?)
+    Ok(written?)
 }
 
 /// What the sandbox of one archon gives it beside its own folder.

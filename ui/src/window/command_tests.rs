@@ -149,8 +149,6 @@ fn space_commands(cx: &mut gpui::TestAppContext) {
         ("space.close", json!({ "id": "nope", "confirmed": true })),
         ("space.close", json!({ "id": "space" })),
         ("space.close", json!({ "id": "space", "confirmed": false })),
-        // The last tab takes its space along.
-        ("tab.close", json!({ "id": "a" })),
     ] {
         refusal(&view, cx, command, args);
         assert_eq!(spaces(cx).1, "space second", "{command}");
@@ -161,6 +159,31 @@ fn space_commands(cx: &mut gpui::TestAppContext) {
     // A person is asked instead of refused.
     view.update_in(cx, |this, window, cx| this.run("space.close", json!({}), window, cx));
     assert_eq!((spaces(cx).1.as_str(), open_overlays(&view, cx).len()), ("space second", 1));
+}
+
+#[test]
+fn a_space_outlives_its_last_tab_and_then_closes_without_asking() {
+    in_own_process("space_without_tabs");
+}
+
+#[gpui::test]
+fn space_without_tabs(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("space_without_tabs") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_tabs(cx, &["a"]);
+    let spaces = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.spaces.len());
+
+    // Execute
+    script(&view, cx, "tab.close", json!({ "id": "a" }));
+    let (kept, selected) = (spaces(cx), script(&view, cx, "space.select", json!({ "index": 1 })));
+    script(&view, cx, "space.close", json!({ "id": "space" }));
+
+    // Assert
+    assert_eq!((kept, selected), (1, json!({ "ok": true })));
+    assert_eq!(spaces(cx), 0);
 }
 
 #[test]

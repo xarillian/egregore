@@ -340,8 +340,9 @@ impl LinearAdapter {
 
     fn issues_matching(&self, filter: &serde_json::Value) -> Result<Vec<OpenLinearIssueNode>> {
         let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) {
+            query($filter: IssueFilter!, $after: String) {
+              issues(first: 100, after: $after, filter: $filter) {
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   identifier
                   title
@@ -364,8 +365,7 @@ impl LinearAdapter {
               }
             }
         ";
-        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
-        Ok(data.issues.nodes)
+        self.issue_pages(query, filter)
     }
 
     /// Returns the issue `node` describes at `stage`.
@@ -393,12 +393,15 @@ impl LinearAdapter {
     /// Returns those of `issues` that match `filter`.
     fn issues_among(&self, issues: &BTreeSet<IssueId>, filter: &serde_json::Value) -> Result<BTreeSet<IssueId>> {
         let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) { nodes { identifier } }
+            query($filter: IssueFilter!, $after: String) {
+              issues(first: 100, after: $after, filter: $filter) {
+                pageInfo { hasNextPage endCursor }
+                nodes { identifier }
+              }
             }
         ";
-        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
-        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
+        let nodes: Vec<IdentifierNode> = self.issue_pages(query, filter)?;
+        let listed = nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
         // Another team's issue may share a number with one of this team's.
         Ok(listed.filter(|id| issues.contains(id)).collect())
     }

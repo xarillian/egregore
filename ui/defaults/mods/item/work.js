@@ -95,12 +95,12 @@ function canBe(item, { project, issue, kind }) {
 // Whether the listed thread alone names other work than the issue or its pull request, so that nobody has to read it.
 // A subject of unknown kind with the number of either still needs a read, because an attachment can say what it is.
 function isAboutOther(item, thread) {
-  const named = subjectOf(thread, null);
+  const named = subjectOf(thread, null, [item.project]);
   return Boolean(named) && !canBe(item, named);
 }
 
 function isAbout(item, thread, info) {
-  const subject = subjectOf(thread, info);
+  const subject = subjectOf(thread, info, [item.project]);
   return Boolean(subject) && canBe(item, subject) && (subject.kind !== null || item.unique_key);
 }
 

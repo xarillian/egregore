@@ -103,7 +103,7 @@ fn gitlab_lists_the_issues_asked_about_in_any_state_and_leaves_out_an_unknown_nu
     // Assert
     assert_eq!(states, open_and_closed(IssueId::GitLab));
     let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
-    let query = "state=all&iids[]=7&iids[]=8&iids[]=9&iids[]=99&per_page=100";
+    let query = "state=all&iids[]=7&iids[]=8&iids[]=9&iids[]=99&per_page=100&page=1";
     assert_eq!(paths, [format!("/projects/acme%2Fapp/issues?{query}")]);
 }
 

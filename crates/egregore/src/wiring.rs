@@ -580,7 +580,8 @@ fn build_tracker_with_auth(
             Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
-            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+            let host = config.tracker.host.as_deref().or(config.forge.host.as_deref());
+            let gitlab = GitLabAdapter::new(repo_id.clone(), host, gitlab_token()?)
                 .with_labels(config.labels.clone())
                 .with_backlog(config.tracker.backlog());
             Ok(Box::new(gitlab.with_queue(config.queue_filter(), config.tracker.effective_maintainer(repo_id))))

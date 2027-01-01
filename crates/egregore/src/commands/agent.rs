@@ -763,10 +763,14 @@ fn parse_alarm_time(delay: Option<&str>, at: Option<&str>, now_secs: u64) -> Res
 
 fn parse_relative_duration(raw: &str) -> Result<u64> {
     let trimmed = raw.trim();
-    if trimmed.len() < 2 {
+    let mut chars = trimmed.chars();
+    let Some(unit) = chars.next_back() else {
+        return Err(Error::Validation(format!("invalid duration `{raw}` (expected e.g. `30m`, `48h`, `7d`, `90s`)")));
+    };
+    let digits = chars.as_str();
+    if digits.is_empty() {
         return Err(Error::Validation(format!("invalid duration `{raw}` (expected e.g. `30m`, `48h`, `7d`, `90s`)")));
     }
-    let (digits, unit) = trimmed.split_at(trimmed.len() - 1);
     let value: u64 = digits.parse().map_err(|err| {
         Error::Validation(format!("invalid duration `{raw}` ({err}; expected e.g. `30m`, `48h`, `7d`, `90s`)"))
     })?;
@@ -774,10 +778,10 @@ fn parse_relative_duration(raw: &str) -> Result<u64> {
         return Err(Error::Validation("alarm delay must be greater than zero".to_owned()));
     }
     let multiplier = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3_600,
-        "d" => 86_400,
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
         _ => {
             return Err(Error::Validation(format!(
                 "unsupported duration unit `{unit}` in `{raw}` (expected `s`, `m`, `h`, or `d`)"
@@ -933,6 +937,9 @@ mod tests {
         assert_eq!(parse_alarm_time(None, Some("2026-12-25T23:59:59Z"), 1_000).expect("rfc3339"), 1_798_243_199);
         assert!(parse_alarm_time(Some("0h"), None, 1_000).is_err());
         assert!(parse_alarm_time(Some("5w"), None, 1_000).is_err());
+        assert!(parse_alarm_time(Some("5µ"), None, 1_000).is_err());
+        assert!(parse_alarm_time(Some("10秒"), None, 1_000).is_err());
+        assert!(parse_alarm_time(Some("µ"), None, 1_000).is_err());
         assert!(parse_alarm_time(None, None, 1_000).is_err());
     }
 

@@ -127,7 +127,7 @@ fn an_answered_pull_request_is_listed_again_only_after_a_send_back_that_no_agent
             factory.pass_with(900, &published.context())?;
             let listed = || -> TestResult<Vec<String>> {
                 let changes = factory.ledger.pull_request_changes()?;
-                let work = published.work.for_operator(&changes).ok_or("nothing was published")?;
+                let work = published.work.for_operator(&Default::default(), &changes).ok_or("nothing was published")?;
                 Ok(work.into_iter().map(|work| work.id).collect())
             };
 
@@ -161,7 +161,7 @@ fn a_pull_request_that_was_sent_back_returns_to_the_operator_once_its_agent_rest
     let listed_after = |now| -> TestResult<Vec<String>> {
         factory.pass_with(now, &published.context())?;
         let changes = factory.ledger.pull_request_changes()?;
-        let work = published.work.for_operator(&changes).ok_or("nothing was published")?;
+        let work = published.work.for_operator(&Default::default(), &changes).ok_or("nothing was published")?;
         Ok(work.into_iter().map(|work| work.id).collect())
     };
 
@@ -190,7 +190,7 @@ fn an_undone_change_brings_the_pull_request_and_its_issue_back_as_they_were() ->
         let changes = factory.ledger.pull_request_changes()?;
         let reading = Reading { changes: &changes, ..Published::reading(DaemonPollingState::Polling) };
         let issues = published.work.issues(&reading).ok_or("nothing was published")?;
-        let work = published.work.for_operator(&changes).ok_or("nothing was published")?;
+        let work = published.work.for_operator(&Default::default(), &changes).ok_or("nothing was published")?;
         Ok((work.len(), issues.into_iter().map(|issue| (issue.issue, issue.step)).collect()))
     };
 

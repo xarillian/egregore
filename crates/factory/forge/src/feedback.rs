@@ -45,6 +45,7 @@ pub(crate) fn read_verdict(body: &str) -> Option<FeedbackVerdict> {
         .find(|by| opening.strip_prefix(by.name()).is_some_and(|rest| rest.starts_with(' ') && rest.ends_with(':')))?;
     let mut reasons: Vec<String> = Vec::new();
     for line in lines {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         // Linear stores a list with `*` in place of `-`.
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             reasons.push(item.to_owned());
@@ -163,5 +164,20 @@ mod tests {
 
         // Assert
         assert_eq!(body, format!("{MARKER}\nReady to build."));
+    }
+
+    #[test]
+    fn a_sent_back_comment_with_crlf_line_endings_reads_back_without_carriage_returns() {
+        // Setup
+        let body = format!(
+            "{MARKER}\r\nIssue triage moved this issue back:\r\n\r\n- missing criteria\r\n  second line\r\n* unbounded\r\n"
+        );
+
+        // Execute
+        let verdict = read_verdict(&body);
+
+        // Assert
+        let reasons = vec!["missing criteria\nsecond line".to_owned(), "unbounded".to_owned()];
+        assert_eq!(verdict, Some(FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons }));
     }
 }

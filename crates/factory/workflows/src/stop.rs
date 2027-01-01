@@ -213,7 +213,8 @@ pub fn resume_issue(
     for request in &requests {
         let is_on_issue = |terminal: &TerminalInfo| request.is_for(terminal) && agents.work_in(terminal);
         if terminals.iter().any(is_on_issue)
-            && let Err(error) = resume_agent(launcher, ledger, log, &request.terminal, now_epoch_secs)
+            && let Err(error) =
+                resume_one(launcher, ledger, log, &request.terminal, now_epoch_secs, ResumeScope::UnpausedIssue)
         {
             let failed = DaemonEvent::CallFailed { repo: Some(&agents.repo), call: "resume agent", error: &error };
             LedgerLog::new(ledger, log, now_epoch_secs).record(&failed)?;
@@ -237,7 +238,8 @@ fn tell_to_continue(
 /// Tells one agent that was asked to stop to continue, whatever the polling state and without taking a slot. `name` is
 /// its terminal address or its name.
 ///
-/// While polling is stopped, the request stays as resumed, so the agent is not asked again until the next stop.
+/// While polling is stopped or an issue is paused, the request stays as resumed, so the agent is not asked again until
+/// the next stop or pause.
 ///
 /// # Errors
 ///
@@ -250,12 +252,38 @@ pub fn resume_agent(
     name: &str,
     now_epoch_secs: u64,
 ) -> Result<()> {
+    resume_one(launcher, ledger, log, name, now_epoch_secs, ResumeScope::SingleAgent)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResumeScope {
+    /// Resuming one agent while its issue may still be paused.
+    SingleAgent,
+    /// Resuming an agent of an issue that the operator just unpaused.
+    UnpausedIssue,
+}
+
+fn resume_one(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    name: &str,
+    now_epoch_secs: u64,
+    scope: ResumeScope,
+) -> Result<()> {
     let terminals = launcher.list_terminals()?;
     let agent = asked_agent(&ledger.stop_requests()?, &terminals, name)?;
     launcher.send(&agent.terminal, CONTINUE_MESSAGE)?;
-    match ledger.daemon_polling_state()? {
-        DaemonPollingState::Stopped => ledger.mark_stop_request_resumed(&agent.terminal, now_epoch_secs)?,
-        DaemonPollingState::Polling | DaemonPollingState::Paused => ledger.clear_stop_request(&agent.terminal)?,
+    let keep_resumed = match ledger.daemon_polling_state()? {
+        DaemonPollingState::Stopped => true,
+        DaemonPollingState::Polling | DaemonPollingState::Paused => {
+            scope == ResumeScope::SingleAgent && ledger.chosen_issues()?.values().any(ChosenIssue::is_paused)
+        }
+    };
+    if keep_resumed {
+        ledger.mark_stop_request_resumed(&agent.terminal, now_epoch_secs)?;
+    } else {
+        ledger.clear_stop_request(&agent.terminal)?;
     }
     let log = LedgerLog::new(ledger, log, now_epoch_secs);
     log.record(&DaemonEvent::AgentToldToContinue { agent: &agent })

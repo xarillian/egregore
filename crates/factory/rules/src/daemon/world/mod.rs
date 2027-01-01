@@ -337,6 +337,19 @@ pub fn is_reviewer(terminal: &TerminalInfo) -> bool {
     terminal.labels.get(STAGE_LABEL).is_some_and(|stage| stage == AgentStage::Review.as_str())
 }
 
+/// Returns whether `terminal` is the reviewer launched for `review`.
+///
+/// Checks the review's terminal address alongside its stage, repository, and issue labels, so a reused terminal address
+/// is never mistaken for an ended reviewer.
+#[must_use]
+pub fn is_reviewer_of(terminal: &TerminalInfo, review: &crate::adversarial_review::ChangeReview) -> bool {
+    let crate::adversarial_review::ClaimedChange { repo, issue, .. } = &review.id.change;
+    review.terminal.as_deref() == Some(terminal.address.as_str())
+        && is_reviewer(terminal)
+        && terminal.labels.get(REPO_LABEL).is_some_and(|label| *label == repo.to_string())
+        && terminal.labels.get(ISSUE_LABEL).is_some_and(|label| *label == issue.to_string())
+}
+
 /// Returns whether `terminal` is an agent the daemon launched for `repo`.
 #[must_use]
 pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {

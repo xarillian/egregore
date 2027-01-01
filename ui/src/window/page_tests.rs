@@ -63,52 +63,91 @@ fn page_counts_unopened(cx: &mut gpui::TestAppContext) {
     }
     let (_view, _cx) = open_with_notes(cx, tab_block());
 
-    let listed = serde_json::json!({ "mod": "notes", "name": "Notes", "icon": "mods/notes/notes.svg", "count": 3, "listed": true });
+    let listed = serde_json::json!({ "mod": "notes", "name": "Notes", "icon": "mods/notes/notes.svg", "count": 3, "listed": true, "shown": false });
     let pages = crate::mods::shared("probe.pages").unwrap();
     assert_eq!(pages.as_array().unwrap().iter().find(|page| page["mod"] == "notes"), Some(&listed));
 }
 
+/// Returns the name of what the window shows, and the names of the tabs in every space.
+fn shown_and_space_tabs(
+    view: &gpui::Entity<super::AppWindow>,
+    cx: &mut gpui::VisualTestContext,
+) -> (Option<String>, Vec<String>) {
+    view.update(cx, |this, _| {
+        let tabs = this.model.spaces.iter().flat_map(|space| &space.tabs).map(|tab| tab.name.clone()).collect();
+        (this.model.active_tab().map(|tab| tab.name.clone()), tabs)
+    })
+}
+
 #[test]
-fn page_open_reuses_one_tab_in_a_space_of_this_computer() {
-    in_own_process("page_open_reuses_its_tab");
+fn a_page_opens_once_outside_every_space_and_a_selected_space_takes_its_place() {
+    in_own_process("page_open_once");
 }
 
 #[gpui::test]
-fn page_open_reuses_its_tab(cx: &mut gpui::TestAppContext) {
+fn page_open_once(cx: &mut gpui::TestAppContext) {
     use serde_json::json;
-    if !running_alone("page_open_reuses_its_tab") {
+    if !running_alone("page_open_once") {
         return;
     }
+    // Setup
     let (view, cx) = open_with_notes(cx, tab_block());
     view.update_in(cx, |this, window, cx| {
-        this.model.add_space("here", "here", "/", super::Tab::new("a", "a", "pa", "t1"));
-        this.model.add_space("far", "far", "/", super::Tab::new("b", "b", "pb", "server/t2"));
-        this.model.space_mut("far").unwrap().machine = Some("server".into());
+        this.model.add_space("here", "here", "/", super::Tab::new("a", "work", "pa", "t1"));
         this.sync(window, cx);
     });
 
+    // Execute
     let opened = script(&view, cx, "page.open", json!({ "name": "Notes" }));
-    assert_eq!(opened["space"], "here", "{opened}");
-    script(&view, cx, "space.select", json!({ "id": "far" }));
-    let again = script(&view, cx, "page.open", json!({ "name": "Notes" }));
+    let on_page = shown_and_space_tabs(&view, cx);
+    let shared = view.update(cx, |this, _| crate::mirror::Document::capture(&this.model, None));
+    script(&view, cx, "space.select", json!({ "id": "here" }));
+    let in_space = shown_and_space_tabs(&view, cx);
+    let again = script(&view, cx, "page.open", json!({ "name": "Notes", "mod": "notes" }));
+
+    // Assert
+    let tabs = vec!["work".to_owned()];
+    assert_eq!(on_page, (Some("Notes".into()), tabs.clone()));
+    assert_eq!(in_space, (Some("work".into()), tabs));
     assert_eq!(again, opened);
-    assert_eq!(script(&view, cx, "page.open", json!({ "name": "Notes", "mod": "notes" })), opened);
+    assert!(!serde_json::to_string(&shared).unwrap().contains("notes"), "the shared layout leaves the page out");
     assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "x" })), r#"no page "x""#);
     assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "Notes", "mod": "other" })), r#"no page "Notes""#);
-
-    view.update(cx, |this, _| {
-        let space = this.model.space("here").unwrap();
-        assert_eq!(space.tabs.len(), 2);
-        assert_eq!(this.model.active.as_deref(), Some("here"));
-        assert_eq!(space.active_tab().unwrap().name, "Notes");
-        // Herdr reads a mod pane as its mod and props alone.
-        let shared = serde_json::to_string(&crate::mirror::Document::capture(&this.model, None)).unwrap();
-        assert!(shared.contains(r#""content":{"mod":"notes"}"#), "{shared}");
-    });
 }
 
 #[test]
-fn page_open_makes_a_space_when_there_is_none() {
+fn a_page_neither_closes_nor_splits() {
+    in_own_process("page_stays_open");
+}
+
+#[gpui::test]
+fn page_stays_open(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("page_stays_open") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_notes(cx, tab_block());
+    let opened = script(&view, cx, "page.open", json!({ "name": "Notes" }));
+
+    // Execute
+    let refused = [
+        ("tab.close", json!({})),
+        ("tab.close", json!({ "id": opened["tab"] })),
+        ("pane.close", json!({})),
+        ("pane.close", json!({ "pane": opened["pane"] })),
+        ("pane.split", json!({ "direction": "right" })),
+        ("pane.split", json!({ "direction": "down", "mod": "notes" })),
+    ]
+    .map(|(command, args)| refusal(&view, cx, command, args));
+
+    // Assert
+    assert!(refused.iter().all(|why| why.starts_with("a page does not ")), "{refused:?}");
+    assert_eq!(shown_and_space_tabs(&view, cx), (Some("Notes".into()), vec![]));
+}
+
+#[test]
+fn page_open_shows_the_page_without_making_a_space() {
     in_own_process("page_open_without_a_space");
 }
 
@@ -117,16 +156,19 @@ fn page_open_without_a_space(cx: &mut gpui::TestAppContext) {
     if !running_alone("page_open_without_a_space") {
         return;
     }
-    let (view, cx) = open_with_notes(cx, tab_block());
+    // Setup
+    let (view, cx) = open_with_session(cx);
 
-    let opened = script(&view, cx, "page.open", serde_json::json!({ "name": "Notes" }));
+    // Execute
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Session" }));
+    settle(cx);
 
-    view.update(cx, |this, _| {
-        assert_eq!(this.model.spaces.len(), 1, "{opened}");
-        let space = &this.model.spaces[0];
-        assert_eq!((space.folder.clone(), space.tabs.len()), (super::home(), 1));
-        assert_eq!(space.tabs[0].name, "Notes");
-    });
+    // Assert
+    assert_eq!(shown_and_space_tabs(&view, cx), (Some("Session".into()), vec![]));
+    assert!(view.update(cx, |this, _| this.model.spaces.is_empty()));
+    let pages = crate::mods::shared("probe.pages").unwrap();
+    let shown: Vec<_> = pages.as_array().unwrap().iter().filter(|page| page["shown"] == true).collect();
+    assert_eq!(shown.iter().map(|page| page["mod"].as_str().unwrap()).collect::<Vec<_>>(), ["session"]);
 }
 
 #[test]
@@ -230,7 +272,7 @@ fn focusable_block_props(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_page_alone_in_its_tab_has_no_pane_header() {
+fn a_page_has_no_pane_header_and_its_mod_in_a_tab_has_one() {
     in_own_process("page_pane_header");
 }
 
@@ -258,27 +300,21 @@ export default class Header extends View {
     let (view, cx) = open_window(cx, "probe", header, layout);
     view.update_in(cx, |this, window, cx| {
         this.documents.entry(String::new()).or_default().available = true;
+        this.model.add_space("here", "", "/", super::Tab::new("a", "", "pa", "t1"));
         this.sync(window, cx);
     });
 
     // Execute
-    let opened = script(&view, cx, "page.open", json!({ "name": "Notes" }));
-    settle(cx);
-    let pane = opened["pane"].as_str().unwrap().to_owned();
-    let alone = crate::mods::shared(&format!("probe.{pane}"));
-    view.update_in(cx, |this, window, cx| {
-        let space = this.model.space_mut(opened["space"].as_str().unwrap()).unwrap();
-        let tab = space.tabs.iter_mut().find(|tab| tab.id == opened["tab"].as_str().unwrap()).unwrap();
-        let panes = vec![tab.root.clone(), crate::model::pane("pb", "t1")];
-        tab.root = crate::layout::Node::container("split", crate::layout::Axis::Row, panes);
-        this.live.insert("t1".into(), json!({ "address": "t1" }));
-        this.sync(window, cx);
-    });
-    settle(cx);
-    let split = crate::mods::shared(&format!("probe.{pane}"));
+    let mut has_header = |command, args| {
+        let opened = script(&view, cx, command, args);
+        settle(cx);
+        crate::mods::shared(&format!("probe.{}", opened["pane"].as_str().unwrap()))
+    };
+    let page = has_header("page.open", json!({ "name": "Notes" }));
+    let tab = has_header("tab.new", json!({ "mod": "notes" }));
 
     // Assert
-    assert_eq!((alone, split), (None, Some(json!(true))));
+    assert_eq!((page, tab), (None, Some(json!(true))));
 }
 
 #[test]
@@ -354,7 +390,7 @@ fn attached(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestCont
 }
 
 #[test]
-fn page_open_with_other_props_replaces_what_the_page_shows_in_its_tab() {
+fn page_open_with_other_props_replaces_what_the_page_shows() {
     in_own_process("page_open_props");
 }
 
@@ -381,48 +417,10 @@ fn page_open_props(cx: &mut gpui::TestAppContext) {
     let (kept, kept_name, kept_shows) = open(json!({ "name": "Session" }));
 
     // Assert
-    assert_eq!((&other, &kept), (&first, &first), "each shows in the first tab");
+    assert_eq!((&other, &kept), (&first, &first), "each shows in the one page");
     assert_eq!((first_name.as_str(), first_shows), ("#1", Some(json!({ "item": "a#1" }))));
     assert_eq!((other_name.as_str(), other_shows.clone()), ("#2", Some(json!({ "item": "a#2" }))));
     assert_eq!((kept_name.as_str(), kept_shows), ("#2", other_shows));
-}
-
-#[test]
-fn page_open_with_other_props_keeps_the_name_of_a_split_tab() {
-    in_own_process("page_open_split_tab");
-}
-
-#[gpui::test]
-fn page_open_split_tab(cx: &mut gpui::TestAppContext) {
-    use serde_json::json;
-    if !running_alone("page_open_split_tab") {
-        return;
-    }
-    // Setup
-    let (view, cx) = open_with_session(cx);
-    script(&view, cx, "page.open", json!({ "name": "Session", "title": "#1", "props": { "item": "a#1" } }));
-    settle(cx);
-    view.update(cx, |this, _| {
-        let tab = this.model.active_tab().unwrap().id.clone();
-        let tab = this.model.tab_mut(&tab).unwrap();
-        let page = tab.root.clone();
-        let mut beside = page.clone();
-        beside.id = "beside".into();
-        beside.kind = crate::layout::Kind::Block {
-            content: crate::layout::Content::Mod { name: "notes".into(), props: serde_json::Value::Null },
-        };
-        tab.root = crate::layout::Node { id: "split".into(), kind: crate::layout::Kind::Row { children: vec![page, beside] }, ..tab.root.clone() };
-        tab.name = "release work".into();
-    });
-
-    // Execute
-    script(&view, cx, "page.open", json!({ "name": "Session", "title": "#2", "props": { "item": "a#2" } }));
-    settle(cx);
-
-    // Assert
-    let name = view.update(cx, |this, _| this.model.active_tab().unwrap().name.clone());
-    assert_eq!(name, "release work");
-    assert_eq!(crate::mods::shared("probe.shows"), Some(json!({ "item": "a#2" })));
 }
 
 #[test]
@@ -512,7 +510,7 @@ fn page_terminal_cached(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_terminal_detaches_when_its_page_stops_drawing_it_or_closes() {
+fn a_terminal_detaches_when_its_page_stops_drawing_it_or_leaves_the_screen() {
     in_own_process("page_terminal_detaches");
 }
 
@@ -524,26 +522,22 @@ fn page_terminal_detaches(cx: &mut gpui::TestAppContext) {
     }
     // Setup
     let (view, cx) = open_with_session(cx);
-    // Closing the last tab of a space asks first.
-    script(&view, cx, "page.open", json!({ "name": "Notes" }));
     let pane = open_session(&view, cx);
-    let shown = attached(&view, cx).len();
+    let shown = attached(&view, cx);
 
     // Execute
-    crate::mods::send_command("session", "hide");
+    script(&view, cx, "page.open", json!({ "name": "Notes" }));
     settle(cx);
-    let hidden = attached(&view, cx);
-    script(&view, cx, "pane.close", json!({ "pane": pane }));
-    settle(cx);
-    let pane = open_session(&view, cx);
+    let on_another_page = attached(&view, cx);
+    open_session(&view, cx);
     let again = attached(&view, cx);
-    script(&view, cx, "pane.close", json!({ "pane": pane }));
+    crate::mods::send_command("session", "hide");
     settle(cx);
 
     // Assert
-    assert_eq!((shown, hidden), (1, vec![]));
-    assert_eq!(again, [(format!("{pane}#terminal:agent"), "t1".to_owned())]);
-    assert_eq!(attached(&view, cx), []);
+    let terminal = [(format!("{pane}#terminal:agent"), "t1".to_owned())];
+    assert_eq!((shown.as_slice(), again.as_slice()), (&terminal[..], &terminal[..]));
+    assert_eq!((on_another_page, attached(&view, cx)), (vec![], vec![]));
 }
 
 #[test]

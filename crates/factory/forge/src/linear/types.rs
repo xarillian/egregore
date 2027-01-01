@@ -169,11 +169,6 @@ pub(super) struct RawBotActor {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct OpenLinearIssuesData {
-    pub(super) issues: Nodes<OpenLinearIssueNode>,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OpenLinearIssueNode {
     pub(super) identifier: String,
@@ -207,11 +202,6 @@ impl OfferedLinearIssue {
             creator: self.creator.map(|user| user.display_name),
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct LinearIdentifiersData {
-    pub(super) issues: Nodes<IdentifierNode>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -9,7 +9,7 @@ use egregore_factory_rules::config::AdversarialReviewConfig;
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::daemon::effect::ReviewLaunch;
 use egregore_factory_rules::daemon::review_moves::{Hearing, ReviewMove, ReviewStep, ReviewsSoFar, reviews_so_far};
-use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot};
+use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot, is_reviewer_of};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, ReviewInquiry};
 
@@ -115,7 +115,7 @@ impl Executor<'_> {
     ) -> Outcome<()> {
         if let Some(terminal) = &review.terminal
             && !overlay.killed_terminals.contains(terminal)
-            && snapshot.terminals.iter().any(|listed| listed.address == *terminal)
+            && snapshot.terminals.iter().any(|listed| is_reviewer_of(listed, review))
         {
             self.close_reviewer_terminal(terminal, overlay)?;
         }

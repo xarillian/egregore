@@ -638,7 +638,7 @@ The tab block says how each pane of the shown tab is wrapped:
   The first entry whose `label` (`key=value`) is on the pane's terminal, and
   whose `wider_than` the window's width in logical pixels exceeds, replaces
   `header` for that pane. Leave out `wider_than` for any width.
-- A page (`page` in mod.json) alone in its tab has no header.
+- A page (`page` in mod.json) has no header.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 
@@ -827,27 +827,27 @@ The main ones:
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Pages: `page.open {name, mod?, props?, title?}` shows the page a mod adds (`page` in its mod.json),
-  the one of `mod` when two share a name:
-  the pane of this computer that already shows it, else a new tab in the
-  selected space of this computer, or in a new space for the home folder.
-  `props` go to the mod, and `title` names the tab (default: the page's name).
+  the one of `mod` when two share a name. A page fills the window's surface in place of
+  the shown tab. It belongs to no space and has no tab, and it cannot be closed or split:
+  selecting a tab, a space, or another page leaves it. `pages()` marks the shown one with `shown`.
+  `props` go to the mod, and `title` names the pane (default: the page's name).
   An open page takes both when its props differ, and keeps what it shows without
-  `props`. A tab that holds other panes too keeps its name. `page.open {name: "Issue", title: "#12", props: {item}}`
+  `props`. `page.open {name: "Issue", title: "#12", props: {item}}`
   shows one issue, where `item` is an `id` from `work()`.
-  Answers `{space, tab, pane}`.
+  Answers `{tab, pane}`.
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
-  in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  in beside it like any tab), `tab.close {id?}` (a space stays when its last tab
+  closes, and only `space.close` removes it),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- Each start of the window shows the page called Home: the tab that has it, else a new one. The restored tabs stay
+- Each start of the window shows the page called Home. The restored tabs stay
   behind it. Without a page of that name, the window shows its last tab.
 - egregore's daemon: `daemon.start {argv, folder}` runs `argv` in `folder`, in a terminal that no pane shows, and
   returns `{terminal}`. While a daemon runs, it returns that daemon's terminal and starts nothing. A bare `egregore`
@@ -1149,7 +1149,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
   Inbox, 25 for Daemon, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
   removes the page. Selecting it runs `page.open {name}`, which shows the mod
-  in a tab. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
+  as the page of the window. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
   for as long as the window is open, drawn at no size with
   `props().part === "count"`: call `setPageCount(n)` there with how much waits
   for the person. The sidebar shows a count over 0, and the banner's red band

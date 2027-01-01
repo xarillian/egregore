@@ -8,7 +8,7 @@ use egregore_divining_domain::{ParentKind, ParentRef};
 use egregore_factory_ledger::{RecordedIssue, RecordedPullRequest};
 use egregore_factory_rules::daemon::ProjectEntry;
 use egregore_factory_rules::ports::RepoId;
-use oneironautics::role::{IMPLEMENT, OTHER};
+use oneironautics::role::{BESPOKE, IMPLEMENT, OTHER, OUTSIDE};
 
 /// The project of whatever belongs to no repository that egregore knows.
 pub(super) const OTHER_PROJECT: &str = "other";
@@ -79,8 +79,8 @@ pub(super) fn pull_request_name(project: &str, number: u64) -> String {
 pub(super) fn agent_name(role: &str, origin: Option<&str>) -> String {
     let name = match (role, origin) {
         (IMPLEMENT, _) => "implementation",
-        (OTHER, Some("egregore")) => "bespoke",
-        (OTHER, Some("outside")) => "outside",
+        (OTHER, Some("egregore")) => BESPOKE,
+        (OTHER, _) => OUTSIDE,
         (role, _) => role,
     };
     name.to_owned()

@@ -539,3 +539,19 @@ fn a_pause_after_the_plan_forbids_the_steps_that_wait_for_a_resume_and_no_others
     assert_eq!(own, [true, true, true, true, false, false, false]);
     assert_eq!(another, [false; 7]);
 }
+
+#[test]
+fn a_reused_terminal_address_with_other_labels_is_not_mistaken_for_the_reviewer() {
+    // Setup
+    let reused = terminal("reviewer", "implement", "working");
+    let scene = Scene::running(reused);
+
+    // Execute
+    let steps = scene.steps();
+
+    // Assert
+    assert!(
+        matches!(steps.as_slice(), [ReviewStep::Ask(ReviewInquiry { case: ReviewCase::ClosedWithoutReport, .. })]),
+        "{steps:?}"
+    );
+}

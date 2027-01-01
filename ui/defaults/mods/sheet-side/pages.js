@@ -180,11 +180,11 @@ export class PagesSidebar {
     return element.when(this.selected === key && this.handle.is_focused(), el => el.child(ring(t)));
   }
 
-  // What the window shows: the focused pane's page, else its agent, else the space.
+  // What the window shows: a page, else the focused pane's agent, else the space.
   currentKey(work, listed) {
+    const page = listed.pages.find(({ shown }) => shown);
+    if (page) return `page:${page.mod}`;
     const focus = focused();
-    const mod = listed.panes.find(pane => pane.pane === focus?.pane)?.mod;
-    if (listed.pages.some(page => page.mod === mod)) return `page:${mod}`;
     const address = focus?.shown ?? focus?.terminal;
     if (work.some(agent => agent.address === address)) return `agent:${address}`;
     return `space:${listed.spaces.find(s => s.active)?.id}`;
@@ -258,13 +258,13 @@ export class PagesSidebar {
 
   children(t, folded) {
     // Each read copies its whole list, so one render takes one of each.
-    const listed = { pages: pages().filter(page => page.listed), panes: panes(), spaces: spaces() };
+    const listed = { pages: pages(), panes: panes(), spaces: spaces() };
     const work = this.work(listed);
     this.current = this.currentKey(work, listed);
     this.items = [];
     const children = [];
     if (!folded && underLights()) children.push(h_flex().flex_none().px(10).pb(8).child(this.search(t, false)));
-    for (const page of listed.pages) this.addPage(children, t, page, folded);
+    for (const page of listed.pages) if (page.listed) this.addPage(children, t, page, folded);
     if (!folded) {
       const add = () => run("space.new");
       const plus = button(t, "sidebar-add-space", "plus", "Add a space", add).relative();

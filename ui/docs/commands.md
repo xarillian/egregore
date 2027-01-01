@@ -42,7 +42,7 @@ Run egregore's daemon (argv) in folder, in a terminal that no pane shows. Return
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals (asks first unless confirmed, or when it has no tab).
 
 | Argument | Required |
 |---|---|
@@ -69,7 +69,7 @@ Move a space to a position (1 = first).
 
 ## `page.open`
 
-Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: the pane of this computer that already shows it, else a new tab in the selected space of this computer. With no space of this computer, make one for the home folder. `props` go to the mod, and `title` names the tab (default: the page's name). A page that is open takes both when its props differ, and keeps what it shows without `props`. Answers {space, tab, pane}.
+Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: it takes the place of the shown tab until a space, tab, agent or another page is selected. A page is in no space, and it neither closes nor splits. `props` go to the mod, and `title` names the page (default: its `name`). A page that was open before takes both when its props differ, and keeps what it shows without `props`. Answers {tab, pane}.
 
 | Argument | Required |
 |---|---|
@@ -95,7 +95,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals, without asking. Its space stays, also without a tab. `confirmed` changes nothing, and is accepted for scripts that passed it.
 
 | Argument | Required |
 |---|---|

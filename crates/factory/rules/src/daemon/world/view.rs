@@ -490,7 +490,7 @@ impl<'a> WorldView<'a> {
     /// Returns whether the agent in `terminal` had an open stop request when the pass began.
     #[must_use]
     pub fn has_stop_request(&self, terminal: &TerminalInfo) -> bool {
-        self.ledger.stop_requests.iter().any(|request| request.is_for(terminal))
+        self.ledger.stop_requests.iter().any(|request| request.is_open() && request.is_for(terminal))
     }
 
     /// Returns whether `terminal` holds a slot on its harness: a daemon agent holds one while it works or once the

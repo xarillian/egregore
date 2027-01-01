@@ -145,7 +145,7 @@ export default class Undo extends View {
         .left(0)
         .bottom(0)
         .h(3)
-        .w(this.drains[bar] === "full" ? (width * left) / time : 0)
+        .w(this.drains[bar] === "full" && time > 0 ? (width * left) / time : 0)
         .bg(t.yellow)
         .transition("width", { duration: left, easing: "linear" }),
     ];

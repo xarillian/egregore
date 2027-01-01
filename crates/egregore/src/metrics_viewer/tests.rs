@@ -359,11 +359,11 @@ fn a_query_that_runs_too_long_is_stopped_and_names_the_limit() {
     // Setup
     let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
     let started = Instant::now();
-    let database = PublishedDatabase::new(started + Duration::from_millis(100)).expect("database");
+    let mut database = PublishedDatabase::new().expect("database");
     let parameters = super::Parameters { since: String::new(), project: None };
 
     // Execute
-    let stopped = database.run(endless, &parameters);
+    let stopped = database.run(endless, &parameters, started + Duration::from_millis(100));
 
     // Assert
     let reason = stopped.expect_err("the query has no end").to_string();
@@ -719,4 +719,78 @@ fn the_published_columns_are_these() {
 
     // Assert
     assert_eq!(published, expected);
+}
+
+#[tokio::test]
+async fn cached_viewer_reuses_tables_and_invalidates_on_store_config_and_skill_changes() {
+    // Setup
+    let machine = Machine::new("metrics-cache-invalidation");
+    machine.install_skill("tools/.agents/skills/release");
+    let sources = machine.sources();
+    let viewer = metrics_viewer_client(sources.clone());
+    let run = |sql: &str| {
+        let viewer = viewer.clone();
+        let sql = sql.to_owned();
+        async move {
+            let mut req = viewer.query_request();
+            write_query(req.get().init_query(), &query(&sql));
+            let resp = req.send().promise.await.expect("response");
+            let answer = read_answer(resp.get().expect("results").get_answer().expect("answer")).expect("answer");
+            shown(answer.rows)
+        }
+    };
+
+    // Execute & Assert: warm cache, then write to memory.db and verify immediate invalidation.
+    assert_eq!(run("SELECT sum(output) FROM tokens WHERE project = 'app'").await, [["142"]]);
+    assert_eq!(run("SELECT count(*) FROM issues").await, [["3"]]);
+    let log = Connection::open(&machine.memory_path).expect("log");
+    log.execute(
+        "INSERT INTO requests (session_id, request_key, at, model, input_tokens, cache_read_tokens,
+                               cache_write_tokens, output_tokens)
+         VALUES ('build', '3', '2026-12-23T17:00:00Z', 'opus', 1, 2, 3, 58)",
+        [],
+    )
+    .expect("append request");
+    drop(log);
+    assert_eq!(run("SELECT sum(output) FROM tokens WHERE project = 'app'").await, [["200"]]);
+
+    // Execute & Assert: write to egregore.db (ledger + board) and verify immediate invalidation.
+    let db = Connection::open(&machine.db_path).expect("egregore db");
+    db.execute(
+        "INSERT INTO issues (repo, issue, title, state, opened_at, closed_at, updated_at)
+         VALUES ('acme/app', '#99', 'Cache test', 'open', '2026-12-24T15:00:00Z', NULL, 'x')",
+        [],
+    )
+    .expect("append issue");
+    db.execute(
+        "INSERT INTO specs (id, repo, issue, episode, revision, author_id, body, created_at, verdict, verdict_by,
+                            verdict_reason, verdict_at)
+         VALUES ('s2', 'acme/app', '#99', 1, 1, 'a', 'b', 1787000000, 'approved', 'me', 'ok', 1787000060)",
+        [],
+    )
+    .expect("append spec verdict");
+    drop(db);
+    assert_eq!(run("SELECT count(*) FROM issues").await, [["4"]]);
+    assert_eq!(run("SELECT count(*) FROM reviews WHERE review = 'spec_review'").await, [["2"]]);
+
+    // Execute & Assert: remove skill folder on disk and verify immediate refresh.
+    let with_release = run("SELECT skill FROM skills WHERE skill = 'release'").await;
+    assert_eq!(with_release, [["release"]]);
+    fs::remove_dir_all(machine.dir.join("tools")).expect("remove project dir");
+    let without_release = run("SELECT skill FROM skills WHERE skill = 'release'").await;
+    assert!(without_release.is_empty(), "{without_release:?}");
+
+    // Execute & Assert: remove memory.db and verify memory tables clear.
+    fs::remove_file(&machine.memory_path).expect("remove memory log");
+    assert!(run("SELECT * FROM tokens").await.is_empty());
+
+    // Execute & Assert: reload config so two projects collide on short name `app`.
+    sources.config.replace(
+        DaemonConfig::parse(
+            "[projects.\"acme/app\"]\npath = \"/checkouts/app\"\n\
+             [projects.\"other/app\"]\npath = \"/checkouts/other-app\"\n",
+        )
+        .expect("reloaded config"),
+    );
+    assert_eq!(run("SELECT project FROM issues WHERE issue = 'acme/app#7'").await, [["acme/app"]]);
 }

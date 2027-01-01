@@ -8,8 +8,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
-    PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StallOutcome, StallRecord,
-    StalledRun, StateStore, StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
+    ObservedModels, PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StallOutcome,
+    StallRecord, StalledRun, StateStore, StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
@@ -22,25 +22,33 @@ impl StateStore for SqliteLedger {
         &self,
         agents: &[AgentObservation],
         finished: &[FinishedTerminal],
+        models: &ObservedModels,
         at: u64,
     ) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
+            let mut open = Vec::new();
             for run in writer.open_runs()? {
                 match agents.iter().find(|agent| agent.terminal == run.terminal) {
                     Some(agent) => {
                         writer.identify_run(run.id, agent)?;
                         writer.update_run(&run, agent)?;
+                        writer.record_models_for_run(run.id, &run.agent, &run.started_at, None, models)?;
+                        open.push(run.terminal);
                     }
-                    None => writer.end_gone_run(&run, finished)?,
+                    None => writer.end_gone_run(&run, finished, models)?,
                 }
             }
-            let open: Vec<String> = writer.open_runs()?.into_iter().map(|run| run.terminal).collect();
-            agents.iter().filter(|agent| !open.contains(&agent.terminal)).try_for_each(|agent| writer.start_run(agent))
+            for agent in agents.iter().filter(|agent| !open.contains(&agent.terminal)) {
+                let id = writer.start_run(agent)?;
+                let started_at = writer.at_text.clone();
+                writer.record_models_for_run(id, &agent.agent, &started_at, None, models)?;
+            }
+            Ok(())
         })
     }
 
     fn record_run_start(&self, agent: &AgentObservation, at: u64) -> Result<Change> {
-        only(self.in_transaction(at, |writer| writer.start_run(agent))?)
+        only(self.in_transaction(at, |writer| writer.start_run(agent).map(drop))?)
     }
 
     fn end_run(&self, terminal: &str, outcome: &str, at: u64) -> Result<Option<Change>> {
@@ -53,17 +61,6 @@ impl StateStore for SqliteLedger {
 
     fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>> {
         super::stalls::run_session(&self.conn, terminal)
-    }
-
-    fn record_run_model(&self, terminal: &str, model: &str, at: u64) -> Result<()> {
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO run_models (run, model)
-                 SELECT id, ?2 FROM runs WHERE terminal = ?1 AND ended_at IS NULL AND started_at <= ?3",
-                params![terminal, model, rfc3339_utc(at)?],
-            )
-            .db()?;
-        Ok(())
     }
 
     fn record_stall(&self, terminal: &str, stall: &StallRecord, at: u64) -> Result<()> {
@@ -307,6 +304,7 @@ struct Writer<'t> {
 struct OpenRun {
     id: i64,
     repo: RepoId,
+    agent: String,
     subject: String,
     terminal: String,
     state: Option<String>,
@@ -353,7 +351,7 @@ impl Writer<'_> {
         open_runs(self.tx)
     }
 
-    fn start_run(&mut self, agent: &AgentObservation) -> Result<()> {
+    fn start_run(&mut self, agent: &AgentObservation) -> Result<i64> {
         let (issue, pull_request) = match &agent.work {
             RunWork::Issue(issue) => (Some(issue.as_str()), None),
             RunWork::PullRequest(number) => (None, Some(pr_number_param(*number)?)),
@@ -385,6 +383,7 @@ impl Writer<'_> {
                 ],
             )
             .db()?;
+        let id = self.tx.last_insert_rowid();
         let work = match &agent.work {
             RunWork::Issue(issue) => issue.clone(),
             RunWork::PullRequest(number) => pull_request_subject(*number),
@@ -399,7 +398,32 @@ impl Writer<'_> {
                 let effort = agent.effort.as_deref().unwrap_or_default();
                 format!("{} {model} {effort}", agent.harness).trim_end().to_owned()
             }),
-        })
+        })?;
+        Ok(id)
+    }
+
+    /// Records every model in `models` that answered `agent` within the run window `[started_at, ended_at]`.
+    fn record_models_for_run(
+        &self,
+        run_id: i64,
+        agent: &str,
+        started_at: &str,
+        ended_at: Option<&str>,
+        models: &ObservedModels,
+    ) -> Result<()> {
+        let Some(answered) = models.get(agent) else {
+            return Ok(());
+        };
+        for (model, at) in answered {
+            let at_text = rfc3339_utc(*at)?;
+            if at_text.as_str() < started_at || ended_at.is_some_and(|end| at_text.as_str() > end) {
+                continue;
+            }
+            self.tx
+                .execute("INSERT OR IGNORE INTO run_models (run, model) VALUES (?1, ?2)", params![run_id, model])
+                .db()?;
+        }
+        Ok(())
     }
 
     /// Fills in the fingerprint and the session of run `id` where the run has none, so that a session started later in
@@ -447,12 +471,15 @@ impl Writer<'_> {
     }
 
     /// Ends a run whose terminal is gone at the time `finished` gives it, or now when that time is missing or outside
-    /// the run, as it is for a terminal address that another process took over.
-    fn end_gone_run(&mut self, run: &OpenRun, finished: &[FinishedTerminal]) -> Result<()> {
+    /// the run, as it is for a terminal address that another process took over. Records any models that answered before
+    /// the run ended so brief runs that exit between passes are not lost.
+    fn end_gone_run(&mut self, run: &OpenRun, finished: &[FinishedTerminal], models: &ObservedModels) -> Result<()> {
         let finished = finished.iter().find(|finished| finished.terminal == run.terminal);
         let finished = finished.filter(|finished| finished.finished_at <= self.at);
         let ended_at = finished.map(|finished| rfc3339_utc(finished.finished_at)).transpose()?;
         let ended_at = ended_at.filter(|ended_at| *ended_at >= run.started_at);
+        let effective_end = ended_at.as_deref().unwrap_or(&self.at_text);
+        self.record_models_for_run(run.id, &run.agent, &run.started_at, Some(effective_end), models)?;
         self.end_run(run, GONE, ended_at.as_deref())
     }
 
@@ -877,7 +904,7 @@ fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
             (None, None) => return Err(Error::Database(format!("run {id} names no issue or pull request"))),
         };
         let subject = format!("{work}/{agent}");
-        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, subject, terminal, state, status_message, started_at })
+        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, agent, subject, terminal, state, status_message, started_at })
     })
     .collect()
 }

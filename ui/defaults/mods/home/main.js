@@ -4,6 +4,7 @@ import { h_flex, Input, InputState, ScrollHandle, v_flex } from "gpui-base";
 import { graph, inbox, setFloatClearance, Terminal, thread, work, workForOperator, workItem } from "egregore";
 import { checking, nextCommand, run, terminals, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
+import { Divider } from "./divider.js";
 import { banner } from "./banner.js";
 import { queueGraph } from "./blockers.js";
 import { FilterPanel } from "./filter.js";
@@ -52,6 +53,11 @@ class HomePage extends AnsweringPage {
     this.lastAsked = null;
     this.width = 0;
     this.height = 0;
+    // How high the first item of the Inbox is.
+    this.firstHeight = 0;
+    this.deskDivider = new Divider("desk", "right", { least: 260, rest: 300 });
+    this.firstDivider = new Divider("first", "bottom", { least: 120, rest: 260 });
+    this.aeonDivider = new Divider("aeon", "top", { rest: 60 });
     this.scroll = ScrollHandle.new();
     this.menu = new Menu(cx, () => this.handle.focus());
     this.filter = new FilterPanel(this, cx);
@@ -209,7 +215,7 @@ class HomePage extends AnsweringPage {
   }
 
   get deskWidth() {
-    return this.width > MEDIUM ? WIDE_DESK : DESK;
+    return this.deskDivider.size(this.width > MEDIUM ? WIDE_DESK : DESK, this.width);
   }
 
   get barPadding() {
@@ -290,17 +296,28 @@ class HomePage extends AnsweringPage {
     const { title, author_role } = thread ?? work;
     const text = work ? workText(work) : firstParagraph(title, bodyOf(thread, info), attachment);
     const { size, line, lines } = FIRST_TEXT;
+    const height = this.firstDivider.size(this.firstHeight, this.height);
+    // In one column the section is as high as its content, because the whole page scrolls.
+    const isSized = !this.narrow && this.firstDivider.isMoved;
     return [v_flex().id("home-first").w_full().flex_none().px(14).pt(12).pb(14).border_color(t.solid)
+      .when(isSized, (el) => el.h(height))
+      .on_size_change((size, cx) => {
+        this.firstHeight = zoomed(size.height);
+        cx.notify();
+      })
       .when(!this.narrow, (el) => el.border_t(2))
       .when(this.narrow, (el) => el.border_b(2))
       .child(div().mb(8).text_size(18).font_semibold().child("Inbox"))
       .child(h_flex().w_full().items_start().gap(9)
+        .when(isSized, (el) => el.flex_1().min_h(0).items_stretch())
         .child(div().flex_none().pt(6).child(authorMark(t, author_role)))
         .child(v_flex().flex_1().min_w(0)
           .child(pressable(t, `first-title-${id}`, "enabled", () => openThread(id)).w_full().m(-2)
             .text_size(16).line_height(1.3).font_semibold().hover((s) => s.underline())
             .child(div().w_full().child(title)))
-          .when(Boolean(text), (el) => el.child(div().id("first-text").w_full().mt(4).max_h(size * line * lines).overflow_hidden()
+          .when(Boolean(text), (el) => el.child(div().id("first-text").w_full().mt(4)
+            .when(!isSized, (el) => el.max_h(size * line * lines).overflow_hidden())
+            .when(isSized, (el) => el.flex_initial().min_h(0).overflow_y_scroll())
             .text_size(size).line_height(line).opacity(MUTED).child(markdown(`first-body-${id}`, text, item.pages))))
           .when(Boolean(error) && !info, (el) => el.child(div().id("first-error").mt(4).text_size(size).text_color(t.red_text).child(error)))
           .child(h_flex().w_full().mt(10).flex_wrap().items_center().gap(6)
@@ -310,21 +327,24 @@ class HomePage extends AnsweringPage {
   }
 
   columns(t) {
-    return h_flex().w_full().flex_1().min_h(0).items_stretch()
+    const first = this.first(t);
+    return h_flex().relative().w_full().flex_1().min_h(0).items_stretch()
       .child(v_flex().flex_1().min_w(0).h_full()
         .child(div().id("home-banner").w_full().h(118).flex_none().accessibility_label("egregore").child(banner(t)))
         .child(this.session(t)))
-      .child(v_flex().id("home-desk").w(this.deskWidth).flex_none().h_full().border_l(2).border_color(t.solid)
+      .child(v_flex().id("home-desk").relative().w(this.deskWidth).flex_none().h_full().border_l(2).border_color(t.solid)
         .child(this.queueHead(t))
         .child(div().id("queue-space").w_full().flex_1().min_h(0).child(v_flex().id("queue-list").size_full().overflow_y_scrollbar().mode("hover")
           .track_scroll(this.scroll).children(this.rows(t, 0))))
-        .children(this.first(t)));
+        .children(first.length ? [...first, this.firstDivider.draw()] : []))
+      .child(this.deskDivider.draw());
   }
 
   // One column, which scrolls as a whole. The rows are its own children, so that it can scroll to one.
   column(t) {
     const above = [
-      v_flex().w_full().h(AEON_HEIGHT).flex_none().border_b(2).border_color(t.solid).child(this.session(t)),
+      v_flex().relative().w_full().h(this.aeonDivider.size(AEON_HEIGHT, this.height)).flex_none().border_b(2).border_color(t.solid)
+        .child(this.session(t)).child(this.aeonDivider.draw()),
       ...this.first(t),
       this.queueHead(t),
     ];

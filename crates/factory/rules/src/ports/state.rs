@@ -1,5 +1,7 @@
 //! Factory state the daemon observes and the changes to it, which the daemon log prints and the aeon queries.
 
+use std::collections::BTreeMap;
+
 use crate::daemon::work_state::{Step, WaitsOn};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
@@ -220,12 +222,18 @@ pub struct RecordedPullRequest {
     pub recorded_at: u64,
 }
 
+/// Models that answered each agent, by agent name and model ID, mapped to the newest request time (Unix epoch seconds).
+pub type ObservedModels = BTreeMap<String, BTreeMap<String, u64>>;
+
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference
 /// and its changes in one transaction, and returns the changes it committed.
 pub trait StateStore {
-    /// Records the live agents. A terminal with no open run gets one, which keeps the first fingerprint and the first
-    /// session observed of it. An open run whose terminal is missing ends at its time in `finished`. It ends at `at` when `finished` has no time for it, or one before the run started
-    /// or after `at`.
+    /// Records the live agents and the models that answered them. A terminal with no open run gets one, which keeps the
+    /// first fingerprint and the first session observed of it. An open run whose terminal is missing ends at its time in
+    /// `finished`. It ends at `at` when `finished` has no time for it, or one before the run started or after `at`.
+    ///
+    /// Each model in `models` for an open or newly started run is recorded once when its request time falls within the
+    /// run (on or after `started_at`, and on or before `ended_at` for a run ending in this pass).
     ///
     /// # Errors
     ///
@@ -234,6 +242,7 @@ pub trait StateStore {
         &self,
         agents: &[AgentObservation],
         finished: &[FinishedTerminal],
+        models: &ObservedModels,
         at: u64,
     ) -> Result<Vec<Change>>;
 
@@ -280,14 +289,6 @@ pub trait StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>>;
-
-    /// Records that `model` answered a request at `at` (Unix epoch seconds) in the open run of `terminal`. A run keeps each
-    /// model once. A request from before the run, which a resumed session still holds, records nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on storage failure.
-    fn record_run_model(&self, terminal: &str, model: &str, at: u64) -> Result<()>;
 
     /// Records that the open run in `terminal` stalled. A run keeps its first stall, and a terminal without an open run
     /// gets none.

@@ -2864,7 +2864,12 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
             continue;
         }
-        let mut text_font = font_of_cell(c, window.text_system());
+        let requested_font = cell_font(c.bold, c.italic);
+        let fallback_weight = takes_fallback_weight(c, &requested_font, window.text_system());
+        let mut text_font = requested_font.clone();
+        if fallback_weight {
+            text_font.weight = if c.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+        }
         if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
@@ -2892,8 +2897,6 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             continue;
         }
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
-        let requested_font = cell_font(c.bold, c.italic);
-        let fallback_weight = takes_fallback_weight(c, &requested_font, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.

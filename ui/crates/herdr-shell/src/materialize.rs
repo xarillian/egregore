@@ -2268,13 +2268,9 @@ fn flex_element(
     let focus = tracked_focus(runtime, &behavior, "div");
     let identity = element_id(arena, id, behavior.key.clone());
     // Name the element for tests, which find its bounds by the id that the script gave it.
-    let selector = behavior.key.clone();
-    let element = element.when_some(selector, |element, key| element.debug_selector(|| key.to_string()));
-    let stateful = element.id(identity.clone());
-    let stateful = match behavior.key.clone() {
-        Some(key) => stateful.debug_selector(move || key.to_string()),
-        None => stateful,
-    };
+    let stateful = element
+        .id(identity.clone())
+        .when_some(behavior.key.clone(), |stateful, key| stateful.debug_selector(move || key.to_string()));
     let stateful = with_gpui_focus(stateful, &behavior, focus.as_ref());
     let stateful = with_input_handlers(stateful, &behavior, runtime);
     let stateful = components::dock::with_commands(stateful, &behavior, runtime, cx);

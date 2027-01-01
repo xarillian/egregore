@@ -4,7 +4,7 @@ use crate::adversarial_review::{ChangeReview, ReviewQuestion, choose_reviewer};
 use crate::daemon::roles::PoolEntry;
 use crate::ports::{AgentStage, IssueId, RepoId, ReviewAnswer, StalledRun, TerminalInfo};
 
-use super::WorldView;
+use super::{WorldView, is_reviewer_of};
 
 impl<'a> WorldView<'a> {
     /// Returns the review in the current claim of `issue` whose end its implementing agent has not heard.
@@ -23,8 +23,7 @@ impl<'a> WorldView<'a> {
 
     /// Returns the live reviewer of `review`. A terminal without an agent status is a shell and never counts.
     pub(crate) fn reviewer_of(&self, review: &ChangeReview) -> Option<&'a TerminalInfo> {
-        let address = review.terminal.as_ref()?;
-        self.active_terminals().find(|terminal| terminal.address == *address && !terminal.status_state.is_empty())
+        self.active_terminals().find(|terminal| !terminal.status_state.is_empty() && is_reviewer_of(terminal, review))
     }
 
     /// Returns what the settings of the project let review `review` now, or `None` when that harness has no slots.

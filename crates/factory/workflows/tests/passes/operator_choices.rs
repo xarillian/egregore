@@ -11,7 +11,9 @@ use egregore_factory_rules::ports::{
     LedgerStore as _, ReviewAnswer, SlotGate, Stage, StartChoice, StopRequest, TerminalInfo, UndoTime,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
-use egregore_factory_workflows::stop::{IssueAgents, pause_issue, resume_issue};
+use egregore_factory_workflows::stop::{
+    IssueAgents, ask_agents_of_paused_issues, pause_issue, resume_agent, resume_issue,
+};
 use egregore_factory_workflows::work_registry::{Reading, WorkRegistry};
 
 use crate::adversarial_review::{MINUTE, Reviewing};
@@ -626,5 +628,29 @@ fn a_pause_or_a_stop_of_the_daemon_sends_no_report_until_play_and_only_a_stop_re
         assert_eq!(reports, usize::from(standby == DaemonPollingState::Paused), "{standby:?}");
         assert_eq!((reviewing.launched_reviewers().len(), reviewing.questions()?), (1, Vec::new()), "{standby:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn resuming_one_agent_on_a_paused_issue_keeps_the_sweep_from_stopping_it_again() -> TestResult {
+    // Setup
+    let (factory, published) = with_an_agent_on_each_of_two_issues()?;
+    let deps = factory.deps();
+    let agents = agents_on(&factory, 42, Some(&published.work));
+    let agent = by_issue(&factory)?[0].name.clone().ok_or("named agent")?;
+    choose(&factory, 42, IssueAction::Pause, 950)?;
+    pause_issue(deps.launcher, deps.ledger, deps.log, &agents, 1_200)?;
+    drop(factory.herdr.take_sent(&agent));
+
+    // Execute
+    resume_agent(deps.launcher, deps.ledger, deps.log, &agent, 1_210)?;
+    ask_agents_of_paused_issues(deps.launcher, deps.ledger, deps.log, Some(&published.work), 1_220)?;
+    let after_resume = factory.herdr.take_sent(&agent);
+    pause_issue(deps.launcher, deps.ledger, deps.log, &agents, 1_230)?;
+    let after_second_pause = factory.herdr.take_sent(&agent);
+
+    // Assert
+    assert_eq!(after_resume, [CONTINUE_MESSAGE]);
+    assert_eq!(after_second_pause, [STOP_REQUEST_MESSAGE]);
     Ok(())
 }

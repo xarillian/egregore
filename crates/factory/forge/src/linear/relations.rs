@@ -156,6 +156,7 @@ struct IssuesData<I> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IssuePage<I> {
+    #[serde(default)]
     page_info: PageInfo,
     nodes: Vec<I>,
 }
@@ -189,7 +190,7 @@ impl UpdatedIssue {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PageInfo {
     has_next_page: bool,

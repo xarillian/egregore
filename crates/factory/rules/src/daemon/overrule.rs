@@ -5,7 +5,7 @@ use crate::daemon::operator_send_back::operator_sent_back;
 use crate::daemon::review_moves::{Hearing, ReviewStep};
 use crate::daemon::world::{LedgerSnapshot, WorldView};
 use crate::daemon::{CiRepairCandidate, RepairCause};
-use crate::ports::{ChosenIssues, IssueId, PullRequestChanges};
+use crate::ports::{ChosenIssues, IssueId, PullRequestChanges, StartChoice};
 
 /// Returns whether `step` waits until the operator resumes the issue. The end of a review that no agent waits for, and what
 /// follows a review that ended, do not.
@@ -22,9 +22,10 @@ const fn waits_out_pause(step: &ReviewStep) -> bool {
 
 /// Returns whether what the operator chose by now forbids `intent`, which a reconciler planned from the choices in `world`.
 ///
-/// Forbids the triage, the offer and the first launch of an issue about which the operator chose anything since, work of
-/// an agent on a paused issue and the end of that agent, the merge or the branch update of a held pull request, and the
-/// hand-over of a send-back that no longer stands.
+/// Forbids the triage, the offer, the ready-stage revert when triage is skipped or an addition can still be undone, and
+/// the first launch of an issue about which the operator chose anything since, work of an agent on a paused issue and
+/// the end of that agent, the merge or the branch update of a held pull request, and the hand-over of a send-back that
+/// no longer stands.
 #[must_use]
 pub fn is_overruled(
     world: &WorldView<'_>,
@@ -65,6 +66,10 @@ pub fn is_overruled(
             },
         },
         Effect::TriageIssue { issue_id } | Effect::OfferIssue { issue_id } => has_changed(issue_id),
+        Effect::RevertReadyStage { issue_id, .. } => {
+            now.chosen(repo, issue_id).is_some_and(|chosen| chosen.has_start_that(StartChoice::skips_triage))
+                || now.just_added(repo, issue_id).is_some()
+        }
         // The aeon rules on the spec of a paused issue too.
         Effect::MessageAgent { purpose: MessagePurpose::SpecReview(_), .. } => false,
         Effect::MessageAgent { terminal, .. } => is_paused_terminal(terminal),
@@ -94,7 +99,6 @@ pub fn is_overruled(
         | Effect::ConcludeHandover
         | Effect::SkipComment { .. }
         | Effect::NotifyReapprovalNeeded { .. }
-        | Effect::RevertReadyStage { .. }
         | Effect::SendSpecToOperator { .. }
         | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)

@@ -8,8 +8,9 @@ import { closeOverlay, openOverlay, props } from "herdr";
 const OUTDATED = "Last reading: the daemon gives no new one";
 const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", pi: "pi" };
 const ROLES = {
-  spec: "Spec", implementation: "Implementation", reviewer: "Adversarial review", aeon: "Aeon", other: "Bespoke or non-egregore",
-  "ci-repair": "CI repair", "conflict-repair": "Conflict repair", "comment-handover": "Comment handover",
+  spec: "Spec", implementation: "Implementation", reviewer: "Adversarial review", aeon: "Aeon",
+  "ci-repair": "CI repair", "conflict-repair": "Conflict repair", "comment-handover": "Comments",
+  bespoke: "Bespoke", outside: "Non-egregore",
 };
 const LIMITS = {
   five_hour: { name: "5 hours", inWords: "5-hour limit" },

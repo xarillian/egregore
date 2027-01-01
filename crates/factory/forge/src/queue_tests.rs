@@ -127,7 +127,7 @@ fn gitlab_asks_for_the_named_issues_at_any_stage_once_for_each_assignee() {
     let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
     let query = |assignee: &str| {
         format!(
-            "/projects/acme%2Fapp/issues?state=opened&labels=agent&{assignee}&iids[]=7&iids[]=8&iids[]=9&per_page=100"
+            "/projects/acme%2Fapp/issues?state=opened&labels=agent&{assignee}&iids[]=7&iids[]=8&iids[]=9&per_page=100&page=1"
         )
     };
     assert_eq!(paths, [query("assignee_username=alice"), query("assignee_id=None")]);
@@ -150,8 +150,8 @@ fn gitlab_lists_claimed_issues_without_the_filter_and_the_unclaimed_stages_with_
         .filter_map(|request| Some(request.path.split_once("issues?state=opened&")?.1.to_owned()))
         .collect();
     let unclaimed = ["triage", "under-specified", "implementation"]
-        .map(|stage| format!("labels=egregore%3A{stage},agent&assignee_username=alice&per_page=100"));
-    let expected = unclaimed.into_iter().chain(["labels=egregore%3Ain-progress&per_page=100".to_owned()]);
+        .map(|stage| format!("labels=egregore%3A{stage},agent&assignee_username=alice&per_page=100&page=1"));
+    let expected = unclaimed.into_iter().chain(["labels=egregore%3Ain-progress&per_page=100&page=1".to_owned()]);
     assert_eq!(queries, expected.collect());
 }
 
@@ -359,4 +359,45 @@ fn linear_counts_nothing_without_an_assignee_and_asks_for_no_issue() {
     // Assert
     assert_eq!(passing, 0);
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn linear_reads_every_page_when_listing_open_issues_and_checking_filter_matches() {
+    // Setup
+    let server = serving(|request| {
+        let after = variables(request)["after"].as_str().map(str::to_owned);
+        let issue = |identifier: &str| {
+            json!({
+                "identifier": identifier, "title": "Fix it", "priority": 2, "createdAt": "2026-12-02T00:00:00Z",
+                "branchName": identifier.to_lowercase(), "state": { "name": "In Progress" }, "labels": { "nodes": [] },
+                "inverseRelations": { "nodes": [] }
+            })
+        };
+        let (nodes, next) = match after.as_deref() {
+            None => (vec![issue("OPS-1")], Some("cursor-2")),
+            Some("cursor-2") => (vec![issue("OPS-2")], None),
+            Some(other) => panic!("unexpected cursor {other}"),
+        };
+        json!({
+            "data": {
+                "issues": {
+                    "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+                    "nodes": nodes
+                }
+            }
+        })
+    });
+    let config = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n").expect("manifest");
+    let auth = LinearAuth::ApiKey("lin_key".to_owned());
+    let linear = LinearAdapter::with_graphql_url(auth, server.base_url(), config.tracker.states)
+        .with_team_key(Some("OPS".to_owned()));
+
+    // Execute
+    let open: Vec<IssueId> = linear.list_open_issues().expect("open").into_iter().map(|i| i.issue_id).collect();
+    let passing = asked(&linear, ["OPS-1", "OPS-2"].map(|id| IssueId::Linear(id.to_owned())));
+
+    // Assert
+    let expected = [IssueId::Linear("OPS-1".to_owned()), IssueId::Linear("OPS-2".to_owned())];
+    assert_eq!(open, expected);
+    assert_eq!(passing, expected);
 }

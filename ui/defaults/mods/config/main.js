@@ -5,6 +5,7 @@ import { pickFolder, readTextFile } from "herdr";
 import { needsKey, projectAt } from "egregore";
 import { keys_page } from "egregore-ui";
 import { icon, mark } from "./controls.js";
+import { Divider } from "./divider.js";
 import { Documents } from "./documents.js";
 import { Flow } from "./flow.js";
 import { gridCell } from "./grid.js";
@@ -21,6 +22,7 @@ const HOME = { global: "agents", project: "project" };
 export default class Config extends SettingsPage {
   init(_window, cx) {
     this.start(cx);
+    this.navDivider = new Divider("nav", "left", { rest: 320 });
     this.flow = new Flow(this);
     this.parts = { ...this.parts, harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
     this.ui = { ...this.ui, part: HOME.global, heads: {}, node: null, rule: null, doc: null, template: null, harness: null, used: new Set(), q: "" };
@@ -119,7 +121,7 @@ export default class Config extends SettingsPage {
         .child(div().flex_1().child(name)).child(dot(!isOpen && list.some(page => this.isChanged(page)))).child(icon(isOpen ? "up" : "down", 14))).children(isOpen ? list.map(item) : []);
     };
     const find = this.controls.text("config-find", { value: ui.q, placeholder: "Search settings", live: true, commit: (text, cx) => { ui.q = text; cx.notify(); } }, el => el.w_full());
-    return v_flex().id("config-nav").w(NAV).flex_none().h_full().py(14).border_r_1().border_color(t.border).overflow_y_scroll()
+    return v_flex().id("config-nav").w(this.navWidth).flex_none().h_full().py(14).border_r_1().border_color(t.border).overflow_y_scroll()
       .child(div().px(14).pb(10).child(find)).children(groups(place).map(group));
   }
 
@@ -173,11 +175,13 @@ export default class Config extends SettingsPage {
     if (this.v.live.length && !this.v.place(this.place)) this.place = null;
     this.followOpen();
     if (!pages(this.place).some(page => page.id === this.ui.part)) this.ui.part = pages(this.place)[0].id;
-    this.mainWidth = this.width - NAV - 64;
+    this.navWidth = this.navDivider.size(NAV, this.width);
+    this.mainWidth = this.width - this.navWidth - 64;
     return this.frame("config")
       .child(this.places())
-      .child(h_flex().flex_1().min_h(0).w_full().items_start().child(this.nav())
-        .child(v_flex().id("config-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(this.main())))
+      .child(h_flex().relative().flex_1().min_h(0).w_full().items_start().child(this.nav())
+        .child(v_flex().id("config-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(this.main()))
+        .child(this.navDivider.draw()))
       .child(this.savebar.draw());
   }
 }

@@ -353,16 +353,22 @@ fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
         return None;
     }
     let [poll] = thread.attachments.as_slice() else { return None };
-    let AttachmentPayload::Poll { options, .. } = poll.decode_payload().ok()? else { return None };
+    let AttachmentPayload::Poll { question, options, .. } = poll.decode_payload().ok()? else { return None };
     if poll.verdict.is_some() || options != [START, SEND_BACK] {
         return None;
     }
-    let (repo, number) = thread.summary.parent_ref.as_ref()?.name.rsplit_once('#')?;
-    Some(OpenIssueQuestion {
-        thread: thread.summary.id.to_string(),
-        repo: repo.to_owned(),
-        issue: format!("#{number}"),
-    })
+    let parent = &thread.summary.parent_ref.as_ref()?.name;
+    let (repo, issue) = match question.strip_prefix("Start ").and_then(|rest| rest.strip_suffix('?')) {
+        Some(issue) if !issue.is_empty() => (parent.strip_suffix(issue)?, issue.to_owned()),
+        _ => {
+            let (repo, number) = parent.rsplit_once('#')?;
+            (repo, format!("#{number}"))
+        }
+    };
+    if repo.is_empty() {
+        return None;
+    }
+    Some(OpenIssueQuestion { thread: thread.summary.id.to_string(), repo: repo.to_owned(), issue })
 }
 
 /// Returns the spec that `thread` puts before the operator, or `None` when it carries none or the spec has a verdict.
@@ -674,6 +680,25 @@ mod tests {
         assert_eq!(answers, [IssueAnswer::Start, returned, IssueAnswer::Unanswered]);
         let open = OpenIssueQuestion { thread: waiting, repo: "acme/app".to_owned(), issue: "#9".to_owned() };
         assert_eq!(specs.open_issue_questions().expect("open questions"), [open]);
+    }
+
+    #[test]
+    fn a_linear_issue_question_is_read_back_with_its_repository_and_key() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let question = IssueQuestion {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue_id: IssueId::Linear("OPS-7".to_owned()),
+            title: "Add the flag".to_owned(),
+            reasons: vec!["scope: unclear.".to_owned()],
+        };
+
+        // Execute
+        let thread = specs.ask_about_issue(&question, 100).expect("ask");
+        let open = specs.open_issue_questions().expect("open questions");
+
+        // Assert
+        assert_eq!(open, [OpenIssueQuestion { thread, repo: "acme/app".to_owned(), issue: "OPS-7".to_owned() }]);
     }
 
     /// Asks what becomes of `work`, whose agent stalled, and returns the thread.

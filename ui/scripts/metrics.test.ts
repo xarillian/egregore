@@ -19,7 +19,7 @@ type Query = { sql: string; since?: string; project?: string };
 // ---------- The published tables, with rows for two projects over ten weeks ----------
 
 const PROJECTS = ["acme", "zeta"];
-const AGENTS = ["implementation", "spec", "aeon", "ci-repair", "archon:fuzzing", "outside", "bespoke", "other"];
+const AGENTS = ["implementation", "spec", "aeon", "ci-repair", "archon:fuzzing", "outside", "bespoke"];
 const HARNESSES = ["claude", "antigravity", "pi"];
 const pick = (of: any[], n: number) => of[n % of.length];
 const issueOf = (n: number) => n % 5 ? `${pick(PROJECTS, n)}#${n % 4 + 1}` : null;
@@ -86,7 +86,6 @@ test("each query of the menus gives the sums of the rows of its range and projec
     const sums = new Map<string, Record<string, number>>();
     for (let n = 0; n < 200; n++) {
       const facts = factsOf(query.table, n) as any;
-      if (query.measure === "cached" && ["bespoke", "outside"].includes(facts.agent)) facts.agent = "other";
       if (facts.day < (since ?? "") || (project && facts.project !== project) || keys.some(key => facts[key] === null)) continue;
       const key = JSON.stringify(keys.map(name => facts[name]));
       const sum = sums.get(key) ?? {};
@@ -229,27 +228,27 @@ test("shape and the numbers of a chart hold for any answer", () => {
 
 // ---------- Words and colors ----------
 
-const OUTSIDE = "Bespoke or non-egregore";
-
-test("the agents outside the factory are one bar and one series, with the sum or the ratio of all of them", () => {
-  const isOutside = "agent in ('bespoke', 'outside', 'other')";
-  const total = (value: string) => ask({ sql: `select ${value} from tokens where ${isOutside}` }).rows[0][0];
+test("bespoke and non-egregore agents each have a bar and a series of their own", () => {
+  const total = (value: string, agent: string) => ask({ sql: `select ${value} from tokens where agent = '${agent}'` }).rows[0][0];
+  const names = [["bespoke", "Bespoke"], ["outside", "Non-egregore"]];
   const cached = "100.0 * sum(cache_read) / sum(input + cache_read + cache_write)";
 
   for (const [measure, value] of [["output", "sum(output)"], ["cached", cached]]) {
     const { shaped } = drawn({ type: "bars", query: { table: "tokens", measure, by: "agent" } });
-    const found = shaped.list.filter(({ key }: any) => word("agent", key) === OUTSIDE);
-    expect(found).toHaveLength(1);
-    expect(found[0].value).toBeCloseTo(total(value), 6);
+    for (const [agent, name] of names) {
+      const found = shaped.list.filter(({ key }: any) => word("agent", key) === name);
+      expect(found).toHaveLength(1);
+      expect(found[0].value).toBeCloseTo(total(value, agent), 6);
+    }
   }
   for (const measure of ["output", "cached"]) {
     const { shaped } = drawn({ type: "grid", query: { table: "tokens", measure, by: "harness", split: "agent" } });
-    expect(shaped.names.filter(({ label }: any) => label === OUTSIDE)).toHaveLength(1);
+    for (const [, name] of names) expect(shaped.names.filter(({ label }: any) => label === name)).toHaveLength(1);
   }
 });
 
 test("the values of the tables have words, and an unknown one is shown as it is", () => {
-  expect(["bespoke", "outside", "other", "archon:fuzzing", "new-role"].map(value => word("agent", value))).toEqual([OUTSIDE, OUTSIDE, OUTSIDE, "fuzzing", "new-role"]);
+  expect(["bespoke", "outside", "comment-handover", "archon:fuzzing", "new-role"].map(value => word("agent", value))).toEqual(["Bespoke", "Non-egregore", "Comments", "fuzzing", "new-role"]);
   expect([word("harness", "claude"), word("project", "other"), word("day", "2026-12-20"), word("model", null)]).toEqual(["Claude Code", "Other", "Dec 20", "Not recorded"]);
   expect(word("agent", "constructor")).toBe("constructor");
 });
@@ -372,6 +371,9 @@ mock.module("egregore", () => ({
 }));
 (globalThis as any).localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value) };
 (globalThis as any).window = { paint_path: element };
+// The build copies this file into the folder of the mod.
+const divider = await import("../defaults/mods/inbox/divider.js");
+mock.module("../defaults/mods/metrics/divider.js", () => divider);
 const { default: Metrics } = await import("../defaults/mods/metrics/main.js");
 const { Dashboards, fileName, parse } = await import("../defaults/mods/metrics/dashboards.js");
 const { Queries } = await import("../defaults/mods/metrics/queries.js");
@@ -452,7 +454,8 @@ test("every shipped chart draws its values, and issues show their titles", async
   await press("dashboard-metrics/skills.json");
   const skills = shown();
 
-  expect(usage).toContain("Bespoke or non-egregore");
+  expect(usage).toContain("Bespoke");
+  expect(usage).toContain("Non-egregore");
   expect(usage).toContain("Tokens are recorded since Dec");
   expect(issues).toMatch(/#1 It's issue/);
   expect(issues).toContain("You");

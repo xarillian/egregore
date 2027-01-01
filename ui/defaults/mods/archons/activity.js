@@ -27,12 +27,17 @@ export class Activity {
   }
 
   // Sends what the box holds, which leaves the box. A refused text comes back.
-  send({ full_name, name }, text) {
+  send({ full_name, name }, text, cx) {
     this.unsent.delete(full_name);
     if (!text.trim()) return;
-    messageArchon(full_name, text.trim()).catch(error => {
-      this.unsent.set(full_name, text);
-      failed(`Could not send to ${name}`)(error);
+    cx.spawn(async cx => {
+      try {
+        await messageArchon(full_name, text.trim());
+      } catch (error) {
+        this.unsent.set(full_name, text);
+        failed(`Could not send to ${name}`)(error);
+        cx.notify();
+      }
     });
   }
 
@@ -41,7 +46,7 @@ export class Activity {
     const id = `message-${archon.full_name}`;
     const label = `Message ${archon.name}`;
     return h_flex().w_full().mt(10).gap(4)
-      .child(controls.text(id, { value: this.unsent.get(archon.full_name) ?? "", placeholder: label, adds: true, commit: text => this.send(archon, text) }, el => el.flex_1().accessibility_label(label)))
+      .child(controls.text(id, { value: this.unsent.get(archon.full_name) ?? "", placeholder: label, adds: true, commit: (text, cx) => this.send(archon, text, cx) }, el => el.flex_1().accessibility_label(label)))
       .child(controls.press("message-send", () => {}, { label: "Send" }).px(10).h(35).flex().items_center().bg(t.raised).hover(s => s.bg(t.hover))
         .on_mouse_down("left", (_e, cx) => fields.submit(id, cx)).child("Send"));
   }

@@ -70,7 +70,10 @@ fn check_list(value: &Value, place: &str, check_entry: fn(&Value, &str) -> Check
 fn check_group(group: &Value, place: &str) -> Checked {
     let fields = fields_of(group).ok_or_else(|| format!("holds a group at {place} that is not an object"))?;
     text_field(fields, "matcher", place)?;
-    field(fields, "hooks").map_or(Ok(()), |handlers| check_list(handlers, &format!("{place}.hooks"), check_handler))
+    for handlers in fields_named(fields, "hooks") {
+        check_list(handlers, &format!("{place}.hooks"), check_handler)?;
+    }
+    Ok(())
 }
 
 fn check_ungrouped_handler(handler: &Value, place: &str) -> Checked {
@@ -84,7 +87,7 @@ fn check_ungrouped_handler(handler: &Value, place: &str) -> Checked {
 
 /// Returns whether `fields` are those of a group. A handler can hold `hooks` too, which `agy` ignores.
 fn is_group(fields: &Map<String, Value>) -> bool {
-    let holds = |name| field(fields, name).is_some();
+    let holds = |name| fields_named(fields, name).next().is_some();
     holds("hooks") && !holds("command") && !holds("prompt")
 }
 
@@ -130,7 +133,7 @@ fn check_model(model: &str, place: &str) -> Checked {
 
 fn check_timeout(fields: &Map<String, Value>, place: &str) -> Checked {
     let fits = |timeout: &Value| timeout.as_i64().is_some_and(|seconds| i32::try_from(seconds).is_ok());
-    if field(fields, "timeout").is_none_or(fits) {
+    if fields_named(fields, "timeout").all(fits) {
         return Ok(());
     }
     Err(format!("holds a timeout at {place} that is not a whole number of seconds of at most {}", i32::MAX))
@@ -142,18 +145,27 @@ fn fields_of(value: &Value) -> Option<&Map<String, Value>> {
     if value.is_null() { Some(&NO_FIELDS) } else { value.as_object() }
 }
 
-/// Returns the text of the field `name`, or an empty string when it is absent, as `agy` reads it.
+/// Returns the text of the field `name`, or an empty string when it is absent, as `agy` reads it. Checks every
+/// case-insensitive occurrence so an invalid duplicate is never hidden behind a valid sibling.
 fn text_field<'a>(fields: &'a Map<String, Value>, name: &str, place: &str) -> Checked<&'a str> {
-    match field(fields, name) {
-        None => Ok(""),
-        Some(Value::String(text)) => Ok(text),
-        Some(_) => Err(format!("holds `{name}` at {place} that is not a string")),
+    let mut found = "";
+    for value in fields_named(fields, name) {
+        let Some(text) = value.as_str() else {
+            return Err(format!("holds `{name}` at {place} that is not a string"));
+        };
+        if !text.is_empty() {
+            found = text;
+        }
     }
+    Ok(found)
 }
 
-/// Returns the field `name`, matched without regard to case. A `null` counts as absent.
-fn field<'a>(fields: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
-    fields.iter().find(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_null()).map(|(_, value)| value)
+/// Returns every non-null value matching `name` without regard to ASCII case.
+fn fields_named<'a, 'b>(
+    fields: &'a Map<String, Value>,
+    name: &'b str,
+) -> impl Iterator<Item = &'a Value> + use<'a, 'b> {
+    fields.iter().filter(move |(key, value)| key.eq_ignore_ascii_case(name) && !value.is_null()).map(|(_, value)| value)
 }
 
 #[cfg(test)]
@@ -216,6 +228,9 @@ mod tests {
             (on_stop(&json!({"type": "prompt"})), "at Stop[0] without a `prompt`"),
             (on_stop(&json!({"type": "prompt", "prompt": "y", "command": "x"})), "also sets `command`"),
             (on_stop(&json!({"type": "prompt", "prompt": "y", "model": "opus"})), "the model `opus` at Stop[0]"),
+            (on_stop(&json!({"Command": "x", "command": 123})), "`command` at Stop[0] that is not a string"),
+            (on_stop(&json!({"command": "x", "Timeout": 10, "timeout": "bad"})), "a timeout at Stop[0]"),
+            (json!({"lint": {"PreToolUse": [{"Hooks": [], "hooks": 1}]}}), "PreToolUse[0].hooks that is not a list"),
         ];
 
         for (hooks, mistake) in cases {

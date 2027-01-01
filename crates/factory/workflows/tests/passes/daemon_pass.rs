@@ -241,6 +241,29 @@ fn the_ledger_names_the_models_that_answered_the_implementing_and_the_repair_age
 }
 
 #[test]
+fn a_brief_run_that_answers_and_finishes_before_the_next_pass_still_records_its_model() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let implementing = factory.herdr.agent("implement").ok_or("no agent launched")?;
+
+    // Execute
+    factory.runtime.answer_with("claude-opus-5-6", &implementing, 1_010);
+    factory.herdr.finish(&implementing, 1_020);
+    factory.pass(1_060)?;
+
+    // Assert
+    let models = state.query(
+        "SELECT stage, outcome, run_models.model FROM runs JOIN run_models ON run_models.run = runs.id
+         WHERE repo = 'acme/app' AND issue = '#42'",
+    )?;
+    assert_eq!(models.rows, [["implement", "gone", "claude-opus-5-6"]]);
+    Ok(())
+}
+
+#[test]
 fn a_repair_agent_is_launched_for_the_issue_of_the_branch_it_repairs() -> TestResult {
     // Setup
     let (factory, agent) = implementing("")?;

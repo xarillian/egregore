@@ -1,10 +1,9 @@
 // The words that the page shows for the values of the published tables.
 const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", pi: "pi" };
-// The agents outside the factory. The sessions from before egregore told them apart are "other".
-const OUTSIDE = "Bespoke or non-egregore";
+// An agent of the workflow has the name of its step.
 const AGENTS = {
   spec: "Spec", implementation: "Implementation", reviewer: "Adversarial review", aeon: "Aeon", "ci-repair": "CI repair", "conflict-repair": "Conflict repair",
-  "comment-handover": "Comment handover", bespoke: OUTSIDE, outside: OUTSIDE, other: OUTSIDE,
+  "comment-handover": "Comments", bespoke: "Bespoke", outside: "Non-egregore",
 };
 const RESULTS = { ready: "Ready", not_ready: "Not ready", approved: "Approved", success: "Approved", denied: "Sent back", action_required: "Held" };
 const WORDS = {
@@ -32,7 +31,7 @@ export function dayLabel(day) {
 
 // The values that count with another one, which has the same word. The check of a pull request says "success" where a spec
 // says "approved".
-export const SAME = { agent: { bespoke: "other", outside: "other" }, result: { success: "approved" } };
+export const SAME = { result: { success: "approved" } };
 export const merged = (column, value) => Object.hasOwn(SAME, column) && Object.hasOwn(SAME[column], value) ? SAME[column][value] : value;
 
 // The word for `value` of the column `column`. A value that has none is shown as it is.

@@ -13,8 +13,8 @@ use toml_edit::{DocumentMut, Item};
 use crate::archon_checks::CheckedArchons;
 use crate::archon_files::{ArchonFiles, MachineText};
 use crate::config::{
-    ForgeKind, IssueThresholds, LintThresholds, ManifestDefaults, ProjectConfig, ReviewThresholds, ThresholdResult,
-    Thresholds,
+    ForgeKind, IssueThresholds, LintThresholds, MISSING_MAINTAINER, ManifestDefaults, ProjectConfig, ReviewThresholds,
+    ThresholdResult, Thresholds,
 };
 use crate::edit::Step;
 use crate::error::{Error, Result};
@@ -343,7 +343,7 @@ fn project_place(
     let layer = beside.filter(|_| config.is_some());
     let defaults = config.map(|config| config.defaults).unwrap_or_default();
     let loaded = ProjectConfig::layered(&text, &defaults);
-    let warning = loaded.as_ref().is_ok_and(|config| config.queue.is_none()).then(|| MISSING_QUEUE.to_owned());
+    let warning = loaded.as_ref().ok().and_then(project_warning);
     let settings = manifest_settings(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()));
     let runs_in_ci = settings.get("review.runs").is_some_and(|runs| runs.value == "ci");
     let ci = runs_in_ci.then(|| checkout_fields(&path, &text, None)).transpose().unwrap_or(None);
@@ -377,6 +377,18 @@ fn project_place(
     place.settings = settings;
     place.root = Some(root);
     Ok(place)
+}
+
+/// Explains why the daemon does not run a project whose manifest loaded.
+fn project_warning(config: &ProjectConfig) -> Option<String> {
+    let mut warnings = Vec::new();
+    if config.queue.is_none() {
+        warnings.push(MISSING_QUEUE);
+    }
+    if config.tracker.is_missing_maintainer() {
+        warnings.push(MISSING_MAINTAINER);
+    }
+    (!warnings.is_empty()).then(|| warnings.join("\n"))
 }
 
 fn machine_templates(dir: &Path, texts: &Texts) -> Vec<PlacedTemplate> {

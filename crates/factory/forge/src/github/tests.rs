@@ -1,4 +1,4 @@
-use egregore_factory_rules::ports::{HeadCi, LabelActor, LabelChangeKind};
+use egregore_factory_rules::ports::{HeadCi, IssueReadinessState, LabelActor, LabelChangeKind};
 
 use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
 
@@ -354,4 +354,16 @@ fn a_failed_workflow_is_reported_over_one_with_a_cancelled_job() {
     // Assert
     let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
     assert_eq!(failure.workflow_name, "CI");
+}
+
+#[test]
+fn issue_triage_may_judge_an_issue_only_while_its_status_is_todo() {
+    // Setup
+    let statuses = [Some("Todo"), Some("Backlog"), Some("In Progress"), None];
+
+    // Execute
+    let ready = statuses.map(|status| super::tracker::readiness_state(status) == IssueReadinessState::ReadyForTriage);
+
+    // Assert
+    assert_eq!(ready, [true, false, false, false]);
 }

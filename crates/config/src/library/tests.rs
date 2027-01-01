@@ -25,6 +25,7 @@ fn a_skill_keeps_the_path_that_the_config_gives_it_and_is_listed_once() {
 
     // Execute
     let skills = Shelf::Home(&home).skills(&declared);
+    let names = Shelf::Home(&home).skill_names(&declared);
 
     // Assert
     let listed: Vec<_> =
@@ -33,6 +34,7 @@ fn a_skill_keeps_the_path_that_the_config_gives_it_and_is_listed_once() {
         listed,
         [("prose", "Cuts filler.", declared[0].as_str()), ("tests", "Writes tests.", "~/.claude/skills/tests")]
     );
+    assert_eq!(names, ["prose", "tests"]);
 }
 
 #[test]

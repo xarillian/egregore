@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::json;
 
 use super::{Listing, MachineFiles, Place, Texts, ValueSource, places};
+use crate::config::MISSING_MAINTAINER;
 use crate::library::LibraryEntry;
 use crate::queue::MISSING_QUEUE;
 
@@ -91,17 +92,31 @@ fn a_file_that_does_not_load_keeps_its_place_with_the_reason() {
 }
 
 #[test]
-fn a_project_without_a_filter_has_a_warning() {
+fn a_project_without_a_filter_or_maintainer_has_a_warning() {
     // Setup
     let dir = scratch("filter");
-    let without = machine_with_a_project(&dir.join("without"), "", "");
-    let with = machine_with_a_project(&dir.join("with"), "", "[queue]\nunfiltered = true\n");
+    let neither = machine_with_a_project(&dir.join("neither"), "", "");
+    let no_maintainer = machine_with_a_project(&dir.join("no-maintainer"), "", "[queue]\nunfiltered = true\n");
+    let no_filter = machine_with_a_project(&dir.join("no-filter"), "", "[tracker]\nmaintainer = \"alice\"\n");
+    let both = machine_with_a_project(
+        &dir.join("both"),
+        "",
+        "[tracker]\nmaintainer = \"alice\"\n[queue]\nunfiltered = true\n",
+    );
 
     // Execute
-    let warnings = [without, with].map(|machine| read(&machine)[1].warning.clone());
+    let warnings = [neither, no_maintainer, no_filter, both].map(|machine| read(&machine)[1].warning.clone());
 
     // Assert
-    assert_eq!(warnings, [Some(MISSING_QUEUE.to_owned()), None]);
+    assert_eq!(
+        warnings,
+        [
+            Some(format!("{MISSING_QUEUE}\n{MISSING_MAINTAINER}")),
+            Some(MISSING_MAINTAINER.to_owned()),
+            Some(MISSING_QUEUE.to_owned()),
+            None,
+        ]
+    );
 }
 
 #[test]

@@ -150,7 +150,7 @@ pub async fn rpc_usage(service: &fc::factory_service::Client) -> Result<Vec<Harn
 /// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and when the daemon refuses or stops
 /// the query.
 pub async fn rpc_query_metrics(service: &fc::factory_service::Client, query: &MetricsQuery) -> Result<MetricsAnswer> {
-    let viewer = service.metrics_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let viewer = service.metrics_viewer_request().send().pipeline.get_viewer();
     let mut req = viewer.query_request();
     write_query(req.get().init_query(), query);
     let resp = req.send().promise.await?;

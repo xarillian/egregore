@@ -2421,9 +2421,8 @@ impl AppWindow {
                     let focused =
                         m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
-                    // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        panes.push(self.mod_pane_json(ctx, p, name, focused_pane.as_deref()));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -2450,18 +2449,26 @@ impl AppWindow {
                 }
             }
         }
-        let focused = m.active_space().and_then(|p| {
-            let ctx = p.active_tab()?;
+        for page in &m.pages {
+            for pane in page.root.panes() {
+                if let Some(Content::Mod { name, .. }) = pane.content() {
+                    panes.push(self.mod_pane_json(page, pane, name, focused_pane.as_deref()));
+                }
+            }
+        }
+        let focused = m.active_tab().and_then(|ctx| {
+            // A page can be shown before any space exists.
+            let space = m.active_space().map_or("", |space| space.id.as_str());
             if let Some(block) = block {
                 let address = block.terminal()?;
-                return Some(json!({ "space": p.id, "tab": ctx.id, "pane": null, "terminal": address,
+                return Some(json!({ "space": space, "tab": ctx.id, "pane": null, "terminal": address,
                     "shown": null, "agent": self.shown_agent(), "cwd": self.cwds.get(address) }));
             }
             let pane = ctx.focused_pane()?;
             let cwd = (if self.shows_agent() { self.shown_agent() } else { m.address_of(&pane) })
                 .and_then(|a| self.cwds.get(&a).cloned());
             Some(
-                json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
+                json!({ "space": space, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.shown_agent(), "cwd": cwd }),
             )
         });
@@ -2479,13 +2486,30 @@ impl AppWindow {
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
-        changed |= mods::publish_pages(&self.folders);
+        changed |= mods::publish_pages(&self.folders, self.shown_page_mod());
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         if changed {
             self.refresh_snapshot_mods(cx);
         }
         self.write_where(cx);
+    }
+
+    /// Returns what `panes()` lists for a pane that shows a mod: it has no terminal.
+    fn mod_pane_json(&self, tab: &Tab, pane: &Node, name: &str, focused: Option<&str>) -> Value {
+        json!({
+            "pane": pane.id, "terminal": null, "mod": name, "tab": tab.id, "title": name, "name": pane.title,
+            "focused": focused == Some(pane.id.as_str()), "zoomed": tab.zoomed.as_deref() == Some(pane.id.as_str()),
+            "movable": self.pane_movable(&pane.id),
+        })
+    }
+
+    /// Returns the mod whose page is shown.
+    fn shown_page_mod(&self) -> Option<&str> {
+        match self.model.shown_page()?.root.panes().first()?.content() {
+            Some(Content::Mod { name, .. }) => Some(name),
+            _ => None,
+        }
     }
 
     /// Tells the core where each terminal lives, in words: the `where` label,
@@ -2782,13 +2806,28 @@ impl AppWindow {
         changed
     }
 
-    /// Shows Home in front of the restored tabs. Without a page of that name, the window shows its last tab.
+    /// Shows Home in place of the restored tabs. Without a page of that name, the window shows its last tab.
     fn start_on_home(&mut self) {
+        self.remove_page_tabs();
         if let Err(error) = self.open_page("Home", None, "Home", None) {
             tracing::warn!("the window starts on its last tab: {error}");
-        } else if let Some(saved) = &mut self.initial_view {
-            // The saved space can be on a machine whose layout arrives after Home is shown.
-            saved.forget_shown_space();
+        }
+    }
+
+    /// Removes the tabs that show only a page. A layout saved when pages opened in tabs still has them.
+    fn remove_page_tabs(&mut self) {
+        let is_page = |pane: &&Node| match pane.content() {
+            Some(Content::Mod { name, .. }) => self.folders.get(name).is_some_and(|found| found.page.is_some()),
+            _ => false,
+        };
+        let local = self.model.spaces.iter().filter(|space| space.machine.is_none());
+        let page_tabs: Vec<String> = local
+            .flat_map(|space| &space.tabs)
+            .filter(|tab| tab.root.panes().iter().all(is_page))
+            .map(|tab| tab.id.clone())
+            .collect();
+        for tab in page_tabs {
+            self.model.remove_tab(&tab);
         }
     }
 
@@ -3040,7 +3079,6 @@ impl AppWindow {
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
                 || self.closing_terminals.contains_key(addr)
-                || runs_daemon(record)
             {
                 continue;
             }
@@ -3456,7 +3494,8 @@ impl AppWindow {
 
     /// Runs egregore's daemon (argv) in a terminal that no pane shows, and returns that terminal, or the one of the
     /// daemon that runs already. Its space is the one on this computer made for `folder`, else the shown one or the
-    /// first. The agents that the daemon starts appear there.
+    /// first, else a new one without tabs. The agents that the daemon starts appear there. A `herdr.space` label would have Herdr, or another window
+    /// of this layout, show the daemon in a tab.
     fn start_daemon(&mut self, argv: Vec<String>, folder: String, window: &Window) -> Result<Value, String> {
         self.require_document(None)?;
         let (running, ended): (Vec<_>, Vec<_>) = self
@@ -3473,8 +3512,9 @@ impl AppWindow {
             .find(|space| space.folder == folder)
             .or_else(|| self.model.active_space().filter(|space| space.machine.is_none()))
             .or_else(|| local().next())
-            .ok_or("no space on this computer yet: make one first (space.new)")?;
-        let labels = json!({ "egregore.role": DAEMON, "herdr.space": space.id });
+            .map(|space| space.id.clone());
+        let space = space.unwrap_or_else(|| self.new_empty_space(&folder));
+        let labels = json!({ "egregore.role": DAEMON, "egregore.agents-space": space });
         let display = crate::terminal::initial_display(window);
         let terminal = self
             .core
@@ -3489,6 +3529,16 @@ impl AppWindow {
         Ok(json!({ "terminal": terminal }))
     }
 
+    /// Makes a space without tabs on this computer, for `folder`, and returns its id.
+    fn new_empty_space(&mut self, folder: &str) -> String {
+        let id = self.model.fresh_id_on("sp", None);
+        self.model.add_empty_space(&id, folder);
+        if let Some(space) = self.model.space_mut(&id) {
+            space.kind = configs::kind(std::path::Path::new(folder));
+        }
+        id
+    }
+
     fn focus_model_pane(&mut self, pane: &str, selection: TabSelection) {
         match selection {
             TabSelection::Select => self.model.focus_pane(pane),
@@ -3500,7 +3550,7 @@ impl AppWindow {
     fn add_new_tab(&mut self, space: &str, tab: Tab, selection: TabSelection) {
         if selection == TabSelection::Select {
             self.model.add_tab(space, tab);
-            self.model.active = Some(space.to_owned());
+            self.model.select_space(space);
         } else {
             self.model.add_tab_unselected(space, tab);
         }
@@ -3540,9 +3590,8 @@ impl AppWindow {
     }
 
     /// Shows the page called `name`, of mod `owner` when two pages share the
-    /// name, else of a mod that the window supports: the pane of this computer that already shows it, else a new tab
-    /// called `title` in a space of this computer. An open page takes `props`
-    /// and `title` when the props differ from its own, and keeps both without `props`.
+    /// name, else of a mod that the window supports. The first call opens the page, called `title`. A later one takes
+    /// `props` and `title` when the props differ from the page's own, and keeps both without `props`.
     fn open_page(
         &mut self,
         name: &str,
@@ -3556,23 +3605,22 @@ impl AppWindow {
             .min_by_key(|(id, _)| self.unsupported(id).is_some())
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
-        if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
-            if let Some(props) = props {
-                self.change_page((&tab, &pane), title, props)?;
-            }
-            self.model.focus_pane(&pane);
-            self.focused_pane = None;
-            self.focused_block = None;
-            return Ok(json!({ "space": space, "tab": tab, "pane": pane }));
+        let Some((tab, pane)) = self.pane_showing_page(&id) else {
+            let (page, pane) = self.mod_tab(title, id, props.unwrap_or_default(), None);
+            let tab = page.id.clone();
+            self.model.add_page(page);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        };
+        if let Some(props) = props {
+            self.change_page((&tab, &pane), title, props)?;
         }
-        let space = self.local_spaces().next().map(|space| space.id.clone());
-        match space {
-            Some(space) => self.new_mod_tab(Some(space), title, id, props.unwrap_or_default(), TabSelection::Select),
-            None => self.new_page_space(title, id, props.unwrap_or_default()),
-        }
+        self.model.focus_pane(&pane);
+        self.focused_pane = None;
+        self.focused_block = None;
+        Ok(json!({ "tab": tab, "pane": pane }))
     }
 
-    /// Gives the page in `pane` new props and its tab a new title, unless it has those props already.
+    /// Gives the page in `pane` new props and a new title, unless it has those props already.
     fn change_page(&mut self, (tab, pane): (&str, &str), title: &str, new: Value) -> Result<(), String> {
         let tab = self.model.tab_mut(tab).ok_or_else(|| format!("no tab {tab:?}"))?;
         let Some(Kind::Block { content: Content::Mod { props, .. } }) = tab.root.find_mut(pane).map(|n| &mut n.kind)
@@ -3581,10 +3629,7 @@ impl AppWindow {
         };
         if *props != new {
             *props = new;
-            // A split tab is named for more than the page in it.
-            if tab.root.panes().len() == 1 {
-                title.trim().clone_into(&mut tab.name);
-            }
+            title.trim().clone_into(&mut tab.name);
         }
         Ok(())
     }
@@ -3605,35 +3650,22 @@ impl AppWindow {
         Ok(opened)
     }
 
-    /// Returns this computer's spaces, the shown one first.
-    fn local_spaces(&self) -> impl Iterator<Item = &model::Space> {
-        let local = |space: &&model::Space| space.machine.is_none();
-        let shown = self.model.active_space().into_iter().filter(local);
-        let others = self.model.spaces.iter().filter(local);
-        shown.chain(others.filter(|space| self.model.active.as_deref() != Some(space.id.as_str())))
-    }
-
-    fn pane_showing_page(&self, id: &str) -> Option<(String, String, String)> {
+    /// Returns the tab and pane of the page that mod `id` adds, once it is open.
+    fn pane_showing_page(&self, id: &str) -> Option<(String, String)> {
         let shows = |pane: &&Node| matches!(pane.content(), Some(Content::Mod { name, .. }) if name == id);
-        self.local_spaces().find_map(|space| {
-            space.tabs.iter().find_map(|tab| {
-                let pane = tab.root.panes().into_iter().find(shows)?;
-                Some((space.id.clone(), tab.id.clone(), pane.id.clone()))
-            })
+        self.model.pages.iter().find_map(|page| {
+            let pane = page.root.panes().into_iter().find(shows)?;
+            Some((page.id.clone(), pane.id.clone()))
         })
     }
 
-    /// Makes a space for the home folder whose only tab shows a page.
-    fn new_page_space(&mut self, name: &str, m: String, props: Value) -> Result<Value, String> {
-        self.require_document(None)?;
-        let space = self.model.fresh_id_on("sp", None);
-        let (tab, pane) = self.mod_tab(name, m, props, None);
-        let (ctx, folder) = (tab.id.clone(), home());
-        self.model.add_space(&space, "", &folder, tab);
-        if let Some(added) = self.model.space_mut(&space) {
-            added.kind = configs::kind(std::path::Path::new(&folder));
+    /// Returns the pane that a split divides: `pane`, else the focused one. A page takes no other pane beside it.
+    fn split_target(&self, pane: Option<String>) -> Result<String, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        if self.model.is_in_page(&target) {
+            return Err("a page does not split: open a tab in a space instead".into());
         }
-        Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+        Ok(target)
     }
 
     fn split(
@@ -3644,7 +3676,7 @@ impl AppWindow {
         folder: Option<String>,
         window: &Window,
     ) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = self.split_target(pane)?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else {
             return Err(format!("no pane {target:?}"));
         };
@@ -3673,7 +3705,7 @@ impl AppWindow {
 
     /// A mod as a pane beside the target (a viewer next to the shell).
     fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = self.split_target(pane)?;
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
@@ -3788,7 +3820,7 @@ impl AppWindow {
         self.require_document(machine.as_deref())?;
         let target = neighbour.or_else(|| {
             let splits = matches!(place, "right" | "down");
-            splits.then(|| self.model.focused_pane()).flatten()
+            splits.then(|| self.model.focused_pane()).flatten().filter(|pane| !self.model.is_in_page(pane))
         });
         let ctx = target
             .as_deref()
@@ -4173,7 +4205,7 @@ impl AppWindow {
                 ("rename pane", "empty: unnamed", current)
             }
             _ => {
-                let id = Self::owned(&args, "id").or_else(|| self.model.active_tab().map(|c| c.id.clone()));
+                let id = Self::owned(&args, "id").or_else(|| self.model.selected_tab().map(|c| c.id.clone()));
                 let current = id.as_deref().and_then(|i| self.model.tab(i)).map(|c| c.name.clone());
                 args["id"] = json!(id);
                 ("rename tab", "empty: its number", current)
@@ -4190,7 +4222,7 @@ impl AppWindow {
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let active_ctx = self.model.active_tab().map(|c| c.id.clone());
+        let active_ctx = self.model.selected_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
             "space.new" => {
@@ -4223,7 +4255,7 @@ impl AppWindow {
                     return self.fail("no space to close");
                 };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                if !p.tabs.is_empty() && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
@@ -4271,7 +4303,7 @@ impl AppWindow {
                     self.model.spaces.get(i.checked_sub(1)?).map(|p| p.id.clone())
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
-                    Some(id) => self.model.active = Some(id),
+                    Some(id) => self.model.select_space(&id),
                     None => return self.fail("no such space"),
                 }
             }
@@ -4279,7 +4311,8 @@ impl AppWindow {
                 let n = self.model.spaces.len();
                 if let Some(i) = self.model.active_index().filter(|_| n > 0) {
                     let j = if name == "space.next" { (i + 1) % n } else { (i + n - 1) % n };
-                    self.model.active = Some(self.model.spaces[j].id.clone());
+                    let id = self.model.spaces[j].id.clone();
+                    self.model.select_space(&id);
                 }
             }
             // ---- tabs
@@ -4319,15 +4352,15 @@ impl AppWindow {
                 self.answer(r);
             }
             "tab.close" => {
-                let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                let shown = || self.model.active_tab().map(|tab| tab.id.clone());
+                let Some(id) = Self::owned(a, "id").or_else(shown) else { return self.fail("no tab to close") };
+                if self.model.is_in_page(&id) {
+                    return self.fail(PAGE_STAYS_OPEN);
                 }
-                let (addrs, _) = self.model.remove_tab(&id);
+                if self.model.space_of(&id).is_none() {
+                    return self.fail(format!("no tab {id:?}"));
+                }
+                let addrs = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
             "tab.rename" => {
@@ -4439,6 +4472,9 @@ impl AppWindow {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
                     return self.fail("no pane to close");
                 };
+                if self.model.is_in_page(&pane) {
+                    return self.fail(PAGE_STAYS_OPEN);
+                }
                 let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
                 if c.root.find(&pane).is_some_and(|n| !n.closable()) {
                     return;
@@ -4994,7 +5030,7 @@ impl AppWindow {
         if self.chrome.find(id).is_some() {
             return self.chrome_mut().find_mut(id);
         }
-        self.model.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find_map(|c| c.root.find_mut(id))
+        self.model.tab_of_mut(id)?.root.find_mut(id)
     }
 
     /// The nearest visible pane, also considering focusable mods for `pane.go`.
@@ -5883,18 +5919,11 @@ impl AppWindow {
         })
     }
 
-    /// Returns whether `pane` shows a page and is its tab's only pane.
-    fn is_lone_page(&self, pane: &Node) -> bool {
-        let Some(Content::Mod { name, .. }) = pane.content() else { return false };
-        self.folders.get(name).is_some_and(|found| found.page.is_some())
-            && self.model.tab_of(&pane.id).is_some_and(|tab| tab.root.panes().len() == 1)
-    }
-
-    /// Returns the header `style` gives a pane: none for a page alone in its tab,
+    /// Returns the header `style` gives a pane: none for a page,
     /// a labelled one when the pane's terminal matches it in a window this wide,
     /// else the ordinary one.
     fn pane_header<'a>(&self, style: &'a PaneFrame, pane: &Node) -> Option<&'a Header> {
-        if self.is_lone_page(pane) {
+        if self.model.is_in_page(&pane.id) {
             return None;
         }
         let record = pane.terminal().and_then(|address| self.live.get(address));
@@ -6309,12 +6338,23 @@ impl AppWindow {
                         div().size_full().into_any_element()
                     }
                     None => {
+                        let (title, command, purpose, fallback) = if self.model.active_space().is_some() {
+                            (
+                                "No tab open",
+                                "tab.new",
+                                "open a terminal in this space",
+                                "A new tab opens in the space's folder.",
+                            )
+                        } else {
+                            let fallback = "A space keeps a folder, its terminals, and its agents together.";
+                            ("No space open", "space.new", "create a space", fallback)
+                        };
                         let hint = crate::keys::listing()
                             .into_iter()
-                            .find(|(section, _, action)| section == "global" && action == "space.new")
+                            .find(|(section, _, action)| section == "global" && action == command)
                             .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                || fallback.to_owned(),
+                                |(_, key, _)| format!("Press {} to {purpose}.", crate::keys::shortcut_label(&key)),
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
@@ -6344,7 +6384,7 @@ impl AppWindow {
                                             .text_size(settings::z(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c("foreground"))
-                                            .child("No space open"),
+                                            .child(title),
                                     )
                                     .child(
                                         div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint),
@@ -7308,6 +7348,9 @@ fn kill_targets(
 /// The `egregore.role` of the terminal that runs egregore's daemon.
 const DAEMON: &str = "daemon";
 
+/// Why a page refuses `tab.close` and `pane.close`.
+const PAGE_STAYS_OPEN: &str = "a page does not close: select a space, a tab or another page";
+
 fn runs_daemon(record: &Value) -> bool {
     record.pointer("/labels/egregore.role").and_then(Value::as_str) == Some(DAEMON)
 }
@@ -7355,10 +7398,8 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
     let pane = adoption_id(model, "p", addr);
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
     if model.space(space).is_none() {
-        let active = model.active.clone();
-        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.add_space_unshown(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
         model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
-        model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone()))
     {
         let container = adoption_id(model, "s", addr);
@@ -11196,6 +11237,8 @@ export default class Probe extends View {
     include!("window/archons_page_tests.rs");
     #[cfg(unix)]
     include!("window/metrics_tests.rs");
+    #[cfg(unix)]
+    include!("window/divider_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one

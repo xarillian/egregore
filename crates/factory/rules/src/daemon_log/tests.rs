@@ -23,9 +23,9 @@ use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
     FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
-    OpenPullRequest, PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage, StallOutcome,
-    StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation,
-    WaitObservation,
+    ObservedModels, OpenPullRequest, PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage,
+    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit,
+    UsageLimitObservation, WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -775,10 +775,6 @@ impl StateStore for Ledger {
         Ok(None)
     }
 
-    fn record_run_model(&self, _: &str, _: &str, _: u64) -> Result<()> {
-        Ok(())
-    }
-
     fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<()> {
         Ok(())
     }
@@ -811,6 +807,7 @@ impl StateStore for Ledger {
         &self,
         _agents: &[AgentObservation],
         _finished: &[FinishedTerminal],
+        _models: &ObservedModels,
         _at: u64,
     ) -> Result<Vec<Change>> {
         Ok(Vec::new())

@@ -333,3 +333,39 @@ fn a_pause_during_a_pass_overrules_the_message_to_its_own_agent_and_to_no_other(
     // Assert
     assert_eq!(overruled, [false, true]);
 }
+
+#[test]
+fn skipping_triage_or_just_adding_during_a_pass_overrules_reverting_the_ready_stage() {
+    // Setup
+    let planned = World::new(vec![issue(5, Stage::Ready), issue(7, Stage::Ready), issue(9, Stage::Ready)]);
+    let revert = |number| {
+        Intent::revert_ready_stage(repo(), IssueId::GitHub(number), "guest".to_owned(), Stage::Triage, "revert".into())
+    };
+    let intents = [revert(5), revert(7), revert(9)];
+    let chosen_now = World::new(Vec::new())
+        .start(5, SKIP_TRIAGE)
+        .choose(7, IssueAction::AddToQueue)
+        .change(|world| {
+            let chosen = world.ledger.issue_choices.get_mut(&(repo(), IssueId::GitHub(7))).expect("added");
+            chosen.change = Some(IssueChange {
+                id: 1,
+                repo: repo(),
+                issue: IssueId::GitHub(7),
+                action: IssueAction::AddToQueue,
+                before: IssueChoice::default(),
+                undo_until_ms: (NOW + 5) * 1_000,
+                undo_ms: 10_000,
+                state: IssueChangeState::Applied,
+            });
+        })
+        .choose(9, IssueAction::Hold)
+        .ledger
+        .issue_choices;
+
+    // Execute
+    let overruled =
+        planned.see(|view| intents.each_ref().map(|intent| is_overruled(view, &chosen_now, &BTreeMap::new(), intent)));
+
+    // Assert
+    assert_eq!(overruled, [true, true, false]);
+}

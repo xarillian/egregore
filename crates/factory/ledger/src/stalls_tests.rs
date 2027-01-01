@@ -55,7 +55,7 @@ fn a_run_keeps_the_first_fingerprint_and_session_that_a_pass_observes_of_it() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let unidentified = AgentObservation { fingerprint: None, ..agent("t1", None) };
     let observe = |agent: AgentObservation| {
-        drop(ledger.observe_agents(&[agent], &[], T0).expect("observe"));
+        drop(ledger.observe_agents(&[agent], &[], &Default::default(), T0).expect("observe"));
         ledger.run_session("t1").expect("session")
     };
 
@@ -190,7 +190,9 @@ fn upgrading_a_version_8_ledger_adds_the_stalls_and_keeps_its_runs() {
 
     // Execute
     init_schema(&ledger.conn).expect("upgrade");
-    drop(ledger.observe_agents(&[agent("t1", Some(session("s1")))], &[], T0 + 60).expect("observe"));
+    drop(
+        ledger.observe_agents(&[agent("t1", Some(session("s1")))], &[], &Default::default(), T0 + 60).expect("observe"),
+    );
 
     // Assert
     assert_eq!(ledger.open_run_terminals().expect("runs"), ["t1"]);

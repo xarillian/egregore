@@ -1198,7 +1198,9 @@ impl PullRequestLedger {
     fn record(&mut self, deps: &DaemonDeps<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<()> {
         let repo = &project.repo;
         let head = (repo.clone(), pr.number, pr.head_sha.clone());
-        if matches!(pr.ci, HeadCi::Failed(_)) {
+        if matches!(pr.ci, HeadCi::Failed(_))
+            || project.uncleared_lints(pr).is_some_and(|status| is_lint_failure(&status.verdict))
+        {
             let attempts = deps.ledger.ci_repair_attempts(repo, pr.number, &pr.head_sha);
             self.ci_repair_attempts.insert(head.clone(), deps.check(Some(repo), "read CI repair attempts", attempts)?);
         }

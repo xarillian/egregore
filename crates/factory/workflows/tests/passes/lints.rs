@@ -359,3 +359,25 @@ fn project_without_lints_merges_with_no_status() -> TestResult {
     assert!(asked_to_merge(&factory), "{:?}", factory.writes());
     Ok(())
 }
+
+#[test]
+fn failed_lints_use_up_all_repair_attempts_even_when_ci_passes() -> TestResult {
+    // Setup
+    let manifest =
+        "[ci]\nmax_repair_attempts = 2\nrepair_delay_minutes = 0\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n";
+    let (factory, agent) = open_for_review_under(manifest)?;
+    factory.app.forge.comment(CI_TOKEN, &two_failed_lints());
+    factory.app.forge.post_lints("failure", "Lints failed: comments, names", CI_TOKEN, 900);
+
+    // Execute
+    let mut sent = Vec::new();
+    for now in [1_060, 1_120, 1_180] {
+        factory.herdr.turn(&agent, "idle");
+        factory.pass(now)?;
+        sent.push(factory.herdr.take_sent(&agent).len());
+    }
+
+    // Assert
+    assert_eq!(sent, [1, 1, 0]);
+    Ok(())
+}

@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, Row};
 
 use crate::error::Result;
@@ -65,8 +66,13 @@ pub struct ToolCalls {
     pub failed: u64,
 }
 
-/// The columns of [`SessionWork`], in the order that [`session_work`] reads them.
-const WORK_COLUMNS: &str = "s.harness, s.project, s.issue, sr.role, s.origin";
+/// The `SELECT` columns of [`SessionWork`], in the order that [`session_work`] reads them.
+const WORK_SELECT: &str =
+    "s.harness, s.project, s.issue, COALESCE(parent.role, s.role, 'other') AS effective_role, s.origin";
+/// The `GROUP BY` expressions corresponding to [`WORK_SELECT`].
+const WORK_GROUP: &str = "s.harness, s.project, s.issue, effective_role, s.origin";
+/// Joins the parent session so a subagent inherits its parent's role without scanning `sessions` twice.
+const PARENT_ROLE_JOIN: &str = "LEFT JOIN sessions parent ON parent.id = s.parent_session_id";
 
 /// Reads the log by calendar day. Every read leaves out what has no readable time.
 #[derive(Debug)]
@@ -87,8 +93,16 @@ impl MetricsReader {
         day_of: impl Fn(&str) -> Option<String> + Send + 'static,
     ) -> Result<Self> {
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-        conn.create_scalar_function("day_of", 1, flags, move |ctx| {
-            Ok(ctx.get::<Option<String>>(0)?.and_then(|time| day_of(&time)))
+        conn.create_scalar_function("day_of", 1, flags, move |ctx| match ctx.get_raw(0) {
+            ValueRef::Null => Ok(None),
+            ValueRef::Text(bytes) => {
+                let time = std::str::from_utf8(bytes)
+                    .map_err(|err| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(err)))?;
+                Ok(day_of(time))
+            }
+            other @ (ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_)) => {
+                Err(rusqlite::Error::InvalidParameterType(0, other.data_type()))
+            }
         })?;
         conn.progress_handler(STEPS_PER_CLOCK_CHECK, Some(move || Instant::now() >= deadline))?;
         Ok(Self { conn })
@@ -101,14 +115,26 @@ impl MetricsReader {
     /// Returns [`Error::Sqlite`](crate::error::Error::Sqlite) if the log cannot be read or the read runs too long.
     pub fn skill_uses(&self) -> Result<Vec<SkillUses>> {
         let sql = format!(
-            "SELECT day_of(e.at) AS day, {WORK_COLUMNS}, e.tool, COUNT(*)
-             FROM events e JOIN sessions s ON s.id = e.session_id JOIN session_roles sr ON sr.session_id = s.id
+            "SELECT day_of(e.at) AS day, {WORK_SELECT}, e.tool, COUNT(*)
+             FROM events e JOIN sessions s ON s.id = e.session_id {PARENT_ROLE_JOIN}
              WHERE e.kind = 'skill' AND day IS NOT NULL
-             GROUP BY day, {WORK_COLUMNS}, e.tool"
+             GROUP BY day, {WORK_GROUP}, e.tool"
         );
         self.rows(&sql, |row| {
             Ok(SkillUses { day: row.get(0)?, work: session_work(row)?, skill: row.get(6)?, uses: row.get(7)? })
         })
+    }
+
+    /// Returns each distinct named skill used at a readable time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Sqlite`](crate::error::Error::Sqlite) if the log cannot be read or the read runs too long.
+    pub fn used_skills(&self) -> Result<Vec<String>> {
+        let sql = "SELECT DISTINCT e.tool
+                   FROM events e
+                   WHERE e.kind = 'skill' AND e.tool IS NOT NULL AND day_of(e.at) IS NOT NULL";
+        self.rows(sql, |row| row.get(0))
     }
 
     /// Returns the tokens of the requests to each model.
@@ -118,11 +144,11 @@ impl MetricsReader {
     /// Returns [`Error::Sqlite`](crate::error::Error::Sqlite) if the log cannot be read or the read runs too long.
     pub fn tokens(&self) -> Result<Vec<ModelTokens>> {
         let sql = format!(
-            "SELECT day_of(r.at) AS day, {WORK_COLUMNS}, r.model, COUNT(*), SUM(r.input_tokens),
+            "SELECT day_of(r.at) AS day, {WORK_SELECT}, r.model, COUNT(*), SUM(r.input_tokens),
                     SUM(r.cache_read_tokens), SUM(r.cache_write_tokens), SUM(r.output_tokens)
-             FROM requests r JOIN sessions s ON s.id = r.session_id JOIN session_roles sr ON sr.session_id = s.id
+             FROM requests r JOIN sessions s ON s.id = r.session_id {PARENT_ROLE_JOIN}
              WHERE day IS NOT NULL
-             GROUP BY day, {WORK_COLUMNS}, r.model"
+             GROUP BY day, {WORK_GROUP}, r.model"
         );
         self.rows(&sql, |row| {
             Ok(ModelTokens {
@@ -145,10 +171,10 @@ impl MetricsReader {
     /// Returns [`Error::Sqlite`](crate::error::Error::Sqlite) if the log cannot be read or the read runs too long.
     pub fn sessions(&self) -> Result<Vec<StartedSessions>> {
         let sql = format!(
-            "SELECT day_of(s.started_at) AS day, {WORK_COLUMNS}, COUNT(*)
-             FROM sessions s JOIN session_roles sr ON sr.session_id = s.id
+            "SELECT day_of(s.started_at) AS day, {WORK_SELECT}, COUNT(*)
+             FROM sessions s {PARENT_ROLE_JOIN}
              WHERE day IS NOT NULL
-             GROUP BY day, {WORK_COLUMNS}"
+             GROUP BY day, {WORK_GROUP}"
         );
         self.rows(&sql, |row| Ok(StartedSessions { day: row.get(0)?, work: session_work(row)?, sessions: row.get(6)? }))
     }
@@ -169,11 +195,11 @@ impl MetricsReader {
                          ORDER BY r.outcome IS NULL, r.seq LIMIT 1) AS outcome
                  FROM events c WHERE c.kind = 'tool_call'
              )
-             SELECT c.day, {WORK_COLUMNS}, c.tool, COUNT(*),
+             SELECT c.day, {WORK_SELECT}, c.tool, COUNT(*),
                     COUNT(*) FILTER (WHERE c.outcome = 'succeeded'), COUNT(*) FILTER (WHERE c.outcome = 'failed')
-             FROM calls c JOIN sessions s ON s.id = c.session_id JOIN session_roles sr ON sr.session_id = s.id
+             FROM calls c JOIN sessions s ON s.id = c.session_id {PARENT_ROLE_JOIN}
              WHERE c.day IS NOT NULL
-             GROUP BY c.day, {WORK_COLUMNS}, c.tool"
+             GROUP BY c.day, {WORK_GROUP}, c.tool"
         );
         self.rows(&sql, |row| {
             Ok(ToolCalls {
@@ -324,5 +350,46 @@ mod tests {
 
         // Assert
         assert!(stopped.is_err(), "{stopped:?}");
+    }
+
+    #[test]
+    fn used_skills_returns_distinct_named_skills_with_readable_times_and_uses_covering_indexes() {
+        // Setup
+        let log = log("INSERT INTO sessions (id, harness, project, cwd) VALUES ('s', 'claude', '/p', '/p');
+             INSERT INTO events (session_id, seq, at, kind, tool, content) VALUES
+                 ('s', 0, '2026-12-22T10:00:00Z', 'skill', 'mending', ''),
+                 ('s', 1, '2026-12-22T11:00:00Z', 'skill', 'mending', ''),
+                 ('s', 2, '2026-12-22T12:00:00Z', 'skill', 'truesight', ''),
+                 ('s', 3, '2026-12-22T13:00:00Z', 'skill', NULL, ''),
+                 ('s', 4, '', 'skill', 'unreadable', '');");
+        let reader = reader(log);
+
+        // Execute
+        let mut used = reader.used_skills().expect("used skills");
+        used.sort();
+        let plan = |sql: &str| {
+            reader.rows(&format!("EXPLAIN QUERY PLAN {sql}"), |row| row.get::<_, String>(3)).expect("plan").join("\n")
+        };
+        let used_plan = plan(
+            "SELECT DISTINCT e.tool FROM events e
+             WHERE e.kind = 'skill' AND e.tool IS NOT NULL AND day_of(e.at) IS NOT NULL",
+        );
+        let tool_plan = plan(
+            "WITH calls AS MATERIALIZED (
+                 SELECT c.session_id, day_of(c.at) AS day, c.tool,
+                        (SELECT r.outcome FROM events r
+                         WHERE r.session_id = c.session_id AND r.call_id = c.call_id AND r.kind = 'tool_result'
+                         ORDER BY r.outcome IS NULL, r.seq LIMIT 1) AS outcome
+                 FROM events c WHERE c.kind = 'tool_call'
+             )
+             SELECT c.day, c.tool FROM calls c",
+        );
+
+        // Assert
+        assert_eq!(used, ["mending", "truesight"]);
+        assert!(used_plan.contains("COVERING INDEX idx_events_skill"), "{used_plan}");
+        assert!(tool_plan.contains("COVERING INDEX idx_events_tool_call"), "{tool_plan}");
+        assert!(tool_plan.contains("COVERING INDEX idx_events_tool_result"), "{tool_plan}");
+        assert!(!tool_plan.contains("TEMP B-TREE FOR ORDER BY"), "{tool_plan}");
     }
 }

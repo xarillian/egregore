@@ -38,9 +38,15 @@ pub struct ReportedSession {
 }
 
 impl ReportedSession {
+    /// Returns whether this session is the agent's own rather than a subagent's.
+    #[must_use]
+    pub fn is_own_session(&self) -> bool {
+        self.session_id == self.root_session_id
+    }
+
     /// Returns the session as the ledger stores it, or `None` for a subagent's session, which is not the agent's own.
     fn as_agent_session(&self) -> Option<AgentSession> {
-        (self.session_id == self.root_session_id).then(|| AgentSession {
+        self.is_own_session().then(|| AgentSession {
             harness: self.harness.as_str().to_owned(),
             session_id: self.session_id.clone(),
             transcript: self.transcript.clone(),

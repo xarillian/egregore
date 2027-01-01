@@ -31,24 +31,39 @@ pub struct NewestEntry {
     pub read: io::Result<()>,
 }
 
-/// Reads when one session last acted and its newest request, and remembers each file that it read, so that an unchanged
-/// file is not read again.
+/// Whether a read of a session also collects the models that answered its main transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCapture {
+    /// Read only when the session last acted.
+    Skip,
+    /// Read both when the session last acted and every model that answered in its own transcript.
+    OwnTranscript,
+}
+
+/// When a session last acted and which models answered its own transcript, as far as its files could be read.
+#[derive(Debug)]
+pub struct SessionActivity {
+    /// The time of the newest entry (Unix epoch seconds), or `None` when no entry was found.
+    pub at: Option<u64>,
+    /// Each model that answered in the session's own transcript, mapped to its newest request time (Unix epoch seconds).
+    pub models: BTreeMap<String, u64>,
+    /// The first error, if a file could not be read. The other files still give `at` and `models`.
+    pub read: io::Result<()>,
+}
+
+/// Reads when one session last acted and which models answered it, and remembers each file that it read so unchanged
+/// files are not read again and appended transcripts scan only their new tail.
 #[derive(Debug, Default)]
 pub struct SessionReader {
     files_read: BTreeMap<PathBuf, FileRead>,
-    request_read: Option<RequestRead>,
-}
-
-#[derive(Debug)]
-struct RequestRead {
-    last_write: LastWrite,
-    request: Option<RequestUsage>,
 }
 
 #[derive(Debug)]
 struct FileRead {
     last_write: LastWrite,
     entry_at: Option<u64>,
+    /// Models answered in this file, or `None` when it was read with [`ModelCapture::Skip`].
+    models: Option<BTreeMap<String, u64>>,
 }
 
 /// The time of the last write to a file, and the file's length after it. They sort by time.
@@ -66,57 +81,96 @@ impl SessionReader {
     /// It reads each changed file from its end, up to 8 MiB. A file that does not exist yet has no entry, and one that is
     /// not a regular file is an error.
     pub fn newest_entry_at(&mut self, harness: HarnessKind, transcript: &Path, session_id: &str) -> NewestEntry {
-        let mut newest = NewestEntry { at: None, read: Ok(()) };
-        let mut paths = vec![transcript.to_path_buf()];
-        newest.keep_error(add_subagent_transcripts(harness, transcript, session_id, &mut paths));
+        let SessionActivity { at, read, .. } = self.read_activity(harness, transcript, session_id, ModelCapture::Skip);
+        NewestEntry { at, read }
+    }
+
+    /// Reads when the session at `transcript` last acted across its main and Claude Code subagent transcripts, and,
+    /// when `capture` is [`ModelCapture::OwnTranscript`], collects every model that answered in `transcript` itself.
+    ///
+    /// Unchanged files return their cached result. When `transcript` grows in place, only the newly appended bytes are
+    /// scanned, up to 8 MiB. A file that does not exist yet has no entry, and one that is not a regular file is an error.
+    pub fn read_activity(
+        &mut self,
+        harness: HarnessKind,
+        transcript: &Path,
+        session_id: &str,
+        capture: ModelCapture,
+    ) -> SessionActivity {
+        let mut activity = SessionActivity { at: None, models: BTreeMap::new(), read: Ok(()) };
+        if let Some(last_write) = activity.keep_error(last_write(transcript)).flatten()
+            && let Some((entry_at, models)) =
+                activity.keep_error(self.read_file(harness, transcript.to_path_buf(), last_write, capture))
+        {
+            activity.at = entry_at;
+            activity.models = models;
+        }
+        let mut subagents = Vec::new();
+        activity.keep_error(add_subagent_transcripts(harness, transcript, session_id, &mut subagents));
         let mut files = Vec::new();
-        for path in paths {
-            if let Some(last_write) = newest.keep_error(last_write(&path)).flatten() {
+        for path in subagents {
+            if let Some(last_write) = activity.keep_error(last_write(&path)).flatten() {
                 files.push((last_write, path));
             }
         }
         files.sort();
         for (last_write, path) in files.into_iter().rev() {
             // A file holds no entry newer than its last write.
-            if newest.at.is_some_and(|at| last_write.at < UNIX_EPOCH + Duration::from_secs(at)) {
+            if activity.at.is_some_and(|at| last_write.at < UNIX_EPOCH + Duration::from_secs(at)) {
                 break;
             }
-            let last = newest.keep_error(self.last_entry_at(harness, path, last_write)).flatten();
-            newest.at = newest.at.max(last);
+            if let Some((last, _)) = activity.keep_error(self.read_file(harness, path, last_write, ModelCapture::Skip))
+            {
+                activity.at = activity.at.max(last);
+            }
         }
-        newest
+        activity
     }
 
-    /// Returns the newest request in the session at `transcript` that names the model that answered it, or `None` when the
-    /// last 8 MiB hold none. The requests of Claude Code's subagents are in files of their own, so they never count.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `transcript` cannot be read or is not a regular file.
-    pub fn newest_request(&mut self, harness: HarnessKind, transcript: &Path) -> io::Result<Option<RequestUsage>> {
-        let Some(last_write) = last_write(transcript)? else {
-            return Ok(None);
-        };
-        if let Some(read) = self.request_read.as_ref().filter(|read| read.last_write == last_write) {
-            return Ok(read.request.clone());
+    fn read_file(
+        &mut self,
+        harness: HarnessKind,
+        path: PathBuf,
+        last_write: LastWrite,
+        capture: ModelCapture,
+    ) -> io::Result<(Option<u64>, BTreeMap<String, u64>)> {
+        if let Some(read) = self.files_read.get(&path)
+            && read.last_write == last_write
+            && (capture == ModelCapture::Skip || read.models.is_some())
+        {
+            return Ok((read.entry_at, read.models.clone().unwrap_or_default()));
         }
-        let request =
-            last_record(transcript, |record| usage(harness, record).filter(|request| !request.model.is_empty()))?;
-        self.request_read = Some(RequestRead { last_write, request: request.clone() });
-        Ok(request)
-    }
-
-    fn last_entry_at(&mut self, harness: HarnessKind, path: PathBuf, last_write: LastWrite) -> io::Result<Option<u64>> {
-        if let Some(read) = self.files_read.get(&path).filter(|read| read.last_write == last_write) {
-            return Ok(read.entry_at);
+        match capture {
+            ModelCapture::Skip => {
+                let entry_at = last_entry_at(harness, &path)?;
+                self.files_read.insert(path, FileRead { last_write, entry_at, models: None });
+                Ok((entry_at, BTreeMap::new()))
+            }
+            ModelCapture::OwnTranscript => {
+                let prev = self.files_read.get(&path).filter(|read| {
+                    read.models.is_some() && last_write.len > read.last_write.len && last_write.at >= read.last_write.at
+                });
+                let stop_at = prev.map(|read| read.last_write.len);
+                let (new_entry_at, mut models) = scan_entry_and_models(harness, &path, stop_at)?;
+                let entry_at = match prev {
+                    Some(prev) => {
+                        if let Some(prev_models) = &prev.models {
+                            for (model, at) in prev_models {
+                                models.entry(model.clone()).and_modify(|seen| *seen = (*seen).max(*at)).or_insert(*at);
+                            }
+                        }
+                        new_entry_at.or(prev.entry_at)
+                    }
+                    None => new_entry_at,
+                };
+                self.files_read.insert(path, FileRead { last_write, entry_at, models: Some(models.clone()) });
+                Ok((entry_at, models))
+            }
         }
-        let entry_at = last_entry_at(harness, &path)?;
-        self.files_read.insert(path, FileRead { last_write, entry_at });
-        Ok(entry_at)
     }
 }
 
-impl NewestEntry {
+impl SessionActivity {
     /// Returns what `found` holds, or keeps its error unless an earlier one is kept.
     fn keep_error<T>(&mut self, found: io::Result<T>) -> Option<T> {
         match found {
@@ -214,6 +268,37 @@ fn last_entry_at(harness: HarnessKind, path: &Path) -> io::Result<Option<u64>> {
     last_record(path, |record| acted_at(harness, record))
 }
 
+/// Scans `path` from its end in one pass for both the newest entry time and every answered model with its newest
+/// timestamp. When `stop_at` is set, stops after processing the line that starts at or before `stop_at`.
+fn scan_entry_and_models(
+    harness: HarnessKind,
+    path: &Path,
+    stop_at: Option<u64>,
+) -> io::Result<(Option<u64>, BTreeMap<String, u64>)> {
+    let Some(file) = open(path)? else {
+        return Ok((None, BTreeMap::new()));
+    };
+    let mut lines = LinesFromEnd::of(file)?;
+    let mut entry_at = None;
+    let mut models: BTreeMap<String, u64> = BTreeMap::new();
+    while let Some((line, line_start)) = lines.previous_with_start()? {
+        if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) {
+            if entry_at.is_none() {
+                entry_at = acted_at(harness, &record);
+            }
+            if let Some(request) = usage(harness, &record).filter(|request| !request.model.is_empty())
+                && let Some(at) = parse_rfc3339_epoch_secs(&request.at)
+            {
+                models.entry(request.model).and_modify(|seen| *seen = (*seen).max(at)).or_insert(at);
+            }
+        }
+        if stop_at.is_some_and(|offset| line_start <= offset) {
+            break;
+        }
+    }
+    Ok((entry_at, models))
+}
+
 /// Returns what `read` finds in the last record of the file at `path` that holds it. A line that is not JSON is skipped,
 /// because the agent may still be writing it.
 fn last_record<T>(path: &Path, mut read: impl FnMut(&serde_json::Value) -> Option<T>) -> io::Result<Option<T>> {
@@ -255,14 +340,20 @@ impl LinesFromEnd {
 
     /// Returns the line before the last one returned, or `None` at the start.
     fn previous(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.previous_with_start()?.map(|(line, _)| line))
+    }
+
+    /// Returns the line before the last one returned together with its starting byte offset in the file.
+    fn previous_with_start(&mut self) -> io::Result<Option<(Vec<u8>, u64)>> {
         loop {
             if let Some(line_break) = self.held.iter().rposition(|byte| *byte == b'\n') {
                 let line = self.held.split_off(line_break + 1);
+                let offset = u64::try_from(line_break + 1).map_err(io::Error::other)?;
                 self.held.truncate(line_break);
-                return Ok(Some(line));
+                return Ok(Some((line, self.start + offset)));
             }
             if self.start == self.floor {
-                return Ok((!self.held.is_empty()).then(|| mem::take(&mut self.held)));
+                return Ok((!self.held.is_empty()).then(|| (mem::take(&mut self.held), self.start)));
             }
             self.read_block()?;
         }
@@ -296,7 +387,7 @@ mod tests {
     use proptest::sample::select;
     use serde_json::{Value, json};
 
-    use super::{BLOCK, NewestEntry, SessionReader, acted_at, last_message, requests_since};
+    use super::{BLOCK, ModelCapture, NewestEntry, SessionReader, acted_at, last_message, requests_since};
     use egregore_contracts::time::rfc3339_utc;
 
     const SESSION: &str = "8ee3ad3c";
@@ -501,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_request_is_the_last_one_that_names_a_model_and_a_later_one_replaces_it() {
+    fn reading_activity_captures_every_model_written_between_reads_including_completed_lines() {
         // Setup
         let project = Project::new();
         let request = |id: &str, at: u64, model: &str| {
@@ -511,27 +602,73 @@ mod tests {
             })
         };
         let result = record(HarnessKind::Claude, Entry::ToolResult, 130);
-        let mut lines =
-            vec![request("m1", 100, "opus"), request("m2", 110, "<synthetic>"), request("m3", 120, ""), result];
+        let initial = [request("m1", 100, "opus"), request("m2", 110, "<synthetic>"), request("m3", 120, ""), result];
+        let half_model = request("m4", 140, "sonnet").to_string();
+        let (half, rest) = half_model.split_at(half_model.len() / 2);
         let transcript = project.0.path.join(TRANSCRIPT);
         let mut reader = SessionReader::default();
-        let mut newest = || {
-            let request = reader.newest_request(HarnessKind::Claude, &transcript).expect("transcript");
-            request.map(|request| (request.key, request.model))
+        let mut read = || {
+            let activity = reader.read_activity(HarnessKind::Claude, &transcript, SESSION, ModelCapture::OwnTranscript);
+            activity.read.expect("transcript");
+            (activity.at, activity.models)
         };
 
         // Execute
-        let missing = newest();
-        project.write(TRANSCRIPT, &lines);
-        let [first, unchanged] = [newest(), newest()];
-        lines.push(request("m4", 140, "sonnet"));
-        project.write(TRANSCRIPT, &lines);
-        let switched = newest();
+        let missing = read();
+        let mut text: String = initial.iter().map(|line| format!("{line}\n")).collect();
+        text.push_str(half);
+        project.0.write(TRANSCRIPT, &text).expect("transcript");
+        let [first, unchanged] = [read(), read()];
+        text.push_str(rest);
+        text.push('\n');
+        text.push_str(&request("m5", 150, "haiku").to_string());
+        text.push('\n');
+        project.0.write(TRANSCRIPT, &text).expect("transcript");
+        let after_append = read();
 
         // Assert
-        let answered = |id: &str, model: &str| Some((id.to_owned(), model.to_owned()));
-        assert_eq!([missing, first, unchanged], [None, answered("m1", "opus"), answered("m1", "opus")]);
-        assert_eq!(switched, answered("m4", "sonnet"));
+        let models = |pairs: &[(&str, u64)]| pairs.iter().map(|(m, at)| ((*m).to_owned(), *at)).collect();
+        assert_eq!(missing, (None, models(&[])));
+        assert_eq!(first, (Some(130), models(&[("opus", 100)])));
+        assert_eq!(unchanged, first);
+        assert_eq!(after_append, (Some(130), models(&[("haiku", 150), ("opus", 100), ("sonnet", 140)])));
+    }
+
+    #[test]
+    fn reading_two_transcripts_with_matching_metadata_keeps_each_files_models_separate() {
+        // Setup
+        let project = Project::new();
+        let request = |model: &str| {
+            json!({
+                "type": "assistant", "timestamp": rfc3339_utc(100).expect("time"),
+                "message": { "id": "m1", "role": "assistant", "model": model, "usage": { "output_tokens": 5 } }
+            })
+        };
+        let written_at = SystemTime::now();
+        for (name, model) in [("a.jsonl", "model-a"), ("b.jsonl", "model-b")] {
+            project.write(name, &[request(model)]);
+            let file = fs::File::options().write(true).open(project.0.path.join(name)).expect("transcript");
+            file.set_modified(written_at).expect("time");
+        }
+        let mut reader = SessionReader::default();
+
+        // Execute
+        let first = reader.read_activity(
+            HarnessKind::Claude,
+            &project.0.path.join("a.jsonl"),
+            "a",
+            ModelCapture::OwnTranscript,
+        );
+        let second = reader.read_activity(
+            HarnessKind::Claude,
+            &project.0.path.join("b.jsonl"),
+            "b",
+            ModelCapture::OwnTranscript,
+        );
+
+        // Assert
+        assert_eq!(first.models.keys().collect::<Vec<_>>(), ["model-a"]);
+        assert_eq!(second.models.keys().collect::<Vec<_>>(), ["model-b"]);
     }
 
     #[test]

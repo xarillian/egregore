@@ -179,10 +179,10 @@ impl GitLabAdapter {
         self.issues_matching(state, &label_query(label))
     }
 
-    /// Lists issues in `state` that match `query`, a query string without `state` or paging.
+    /// Lists every page of issues in `state` that match `query`, a query string without `state` or paging.
     fn issues_matching<T: DeserializeOwned>(&self, state: &str, query: &str) -> Result<Vec<T>> {
         let project = self.encoded_project();
-        self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
+        self.rest_pages(&format!("/projects/{project}/issues?state={state}&{query}"))
     }
 
     /// Returns the path that lists the open issues matching `query`, or every open one, without paging.
