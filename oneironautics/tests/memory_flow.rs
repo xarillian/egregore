@@ -484,6 +484,35 @@ fn an_archons_session_gets_its_role_and_the_tokens_of_its_subagent() {
 }
 
 #[test]
+fn the_output_of_sessions_without_a_role_is_bespoke_when_egregore_started_them_and_else_outside() {
+    // Setup
+    let machine = Machine::new("origins").expect("machine");
+    let wrote = |output_tokens: u64| {
+        let message = json!({ "id": "m1", "model": "m", "role": "assistant", "content": "done",
+                              "usage": { "input_tokens": 1, "output_tokens": output_tokens } });
+        json!({ "type": "assistant", "timestamp": "2026-12-04T10:00:02Z", "message": message })
+    };
+    // Only `HC_TERMINAL_ID` leaves the origin unknown.
+    let starts = [("s1", 40, Some("EGREGORE_WINDOW")), ("s2", 7, Some("HC_TERMINAL_ID")), ("s3", 2, None)];
+
+    // Execute
+    for (session, tokens, variable) in starts {
+        let payload =
+            machine.transcript(session, &[said("user", &json!("look around")), wrote(tokens)]).expect("transcript");
+        let mut ingest = machine.command().expect("command");
+        ingest.arg("--db").arg(machine.db()).args(["ingest", "claude"]).envs(variable.map(|name| (name, "1")));
+        let ingested = machine.run(&mut ingest, &payload).expect("run memory");
+        assert!(ingested.status.success(), "{}", stderr(&ingested));
+    }
+    let output = role_output_since(&open_log(&machine.db()).expect("log"), "2026-12-04T10:00:00Z").expect("output");
+
+    // Assert
+    let of =
+        |role: &str, output_tokens| RoleOutput { harness: "claude".to_owned(), role: role.to_owned(), output_tokens };
+    assert_eq!(output, [of("bespoke", 40), of("outside", 9)]);
+}
+
+#[test]
 fn a_start_hook_that_runs_after_a_sessions_first_events_leaves_the_time_of_the_first() {
     // Setup
     let machine = Machine::new("resumed").expect("machine");

@@ -3,6 +3,13 @@
 /// Role of a session the daemon did not launch, or whose first message names no known launch.
 pub const OTHER: &str = "other";
 
+/// Agent of an [`OTHER`] session that egregore started.
+pub const BESPOKE: &str = "bespoke";
+
+/// Agent of every other [`OTHER`] session. That includes a session whose origin the log does not know, because egregore
+/// marks the ones it starts.
+pub const OUTSIDE: &str = "outside";
+
 /// Role of the factory aeon.
 pub const AEON: &str = "aeon";
 
