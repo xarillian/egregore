@@ -163,8 +163,18 @@ fn text_that_names_a_login_or_closes_an_issue_cannot_be_quoted_in_a_pull_request
         "fix OPS-7",
         "closes https://github.com/acme/app/issues/12",
     ];
-    let quotable =
-        ["mail ops@example.com", "fixes the limit", "see #12", "a @ alone", "the prefix of UTF-8", "fix 12 tests"];
+    let quotable = [
+        "mail ops@example.com",
+        "fixes the limit",
+        "see #12",
+        "a @ alone",
+        "the prefix of UTF-8",
+        "fix 12 tests",
+        "fix 2026-01-01 parsing",
+        "fix utf-8mb4 decoding",
+        "fix v1-2-3 migration",
+        "fix width#12px styling",
+    ];
 
     // Execute
     let accepted: Vec<&str> = refused.into_iter().filter(|text| check_quotable(text).is_ok()).collect();
