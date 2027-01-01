@@ -90,17 +90,23 @@ test("a new rule counts as one change", () => {
 
 test("a threshold stays between its neighbours", () => {
   const levels = [{ at_least: 0.8, result: "pass" }, { at_least: 0.5, result: "warn" }, { at_least: 0, result: "fail" }];
+  const tight = [{ at_least: 0.02, result: "pass" }, { at_least: 0.01, result: "warn" }, { at_least: 0, result: "fail" }];
 
   expect(moved(levels, 0, 0.1)[0].at_least).toBe(0.51);
   expect(moved(levels, 1, 0.95)[1].at_least).toBe(0.79);
   expect(moved(levels, 1, -1)[1].at_least).toBe(0.01);
   expect(moved(levels, 0, 2)[0].at_least).toBe(1);
+  expect(moved(tight, 1, 0.05)).toEqual(tight);
 });
 
 test("a new threshold goes below the last one above zero", () => {
   const levels = withLevel([{ at_least: 0.8, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
+  const atTwo = withLevel([{ at_least: 0.02, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
+  const atOne = withLevel([{ at_least: 0.01, result: "pass" }, { at_least: 0, result: "fail" }], "warn");
 
   expect(levels.map(level => level.at_least)).toEqual([0.8, 0.6, 0]);
+  expect(atTwo.map(level => level.at_least)).toEqual([0.02, 0.01, 0]);
+  expect(atOne.map(level => level.at_least)).toEqual([0.01, 0]);
 });
 
 test("a command keeps the words that quotes hold together", () => {
@@ -177,6 +183,9 @@ test("GitHub has a status for its backlog, and Linear has one for each step of a
   expect(names("github")).toContain("Backlog");
   expect(names("github")).not.toContain("Status for ready issues");
   expect(names("github")).toContain("Priorities, highest first");
+  expect(names("gitlab")).toContain("Issues address");
+  expect(names("forgejo")).toContain("Issues address");
+  expect(names("github")).not.toContain("Issues address");
 });
 
 test("every page belongs to one group", () => {
