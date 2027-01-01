@@ -126,7 +126,10 @@ pub fn ensure_aeon_running(
     let mut cooling_count = 0usize;
 
     for candidate in &candidates {
-        if services.runtime_state.is_model_in_cooldown(&candidate.harness, &candidate.model, now_epoch_secs)? {
+        let harness_cooling = services.runtime_state.is_harness_in_cooldown(&candidate.harness, now_epoch_secs)?;
+        let model_cooling =
+            services.runtime_state.is_model_in_cooldown(&candidate.harness, &candidate.model, now_epoch_secs)?;
+        if harness_cooling || model_cooling {
             cooling_count += 1;
             continue;
         }
@@ -641,5 +644,62 @@ nighttime_slots = 1
         assert_eq!(agent_watch.session_model.as_deref(), Some("opus"));
         assert_eq!(sched_watch.next_due_at, Some(1_900));
         assert_eq!(sched_zero.next_due_at, None, "watch_minutes = 0 disables scheduled watches");
+    }
+
+    #[test]
+    fn ensure_aeon_running_skips_candidates_whose_harness_is_in_cooldown() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+[harnesses.pi]
+daytime_slots = 1
+nighttime_slots = 1
+[aeon]
+watch_minutes = 15
+[[role_slots]]
+role = "aeon"
+harness = "claude"
+model = "opus"
+daytime_slots = 1
+nighttime_slots = 1
+[[role_slots]]
+role = "aeon"
+harness = "pi"
+model = "qwen"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let runtime_state = InMemorySwarmState::new();
+        egregore_contracts::SwarmRuntimeState::set_harness_cooldown(&runtime_state, "claude", 9_999)
+            .expect("harness cooldown");
+        let launcher = RecordingLauncher { sent: Mutex::new(Vec::new()) };
+        let services = AeonServices { store: &store, runtime_state: &runtime_state, launcher: &launcher };
+        let env =
+            egregore_config::environment::AgentEnvironment::for_aeon(std::path::Path::new("/tmp"), &cfg.agents, []);
+        let site =
+            super::AeonSite { cwd: std::path::Path::new("/tmp"), environment: &env, sections: &[], cli_help: "" };
+        let mut noop = |_: &super::AeonEvent<'_>| Ok(());
+
+        // Execute
+        let launched = super::ensure_aeon_running(
+            &cfg,
+            &services,
+            &[],
+            site,
+            (12, 1_000),
+            super::AeonLaunchPolicy::Strict,
+            &mut noop,
+        )
+        .expect("ensure")
+        .expect("fallback launched");
+
+        // Assert
+        assert_eq!((launched.spec.harness.as_str(), launched.spec.model.as_str()), ("pi", "qwen"));
     }
 }
