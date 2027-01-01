@@ -39,6 +39,25 @@ fn show_prints_the_template_alone_on_stdout_and_its_source_on_stderr() {
 }
 
 #[test]
+fn show_fills_in_a_persons_placeholders_and_leaves_egregores_as_written() {
+    // Setup
+    let project = TempRepo::new("template-placeholders").expect("project");
+    project.git(&["init", "--quiet"]).expect("repository");
+    let home = home_of(&project);
+    project
+        .write("home/.config/egregore/templates/placeholders.ftl", "team = Everyone\nsite = Home\n")
+        .expect("machine");
+    project.write(".agents/templates/placeholders.ftl", "team = Platform\n").expect("project placeholders");
+    project.write(".agents/templates/snag.md", "{{team}} at {{site}}: {{summary}}\n").expect("template");
+
+    // Execute
+    let shown = show(&home, &project.path, "snag").expect("run egregore");
+
+    // Assert
+    assert_eq!(stdout(&shown), "Platform at Home: {{summary}}\n", "{shown:?}");
+}
+
+#[test]
 fn a_worktree_gives_its_own_pull_request_template_and_the_main_checkouts_snag_template() {
     // Setup
     let project = TempRepo::new("template-worktree").expect("project");

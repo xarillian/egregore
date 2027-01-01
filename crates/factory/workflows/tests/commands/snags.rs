@@ -150,5 +150,5 @@ fn an_issue_fills_in_every_placeholder_that_the_snag_template_declares() {
 
 /// Returns a template text that uses each placeholder `template` declares.
 fn every_placeholder(template: &Template) -> String {
-    template.placeholders().iter().map(|placeholder| format!("{{{{{}}}}}\n", placeholder.name)).collect()
+    template.placeholders().iter().map(|name| format!("{{{{{name}}}}}\n")).collect()
 }

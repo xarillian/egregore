@@ -1,5 +1,5 @@
 ---
-summary: The templates a person can edit (pull request, snag issue, comment signature), where each is read from, and their placeholders.
+summary: The templates a person can edit (pull request, snag issue, comment signature), where each is read from, and the placeholders in them, a person's own included.
 tags: [egregore/configuration]
 ---
 # Templates
@@ -22,7 +22,7 @@ egregore template show snag > /tmp/snag.md && mv /tmp/snag.md .agents/templates/
 
 Do not redirect into the template's own path. The shell empties that file first, so `egregore` would read an empty template and print nothing.
 
-`egregore template show <name> [--repo-path <path>]` prints only the template to stdout, and where it came from to stderr. `egregore diagnose` reports the source of each template, and warns about a placeholder that egregore does not fill in, and about an empty `pull-request` or `snag` template.
+`egregore template show <name> [--repo-path <path>]` prints only the template to stdout, and where it came from to stderr. `egregore diagnose` reports the source of each template, and warns about a placeholder that nothing fills in, and about an empty `pull-request` or `snag` template.
 
 ## Which checkout
 
@@ -31,6 +31,8 @@ The pull request template comes from the checkout that the command works on, so 
 ## Placeholders
 
 egregore replaces `{{name}}` with a value. It leaves a name that it does not know as written. A replaced value is never read for placeholders.
+
+egregore fills in these:
 
 | Template | Placeholder | Value |
 |---|---|---|
@@ -44,7 +46,37 @@ egregore replaces `{{name}}` with a value. It leaves a name that it does not kno
 | `comment-signature` | `{{model}}` | The model of the agent that comments |
 | `comment-signature` | `{{work}}` | What the agent works on, such as `issue-12` or `pr-47` |
 
-`pull-request` has none. An agent or a person fills it in.
+It fills in none of `pull-request`, because an agent or a person writes the description.
+
+### Your own placeholders
+
+A person can add placeholders with a fixed text. They work in all three templates.
+
+| Place | File |
+|---|---|
+| Project | `.agents/templates/placeholders.ftl` |
+| Machine | `~/.config/egregore/templates/placeholders.ftl` |
+
+Each file is in the [Fluent](https://projectfluent.org/fluent/guide/) format:
+
+```ftl
+# Who answers for the project
+team = Platform
+contact = Ask the { team } desk.
+```
+
+With that file, a template that says `{{team}}` reads "Platform". egregore reads both files, and a project's placeholder wins over the machine's with the same name. The project's file comes from the main checkout, as the snag template does.
+
+These limits apply:
+
+- A name starts with a letter and has only letters, digits, `-`, and `_`. A name that egregore fills in, in a template or in one of its prompts, is refused.
+- A text cannot hold `{{`. To use one placeholder in another, write `{ name }`. Both must be in the same file.
+- A file that egregore cannot use is an error for every template, as an unreadable template is.
+- GitHub, GitLab, and Forgejo do not fill in placeholders. A person who opens a pull request on the forge's own page sees `{{team}}` in the template.
+
+The Placeholders page of the [[Desktop window#The Config page|Config page]] adds, changes, and deletes them. `egregore template show` prints a template with them filled in, so a file that starts from its output holds their texts and not their names.
+
+egregore describes its own placeholders in the same format, in `crates/config/locales/en-US/placeholders.ftl`.
 
 ## Pull request template
 

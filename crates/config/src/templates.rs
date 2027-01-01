@@ -10,6 +10,7 @@ use egregore_contracts::xdg::xdg_path;
 
 use crate::config::{ForgeKind, TemplatePlaces};
 use crate::error::{Error, Result};
+use crate::placeholders::{OwnPlaceholders, PROJECT_FILE, machine_file};
 use crate::places::Texts;
 use crate::template::placeholders;
 
@@ -26,15 +27,7 @@ pub const SNAG: Template = Template {
     name: "snag",
     shipped: include_str!("templates/snag.md"),
     project_file: ProjectFile::At(".agents/templates/snag.md"),
-    placeholders: &[
-        Placeholder { name: "summary", meaning: "What the reporting agent observed" },
-        Placeholder { name: "hypothesis", meaning: "The suspected cause, marked as not verified" },
-        Placeholder { name: "kind", meaning: "`repair` or `improvement`" },
-        Placeholder { name: "repo", meaning: "The project that the snag is about" },
-        Placeholder { name: "model", meaning: "The model of the reporting agent" },
-        Placeholder { name: "occurrences", meaning: "How many times the ledger recorded the snag" },
-        Placeholder { name: "fingerprint", meaning: "The ID that the ledger groups repeats of the snag by" },
-    ],
+    placeholders: &["summary", "hypothesis", "kind", "repo", "model", "occurrences", "fingerprint"],
 };
 
 /// The visible signature at the end of each forge comment an agent posts.
@@ -42,21 +35,11 @@ pub const COMMENT_SIGNATURE: Template = Template {
     name: "comment-signature",
     shipped: include_str!("templates/comment-signature.md"),
     project_file: ProjectFile::At(".agents/templates/comment-signature.md"),
-    placeholders: &[
-        Placeholder { name: "model", meaning: "The model of the agent that comments" },
-        Placeholder { name: "work", meaning: "What the agent works on, such as `issue-12` or `pr-47`" },
-    ],
+    placeholders: &["model", "work"],
 };
 
 /// Every template a person can edit.
 pub const TEMPLATES: [Template; 3] = [PULL_REQUEST, SNAG, COMMENT_SIGNATURE];
-
-/// A `{{name}}` that egregore fills in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Placeholder {
-    pub name: &'static str,
-    pub meaning: &'static str,
-}
 
 /// A template that egregore ships and a project or a machine can replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +47,7 @@ pub struct Template {
     name: &'static str,
     shipped: &'static str,
     project_file: ProjectFile,
-    placeholders: &'static [Placeholder],
+    placeholders: &'static [&'static str],
 }
 
 /// Where to look for the templates of a project.
@@ -118,25 +101,29 @@ impl Template {
         self.shipped
     }
 
-    /// Returns the placeholders that egregore fills in.
+    /// Returns the names of the placeholders that egregore fills in.
     #[must_use]
-    pub const fn placeholders(&self) -> &'static [Placeholder] {
+    pub const fn placeholders(&self) -> &'static [&'static str] {
         self.placeholders
     }
 
-    /// Finds the template in use in `scope`: the project's file, then the machine's, then the shipped text.
+    /// Finds the template in use in `scope`: the project's file, then the machine's, then the shipped text. Fills in the
+    /// placeholders that the person added.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink, or
     /// when a project's file links out of the checkout or to a file that git does not track. It never goes on to the next
-    /// place, because the person would not learn that egregore ignores their template.
+    /// place, because the person would not learn that egregore ignores their template. The same holds for a file of
+    /// placeholders, which can also fail to parse.
     pub fn find(&self, scope: &TemplateScope) -> Result<FoundTemplate> {
-        self.find_in(scope, &Texts::default())
+        let on_disk = Texts::default();
+        Ok(self.find_written(scope, &on_disk)?.with(&own_placeholders(scope, &on_disk)?))
     }
 
-    /// Finds the template as [`Self::find`] does, with the drafted texts of `texts` in place of the files.
-    pub(crate) fn find_in(&self, scope: &TemplateScope, texts: &Texts) -> Result<FoundTemplate> {
+    /// Finds the template as [`Self::find`] does, with the drafted texts of `texts` in place of the files, and fills
+    /// nothing in.
+    pub(crate) fn find_written(&self, scope: &TemplateScope, texts: &Texts) -> Result<FoundTemplate> {
         if let Some(path) = self.project_path(scope, texts)?
             && let Some(text) = read_if_present(&path, texts)?
         {
@@ -146,7 +133,7 @@ impl Template {
         self.find_on_machine(scope.machine_dir.as_deref(), texts)
     }
 
-    /// Finds the template that a project without a file of its own gets.
+    /// Finds the template that a project without a file of its own gets, and fills nothing in.
     pub(crate) fn find_on_machine(&self, machine_dir: Option<&Path>, texts: &Texts) -> Result<FoundTemplate> {
         if let Some(path) = machine_dir.map(|dir| self.machine_path(dir))
             && let Some(text) = read_if_present(&path, texts)?
@@ -217,9 +204,15 @@ pub struct FoundTemplate {
 }
 
 impl FoundTemplate {
+    /// Returns the text, where only the placeholders that egregore fills in are left.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Returns the template with the placeholders `own` filled in.
+    pub(crate) fn with(self, own: &OwnPlaceholders) -> Self {
+        Self { text: own.fill(&self.text), ..self }
     }
 
     #[must_use]
@@ -227,16 +220,15 @@ impl FoundTemplate {
         &self.source
     }
 
-    /// Returns the placeholders in the template that egregore does not fill in. A template that egregore fills nothing
-    /// into has none.
+    /// Returns the placeholders in the template that nothing fills in. A template that egregore fills nothing into has
+    /// none.
     #[must_use]
     pub fn unfilled_placeholders(&self) -> Vec<&str> {
         let known = self.template.placeholders;
         if known.is_empty() {
             return Vec::new();
         }
-        let is_known = |name: &str| known.iter().any(|placeholder| placeholder.name == name);
-        placeholders(&self.text).into_iter().filter(|name| !is_known(name)).collect()
+        placeholders(&self.text).into_iter().filter(|name| !known.contains(name)).collect()
     }
 }
 
@@ -264,6 +256,26 @@ impl fmt::Display for TemplateSource {
 /// Returns [`Error::Config`] if neither `XDG_CONFIG_HOME` nor `HOME` is set.
 pub fn machine_templates_dir() -> Result<PathBuf> {
     xdg_path("XDG_CONFIG_HOME", &[".config"], "templates", "the machine's templates")
+}
+
+/// Returns the placeholders that a person added in `scope`: the machine's, with the project's on top.
+fn own_placeholders(scope: &TemplateScope, texts: &Texts) -> Result<OwnPlaceholders> {
+    let machine = scope.machine_dir.as_deref().map(|dir| read_placeholders(&machine_file(dir), texts)).transpose()?;
+    Ok(machine.unwrap_or_default().under(project_placeholders(&scope.main_checkout, texts)?))
+}
+
+/// Returns the placeholders that a person added to the project whose main checkout is at `root`.
+pub(crate) fn project_placeholders(root: &Path, texts: &Texts) -> Result<OwnPlaceholders> {
+    let path = root.join(PROJECT_FILE);
+    refuse_link_to_untracked(root, &path)?;
+    read_placeholders(&path, texts)
+}
+
+/// Returns the placeholders in the file at `path`, or none when there is no file.
+pub(crate) fn read_placeholders(path: &Path, texts: &Texts) -> Result<OwnPlaceholders> {
+    let text = read_if_present(path, texts)?;
+    text.map_or_else(|| Ok(OwnPlaceholders::default()), |text| OwnPlaceholders::parse(&text))
+        .map_err(|err| Error::Config(format!("{}: {}", path.display(), err.into_reason())))
 }
 
 /// Returns the first file under `checkout` that `places` names.
@@ -317,7 +329,7 @@ fn read_if_present(path: &Path, texts: &Texts) -> Result<Option<String>> {
     }
 }
 
-/// Refuses a project's template at `path` when a link on the way to it leads out of `checkout`, or to a file there that git
+/// Refuses a project's template or placeholders at `path` when a link on the way to it leads out of `checkout`, or to a file there that git
 /// does not track. A merged branch could otherwise point the comment signature at a secret of this machine, such as an
 /// ignored `.env`, which agents would then post.
 pub(crate) fn refuse_link_to_untracked(checkout: &Path, path: &Path) -> Result<()> {
@@ -328,12 +340,12 @@ pub(crate) fn refuse_link_to_untracked(checkout: &Path, path: &Path) -> Result<(
     let resolve = |path: &Path| fs::canonicalize(path).map_err(|err| unreadable(path, &err));
     let (root, target) = (resolve(checkout)?, resolve(path)?);
     let Ok(target) = target.strip_prefix(&root) else {
-        return Err(Error::Config(format!("the template at {} links to a file outside the project", path.display())));
+        return Err(Error::Config(format!("{} links to a file outside the project", path.display())));
     };
     if path.strip_prefix(checkout).is_ok_and(|named| named == target) || is_tracked(&root, target)? {
         return Ok(());
     }
-    Err(Error::Config(format!("the template at {} links to a file that git does not track", path.display())))
+    Err(Error::Config(format!("{} links to a file that git does not track", path.display())))
 }
 
 /// Returns whether git tracks the file at `relative` in the checkout at `root`.
@@ -344,7 +356,7 @@ fn is_tracked(root: &Path, relative: &Path) -> Result<bool> {
 }
 
 fn unreadable(path: &Path, err: &io::Error) -> Error {
-    Error::Config(format!("cannot read the template at {}: {err}", path.display()))
+    Error::Config(format!("cannot read {}: {err}", path.display()))
 }
 
 #[cfg(test)]

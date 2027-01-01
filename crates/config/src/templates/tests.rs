@@ -346,3 +346,52 @@ fn each_shipped_template_uses_only_placeholders_that_it_declares() {
         assert_eq!(found.unfilled_placeholders(), Vec::<&str>::new(), "{}", template.name());
     }
 }
+
+#[test]
+fn a_template_has_the_persons_placeholders_filled_in_with_the_projects_over_the_machines() {
+    // Setup
+    let places = Places::new("own-placeholders");
+    places.write(".agents/templates/placeholders.ftl", "team = Platform\n");
+    fs::write(places.machine().join("placeholders.ftl"), "team = Everyone\nsite = Home\n").expect("placeholders");
+    places.write(".agents/templates/snag.md", "{{team}} at {{site}}: {{summary}}{{nobody}}\n");
+    places.write(".github/pull_request_template.md", "# For {{team}}\n");
+    let find = |template: Template| template.find(&places.scope(ForgeKind::GitHub)).expect("template");
+
+    // Execute
+    let (snag, pull_request) = (find(SNAG), find(PULL_REQUEST));
+
+    // Assert
+    assert_eq!(snag.text(), "Platform at Home: {{summary}}{{nobody}}\n");
+    assert_eq!(snag.unfilled_placeholders(), ["nobody"]);
+    assert_eq!(pull_request.text(), "# For Platform\n");
+}
+
+#[test]
+fn a_placeholders_file_that_cannot_be_used_fails_each_template_and_names_the_file() {
+    for (label, text) in [("invalid", "not fluent\n"), ("taken", "model = opus\n")] {
+        // Setup
+        let places = Places::new(label);
+        let path = places.write(".agents/templates/placeholders.ftl", text);
+
+        // Execute
+        let failure = SNAG.find(&places.scope(ForgeKind::GitHub)).expect_err("failure").to_string();
+
+        // Assert
+        assert!(failure.contains(&path.display().to_string()), "{failure}");
+    }
+}
+
+#[test]
+fn a_projects_placeholders_cannot_link_out_of_its_checkout() {
+    // Setup
+    let places = Places::new("linked-placeholders");
+    let secret = places.machine().join("secret.ftl");
+    fs::write(&secret, "token = abc\n").expect("secret");
+    places.link(".agents/templates/placeholders.ftl", &secret);
+
+    // Execute
+    let failure = SNAG.find(&places.scope(ForgeKind::GitHub)).expect_err("failure").to_string();
+
+    // Assert
+    assert!(failure.contains("outside the project"), "{failure}");
+}
