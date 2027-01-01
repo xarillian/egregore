@@ -1,9 +1,7 @@
 //! Turns what the stores recorded into the rows of the published tables.
 
-use std::cell::OnceCell;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Duration;
 
 use egregore_contracts::Result;
@@ -13,14 +11,12 @@ use egregore_divining_store::{GivenAnswer, SpecVerdictGiven};
 use egregore_factory_ledger::{
     RecordedIssue, RecordedPullRequest, RecordedRun, RecordedStay, RecordedUsageLimit, StateReader, TriageTarget,
 };
-use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::stage::AgentStage;
 use jiff::tz::TimeZone;
 use oneironautics::metrics::{MetricsReader, SessionWork};
 use rusqlite::types::Value;
 
 use super::names::{OTHER_PROJECT, ProjectNames, RecordedWork, agent_name, issue_name, pull_request_name};
-use super::skills::installed_skills;
 
 /// The values of a row, in the order of the table's columns.
 type Values = Vec<Value>;
@@ -36,22 +32,21 @@ pub(super) struct BoardRecords {
 }
 
 /// Every store that the published tables are filled from.
-pub(super) struct Records {
-    pub(super) names: ProjectNames,
-    pub(super) zone: TimeZone,
-    pub(super) ledger: StateReader,
-    /// `None` on a machine that has no memory log yet.
+pub(super) struct Records<'a> {
+    pub(super) names: &'a ProjectNames,
+    pub(super) zone: &'a TimeZone,
+    pub(super) db_path: &'a Path,
+    pub(super) ledger: Option<StateReader>,
+    /// `None` on a machine that has no memory log yet, or before a memory-backed table is requested.
     pub(super) memory: Option<MetricsReader>,
     pub(super) board: BoardRecords,
-    pub(super) home: PathBuf,
-    pub(super) config: Arc<DaemonConfig>,
-    /// What several tables look an issue up in, filled by the first one of a query.
-    pub(super) work: OnceCell<RecordedWork>,
+    /// Shared across `reviews`, `answers`, and `runs`, and cached between queries until `egregore.db` changes.
+    pub(super) work: &'a mut Option<RecordedWork>,
 }
 
-impl Records {
+impl Records<'_> {
     /// Returns the rows of the published table `table`.
-    pub(super) fn rows_of(&self, table: &str) -> Result<Vec<Values>> {
+    pub(super) fn rows_of(&mut self, table: &str) -> Result<Vec<Values>> {
         match table {
             "skill_uses" => self.skill_uses(),
             "tokens" => self.tokens(),
@@ -64,10 +59,14 @@ impl Records {
             "pull_requests" => self.pull_requests(),
             "runs" => self.runs(),
             "step_changes" => self.step_changes(),
-            "skills" => self.skills(),
             "usage_limits" => self.usage_limits(),
             unknown => Err(Error::Database(format!("nothing fills the published table `{unknown}`"))),
         }
+    }
+
+    /// Returns the distinct named skills used in the memory log, or an empty set when there is no log.
+    pub(super) fn used_skills(&self) -> Result<BTreeSet<String>> {
+        Ok(self.logged(MetricsReader::used_skills)?.into_iter().collect())
     }
 
     fn skill_uses(&self) -> Result<Vec<Values>> {
@@ -105,10 +104,12 @@ impl Records {
         sums.into_rows()
     }
 
-    fn reviews(&self) -> Result<Vec<Values>> {
-        let work = self.recorded_work()?;
+    fn reviews(&mut self) -> Result<Vec<Values>> {
+        self.ensure_recorded_work()?;
+        let verdicts = self.ledger()?.triage_verdicts()?;
+        let work = self.work.as_ref().ok_or_else(|| Error::Database("recorded work missing".to_owned()))?;
         let mut sums = Sums::default();
-        for verdict in self.ledger.triage_verdicts()? {
+        for verdict in verdicts {
             let project = self.names.of_repo(&verdict.repo);
             let (review, issue, pull_request) = match verdict.target {
                 TriageTarget::Issue(number) => ("issue_triage", work.issue_with_number(&verdict.repo, number), None),
@@ -144,8 +145,9 @@ impl Records {
         sums.into_rows()
     }
 
-    fn answers(&self) -> Result<Vec<Values>> {
-        let work = self.recorded_work()?;
+    fn answers(&mut self) -> Result<Vec<Values>> {
+        self.ensure_recorded_work()?;
+        let work = self.work.as_ref().ok_or_else(|| Error::Database("recorded work missing".to_owned()))?;
         let mut sums = Sums::default();
         for given in &self.board.answers {
             let subject = match (&given.repo, &given.parent_ref) {
@@ -173,7 +175,7 @@ impl Records {
 
     fn snags(&self) -> Result<Vec<Values>> {
         let mut sums = Sums::default();
-        for snag in self.ledger.snags()? {
+        for snag in self.ledger()?.snags()? {
             let project = self.names.of_repo(&snag.repo);
             let labels = vec![Some(self.day(snag.created_at)?), Some(snag.kind), Some(snag.model), Some(project)];
             sums.add(labels, [snag.occurrences]);
@@ -193,7 +195,7 @@ impl Records {
                 self.optional_time(issue.closed_at)?,
             ]))
         };
-        self.ledger.issues()?.into_iter().map(row).collect()
+        self.ledger()?.issues()?.into_iter().map(row).collect()
     }
 
     fn pull_requests(&self) -> Result<Vec<Values>> {
@@ -209,12 +211,14 @@ impl Records {
                 self.optional_time(pull_request.merged_at)?,
             ]))
         };
-        self.ledger.pull_requests()?.into_iter().map(row).collect()
+        self.ledger()?.pull_requests()?.into_iter().map(row).collect()
     }
 
-    fn runs(&self) -> Result<Vec<Values>> {
-        let work = self.recorded_work()?;
-        self.ledger.runs()?.into_iter().map(|run| self.run(run, work)).collect()
+    fn runs(&mut self) -> Result<Vec<Values>> {
+        self.ensure_recorded_work()?;
+        let runs = self.ledger()?.runs()?;
+        let work = self.work.as_ref().ok_or_else(|| Error::Database("recorded work missing".to_owned()))?;
+        runs.into_iter().map(|run| self.run(run, work)).collect()
     }
 
     fn run(&self, run: RecordedRun, work: &RecordedWork) -> Result<Values> {
@@ -251,20 +255,14 @@ impl Records {
                 self.optional_time(stay.until)?,
             ]))
         };
-        self.ledger.stays()?.into_iter().map(row).collect()
-    }
-
-    fn skills(&self) -> Result<Vec<Values>> {
-        let mut skills = installed_skills(&self.home, &self.config);
-        skills.extend(self.logged(MetricsReader::skill_uses)?.into_iter().filter_map(|row| row.skill));
-        Ok(skills.into_iter().map(|skill| texts([Some(skill)])).collect())
+        self.ledger()?.stays()?.into_iter().map(row).collect()
     }
 
     fn usage_limits(&self) -> Result<Vec<Values>> {
         let row = |limit: RecordedUsageLimit| {
             Ok(texts([Some(self.time(limit.at)?), Some(limit.harness), self.optional_time(limit.resets_at)?]))
         };
-        self.ledger.usage_limits()?.into_iter().map(row).collect()
+        self.ledger()?.usage_limits()?.into_iter().map(row).collect()
     }
 
     /// Returns what `read` finds in the memory log, and nothing on a machine without one.
@@ -275,12 +273,18 @@ impl Records {
         read(memory).map_err(|err| Error::Database(format!("the memory log: {err}")))
     }
 
-    fn recorded_work(&self) -> Result<&RecordedWork> {
-        if let Some(work) = self.work.get() {
-            return Ok(work);
+    fn ledger(&self) -> Result<&StateReader> {
+        self.ledger
+            .as_ref()
+            .ok_or_else(|| Error::Database(format!("the ledger at {} was not opened", self.db_path.display())))
+    }
+
+    fn ensure_recorded_work(&mut self) -> Result<()> {
+        if self.work.is_none() {
+            let ledger = self.ledger()?;
+            *self.work = Some(RecordedWork::new(ledger.issues()?, ledger.pull_requests()?));
         }
-        let work = RecordedWork::new(self.ledger.issues()?, self.ledger.pull_requests()?);
-        Ok(self.work.get_or_init(|| work))
+        Ok(())
     }
 
     /// Returns the columns that `skill_uses`, `tokens`, and `tool_calls` start with.
@@ -304,16 +308,21 @@ impl Records {
     }
 
     fn day(&self, epoch_secs: u64) -> Result<String> {
-        day(epoch_secs, &self.zone)
+        day(epoch_secs, self.zone)
     }
 
     fn time(&self, epoch_secs: u64) -> Result<String> {
-        Ok(local_datetime(epoch_secs, &self.zone)?.strftime("%Y-%m-%d %H:%M:%S").to_string())
+        Ok(local_datetime(epoch_secs, self.zone)?.strftime("%Y-%m-%d %H:%M:%S").to_string())
     }
 
     fn optional_time(&self, epoch_secs: Option<u64>) -> Result<Option<String>> {
         epoch_secs.map(|at| self.time(at)).transpose()
     }
+}
+
+/// Converts a set of skill names into rows for the `skills` published table.
+pub(super) fn skill_rows(skills: &BTreeSet<String>) -> Vec<Values> {
+    skills.iter().map(|skill| texts([Some(skill.clone())])).collect()
 }
 
 /// Returns the calendar day at `epoch_secs` in `zone`, such as `2026-12-22`.

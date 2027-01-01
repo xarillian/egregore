@@ -38,13 +38,13 @@ impl<'a> Shelf<'a> {
     /// Returns the skills that `declared`, a config file's `skills` entries, name, then the other ones on the shelf.
     #[must_use]
     pub fn skills(self, declared: &[String]) -> Vec<LibraryEntry> {
-        self.entries("skills", declared, |path| {
-            let is_one = path.join("SKILL.md").is_file();
-            skills_in(path)
-                .into_iter()
-                .map(|dir| (if is_one { None } else { file_name(&dir) }, dir.join("SKILL.md")))
-                .collect()
-        })
+        self.entries("skills", declared, skill_files)
+    }
+
+    /// Returns the names of the skills that `declared` names and those on the shelf, without reading `SKILL.md` files.
+    #[must_use]
+    pub fn skill_names(self, declared: &[String]) -> Vec<String> {
+        self.locate("skills", declared, skill_files).into_iter().map(|(name, _, _)| name).collect()
     }
 
     /// Returns the commands that `declared`, a config file's `commands` entries, name, then the other ones on the
@@ -61,14 +61,26 @@ impl<'a> Shelf<'a> {
         })
     }
 
-    /// Returns one entry per file. `find` returns the files below a path, each with its name in that path when the path
-    /// holds several.
+    /// Returns one entry per file, reading each file's front matter for its description.
     fn entries(
         self,
         folder: &str,
         declared: &[String],
         find: impl Fn(&Path) -> Vec<(Option<String>, PathBuf)>,
     ) -> Vec<LibraryEntry> {
+        self.locate(folder, declared, find)
+            .into_iter()
+            .map(|(name, path, file)| LibraryEntry { name, description: description(&file), path })
+            .collect()
+    }
+
+    /// Returns `(name, written_path, file)` for each distinct file below `declared` and the shelf's own `folder`.
+    fn locate(
+        self,
+        folder: &str,
+        declared: &[String],
+        find: impl Fn(&Path) -> Vec<(Option<String>, PathBuf)>,
+    ) -> Vec<(String, String, PathBuf)> {
         let mut seen = BTreeSet::new();
         let mut found = Vec::new();
         let (root, home) = self.roots();
@@ -78,7 +90,7 @@ impl<'a> Shelf<'a> {
                 if seen.insert(fs::canonicalize(&file).unwrap_or_else(|_| file.clone())) {
                     let written = written.trim_end_matches('/');
                     let path = below.map_or_else(|| written.to_owned(), |below| format!("{written}/{below}"));
-                    found.push(LibraryEntry { name: entry_name(&path), description: description(&file), path });
+                    found.push((entry_name(&path), path, file));
                 }
             }
         }
@@ -111,6 +123,11 @@ pub fn user_servers(home: &Path) -> Vec<String> {
     }
     let setup = fs::read_to_string(home.join(".claude.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
     setup.map(|setup: Setup| setup.servers.into_keys().collect()).unwrap_or_default()
+}
+
+fn skill_files(path: &Path) -> Vec<(Option<String>, PathBuf)> {
+    let is_one = path.join("SKILL.md").is_file();
+    skills_in(path).into_iter().map(|dir| (if is_one { None } else { file_name(&dir) }, dir.join("SKILL.md"))).collect()
 }
 
 fn file_name(path: &Path) -> Option<String> {

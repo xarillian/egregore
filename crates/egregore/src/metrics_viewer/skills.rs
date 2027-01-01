@@ -19,7 +19,7 @@ pub(super) fn installed_skills(home: &Path, config: &DaemonConfig) -> BTreeSet<S
         .flat_map(|role| role.skills.iter().cloned())
         .collect();
     let of_projects =
-        config.projects.iter().flat_map(|project| Shelf::Project { root: &project.path, home }.skills(&[]));
-    let found = Shelf::Home(home).skills(&declared).into_iter().chain(of_projects).map(|skill| skill.name);
+        config.projects.iter().flat_map(|project| Shelf::Project { root: &project.path, home }.skill_names(&[]));
+    let found = Shelf::Home(home).skill_names(&declared).into_iter().chain(of_projects);
     shipped.chain(found).collect()
 }
