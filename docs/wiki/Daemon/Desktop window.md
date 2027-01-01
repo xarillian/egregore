@@ -18,20 +18,25 @@ The window and the daemon run together or not at all. `egregore` starts neither,
 
 The window's `daemon.start` command runs the daemon in a terminal labelled `egregore.role=daemon`. The [[#Daemon page]] shows that terminal, and `egregore daemon log` prints what it says. Its `egregore.agents-space` label names the space made for the directory `egregore` started in, else the shown space or the first one, and the agents that the daemon starts appear in that space. A `herdr.space` label instead would make Herdr show the terminal in a tab. `egregore` waits until the daemon answers. When the daemon ends first, `egregore` prints the last line that it wrote. A daemon that waits for an unlocked password manager for longer than a minute goes on starting after `egregore` exits.
 
-Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. Without a page called Home, the window shows its last tab.
+Each start of the window shows Home. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. Without a page called Home, the window shows its last tab.
 
 ## Sidebar
 
 The `egregore` layout's sidebar holds search, the pages, the spaces, the usage of each harness, and the running agents.
 
-- **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab. A page with `"sidebar": "unlisted"` is left out of the sidebar and the search.
+- **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in place of the tabs. A page belongs to no space, has no tab, and cannot be closed: the operator leaves it by selecting another page, a space, or a tab. Pages are not in the layout that Herdr shares. A tab that an earlier version saved for a page is removed at the next start, and its space stays. A page with `"sidebar": "unlisted"` is left out of the sidebar and the search.
+- **Spaces.** A space stays when its last tab closes, and a new tab goes into it. The plus adds a space, and **Close** in its menu removes it with its tabs. A space with no tab asks nothing first. Herdr shows the same space with no tabs.
 - **Search.** `ctrl-shift-p` finds pages, issues by number or title, spaces, agents and commands.
-- **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. A harness that has no slots by day or by night in its `[harnesses.<name>]` table counts as one that no role runs on, whatever slots its `[[role_slots]]` entries have. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
+- **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. A harness that has no slots by day or by night in its `[harnesses.<name>]` table counts as one that no role runs on, whatever slots its `[[role_slots]]` entries have. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The roles have the names of the workflow's steps. Sessions without a role count as **Bespoke** when the log records that egregore started them, and else as **Non-egregore**. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
 - **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first, and each [[Archons|archon]] with a terminal comes after it, also while it rests. A click shows the terminal. An archon that is waking and has no terminal yet has a row too, and a click on it opens [[#The Archons page]]. The daemon has no row here, because it has a page of its own, and a helper has one only while it is blocked.
 - **Daemon buttons.** Stop, Play, and Pause are at the right end of the tab row, in the `daemon-buttons` mod. The button of the current state is filled, and so is Play while it waits for the undo time. Without a daemon, no button is filled. Stop shows how many agents are still on their step. Another mod can take the place of the `daemon-buttons` block in a layout of the operator's own.
 - **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
 
 The layout the window had before is `egregore-classic`, "Classic" in Settings > Look. A layout file the operator edited stays on screen under `<name>-edited`.
+
+## Sizes
+
+Every border between two parts of the window or of a page moves with a drag: the sidebar, the panes, the list of the Inbox, the queue and the first item on Home, the aeon on Home in one column, the history and the session of an issue, the sections of Config, the list and the activity of Archons, and the editor of Metrics. A double click on a border inside a page gives the part its usual size again. The sizes are kept over a restart. A page draws its border with `Divider` from `divider.js`, which keeps the size in the mod's `localStorage`.
 
 ## Look
 
@@ -198,7 +203,7 @@ The `daemon` mod in `ui/defaults/mods/daemon` is below the Inbox in the sidebar.
 
 ## The page of one issue
 
-The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers on Home and in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
+The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers on Home and in the Inbox open it with `page.open`. It is unlisted, and the window has one of it, which changes to the next issue that is opened.
 
 - **Tabs.** **Question** has the threads about the issue, one at a time. **Question** is also the tab of an under-specified issue, with **Start anyway** and **Remove**. **Review** has why review triage, the lints, or the operator hold the pull request, with a link to the forge and no diff, and **Approve** takes off the operator's own hold. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
 - **Buttons.** The head has the same buttons as a row on [[#Home page|Home]].
@@ -218,6 +223,7 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 | `home/` | `item/` | `menus.js` |
 | `home/` | `add-issue/` | `keys.js` |
 | `sheet-pane/` | `home/` | `banner.js` |
+| `inbox/` | `item/`, `home/`, `archons/`, `metrics/`, `config/` | `divider.js` |
 | `config/` | `archons/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `models.js`, `page.js`, `prompts.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js` |
 | `config/` | `home/` | `controls.js`, `drafting.js`, `fields.js`, `library.js`, `savebar.js`, `settings.js`, `shipped.js`, `values.js`, `waiting.js` |
 | `config/` | `item/` | `waiting.js` |

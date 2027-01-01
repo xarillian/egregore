@@ -289,7 +289,8 @@ export default class Tabs extends View {
     if (props()?.part === WINDOW_BUTTONS) return h_flex().size_full().items_center().justify_end().pr(PAGES_MARGIN)
       .when(window()?.buttons, el => el.child(windowButtons(t, window())));
     const space = spaces().find(p => p.active);
-    const shown = space?.tabs ?? [];
+    const page = pages().find(({ shown }) => shown);
+    const shown = page ? [] : space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
@@ -444,8 +445,10 @@ export default class Tabs extends View {
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
-      .child(div().h(height).self_end().flex_none().flex().items_center().when(paged, el => el.px(6))
-        .child(iconButton(t, "tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+      .when(Boolean(page), el => el.child(h_flex().id("page-title").h(height).self_end().px(paged ? 14 : 13).gap(8).flex_none().items_center()
+        .text_size(15).text_color(t.foreground).child(svg(page.icon).size(paged ? 18 : 14).flex_none()).child(page.name)))
+      .when(!page, el => el.child(div().h(height).self_end().flex_none().flex().items_center().when(paged, el => el.px(6))
+        .child(iconButton(t, "tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))))
       .child(div().flex_1())
       .child(h_flex().h(height).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

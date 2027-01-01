@@ -301,7 +301,9 @@ export interface TerminalSelectionState {
  *  pane.focus {terminal} prefers the first visible layout terminal block, then a model pane.
  *  `shown`: terminal.show replacement, if any. `agent`: the agent an agent block shows.
  *  `terminal` is null for mod panes. Selection describes the terminal that receives
- *  terminal commands (including a shown replacement or peek). Live. */
+ *  terminal commands (including a shown replacement or peek). A page is outside every
+ *  space: `tab` is then the page's own, in no space's `tabs`, and `space` stays the
+ *  selected space, "" with none. Live. */
 export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.

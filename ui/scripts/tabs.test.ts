@@ -178,7 +178,7 @@ test("a shell's title never replaces its tab's name", () => {
 
 const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 
-function sheetTabs(tabIds: string[], hidden?: string[]) {
+function sheetTabs(tabIds: string[], hidden?: string[], listed: { name: string; icon: string; shown: boolean }[] = []) {
   let ids = tabIds;
   const viewport = { width: 0, x: 0 };
   const scrolledTo: number[] = [];
@@ -193,6 +193,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
   const globals = {
     ...values, v_flex: element,
     spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
+    pages: () => listed, svg: element,
     props: () => ({ hidden }), closeOverlay() {},
     run: (_command: string, { id }: { id: string }) => picked.push(id),
     openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
@@ -254,6 +255,17 @@ test("closing and moving tabs keeps overflow counts and popup targets tied to ea
   expect(moved.findById("more-left")).toBeUndefined();
   clickMore(moved, "right", 2);
   expect(sheet.overlays.at(-1)).toEqual(["d", "c"]);
+});
+
+test("a shown page has its name in place of the tabs and of the button for a new one", () => {
+  const inbox = (shown: boolean) => [{ name: "Inbox", icon: "inbox.svg", shown }];
+  const drawn = (shown: boolean) => {
+    const root = sheetTabs(["a", "b"], undefined, inbox(shown)).render();
+    return ["page-title", "tab-slot-a", "tab-new"].map(id => Boolean(root.findById(id)));
+  };
+
+  expect(drawn(true)).toEqual([true, false, false]);
+  expect(drawn(false)).toEqual([false, true, true]);
 });
 
 test("an empty or collapsed strip leaves no retry timer and measures again when laid out", () => {

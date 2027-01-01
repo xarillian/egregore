@@ -966,7 +966,7 @@ pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
 /// Publishes the pages of `found`, and drops the counts of folders that are gone.
-pub fn publish_pages(found: &BTreeMap<String, Found>) -> bool {
+pub fn publish_pages(found: &BTreeMap<String, Found>, shown: Option<&str>) -> bool {
     publish("pages", |s| {
         s.page_counts.retain(|id, _| found.contains_key(id));
         let rows: Vec<Value> = pages(found)
@@ -978,6 +978,7 @@ pub fn publish_pages(found: &BTreeMap<String, Found>) -> bool {
                     "icon": page.icon,
                     "count": s.page_counts.get(id),
                     "listed": page.sidebar == SidebarListing::Listed,
+                    "shown": shown == Some(id),
                 })
             })
             .collect();

@@ -42,7 +42,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "space.close",
         &[opt("id"), opt("confirmed")],
-        "Close a space and end its terminals (asks first unless confirmed).",
+        "Close a space and end its terminals (asks first unless confirmed, or when it has no tab).",
     ),
     cmd(
         "space.rename",
@@ -53,14 +53,18 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "page.open",
         &[req("name"), opt("mod"), opt("props"), opt("title")],
-        "Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: the pane of this computer that already shows it, else a new tab in the selected space of this computer. With no space of this computer, make one for the home folder. `props` go to the mod, and `title` names the tab (default: the page's name). A page that is open takes both when its props differ, and keeps what it shows without `props`. Answers {space, tab, pane}.",
+        "Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: it takes the place of the shown tab until a space, tab, agent or another page is selected. A page is in no space, and it neither closes nor splits. `props` go to the mod, and `title` names the page (default: its `name`). A page that was open before takes both when its props differ, and keeps what it shows without `props`. Answers {tab, pane}.",
     ),
     cmd(
         "tab.new",
         &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
         "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",
     ),
-    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
+    cmd(
+        "tab.close",
+        &[opt("id"), opt("confirmed")],
+        "Close a tab and end its terminals, without asking. Its space stays, also without a tab. `confirmed` changes nothing, and is accepted for scripts that passed it.",
+    ),
     cmd(
         "tab.rename",
         &[opt("id"), opt("name")],

@@ -206,6 +206,8 @@ export interface PageInfo {
   /** Whether the sidebar and the search list the page: false for one with `"sidebar": "unlisted"`, which only
    *  `page.open` shows. */
   listed: boolean;
+  /** Whether the window shows the page now, in place of a space's tab. */
+  shown: boolean;
 }
 
 /** The pages mods add, by their `order`, then name, then mod. Live. */
@@ -695,7 +697,8 @@ export interface HarnessUsage {
   /** The running cooldowns, in which egregore starts no agent. `model` is null when the whole harness cools down. */
   cooldowns: { model: string | null; until: number }[];
   /** The output tokens of each role in the last 7 days: first the configured roles that wrote none, then the rest, the
-   *  most first. `archon` names the archon when `role` is "archon". */
+   *  most first. `role` is also "bespoke" and "outside", as in `MetricsTables`. `archon` names the archon when `role`
+   *  is "archon". */
   tokens: { role: string; archon: string | null; output: number }[];
 }
 
@@ -911,8 +914,8 @@ export interface MetricsTables {
     /** The name of the skill, such as "mending". */
     skill: string | null;
     /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
-     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
-     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
+     *  "archon:<name>", else "bespoke" for another session of egregore, and "outside" for one that the log does not record as
+     *  egregore's. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -930,8 +933,8 @@ export interface MetricsTables {
     /** The harness's own name for the model. */
     model: string;
     /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
-     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
-     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
+     *  "archon:<name>", else "bespoke" for another session of egregore, and "outside" for one that the log does not record as
+     *  egregore's. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -955,8 +958,8 @@ export interface MetricsTables {
     /** The calendar day on which they started. */
     day: string;
     /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
-     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
-     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
+     *  "archon:<name>", else "bespoke" for another session of egregore, and "outside" for one that the log does not record as
+     *  egregore's. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
@@ -974,8 +977,8 @@ export interface MetricsTables {
     /** The harness's own name for the tool, such as "Bash". */
     tool: string | null;
     /** "spec", "implementation", "reviewer", "ci-repair", "conflict-repair", "comment-handover", "aeon", or
-     *  "archon:<name>", else "bespoke" for another session of egregore, "outside" for one that egregore did not start,
-     *  and "other" when that is unknown. A subagent counts for the agent that started it. */
+     *  "archon:<name>", else "bespoke" for another session of egregore, and "outside" for one that the log does not record as
+     *  egregore's. A subagent counts for the agent that started it. */
     agent: string;
     /** "claude", "antigravity", or "pi". */
     harness: string;
