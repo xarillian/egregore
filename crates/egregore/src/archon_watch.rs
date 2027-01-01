@@ -69,6 +69,17 @@ pub(crate) fn ask(requests: &Sender<ArchonRequest>, request: ArchonRequest) -> R
     requests.send(request).map_err(|_closed| Error::Config("the daemon is ending".to_owned()))
 }
 
+fn apply_request(
+    request: ArchonRequest,
+    woken_at: &mut Option<Instant>,
+    opening: &mut Vec<(String, Sender<Result<String>>)>,
+) {
+    match request {
+        ArchonRequest::Wake => *woken_at = None,
+        ArchonRequest::OpenTerminal { archon, reply } => opening.push((archon, reply)),
+    }
+}
+
 /// The archons and what they run on. Its connections to the database are its own.
 pub(crate) struct ArchonWatch<'a> {
     pub(crate) runner: PersistentRunner,
@@ -89,8 +100,13 @@ impl ArchonWatch<'_> {
         let mut opening = Vec::new();
         while !shutdown.requested() {
             match self.requests.recv_timeout(SETTLE_EVERY) {
-                Ok(ArchonRequest::Wake) => woken_at = None,
-                Ok(ArchonRequest::OpenTerminal { archon, reply }) => opening.push((archon, reply)),
+                Ok(request) => {
+                    apply_request(request, &mut woken_at, &mut opening);
+                    // Drain queued requests together so burst wakes coalesce and do not delay opening a terminal.
+                    while let Ok(more) = self.requests.try_recv() {
+                        apply_request(more, &mut woken_at, &mut opening);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => shutdown.sleep(SETTLE_EVERY),
             }
