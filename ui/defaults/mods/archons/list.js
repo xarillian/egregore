@@ -49,7 +49,7 @@ export class List {
     const { project, text, error } = this.adding;
     return v_flex().w_full().px(14).pb(12).gap(6)
       .child(controls.text("archon-name", { value: text, placeholder: "Name", adds: true, commit: () => this.add() }, el => el.w_full()))
-      .child(controls.select("archon-place", places, project, picked => { this.adding.project = picked; }, { width: LIST_WIDTH - 28, label: "Where" }))
+      .child(controls.select("archon-place", places, project, picked => { this.adding.project = picked; }, { width: this.page.listWidth - 28, label: "Where" }))
       .when(error !== null, el => el.child(div().id("archon-refused").px(12).py(6).bg(t.raised).border_l_6().border_color(t.red).text_size(14).child(error ?? "")))
       .child(h_flex().gap(4).child(controls.choice("archon-add", "Add", true, () => this.add())).child(controls.button("archon-cancel", "Cancel", () => this.toggle())));
   }
@@ -84,7 +84,7 @@ export class List {
       const name = project === null ? "Global" : v.shortName(project);
       return placed.length ? [div().px(16).pt(16).pb(4).text_size(14).font_medium().text_color(t.muted).child(name), ...placed.map(archon => this.item(archon, read))] : [];
     };
-    return v_flex().id("archons-list").w(LIST_WIDTH).flex_none().h_full().py(14).border_r_1().border_color(t.border).overflow_y_scroll()
+    return v_flex().id("archons-list").w(this.page.listWidth).flex_none().h_full().py(14).border_r_1().border_color(t.border).overflow_y_scroll()
       .child(h_flex().w_full().items_center().pl(16).pr(10).pb(10).child(div().flex_1().text_size(18).font_semibold().child("Archons"))
         .child(controls.press("archon-new", () => this.toggle(), { title: "Add an archon" }).p(5).hover(s => s.bg(t.hover)).child(icon("plus"))))
       .children(this.adding ? [this.form()] : [])

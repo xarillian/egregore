@@ -7,6 +7,7 @@ import { Charts, marksOf } from "./charts.js";
 import { colorsOn } from "./colors.js";
 import { Controls } from "./controls.js";
 import { Dashboards, MOD, newChart } from "./dashboards.js";
+import { Divider } from "./divider.js";
 import { EDITOR_SHARE, EDITOR_WIDTH, Editor } from "./editor.js";
 import { dayLabel, word } from "./labels.js";
 import { Queries, reasonOf } from "./queries.js";
@@ -46,6 +47,8 @@ export default class Metrics extends View {
     this.unread = null;
     this.width = 1280;
     this.height = 800;
+    this.editorDivider = new Divider("editor", "right", { least: 280, rest: 420 });
+    this.lowEditorDivider = new Divider("low-editor", "bottom", { rest: 240 });
     // Where the page starts in the window, once a press has told it.
     this.left = null;
     this.t = theme();
@@ -396,11 +399,16 @@ export default class Metrics extends View {
     return 2 * half < least ? { left: 0, width: this.width } : { left: at - half, width: 2 * half };
   }
 
+  // The width of the editor beside the charts, or its height below them.
+  get editorLength() {
+    return this.isNarrow ? this.lowEditorDivider.size(EDITOR_SHARE * this.height, this.height) : this.editorDivider.size(EDITOR_WIDTH, this.width);
+  }
+
   // Keeps the window's own undo bar over the charts, and above the bar of this page.
   clearFloats() {
     const isOpen = this.editor !== null;
-    const right = isOpen && !this.isNarrow ? EDITOR_WIDTH : 0;
-    const bottom = Math.max(isOpen && this.isNarrow ? EDITOR_SHARE * this.height : 0, this.undoBar.clearance);
+    const right = isOpen && !this.isNarrow ? this.editorLength : 0;
+    const bottom = Math.max(isOpen && this.isNarrow ? this.editorLength : 0, this.undoBar.clearance);
     const next = JSON.stringify([right, bottom]);
     if (next === this.cleared) return;
     this.cleared = next;
@@ -540,6 +548,9 @@ export default class Metrics extends View {
     const charts = v_flex().relative().flex_1().min_w(0).min_h(0).h_full()
       .child(v_flex().id("metrics-charts").size_full().overflow_y_scroll().track_scroll(this.scroll).px(20).pt(4).pb(60).children(this.main()));
     const isBeside = !this.isNarrow;
+    const divider = isBeside ? this.editorDivider : this.lowEditorDivider;
+    // A drag of the divider only draws again.
+    this.clearFloats();
     return v_flex().id("metrics").relative().size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
       // The window moves the focus at the press of Tab and does not pass it on, so only its release comes here.
       .on_key_up((event, cx) => { if (event.key === "tab") this.setByKeyboard(true, cx); })
@@ -549,7 +560,8 @@ export default class Metrics extends View {
       })
       .on_size_change((size, cx) => this.resize(size, cx))
       .child(this.header())
-      .child((isBeside ? h_flex() : v_flex()).flex_1().min_h(0).w_full().items_stretch().child(charts).children(editor ? [editor.draw({ isBeside })] : []))
+      .child((isBeside ? h_flex() : v_flex()).flex_1().min_h(0).w_full().relative().items_stretch().child(charts)
+        .children(editor ? [editor.draw({ isBeside, length: this.editorLength }), divider.draw()] : []))
       .children(this.undoBar.draw(cx));
   }
 }

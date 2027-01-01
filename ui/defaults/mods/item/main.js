@@ -5,6 +5,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { inbox, setFloatClearance, Terminal, thread, workForOperator, workItem } from "egregore";
 import { checking, nextCommand, props, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
+import { Divider } from "./divider.js";
 import { issueActs } from "./acts.js";
 import { conditionList, conditionMark, markOf, stepBar } from "./drawing.js";
 import { historyOf } from "./history.js";
@@ -42,6 +43,8 @@ class IssuePage extends AnsweringPage {
     this.width = 0;
     this.height = 0;
     this.barHeight = 0;
+    this.historyDivider = new Divider("history", "right", { rest: 420 });
+    this.sectionDivider = new Divider("section", "top", { rest: 60 });
     this.work = null;
     this.menu = new Menu(cx, () => this.handle.focus());
     if (checking()) return;
@@ -144,7 +147,7 @@ class IssuePage extends AnsweringPage {
   }
 
   get historyWidth() {
-    return Math.max(300, Math.round(this.width / 2.7));
+    return this.historyDivider.size(Math.max(300, Math.round(this.width / 2.7)), this.width);
   }
 
   get barPadding() {
@@ -267,13 +270,15 @@ class IssuePage extends AnsweringPage {
   }
 
   section(t) {
-    const height = this.height * NARROW_SECTION;
-    return v_flex().min_w(0)
+    const height = this.sectionDivider.size(this.height * NARROW_SECTION, this.height);
+    return v_flex().relative().min_w(0)
       .when(!this.narrow, (el) => el.flex_1().h_full())
       .when(this.narrow, (el) => (this.shown === "session" ? el.h(height) : el.min_h(height)).w_full().flex_none())
       .child(this.head(t))
       .child(this.view(t))
-      .children(this.bar(t));
+      .children(this.bar(t))
+      // Only a session has the height that the divider gives. The other views are as high as what they say.
+      .when(this.narrow && this.shown === "session", (el) => el.child(this.sectionDivider.draw()));
   }
 
   entry(t, { who, sentence, at }) {
@@ -300,10 +305,11 @@ class IssuePage extends AnsweringPage {
   }
 
   columns(t) {
-    return h_flex().w_full().flex_1().min_h(0).items_stretch()
+    return h_flex().relative().w_full().flex_1().min_h(0).items_stretch()
       .child(this.section(t))
       .child(div().flex_none().w(this.historyWidth).h_full().border_l(1).border_color(t.border)
-        .child(v_flex().id("item-history").size_full().overflow_y_scrollbar().mode("hover").child(this.history(t))));
+        .child(v_flex().id("item-history").size_full().overflow_y_scrollbar().mode("hover").child(this.history(t))))
+      .child(this.historyDivider.draw());
   }
 
   column(t) {

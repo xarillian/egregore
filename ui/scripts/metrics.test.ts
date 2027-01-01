@@ -372,6 +372,9 @@ mock.module("egregore", () => ({
 }));
 (globalThis as any).localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value) };
 (globalThis as any).window = { paint_path: element };
+// The build copies this file into the folder of the mod.
+const divider = await import("../defaults/mods/inbox/divider.js");
+mock.module("../defaults/mods/metrics/divider.js", () => divider);
 const { default: Metrics } = await import("../defaults/mods/metrics/main.js");
 const { Dashboards, fileName, parse } = await import("../defaults/mods/metrics/dashboards.js");
 const { Queries } = await import("../defaults/mods/metrics/queries.js");

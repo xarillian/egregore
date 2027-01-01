@@ -4,6 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { home } from "herdr";
 import { Activity } from "./activity.js";
 import { mono } from "./controls.js";
+import { Divider } from "./divider.js";
 import { Header } from "./header.js";
 import { LIST_WIDTH, List } from "./list.js";
 import { SettingsPage } from "./page.js";
@@ -25,6 +26,8 @@ export default class Archons extends SettingsPage {
     // The full name of the archon that the page shows, and which of its pages.
     this.at = AEON;
     this.part = PARTS[0][0];
+    this.listDivider = new Divider("list", "left", { rest: 420 });
+    this.activityDivider = new Divider("activity", "right", { rest: 320 });
     this.list = new List(this);
     this.header = new Header(this);
     this.activity = new Activity(this);
@@ -123,18 +126,22 @@ export default class Archons extends SettingsPage {
     const settings = v_flex().flex_1().min_w(0).max_w(860).children(this.settings(archon));
     if (this.width <= STACKED) return [...head, v_flex().w_full().gap(20).child(div().w_full().max_w(860).child(this.activity.draw(archon))).child(settings)];
     const isNarrow = this.width <= NARROW;
-    return [...head, h_flex().w_full().items_start().gap(isNarrow ? 32 : 44).child(settings).child(div().w(isNarrow ? 250 : 290).flex_none().child(this.activity.draw(archon)))];
+    const activityWidth = this.activityDivider.size(isNarrow ? 250 : 290, this.mainWidth);
+    return [...head, h_flex().relative().w_full().items_start().justify_between().gap(isNarrow ? 32 : 44).child(settings)
+      .child(div().w(activityWidth).flex_none().child(this.activity.draw(archon))).child(this.activityDivider.draw())];
   }
 
   render() {
     this.beginDraw();
     this.followOpen();
+    this.listWidth = this.listDivider.size(LIST_WIDTH, this.width);
+    this.mainWidth = this.width - this.listWidth - 64;
     // The archon is settled before the list marks it.
     const detail = this.detail();
-    this.mainWidth = this.width - LIST_WIDTH - 64;
     return this.frame("archons")
-      .child(h_flex().flex_1().min_h(0).w_full().items_start().children(this.v.live.length ? [this.list.draw()] : [])
-        .child(v_flex().id("archons-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(detail)))
+      .child(h_flex().relative().flex_1().min_h(0).w_full().items_start().children(this.v.live.length ? [this.list.draw()] : [])
+        .child(v_flex().id("archons-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(detail))
+        .children(this.v.live.length ? [this.listDivider.draw()] : []))
       .child(this.savebar.draw());
   }
 }

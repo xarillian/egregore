@@ -10,6 +10,7 @@ import {
 } from "egregore";
 import { checking, focused, nextCommand, panes, props, shared, theme, window } from "herdr";
 import { AnsweringPage, LISTED_WITHIN, minuteOf, zoomed } from "./answering.js";
+import { Divider } from "./divider.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, answersOf, itemPage, workBar } from "./item.js";
@@ -94,6 +95,9 @@ class InboxPage extends AnsweringPage {
     this.bars = new Map();
     this.mergedCount = MERGED_ROWS;
     this.width = 0;
+    this.height = 0;
+    this.listDivider = new Divider("list", "right", { rest: 420 });
+    this.lowListDivider = new Divider("low-list", "bottom", { least: 90 });
     // The last notch or gesture: when it went on, and whether the item under the pointer stood at an end before it.
     this.gesture = { last: 0, atTop: false, atEnd: false };
     if (checking()) return;
@@ -584,7 +588,7 @@ class InboxPage extends AnsweringPage {
 
   clearFloats() {
     const barHeight = this.bars.get(this.destination) ?? ONE_ROW_BAR;
-    const list = this.narrow ? { right: 0, bottom: LIST_HEIGHT } : { right: this.listWidth, bottom: 0 };
+    const list = this.narrow ? { right: 0, bottom: this.listHeight } : { right: this.listWidth, bottom: 0 };
     setFloatClearance({ right: list.right, bottom: list.bottom + barHeight - EXTRA_FLOAT_GAP });
   }
 
@@ -602,7 +606,11 @@ class InboxPage extends AnsweringPage {
   }
 
   get listWidth() {
-    return Math.max(300, Math.round(this.width / 2.7));
+    return this.listDivider.size(Math.max(300, Math.round(this.width / 2.7)), this.width);
+  }
+
+  get listHeight() {
+    return this.lowListDivider.size(LIST_HEIGHT, this.height);
   }
 
   get feedWidth() {
@@ -653,7 +661,7 @@ class InboxPage extends AnsweringPage {
   list(t) {
     const list = div().id("inbox-list").flex_none().min_h(0);
     return (this.narrow
-      ? list.w_full().h(LIST_HEIGHT).border_t(2).border_color(t.solid)
+      ? list.w_full().h(this.listHeight).border_t(2).border_color(t.solid)
       : list.w(this.listWidth).h_full().border_l(1).border_color(t.border))
       .child(v_flex().id("inbox-rows").size_full().overflow_y_scrollbar().mode("hover").track_scroll(this.listScroll)
         .children(listRows(t, this.items, this)).children(reminderSection(t, this.reminded, this)));
@@ -669,15 +677,18 @@ class InboxPage extends AnsweringPage {
     this.followDraw(cx);
     const t = theme();
     const body = this.narrow ? v_flex() : h_flex().items_stretch();
+    const divider = this.narrow ? this.lowListDivider : this.listDivider;
     return v_flex().id("inbox").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
       .track_focus(this.handle)
       .on_key_down((event, cx) => this.key(event, cx))
-      .on_size_change(({ width }, cx) => {
+      .on_size_change(({ width, height }, cx) => {
         this.width = zoomed(width);
+        this.height = zoomed(height);
         cx.notify();
       })
       .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "inbox-error")))
-      .when(this.ready, (el) => el.child(body.w_full().flex_1().min_h(0).child(this.feed(t)).child(this.list(t))));
+      .when(this.ready, (el) => el.child(body.relative().w_full().flex_1().min_h(0)
+        .child(this.feed(t)).child(this.list(t)).child(divider.draw())));
   }
 }
 
