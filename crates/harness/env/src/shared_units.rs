@@ -75,7 +75,7 @@ pub fn take_units(worktree: &Path, shared_target: &Path, limit: Duration) -> Res
 /// Returns [`Error::Git`], [`Error::Config`], or [`Error::Io`] if a lockfile cannot be read or a copy fails. The
 /// store never holds part of a unit.
 pub fn store_units(worktree: &Path, shared_target: &Path) -> Result<()> {
-    remove_if_present(&shared_target.join(EXPIRED_STORE))?;
+    remove_expired_stores(shared_target)?;
     for workspace in cargo_workspaces(worktree)? {
         let store = workspace.store_in(shared_target);
         for profile in profiles_with(&workspace.target(), FINGERPRINTS)? {
@@ -343,8 +343,9 @@ fn read_text(file: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Returns whether a file that the build script asked Cargo to watch changed after the run in `build`. The copy gets a
-/// later time, which would hide the change from Cargo.
+/// Returns whether an absolute path that the build script asked Cargo to watch changed after the run in `build`.
+/// Relative paths (such as `build.rs` inside a registry crate) belong to the crate's manifest directory, not the
+/// daemon's working directory, so they are skipped. The copy gets a later time, which would hide a change from Cargo.
 fn is_outdated(build: &Path) -> Result<bool> {
     let output = build.join("output");
     let Some(printed) = read_text(&output)? else {
@@ -353,7 +354,8 @@ fn is_outdated(build: &Path) -> Result<bool> {
     let ran = fs::metadata(&output)?.modified()?;
     let watched = printed.lines().filter_map(|line| {
         let instruction = line.strip_prefix("cargo::").or_else(|| line.strip_prefix("cargo:"))?;
-        instruction.strip_prefix("rerun-if-changed=")
+        let path = instruction.strip_prefix("rerun-if-changed=")?;
+        Path::new(path).is_absolute().then_some(path)
     });
     let mut changed = watched.filter_map(|path| fs::metadata(path).and_then(|file| file.modified()).ok());
     Ok(changed.any(|changed| changed > ran))
@@ -426,13 +428,38 @@ fn start_store(shared_target: &Path) -> Result<()> {
 }
 
 /// Takes a store older than [`STORE_LIFETIME`] out of use. Deleting it can take longer than an agent's start may.
+/// Falls back to a unique target name if an uncollected expired store is still present, and ignores `NotFound` when a
+/// concurrent launch already moved it.
 fn expire_store(shared_target: &Path) -> Result<()> {
     let store = shared_target.join(STORE);
     let Ok(started) = fs::metadata(store.join(STARTED)) else {
         return Ok(());
     };
-    if started.modified()?.elapsed().is_ok_and(|age| age > STORE_LIFETIME) {
-        fs::rename(&store, shared_target.join(EXPIRED_STORE))?;
+    if !started.modified()?.elapsed().is_ok_and(|age| age > STORE_LIFETIME) {
+        return Ok(());
+    }
+    let primary = shared_target.join(EXPIRED_STORE);
+    match fs::rename(&store, &primary) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) if matches!(err.kind(), ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty) => {
+            let fallback = shared_target.join(format!("{EXPIRED_STORE}.{:x}", RandomState::new().hash_one(&store)));
+            match fs::rename(&store, &fallback) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            }
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Removes every expired store directory in `shared_target`.
+fn remove_expired_stores(shared_target: &Path) -> Result<()> {
+    for name in names_in(shared_target)? {
+        if name == EXPIRED_STORE || name.starts_with(&format!("{EXPIRED_STORE}.")) {
+            remove_if_present(&shared_target.join(name))?;
+        }
     }
     Ok(())
 }
@@ -471,10 +498,71 @@ fn copy_tree(from: &Path, to: &Path, modified: Option<SystemTime>) -> io::Result
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
 
     use proptest::prelude::*;
 
-    use super::shareable_packages;
+    use super::{
+        EXPIRED_STORE, STARTED, STORE, STORE_LIFETIME, expire_store, is_outdated, remove_expired_stores,
+        shareable_packages,
+    };
+
+    #[test]
+    fn relative_rerun_if_changed_paths_do_not_mark_a_cached_build_unit_outdated() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-shared-units-outdated-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let build = dir.join("build");
+        let watched = dir.join("watched.txt");
+        fs::create_dir_all(&build).expect("build dir");
+        let output = build.join("output");
+        fs::write(&watched, "v1").expect("watched");
+        // Point a relative path at Cargo.toml (which exists in cwd and is newer than `ancient`) and an absolute path at `watched`.
+        fs::write(
+            &output,
+            format!("cargo:rerun-if-changed=Cargo.toml\ncargo::rerun-if-changed={}\n", watched.display()),
+        )
+        .expect("output");
+        let ancient = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        File::options().write(true).open(&output).expect("open output").set_modified(ancient).expect("set mtime");
+        File::options().write(true).open(&watched).expect("open watched").set_modified(ancient).expect("set mtime");
+
+        // Execute
+        let before = is_outdated(&build).expect("before");
+        fs::write(&watched, "v2").expect("update watched");
+        let after = is_outdated(&build).expect("after");
+
+        // Assert
+        assert!(!before);
+        assert!(after);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn expiring_a_store_succeeds_when_an_earlier_expired_store_is_still_present() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-shared-units-expire-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let store = dir.join(STORE);
+        fs::create_dir_all(&store).expect("store");
+        fs::create_dir_all(dir.join(EXPIRED_STORE)).expect("prior expired");
+        fs::write(dir.join(EXPIRED_STORE).join("leftover"), "old").expect("leftover");
+        let marker = store.join(STARTED);
+        fs::write(&marker, "").expect("started");
+        let old = SystemTime::now() - STORE_LIFETIME - Duration::from_secs(60);
+        File::options().write(true).open(&marker).expect("open marker").set_modified(old).expect("age marker");
+
+        // Execute
+        expire_store(&dir).expect("expire");
+        remove_expired_stores(&dir).expect("remove");
+
+        // Assert
+        assert!(!store.exists());
+        assert!(!dir.join(EXPIRED_STORE).exists());
+        assert_eq!(fs::read_dir(&dir).expect("dir").count(), 0);
+        drop(fs::remove_dir_all(&dir));
+    }
 
     /// Returns whether package `from` is a path package or reaches one through `edges`.
     fn reaches_a_path_package(from: usize, is_path: &[bool], edges: &[(usize, usize)]) -> bool {
