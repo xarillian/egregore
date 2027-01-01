@@ -570,6 +570,30 @@ fn an_archon_whose_prompt_changed_gets_a_new_terminal_that_resumes_its_session()
 }
 
 #[test]
+fn a_restarted_archon_terminal_does_not_re_charge_the_previous_terminals_session_cost() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    let prompt = herdr.dir.path.join("herald.md");
+    fs::write(&prompt, "Tidy.").expect("prompt");
+    herdr.config = machine_config(&format!("[archons.herald]\nprompt_file = \"{}\"\n", prompt.display()));
+    herdr.wake("herald", "first errand", NOW);
+    herdr.report_session("herald", "s1", "");
+    herdr.runtime_state.report_session_cost("herald", 500).expect("cost");
+    herdr.end_turn("herald", 1, NOW + 30);
+    herdr.settle(NOW + 40);
+    herdr.take_start("herald");
+
+    // Execute
+    fs::write(&prompt, "Write.").expect("prompt");
+    herdr.wake("herald", "second errand", NOW + 100);
+    herdr.end_turn("herald", 1, NOW + 130);
+    herdr.settle(NOW + 140);
+
+    // Assert
+    assert_eq!(herdr.batch("herald").cost_microusd, 0);
+}
+
+#[test]
 fn a_turn_fails_and_its_terminal_closes_after_twice_the_stall_time_unless_the_operator_types_there() {
     for (typed, turns, is_settled) in [("", 0, true), ("", 1, true), ("look at", 0, false)] {
         // Setup
