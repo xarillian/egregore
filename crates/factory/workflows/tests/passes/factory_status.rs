@@ -66,6 +66,25 @@ fn status_calls_an_issue_stalled_only_when_egregore_started_an_agent_on_it_that_
 }
 
 #[test]
+fn status_does_not_call_an_issue_waiting_on_spec_review_stalled_after_its_spec_agent_ends() -> TestResult {
+    // Setup
+    let (factory, agent) = crate::spec_stage::submitted_under("", "[spec]\nenabled = true\napproval = \"operator\"\n")?;
+    factory.herdr.close(&agent);
+
+    // Execute
+    let status = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, 1_060)?;
+    let lines = status.lines();
+
+    // Assert
+    assert_eq!(section(&lines, "acme/app", "Stalled"), ["  Stalled: none"]);
+    assert_eq!(
+        section(&lines, "acme/app", "In progress"),
+        ["    #42 Load the manifest: spec review; waits on the operator: its spec waits for the operator's verdict"]
+    );
+    Ok(())
+}
+
+#[test]
 fn status_says_that_a_due_issue_waits_for_the_operator_to_resume_a_paused_daemon() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

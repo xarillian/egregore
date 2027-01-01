@@ -214,7 +214,7 @@ fn project_status(
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
         in_progress,
-        stalled: stalled_issues(project, &agents, view, deps)?,
+        stalled: stalled_issues(project, &agents, states, view, deps)?,
         not_in_progress,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
@@ -428,11 +428,15 @@ fn undispatched_issues(
     let is_added = |issue: &IssueId| view.chosen(&project.repo, issue).is_some_and(ChosenIssue::is_in_queue);
     let (added, asked): (BTreeSet<IssueId>, BTreeSet<IssueId>) =
         undispatched.iter().map(|issue| issue.issue_id.clone()).partition(is_added);
-    let passing = deps.check(
-        Some(&project.repo),
-        "check claimed issues against queue",
-        handle.tracker.issues_passing_filter(&asked),
-    )?;
+    let passing = if asked.is_empty() {
+        BTreeSet::new()
+    } else {
+        deps.check(
+            Some(&project.repo),
+            "check claimed issues against queue",
+            handle.tracker.issues_passing_filter(&asked),
+        )?
+    };
     let outside_filter = asked.difference(&passing).cloned().collect();
     let passes = |issue: &&QueuedIssue| added.contains(&issue.issue_id) || passing.contains(&issue.issue_id);
     Ok(UndispatchedIssues { passing: undispatched.into_iter().filter(passes).cloned().collect(), outside_filter })
@@ -441,6 +445,7 @@ fn undispatched_issues(
 fn stalled_issues(
     project: &ProjectWorld,
     agents: &[&TerminalInfo],
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
     view: &WorldView<'_>,
     deps: &DaemonDeps<'_>,
 ) -> Result<Vec<StalledIssue>> {
@@ -452,6 +457,16 @@ fn stalled_issues(
     for issue in issues.iter().filter(|issue| issue.stage.is_claimed() && view.is_dispatched(project, issue)) {
         let issue_key = issue.issue_id.to_string();
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
+            continue;
+        }
+        // Issues waiting on spec review, CI, review triage, or an operator pause do not expect a live agent.
+        let lacks_agent = states.get(&(project.repo.clone(), issue.issue_id.clone())).is_some_and(|state| {
+            state
+                .conditions
+                .iter()
+                .any(|condition| matches!(condition, Condition::NoAgent { .. } | Condition::StalledWithOperator { .. }))
+        });
+        if !lacks_agent {
             continue;
         }
         let expected_branch = issue.branch();
