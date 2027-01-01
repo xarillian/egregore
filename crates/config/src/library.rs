@@ -130,9 +130,24 @@ fn description(file: &Path) -> String {
         description: String,
     }
     let text = fs::read_to_string(file).unwrap_or_else(|_| String::new());
-    let front_matter = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")).map(|(matter, _)| matter);
-    let parsed = front_matter.and_then(|matter| serde_yaml_ng::from_str(matter).ok());
-    parsed.map_or_else(String::new, |matter: FrontMatter| matter.description.trim().to_owned())
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return String::new();
+    }
+    let mut matter = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        matter.push(line);
+    }
+    if !closed {
+        return String::new();
+    }
+    let parsed = serde_yaml_ng::from_str::<FrontMatter>(&matter.join("\n")).ok();
+    parsed.map_or_else(String::new, |front| front.description.trim().to_owned())
 }
 
 #[cfg(test)]
