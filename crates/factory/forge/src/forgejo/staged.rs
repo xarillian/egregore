@@ -15,6 +15,8 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
 
+use egregore_factory_rules::triage::issue_rules::IssueType;
+
 use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
 use crate::offered_issue::{OfferedIssue, choices, issue_count};
@@ -72,9 +74,9 @@ impl IssueTracker for StagedForgejoTracker {
             title: raw.title,
             body: raw.body,
             readiness_state,
+            // Forgejo has no issue type field, so a label holds the type.
+            issue_type: IssueType::from_labels(&labels),
             labels,
-            // Forgejo has no issue type field, and Egregore uses no label for one.
-            issue_type: None,
             comments: self.inner.issue_comments(number)?,
             open_blockers: self.inner.open_blockers(number)?,
         })
@@ -271,7 +273,7 @@ impl IssueTracker for StagedForgejoTracker {
             Vec::new()
         } else {
             let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-            self.inner.label_ids(&names)?
+            self.inner.label_ids_creating(&names)?
         };
         let path = format!("{}/issues", self.inner.encoded_repo());
         let payload = serde_json::json!({
@@ -315,6 +317,7 @@ impl StagedForgejoTracker {
         if let Some(priority) = self.inner.labels.priority(draft.priority) {
             labels.push(priority.to_owned());
         }
+        labels.extend(draft.issue_type.iter().map(|issue_type| issue_type.as_str().to_owned()));
         labels
     }
 }
@@ -337,7 +340,7 @@ fn queued_issue(
         stage,
         title: issue.title,
         priority: names.from_labels(labels.iter().map(String::as_str)),
-        issue_type: None,
+        issue_type: IssueType::from_labels(&labels),
         labels,
         created_at: issue.created_at,
         branch_hint: None,

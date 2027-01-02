@@ -1,4 +1,5 @@
-use egregore_factory_rules::ports::{HeadCi, Mergeability};
+use egregore_factory_rules::ports::{HeadCi, IssueId, IssueTracker as _, Mergeability, RepoId};
+use egregore_test_support::http::{MockHttpServer, MockResponse};
 
 use super::GitLabOpenMr;
 
@@ -512,4 +513,37 @@ fn a_new_stage_takes_off_only_the_labels_of_the_other_stages_that_the_issue_has(
     let [removed, added] =
         [["egregore:triage"], ["egregore:under-specified"]].map(|names| names.map(String::from).to_vec());
     assert_eq!(change, IssueTransition::Labels { removed, added });
+}
+
+fn gitlab(server: &MockHttpServer) -> super::GitLabAdapter {
+    super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok")
+}
+
+#[test]
+fn an_issues_comments_are_read_oldest_first_across_pages() {
+    // Setup
+    let note = |id: usize| {
+        serde_json::json!({
+            "id": id, "body": format!("note {id}"), "created_at": "2026-12-13T01:00:00Z", "system": false,
+            "author": { "username": "alice", "bot": false }
+        })
+    };
+    let page = move |ids: std::ops::Range<usize>| serde_json::Value::from_iter(ids.map(note)).to_string();
+    let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+        "/projects/acme%2Fapp/issues/5" => MockResponse::json(
+            200,
+            r#"{"iid":5,"title":"Five","description":null,"labels":[],"issue_type":null,"created_at":"2026-12-13T01:00:00Z"}"#,
+        ),
+        "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=1" => MockResponse::json(200, page(0..100)),
+        "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=2" => MockResponse::json(200, page(100..101)),
+        _ => MockResponse::json(200, "[]"),
+    })
+    .expect("gitlab");
+
+    // Execute
+    let issue = gitlab(&server).get_issue(&IssueId::GitLab(5)).expect("issue");
+
+    // Assert
+    assert_eq!(issue.comments.len(), 101);
+    assert_eq!(issue.comments.last().map(|comment| comment.body.as_str()), Some("note 100"));
 }

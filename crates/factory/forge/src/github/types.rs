@@ -22,6 +22,8 @@ pub(super) const CANCELLED: &str = "cancelled";
 /// Part of the annotation GitHub puts on a job that it cancelled for running past its `timeout-minutes`.
 const TIMEOUT_ANNOTATION: &str = "exceeded the maximum execution time";
 
+use crate::http::PageInfo;
+
 /// Comment fields every kind of GitHub comment shares.
 pub(super) struct Posted {
     pub(super) id: u64,
@@ -758,6 +760,7 @@ pub(super) struct GraphQlIssueNumbersData {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Page<T> {
+    #[serde(default)]
     pub(super) page_info: PageInfo,
     pub(super) nodes: Vec<T>,
 }
@@ -765,13 +768,6 @@ pub(super) struct Page<T> {
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlIssueNumber {
     pub(super) number: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PageInfo {
-    pub(super) has_next_page: bool,
-    pub(super) end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

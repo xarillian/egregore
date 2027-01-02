@@ -109,8 +109,8 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
-        let path = format!("{}/pulls/{number}/reviews?per_page=100", self.repo_path());
-        let raw: Vec<RestPrReview> = self.rest_get(&path)?;
+        let path = format!("{}/pulls/{number}/reviews", self.repo_path());
+        let raw: Vec<RestPrReview> = self.rest_pages(&path)?;
         Ok(raw.into_iter().map(|r| PrReview { author: r.user.login, state: r.state, commit_id: r.commit_id }).collect())
     }
 
@@ -122,8 +122,8 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
-        let path = format!("{}/issues/{number}/events?per_page=100", self.repo_path());
-        let raw: Vec<RestIssueEvent> = self.rest_get(&path)?;
+        let path = format!("{}/issues/{number}/events", self.repo_path());
+        let raw: Vec<RestIssueEvent> = self.rest_pages(&path)?;
         Ok(raw
             .into_iter()
             .map(|e| IssueEvent {

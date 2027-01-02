@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::labels::LabelNames;
+use egregore_factory_rules::labels::{LabelNames, LabelSpec};
 use egregore_factory_rules::ports::{IssueId, RepoId, TrackedIssue};
 use egregore_factory_rules::queue::QueueFilter;
 
@@ -202,6 +202,28 @@ impl ForgejoAdapter {
                     .ok_or_else(|| Error::Tracker(format!("Forgejo repository {} has no label `{name}`", self.repo)))
             })
             .collect()
+    }
+
+    /// Returns the IDs of `names`, first creating each label the repository lacks, as GitHub does for a new issue.
+    fn label_ids_creating(&self, names: &[&str]) -> Result<Vec<u64>> {
+        let existing: Vec<ForgejoLabel> = self.rest_pages(&format!("{}/labels", self.encoded_repo()))?;
+        names
+            .iter()
+            .map(|name| match existing.iter().find(|label| label.name == **name) {
+                Some(label) => Ok(label.id),
+                None => self.post_label(&LabelSpec::plain(name)).map(|label| label.id),
+            })
+            .collect()
+    }
+
+    fn post_label(&self, spec: &LabelSpec) -> Result<ForgejoLabel> {
+        let path = format!("{}/labels", self.encoded_repo());
+        let payload = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        self.rest_post(&path, &payload)
     }
 
     fn add_labels(&self, number: u64, names: &[&str]) -> Result<()> {

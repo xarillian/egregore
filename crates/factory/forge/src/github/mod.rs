@@ -396,7 +396,7 @@ impl GitHubAdapter {
         loop {
             let page = page_of(self.graphql(query, &variables)?)?;
             nodes.extend(page.nodes);
-            match page.page_info.end_cursor.filter(|_| page.page_info.has_next_page) {
+            match page.page_info.next_cursor() {
                 Some(cursor) => variables["after"] = cursor.into(),
                 None => return Ok(nodes),
             }

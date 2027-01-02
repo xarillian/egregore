@@ -198,7 +198,7 @@ backend = "none"
             })
             .to_string(),
         ),
-        ("GET", "/projects/xarillian%2Fgl-app/issues/5/notes?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/projects/xarillian%2Fgl-app/issues/5/notes?sort=asc&per_page=100&page=1") => (200, "[]".to_owned()),
         ("GET", "/projects/xarillian%2Fgl-app/issues/5/links") => (200, "[]".to_owned()),
         ("PUT", "/projects/xarillian%2Fgl-app/issues/5") => (200, "{}".to_owned()),
         ("POST", "/projects/xarillian%2Fgl-app/merge_requests") => (
@@ -272,7 +272,7 @@ backend = "none"
 #[test]
 fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_head() {
     let gl_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 7,

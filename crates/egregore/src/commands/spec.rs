@@ -16,7 +16,7 @@ use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, StoredSpec,
+    AgentStage, HarnessLauncher as _, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, StoredSpec,
 };
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 use egregore_swarm_runtime::git::origin_url;
@@ -24,6 +24,7 @@ use egregore_swarm_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
+use crate::issue_command::IssueCheckout;
 use crate::issue_command::{IssueCommand, IssueRequest, command_log};
 use crate::rpc::agent_socket;
 use crate::wiring::{load_optional_daemon_config, manifest_defaults, now_epoch_secs, open_ledger, resolve_ledger_path};
@@ -120,10 +121,9 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
 
 fn show(args: &ShowArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
-    let origin = origin_url(&args.repo_path)?;
-    let repo = RepoId::from_remote_url(&origin)?;
-    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
-    let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
+    let checkout = IssueCheckout::read(&args.repo_path, &manifest_defaults(None)?)?;
+    let issue = checkout.parse_issue(&args.issue)?;
+    let repo = checkout.repo;
     let specs = DiviningSpecStore::open(&ledger_path)?;
     let spec = specs
         .latest_spec(&repo, &issue, args.episode)?

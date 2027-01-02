@@ -163,6 +163,69 @@ mod tests {
         }
     }
 
+    /// Takes each event only once `open` lets it.
+    struct GatedSink {
+        seen: StdRc<RefCell<Vec<u64>>>,
+        open: StdRc<tokio::sync::Semaphore>,
+    }
+
+    impl dc::thread_event_sink::Server for GatedSink {
+        async fn on_event(
+            self: Rc<Self>,
+            params: dc::thread_event_sink::OnEventParams,
+            _results: dc::thread_event_sink::OnEventResults,
+        ) -> capnp::Result<()> {
+            let event = read_event(params.get()?.get_event()?).map_err(|e| capnp::Error::failed(e.to_string()))?;
+            let _permit = self.open.acquire().await.map_err(|e| capnp::Error::failed(e.to_string()))?;
+            self.seen.borrow_mut().push(event.seq.value());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_that_falls_behind_still_gets_every_event_once() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let seen = StdRc::new(RefCell::new(Vec::new()));
+        let open = StdRc::new(tokio::sync::Semaphore::new(0));
+        let sink: dc::thread_event_sink::Client =
+            capnp_rpc::new_client(GatedSink { seen: StdRc::clone(&seen), open: StdRc::clone(&open) });
+        let reply = |thread: &ThreadId| egregore_divining_domain::NewReply {
+            id: None,
+            thread_id: thread.clone(),
+            parent_message_id: None,
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            body: "more".to_owned(),
+            created_at: 10_001,
+        };
+
+        // Execute
+        LocalSet::new()
+            .run_until(async {
+                let thread = handle.post_thread(sample_new_thread("general", "Busy")).await.expect("post").summary.id;
+                let subscription = thread_subscription_client(handle.clone(), ThreadScope::All);
+                let mut request = subscription.subscribe_since_request();
+                write_cursor(request.get().init_cursor(), Cursor::new(1));
+                request.get().set_sink(sink);
+                request.send().promise.await.expect("subscribe");
+                for _ in 0..300 {
+                    handle.add_reply(reply(&thread)).await.expect("reply");
+                }
+                open.add_permits(1);
+                let all_seen = async {
+                    while seen.borrow().len() < 300 {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                };
+                drop(tokio::time::timeout(std::time::Duration::from_secs(5), all_seen).await);
+            })
+            .await;
+
+        // Assert
+        assert_eq!(*seen.borrow(), (2..=301).collect::<Vec<u64>>());
+    }
+
     fn sample_new_thread(board: &str, title: &str) -> NewThread {
         NewThread {
             tags: Vec::new(),

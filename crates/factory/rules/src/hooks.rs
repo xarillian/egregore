@@ -293,13 +293,17 @@ fn heading_in(line: &str) -> Option<&str> {
 
 fn strip_code_spans_and_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_fence = false;
+    let mut open_fence: Option<&str> = None;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        let trimmed = line.trim();
+        if let Some(opening) = open_fence {
+            if closes_fence(trimmed, opening) {
+                open_fence = None;
+            }
             continue;
         }
-        if in_fence {
+        if let Some(opening) = opening_fence(without_list_markers(trimmed)) {
+            open_fence = Some(opening);
             continue;
         }
         let mut in_inline = false;

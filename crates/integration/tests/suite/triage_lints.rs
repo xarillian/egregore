@@ -87,8 +87,8 @@ impl ForgeAnswers {
         let path = request.path.strip_prefix("/repos/xarillian/egregore/").unwrap_or(&request.path);
         match (request.method.as_str(), path) {
             ("GET", "pulls/42") => (200, self.pull_request.clone()),
-            ("GET", "pulls/42/reviews?per_page=100") => (200, "[]".to_owned()),
-            ("GET", "issues/42/events?per_page=100") => (200, "[]".to_owned()),
+            ("GET", "pulls/42/reviews?per_page=100&page=1") => (200, "[]".to_owned()),
+            ("GET", "issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
             ("GET", runs) if runs.starts_with("actions/runs") => (200, self.ci_runs.clone()),
             ("GET", comments) if comments.starts_with("issues/42/comments") => (200, "[]".to_owned()),
             ("POST", "issues/42/comments") => (201, "{}".to_owned()),

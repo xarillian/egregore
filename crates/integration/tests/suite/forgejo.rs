@@ -115,6 +115,7 @@ fn a_reported_snag_is_recorded_as_under_specified() {
         ("GET", "/api/v1/repos/acme/app/labels?limit=50&page=1") => {
             (200, r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#.to_owned())
         }
+        ("POST", "/api/v1/repos/acme/app/labels") => (201, r#"{"id":3,"name":"Bug"}"#.to_owned()),
         ("POST", "/api/v1/repos/acme/app/issues") => (201, r#"{"number":8}"#.to_owned()),
         _ => (404, "{}".to_owned()),
     })

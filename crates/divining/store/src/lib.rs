@@ -548,13 +548,14 @@ mod tests {
     }
 
     #[test]
-    fn attention_signals_tally_the_log_by_thread_board_and_author() {
+    fn attention_signals_tally_the_last_30_days_by_thread_board_and_author() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let opened = sample_thread(&store, "acme", "Opened twice").summary.id;
         let skipped = sample_thread(&store, "other", "Skipped once").summary.id;
         store
             .record_engagement(&[
+                NewEngagementEvent { created_at: 99, ..engagement(EngagementKind::ThreadOpened, &opened, "acme") },
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ScrollSkip, &skipped, "other"),
@@ -563,7 +564,7 @@ mod tests {
             .expect("record");
 
         // Execute
-        let signals = store.attention_signals().expect("signals");
+        let signals = store.attention_signals(100 + crate::attention::ATTENTION_RETENTION_SECS).expect("signals");
 
         // Assert
         assert_eq!(signals.thread_opens, BTreeMap::from([(opened, 2)]));
@@ -1025,6 +1026,39 @@ mod tests {
         assert_eq!(waiting, SpecReview::WithOperator);
         assert!(silent.is_err_and(|err| err.to_string().contains("reason")));
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "Keep the old flag.".to_owned())));
+    }
+
+    #[test]
+    fn a_revise_verdict_without_the_edited_spec_is_refused_and_the_spec_keeps_waiting() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let revise = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Revise, 300);
+
+        // Execute
+        let plain = store.submit_verdict(&revise);
+
+        // Assert
+        assert!(plain.is_err_and(|err| err.to_string().contains("needs the edited spec")));
+        assert_eq!(store.spec_review(&spec).expect("review"), SpecReview::WithOperator);
+    }
+
+    #[test]
+    fn an_edited_spec_whose_draft_already_has_a_verdict_is_not_saved() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let draft = &thread.attachments[0].id;
+        store.submit_verdict(&NewVerdict::by_operator(draft.clone(), VerdictKind::Approve, 300)).expect("approve");
+
+        // Execute
+        let late = store.revise_spec_attachment(draft, "operator", AuthorRole::Operator, "Edited", "", 400);
+
+        // Assert
+        assert!(late.is_err_and(|err| err.to_string().contains("already has a verdict")));
+        assert_eq!(store.latest_spec("acme/app", "#42", None).expect("latest").map(|latest| latest.id), Some(spec));
     }
 
     #[test]

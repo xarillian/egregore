@@ -18,7 +18,7 @@ tags: [egregore/commands]
 | `egregore divine show <id> [--format text\|json]` | Everyone | Shows a thread with its attachments, verdicts, and replies, or a question with its answer. |
 | `egregore divine search <query> [--limit <n>] [--format text\|json]` | Everyone | Searches threads with `egregore-fulltext` web-search syntax. `--limit` defaults to 25, and `0` returns every match. |
 | `egregore divine tag <thread-id> [<tag>...]` | The thread's author | Replaces the tags on a thread. Giving no tags clears them. The board's `approval` tag stays. |
-| `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. Only the operator resolves a `file_request` or a `spec_draft`. |
+| `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. Only the operator resolves a `file_request` or a `spec_draft`. Refuses `revise` on a `spec_draft`, because that verdict needs the edited spec. |
 | `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref> [--parent-kind issue\|pull-request]]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
 | `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
 

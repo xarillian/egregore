@@ -253,6 +253,21 @@ pub(crate) fn read_pages_until<T>(
     }
 }
 
+/// Where a page of a GraphQL connection ends.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+impl PageInfo {
+    /// Returns the cursor to read the next page after, or `None` on the last page.
+    pub(crate) fn next_cursor(self) -> Option<String> {
+        self.end_cursor.filter(|_| self.has_next_page)
+    }
+}
+
 /// Returns the answer `cache` holds for `key`, resolving and keeping it the first time `key` comes up.
 pub(crate) fn cached<K: Ord + Clone, V: Copy>(
     cache: &mut BTreeMap<K, V>,

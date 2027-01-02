@@ -10,6 +10,14 @@ pub struct LabelSpec {
     pub description: String,
 }
 
+impl LabelSpec {
+    /// Returns a label for a name egregore does not define, in the grey GitHub gives a label that an issue introduces.
+    #[must_use]
+    pub fn plain(name: &str) -> Self {
+        Self { name: name.to_owned(), color: "ededed", description: String::new() }
+    }
+}
+
 /// Lifecycle and review state labels owned by Egregore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EgregoreLabel {

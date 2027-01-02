@@ -195,8 +195,8 @@ impl ReturnWorld {
         Self { snapshot, ledger: LedgerSnapshot::default(), overlay: PassOverlay::default() }
     }
 
-    fn on_github(mut self) -> Self {
-        self.snapshot.projects[0].tracker = TrackerKind::GitHub;
+    fn on(mut self, tracker: TrackerKind) -> Self {
+        self.snapshot.projects[0].tracker = tracker;
         self
     }
 
@@ -383,7 +383,7 @@ fn a_github_issue_in_progress_or_in_review_goes_to_the_backlog_when_its_pull_req
             vec![unmerged_close(74, "Closes #53", "feature")],
             Vec::new(),
         )
-        .on_github();
+        .on(TrackerKind::GitHub);
 
         let intents = world.reconcile();
 
@@ -446,12 +446,12 @@ fn issue_return_links_a_closed_pull_request_through_its_branch_name() {
 #[test]
 fn issue_return_leaves_merged_and_unclaimed_issues_alone() {
     let merged = ReturnWorld::new(
-        vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
+        vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
         vec![ClosedPullRequest { merged: true, ..unmerged_close(74, "Closes #53", "feature") }],
         Vec::new(),
     );
     let unclaimed = ReturnWorld::new(
-        vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])],
+        vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::Implementation])],
         vec![unmerged_close(74, "Closes #53", "feature")],
         Vec::new(),
     );
@@ -519,12 +519,12 @@ fn a_reopened_pull_request_reclaims_its_issue_from_todo_and_from_the_backlog_the
     let in_backlog = |state| {
         let mut world = ReturnWorld::new(Vec::new(), Vec::new(), pr());
         world.snapshot.projects[0].mentioned_issues = Observed::Fresh(BTreeMap::from([(IssueId::GitHub(53), state)]));
-        world.on_github().returned_before(74, 1)
+        world.on(TrackerKind::GitHub).returned_before(74, 1)
     };
 
     // Execute
-    let reclaimed =
-        [in_todo.on_github().returned_before(74, 1), in_backlog(MentionedIssue::Open)].map(|world| world.reconcile());
+    let reclaimed = [in_todo.on(TrackerKind::GitHub).returned_before(74, 1), in_backlog(MentionedIssue::Open)]
+        .map(|world| world.reconcile());
     let closed = in_backlog(MentionedIssue::Closed).reconcile();
 
     // Assert
@@ -540,9 +540,9 @@ fn a_reopened_pull_request_reclaims_its_issue_from_todo_and_from_the_backlog_the
 fn the_tracker_is_asked_only_about_unlisted_issues_of_returned_pull_requests() {
     // Setup
     let prs = || vec![reopened(74, "Closes #53"), reopened(75, "Closes #54")];
-    let unlisted = ReturnWorld::new(Vec::new(), Vec::new(), prs()).on_github().returned_before(74, 1);
+    let unlisted = ReturnWorld::new(Vec::new(), Vec::new(), prs()).on(TrackerKind::GitHub).returned_before(74, 1);
     let listed = ReturnWorld::new(vec![github_issue(53, Stage::InProgress)], Vec::new(), prs())
-        .on_github()
+        .on(TrackerKind::GitHub)
         .returned_before(74, 1);
 
     // Execute
@@ -557,16 +557,16 @@ fn the_tracker_is_asked_only_about_unlisted_issues_of_returned_pull_requests() {
 fn an_open_pull_request_moves_its_in_progress_github_issue_to_review_once() {
     let in_progress =
         ReturnWorld::new(vec![github_issue(53, Stage::InProgress)], Vec::new(), vec![reopened(74, "Closes #53")])
-            .on_github();
+            .on(TrackerKind::GitHub);
     let in_review =
         ReturnWorld::new(vec![github_issue(53, Stage::InReview)], Vec::new(), vec![reopened(74, "Closes #53")])
-            .on_github();
+            .on(TrackerKind::GitHub);
     let stacked = ReturnWorld::new(
         vec![github_issue(53, Stage::InProgress)],
         Vec::new(),
         vec![reopened(74, "Closes #53"), reopened(75, "Closes #53")],
     )
-    .on_github();
+    .on(TrackerKind::GitHub);
     let on_gitlab = ReturnWorld::new(
         vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
         Vec::new(),
@@ -585,13 +585,13 @@ fn an_open_pull_request_moves_its_in_progress_github_issue_to_review_once() {
 #[test]
 fn issue_return_reclaims_nothing_without_an_earlier_return_or_an_unclaimed_issue() {
     let pr = || vec![reopened(74, "Closes #53")];
-    let ready = || vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])];
+    let ready = || vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::Implementation])];
     let never_returned = ReturnWorld::new(ready(), Vec::new(), pr());
     let in_progress =
-        ReturnWorld::new(vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])], Vec::new(), pr())
+        ReturnWorld::new(vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])], Vec::new(), pr())
             .returned_before(74, 1);
     let mut claimed = ReturnWorld::new(ready(), Vec::new(), pr()).returned_before(74, 1);
-    claimed.overlay.claim_issue(&repo("acme/app"), &IssueId::GitHub(53));
+    claimed.overlay.claim_issue(&repo("acme/app"), &IssueId::GitLab(53));
 
     assert_eq!(never_returned.reconcile(), Vec::new());
     assert_eq!(in_progress.reconcile(), Vec::new());

@@ -780,7 +780,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ("GET", p) if p.ends_with("/links") || p.contains("/resource_label_events") => (200, "[]".to_owned()),
         (
             "GET",
-            "/api/v4/projects/group%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true",
+            "/api/v4/projects/group%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1",
         ) => (
             200,
             serde_json::json!([{

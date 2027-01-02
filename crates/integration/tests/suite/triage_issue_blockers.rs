@@ -130,7 +130,7 @@ fn triage_gitlab(blockers: &[u64]) -> TestResult<TriageRun> {
             })
             .to_string(),
         ),
-        ("GET", "/projects/acme%2Fapp/issues/5/notes?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=1") => (200, "[]".to_owned()),
         ("GET", "/projects/acme%2Fapp/issues/5/links") => (200, links.clone()),
         ("PUT", "/projects/acme%2Fapp/issues/5") => (200, "{}".to_owned()),
         ("POST", "/projects/acme%2Fapp/issues/5/notes") => (201, "{}".to_owned()),

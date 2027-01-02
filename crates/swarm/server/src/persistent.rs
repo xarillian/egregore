@@ -313,6 +313,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
                 .recent_batches(&agent.name, 1)?
                 .first()
                 .map_or_else(String::new, |batch| batch.outcome.as_str().to_owned());
+            let refused_wakes_today = agent.refused_wakes_on(now_epoch_secs);
             out.push(ArchonSummary {
                 name: agent.name,
                 lifecycle: agent.lifecycle.as_str().to_owned(),
@@ -322,7 +323,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
                 next_wake_at: schedule.and_then(|s| s.next_due_at),
                 last_context_tokens: agent.last_context_tokens,
                 wakes_today,
-                refused_wakes_today: agent.refused_wakes_today,
+                refused_wakes_today,
                 last_batch_outcome,
             });
         }

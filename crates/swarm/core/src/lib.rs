@@ -32,5 +32,5 @@ pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
     ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,
     MailboxStatus, ManualWakeRequest, MutedPeer, PULL_REQUEST_SOURCE, PeerRole, SlotAvailability, TriggerKind,
-    TurnOutcome, TurnUsage, WakeBatchRecord, WakeDecision, WakeEvaluator, WakePlan, WakeSource, WakeStart,
+    TurnOutcome, TurnUsage, WakeBatchRecord, WakeDecision, WakeEvaluator, WakePlan, WakeSource, WakeStart, utc_day,
 };

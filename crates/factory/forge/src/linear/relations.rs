@@ -11,6 +11,7 @@ use egregore_factory_rules::ports::{
 };
 
 use super::LinearAdapter;
+use crate::http::PageInfo;
 use crate::updated_issue::IssueTimes;
 use egregore_contracts::time::rfc3339_utc;
 
@@ -128,10 +129,10 @@ impl LinearAdapter {
             let variables = serde_json::json!({ "filter": filter, "after": after });
             let data: IssuesData<I> = self.graphql(query, &variables)?;
             listed.extend(data.issues.nodes);
-            if !data.issues.page_info.has_next_page {
+            after = data.issues.page_info.next_cursor();
+            if after.is_none() {
                 return Ok(listed);
             }
-            after = data.issues.page_info.end_cursor;
         }
     }
 
@@ -188,13 +189,6 @@ impl UpdatedIssue {
         };
         times.tracked(IssueId::Linear(self.identifier), self.title, self.state.issue_state())
     }
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
 }
 
 /// Issue with its title, state and place, and its inverse relations, whose `R` says how deep the query reads them.

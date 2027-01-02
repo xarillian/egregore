@@ -456,7 +456,7 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
             return queue_fakes::gitlab_listing_reply(&served.issues, query);
         }
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => {
             (200, served.pull_requests.iter().map(gitlab_merge_request).collect::<serde_json::Value>().to_string())
         }
         ("GET", p) if p.contains(&format!("/pipelines?sha={HEAD_SHA}")) => (

@@ -392,6 +392,21 @@ mod tests {
     }
 
     #[test]
+    fn a_lint_or_classifier_with_an_unknown_field_is_refused() {
+        // Setup
+        let dir = TempDir::new("unknown-field");
+        let lints_dir = dir.0.join(".agents/lints");
+        fs::create_dir_all(&lints_dir).expect("mkdir lints");
+        fs::write(lints_dir.join("comments.yml"), format!("{LINT_YAML}\nstarts_on: [clean]\n")).expect("write lint");
+
+        // Execute
+        let err = load_lints(&dir.0).expect_err("unknown key").to_string();
+
+        // Assert
+        assert!(err.contains("unknown field `starts_on`"), "{err}");
+    }
+
+    #[test]
     fn empty_lints_directory_is_an_error() {
         let dir = TempDir::new("empty-lints");
         fs::create_dir_all(dir.0.join(".agents/lints")).expect("mkdir lints");

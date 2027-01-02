@@ -69,16 +69,18 @@ impl ReviewConfig {
 fn upgrade_review_pass(pass: &str) -> String {
     let tokens: Vec<&str> = pass.split_whitespace().collect();
     match tokens.as_slice() {
-        [cmd] if *cmd == "/code-review" => "/code-review xhigh".to_owned(),
-        [cmd, level] if *cmd == "/code-review" || (is_slash_command(cmd) && is_review_level(level)) => {
-            format!("{cmd} xhigh")
-        }
+        ["/code-review", level, rest @ ..] if is_review_level(level) => at_xhigh(rest),
+        ["/code-review", rest @ ..] => at_xhigh(rest),
         _ => pass.to_owned(),
     }
 }
 
+fn at_xhigh(arguments: &[&str]) -> String {
+    [&["/code-review", "xhigh"], arguments].concat().join(" ")
+}
+
 fn is_review_level(token: &str) -> bool {
-    matches!(token.to_ascii_lowercase().as_str(), "low" | "medium" | "high" | "xhigh" | "max")
+    matches!(token.to_ascii_lowercase().as_str(), "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
 }
 
 /// Returns the steps `[review.passes] claude` defaults to.
@@ -129,5 +131,23 @@ mod tests {
         // Assert
         assert_eq!(claude, ["Think high"]);
         assert_eq!(pi, ["Think high", "/code-review medium"]);
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_flags_of_code_review_and_leaves_other_commands_alone() {
+        // Setup
+        let mut review = ReviewConfig::default();
+        review.passes.claude = ["/code-review --fix", "/code-review medium --fix", "/code-review", "/audit high"]
+            .map(str::to_owned)
+            .to_vec();
+
+        // Execute
+        let upgraded = review.effective_passes("claude", Some("p0"), &[]);
+
+        // Assert
+        assert_eq!(
+            upgraded,
+            ["/code-review xhigh --fix", "/code-review xhigh --fix", "/code-review xhigh", "/audit high"]
+        );
     }
 }

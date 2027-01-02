@@ -84,21 +84,23 @@ pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
 /// `head_ref`, such as `egregore/issue-N`.
 #[must_use]
 pub fn linked_issue_number(body: &str, head_ref: &str) -> Option<u64> {
-    let keywords = ["closes", "fixes", "resolves", "close", "fix", "resolve"];
-    let mut tokens = body.split_whitespace().peekable();
-    while let Some(token) = tokens.next() {
-        let normalized = token.trim_end_matches(':');
-        if keywords.iter().any(|kw| normalized.eq_ignore_ascii_case(kw))
-            && let Some(next_token) = tokens.peek()
-            && let Some(number) = parse_hash_issue_number(next_token)
-        {
-            return Some(number);
-        }
+    if let Some(number) = closed_reference(body, parse_hash_issue_number) {
+        return Some(number);
     }
 
     let branch_tail = head_ref.rsplit('/').next().unwrap_or(head_ref);
     let candidate = branch_tail.strip_prefix(ISSUE_SLUG_PREFIX).unwrap_or(branch_tail);
     parse_digits(candidate.split(['-', '_']).next()?)
+}
+
+/// Returns the first issue `parse` reads from the word after a closing keyword in `body`.
+fn closed_reference<T>(body: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let keywords = ["closes", "fixes", "resolves", "close", "fix", "resolve"];
+    let words = body.split_whitespace();
+    words.clone().zip(words.skip(1)).find_map(|(word, next)| {
+        let word = word.trim_end_matches(':');
+        keywords.iter().any(|keyword| word.eq_ignore_ascii_case(keyword)).then(|| parse(next)).flatten()
+    })
 }
 
 fn parse_hash_issue_number(token: &str) -> Option<u64> {
@@ -115,7 +117,9 @@ fn parse_digits(digits: &str) -> Option<u64> {
 }
 
 fn extract_linear_issue_id(body: &str, head_ref: &str, team_key: &str) -> Option<String> {
-    find_linear_key_in_text(body, team_key).or_else(|| find_linear_key_in_text(head_ref, team_key))
+    closed_reference(body, |word| find_linear_key_in_text(word, team_key))
+        .or_else(|| find_linear_key_in_text(head_ref, team_key))
+        .or_else(|| find_linear_key_in_text(body, team_key))
 }
 
 fn find_linear_key_in_text(text: &str, team_key: &str) -> Option<String> {
@@ -289,6 +293,18 @@ mod tests {
             Some(IssueId::Linear("CHR-42".to_owned()))
         );
         assert_eq!(extract_issue_id("No body link", "feature/other", &linear), None);
+        assert_eq!(
+            extract_issue_id("Builds on CHR-12. Closes CHR-197.", "feature/chr-42-fix", &linear),
+            Some(IssueId::Linear("CHR-197".to_owned()))
+        );
+        assert_eq!(
+            extract_issue_id("Builds on CHR-12.", "feature/chr-42-fix", &linear),
+            Some(IssueId::Linear("CHR-42".to_owned()))
+        );
+        assert_eq!(
+            extract_issue_id("For CHR-12.", "feature/other", &linear),
+            Some(IssueId::Linear("CHR-12".to_owned()))
+        );
     }
 
     fn review(state: &str, commit_id: &str) -> PrReview {

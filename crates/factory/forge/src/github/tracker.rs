@@ -395,10 +395,10 @@ impl GitHubAdapter {
             let variables = serde_json::json!({ "search": search, "after": after });
             let GraphQlIssueNumbersData { search: page } = self.graphql(ISSUE_NUMBERS, &variables)?;
             found.extend(page.nodes.into_iter().map(|issue| issue.number).filter(|number| wanted.contains(number)));
-            if !page.page_info.has_next_page {
+            after = page.page_info.next_cursor();
+            if after.is_none() {
                 break;
             }
-            after = page.page_info.end_cursor;
         }
         Ok(found)
     }

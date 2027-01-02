@@ -99,7 +99,7 @@ Every session compacts at its limit. When the model's context window is smaller,
 | `antigravity` | `AGY_CLI_AUTO_COMPACT_OVERRIDE=<limit>` in the `env` prefix |
 | `pi` | `--egregore-compact-at <limit>` to `egregore-hooks.ts` |
 
-Claude Code and Antigravity clamp a value above the active model's context window to that window. On pi, the extension reads `ctx.getContextUsage()` after each completed `turn_end`. When `tokens` reaches the limit, it calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. pi's built-in compaction at `contextWindow - reserveTokens` still applies.
+Claude Code and Antigravity clamp a value above the active model's context window to that window. On pi, the extension reads `ctx.getContextUsage()` after each completed `turn_end`. When `tokens` reaches the limit, it calls `ctx.compact()`, which aborts the turn, and sends a continuation message once compaction finishes or fails. After a failure it tries again when the context has grown by another 40,000 tokens. An operator who cancels the compaction leaves the agent stopped. pi's built-in compaction at `contextWindow - reserveTokens` still applies.
 
 ## Documentation
 

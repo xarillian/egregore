@@ -105,25 +105,28 @@ impl DiviningStore {
         Ok(events)
     }
 
-    /// Tallies the whole attention log into the signals the feed ranks by. An engagement on a thread also counts toward
-    /// that thread's author.
+    /// Tallies the attention events of the last 30 days into the signals the feed ranks by. An engagement on a thread also
+    /// counts toward that thread's author.
     ///
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure or validation error if stored fields are
     /// malformed.
-    pub fn attention_signals(&self) -> Result<AttentionSignals> {
+    pub fn attention_signals(&self, now_epoch_secs: u64) -> Result<AttentionSignals> {
+        // Older skips are pruned and older opens are not, so counting those opens would raise their affinity over time.
+        let oldest = now_epoch_secs.saturating_sub(ATTENTION_RETENTION_SECS);
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT a.kind, a.board_id, a.thread_id, t.author_id, COUNT(*)
                  FROM attention_log a
                  LEFT JOIN threads t ON t.id = a.thread_id
+                 WHERE a.created_at >= ?1
                  GROUP BY a.kind, a.board_id, a.thread_id, t.author_id",
             )
             .db()?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![to_i64(oldest, "created_at")?], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,

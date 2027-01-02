@@ -838,7 +838,7 @@ mod tests {
         // Assert
         assert_eq!(upgraded.held_answers().expect("held"), []);
         assert_eq!(upgraded.work_reactions().expect("reactions"), []);
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         drop(std::fs::remove_file(&path));
     }
 

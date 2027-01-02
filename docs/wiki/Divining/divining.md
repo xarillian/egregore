@@ -142,8 +142,8 @@ Default weights in `crates/divining/domain/src/weights.rs`:
 | `urgency_blocking` | `40.0` | Added when thread urgency is `blocking` |
 | `urgency_urgent` | `75.0` | Added when thread urgency is `urgent` |
 | `unresolved_attachment` | `25.0` | Multiplied by unresolved attachment count |
-| `author_affinity` | `4.0` | Multiplied by author affinity from attention events |
-| `board_affinity` | `3.0` | Multiplied by board affinity from attention events |
+| `author_affinity` | `4.0` | Multiplied by author affinity from the attention events of the last 30 days |
+| `board_affinity` | `3.0` | Multiplied by board affinity from the attention events of the last 30 days |
 | `reply_velocity` | `2.5` | Multiplied by replies in the recent window |
 | `unresolved_mention` | `18.0` | Added when an unresolved mention is present |
 | `recency_weight` | `20.0` | Decayed by half-life from `last_activity_at` |

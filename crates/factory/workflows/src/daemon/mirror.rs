@@ -1526,12 +1526,17 @@ pub(super) fn commit_mirror_state(
             continue;
         };
         let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
-        let closed_prs_cursor = Some(match (prev.and_then(|s| s.closed_prs_cursor), max_closed_at) {
-            (Some(_), Some(ts)) => ts.saturating_add(1),
-            (Some(cursor), None) => cursor.max(snapshot.now_epoch_secs),
+        let previous_cursor = prev.and_then(|state| state.closed_prs_cursor);
+        let closed_prs_cursor = match (&project.issues, previous_cursor, max_closed_at) {
+            // List the closes again once the issues they return can be read.
+            (Observed::Failed(_) | Observed::Skipped, cursor, _) => {
+                cursor.or_else(|| first_closed_prs_cursor(snapshot, project))
+            }
+            (Observed::Fresh(_), Some(_), Some(ts)) => Some(ts.saturating_add(1)),
+            (Observed::Fresh(_), Some(cursor), None) => Some(cursor.max(snapshot.now_epoch_secs)),
             // The first pass left out closes it did not need, so a cursor at an old one would list them next time.
-            (None, _) => snapshot.now_epoch_secs,
-        });
+            (Observed::Fresh(_), None, _) => Some(snapshot.now_epoch_secs),
+        };
         let comments_cursor = next_comments_cursor(view, project, prev);
         let observed_prs = observed_prs(open_prs);
         let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project);

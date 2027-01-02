@@ -1,6 +1,9 @@
-use egregore_factory_rules::ports::{HeadCi, IssueReadinessState, LabelActor, LabelChangeKind};
+use egregore_factory_rules::ports::{
+    CodeForge as _, FinishedIssues, HeadCi, IssueReadinessState, IssueTracker as _, LabelActor, LabelChangeKind, RepoId,
+};
+use egregore_test_support::http::{MockHttpServer, MockResponse};
 
-use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
+use super::{GitHubAdapter, GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
 
 /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
 fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
@@ -366,4 +369,91 @@ fn issue_triage_may_judge_an_issue_only_while_its_status_is_todo() {
 
     // Assert
     assert_eq!(ready, [true, false, false, false]);
+}
+
+#[test]
+fn every_page_of_open_pull_requests_is_listed() {
+    // Setup
+    let page = |number: u64, next: Option<&str>| {
+        serde_json::json!({ "data": { "repository": { "pullRequests": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "number": number, "title": "One", "headRefOid": "sha", "headRefName": "feat", "baseRefName": "main",
+                "isDraft": false, "mergeable": "MERGEABLE", "reviewThreads": { "totalCount": 0, "nodes": [] },
+                "labels": { "nodes": [] }, "labeled": { "nodes": [] }, "unlabeled": { "nodes": [] },
+                "commits": { "nodes": [] }
+            }]
+        } } } })
+        .to_string()
+    };
+    let server = MockHttpServer::with_handler(move |request| {
+        let next_page = request.body.contains("cursor-1");
+        MockResponse::json(200, if next_page { page(2, None) } else { page(1, Some("cursor-1")) })
+    })
+    .expect("github");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let github = GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok");
+
+    // Execute
+    let listed = github.list_open_pull_requests().expect("pull requests");
+
+    // Assert
+    assert_eq!(listed.iter().map(|pr| pr.number).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn every_page_of_a_pull_requests_reviews_and_events_is_listed() {
+    // Setup
+    let server = MockHttpServer::with_handler(|request| {
+        let last_page = request.path.ends_with("page=2");
+        let count = if last_page { 1 } else { 100 };
+        let item = serde_json::json!({
+            "user": { "login": "maintainer" }, "state": if last_page { "APPROVED" } else { "COMMENTED" },
+            "commit_id": "sha", "event": if last_page { "labeled" } else { "mentioned" },
+            "label": null, "actor": null, "created_at": "2026-12-13T00:00:00Z"
+        });
+        MockResponse::json(200, serde_json::Value::from(vec![item; count]).to_string())
+    })
+    .expect("github");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let github = GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok");
+
+    // Execute
+    let reviews = github.list_pr_reviews(7).expect("reviews");
+    let events = github.list_issue_events(7).expect("events");
+
+    // Assert
+    assert_eq!((reviews.len(), events.len()), (101, 101));
+    assert_eq!(reviews[100].state, "APPROVED");
+    assert_eq!(events[100].event, "labeled");
+}
+
+#[test]
+fn every_page_of_issues_is_graphed() {
+    // Setup
+    let page = |number: u64, next: Option<&str>| {
+        serde_json::json!({ "data": { "repository": { "issues": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "id": format!("issue-{number}"),
+                "number": number, "title": "One", "url": "https://forge.example/1", "state": "OPEN", "status": null,
+                "repository": { "nameWithOwner": "acme/app" },
+                "blockedBy": { "nodes": [] }
+            }]
+        } } } })
+        .to_string()
+    };
+    let server = MockHttpServer::with_handler(move |request| {
+        let next_page = request.body.contains("cursor-1");
+        MockResponse::json(200, if next_page { page(2, None) } else { page(1, Some("cursor-1")) })
+    })
+    .expect("github");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let github = GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok");
+
+    // Execute
+    let graphed = github.list_blocking_relations(FinishedIssues::Blocking).expect("issues");
+
+    // Assert
+    assert_eq!(graphed.into_iter().map(|issue| issue.key).collect::<Vec<_>>(), ["#1", "#2"]);
 }

@@ -231,8 +231,8 @@ fn join_lines(lines: &[Line<'_>]) -> String {
 }
 
 /// Marks each line of a failing test's captured output. Under libtest it runs from a `---- <name> stdout ----` header
-/// to the next `failures:`, `test result:`, or `---- ` header. Under nextest it runs from a `--- STDOUT: <name> ---` or
-/// `--- STDERR: <name> ---` header to the next status row, summary, or separator.
+/// to the next `failures:`, `test result:`, or `---- ` header. Under nextest it runs from a `stdout ───`, `stderr ───`,
+/// or `output ───` header to the next status row, summary, or separator.
 fn mark_protected(lines: &mut [Line<'_>]) {
     let mut inside = false;
     for line in lines {
@@ -253,12 +253,17 @@ fn ends_test_output(line: &str) -> bool {
         || line.starts_with("test result:")
         || trimmed.starts_with("────")
         || trimmed.starts_with("------------")
-        || trimmed.split_once(" [").is_some_and(|(status, _)| NEXTEST_STATUSES.contains(&status))
+        || trimmed.split_once(" [").is_some_and(|(status, _)| is_nextest_status(status))
+}
+
+/// Returns whether `text` is a nextest status, or one of a retried test, such as `TRY 1 FAIL`.
+fn is_nextest_status(text: &str) -> bool {
+    let retried = text.strip_prefix("TRY ").and_then(|rest| rest.split_once(' ')).map(|(_, status)| status);
+    NEXTEST_STATUSES.contains(&retried.unwrap_or(text))
 }
 
 fn is_nextest_output_header(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    (trimmed.starts_with("--- STDOUT:") || trimmed.starts_with("--- STDERR:")) && trimmed.ends_with(" ---")
+    matches!(line.trim(), "stdout ───" | "stderr ───" | "output ───")
 }
 
 fn is_test_output_header(line: &str) -> bool {
@@ -661,13 +666,21 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
     fn a_failing_nextest_tests_output_keeps_lines_that_look_like_progress_or_passing_rows() {
         // Setup
         let input = "\
-        FAIL [   0.006s] fx tests::breaks
---- STDOUT:              fx tests::breaks ---
-   Compiling foo
-test inner ... ok
+  TRY 1 FAIL [   0.006s] (1/2) fx tests::breaks
+  stdout ───
 
-        PASS [   0.004s] fx tests::adds
-------------
+    running 1 test
+    Checking foo
+        PASS (nested) ok
+
+  stderr ───
+
+    Updating bar
+
+  TRY 2 FAIL [   0.006s] (1/2) fx tests::breaks
+    Checking fx v0.1.0
+        PASS [   0.004s] (2/2) fx tests::adds
+────────────
      Summary [   0.010s] 2 tests run: 1 passed, 1 failed, 0 skipped
 ";
 
@@ -675,7 +688,8 @@ test inner ... ok
         let text = filtered_text(input);
 
         // Assert
-        assert_eq!(text, input.replace("        PASS [   0.004s] fx tests::adds\n", ""));
+        let outside = "    Checking fx v0.1.0\n        PASS [   0.004s] (2/2) fx tests::adds\n";
+        assert_eq!(text, input.replace(outside, ""));
     }
 
     #[test]

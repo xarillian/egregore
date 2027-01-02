@@ -107,8 +107,8 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("enablePullRequestAutoMerge") => (
             200,
             serde_json::json!({ "data": { "enablePullRequestAutoMerge": { "pullRequest": { "number": 42 } } } })
@@ -242,8 +242,8 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/work/pulls/7/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/work/issues/7/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/work/pulls/7/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/work/issues/7/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/work/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -359,12 +359,12 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (200, serde_json::json!({ "workflow_runs": [] }).to_string()),
-        ("GET", "/repos/xarillian/egregore/pulls/50/reviews?per_page=100") => (
+        ("GET", "/repos/xarillian/egregore/pulls/50/reviews?per_page=100&page=1") => (
             200,
             serde_json::json!([{ "user": { "login": "xarillian" }, "state": "APPROVED", "commit_id": head_sha }])
                 .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/issues/50/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/issues/50/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -476,8 +476,8 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/51/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/51/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/51/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/51/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -566,8 +566,8 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/52/reviews?per_page=100") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/egregore/issues/52/events?per_page=100") => (
+        ("GET", "/repos/xarillian/egregore/pulls/52/reviews?per_page=100&page=1") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/issues/52/events?per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "event": "labeled",
@@ -764,8 +764,8 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("disablePullRequestAutoMerge") => {
             (disable_auto_merge_status, serde_json::json!({ "data": {} }).to_string())
         }

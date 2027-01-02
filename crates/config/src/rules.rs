@@ -107,6 +107,7 @@ impl IssueClassifier {
     /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
         refuse_min_probability::<IssueResult>(name, raw)?;
+        refuse_unknown_keys("issue classifier", name, raw, &["instructions", "criteria", "starts_on", "thresholds"])?;
         let parsed: Self = serde_yaml_ng::from_str(raw)
             .map_err(|err| Error::Classifier(format!("invalid issue classifier `{name}`: {err}")))?;
         validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.starts_on, "starts_on")?;
@@ -147,6 +148,7 @@ impl ReviewClassifier {
     /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
         refuse_min_probability::<ReviewResult>(name, raw)?;
+        refuse_unknown_keys("review classifier", name, raw, &["instructions", "criteria", "merges_on", "thresholds"])?;
         let parsed: Self = serde_yaml_ng::from_str(raw)
             .map_err(|err| Error::Classifier(format!("invalid review classifier `{name}`: {err}")))?;
         parsed.rubric.validate(name)?;
@@ -179,6 +181,12 @@ impl Lint {
     /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
         refuse_min_probability::<LintResult>(name, raw)?;
+        refuse_unknown_keys(
+            "lint",
+            name,
+            raw,
+            &["instructions", "criteria", "merges_on", "enabled", "files", "thresholds"],
+        )?;
         let lint: Self =
             serde_yaml_ng::from_str(raw).map_err(|err| Error::Classifier(format!("invalid lint `{name}`: {err}")))?;
         lint.rubric.validate(name)?;
@@ -200,6 +208,22 @@ impl Lint {
 
 const fn lint_enabled() -> bool {
     true
+}
+
+/// Refuses any top-level key of `raw` outside `allowed`, so typos or keys for another rule kind do not load silently.
+fn refuse_unknown_keys(kind: &str, name: &str, raw: &str, allowed: &[&str]) -> Result<()> {
+    let Ok(rule) = mapping(raw) else {
+        return Ok(());
+    };
+    for key in rule.keys() {
+        let Some(field) = key.as_str() else {
+            return Err(Error::Classifier(format!("invalid {kind} `{name}`: non-string field key")));
+        };
+        if !allowed.contains(&field) {
+            return Err(Error::Classifier(format!("invalid {kind} `{name}`: unknown field `{field}`")));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses the rule file `raw` if it still sets `min_probability`, which a parse would otherwise ignore in favour of the

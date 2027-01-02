@@ -11,7 +11,8 @@ use egregore_divining_domain::{
 };
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::{DbResult, DiviningStore, to_u64};
+use crate::threads::record_verdict;
+use crate::{DbResult, DiviningStore, to_u64, write_transaction};
 
 /// Summary counts produced by migrating legacy decision and spec review tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -259,7 +260,7 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             created_at: ts,
         })?;
         let verdict = if outcome.eq_ignore_ascii_case("revised") { VerdictKind::Revise } else { VerdictKind::Approve };
-        target.submit_verdict(&NewVerdict {
+        let recorded = NewVerdict {
             attachment_id: att_id,
             actor_id: operator_name(),
             actor_role: AuthorRole::Operator,
@@ -268,7 +269,10 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             note: outcome,
             message_id: None,
             resolved_at: ts,
-        })?;
+        };
+        let tx = write_transaction(&target.conn)?;
+        record_verdict(&tx, &recorded)?;
+        tx.commit().db()?;
         report.spec_reviews_migrated = report.spec_reviews_migrated.saturating_add(1);
     }
     Ok(())

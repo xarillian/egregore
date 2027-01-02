@@ -56,8 +56,8 @@ const REINDEXING_WRITES: [(&str, &str, &str); 6] = [
 const INDEX_DOCUMENTS_SQL: &str = "INSERT INTO thread_search (thread_id, title, body, discussion)
 SELECT thread_id, title, body, discussion FROM thread_search_documents";
 
-/// The `divining` schema version that added tags to `thread_search_documents`.
-const TAGS_INDEXED_VERSION: i64 = 4;
+/// The `divining` schema version that added tags to `thread_search_documents`. The next schema change takes 14.
+const TAGS_INDEXED_VERSION: i64 = 13;
 
 /// Ranks a title match over a body match over a discussion match. The `bm25` weights follow the
 /// column order of `thread_search`, so `thread_id` weighs nothing.
@@ -149,8 +149,8 @@ mod tests {
         ThreadSummary, Urgency, VerdictKind,
     };
 
-    use super::init_search_index;
     use crate::DiviningStore;
+    use crate::schema::init_schema;
 
     fn post(store: &DiviningStore, title: &str, attachments: Vec<NewAttachment>, created_at: u64) -> ThreadDetail {
         store
@@ -282,13 +282,13 @@ mod tests {
             .conn
             .execute_batch(
                 "DELETE FROM thread_search;
-                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 13;",
             )
             .expect("forget the index");
 
         // Execute
-        init_search_index(&store.conn).expect("first open");
-        init_search_index(&store.conn).expect("second open");
+        init_schema(&store.conn).expect("first open");
+        init_schema(&store.conn).expect("second open");
         let found = store.search_threads("legacy", 10).expect("search");
 
         // Assert
@@ -305,14 +305,14 @@ mod tests {
             .execute_batch(&format!(
                 "DROP TRIGGER thread_search_on_tag;
                  INSERT INTO thread_tags (thread_id, tag, set_by) VALUES ('{}', 'flaky', 'author');
-                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 13;",
                 thread.summary.id
             ))
             .expect("tag the thread behind the index");
         let unindexed = store.search_threads("flaky", 10).expect("before");
 
         // Execute
-        init_search_index(&store.conn).expect("open");
+        init_schema(&store.conn).expect("open");
         let found = store.search_threads("flaky", 10).expect("after");
 
         // Assert

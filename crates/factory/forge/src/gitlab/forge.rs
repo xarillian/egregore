@@ -277,9 +277,8 @@ impl CodeForge for GitLabAdapter {
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let project = self.encoded_project();
         // Without the recheck, GitLab may leave `merge_status` unchecked until someone opens the merge request.
-        let path =
-            format!("/projects/{project}/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true");
-        let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
+        let path = format!("/projects/{project}/merge_requests?state=opened&with_merge_status_recheck=true");
+        let open_mrs: Vec<GitLabOpenMr> = self.rest_pages(&path)?;
         let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
             let review_triage = self.review_triage_verdict(&mr.sha)?;

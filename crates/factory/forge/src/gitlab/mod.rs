@@ -193,8 +193,8 @@ impl GitLabAdapter {
 
     /// Returns the note of egregore's own account that holds the triage feedback on issue `iid`.
     fn feedback_note(&self, iid: u64) -> Result<Option<GitLabNote>> {
-        let notes_path = format!("/projects/{}/issues/{iid}/notes?per_page=100", self.encoded_project());
-        let mut marked: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let notes_path = format!("/projects/{}/issues/{iid}/notes?sort=asc", self.encoded_project());
+        let mut marked: Vec<GitLabNote> = self.rest_pages(&notes_path)?;
         marked.retain(|note| note.body.contains(crate::feedback::MARKER));
         if marked.is_empty() {
             return Ok(None);

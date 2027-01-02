@@ -303,7 +303,7 @@ fn decode_agent_row(row: RawAgentRow) -> Result<ArchonRecord> {
         last_wake_at: row.8.map(|v| to_u64(v, "last_wake_at")).transpose()?,
         last_turn_ended_at: row.9.map(|v| to_u64(v, "last_turn_ended_at")).transpose()?,
         consecutive_failures: to_u32(row.10, "consecutive_failures")?,
-        refused_wakes_today: to_u32(row.11, "refused_wakes_today")?,
+        refused_wakes: to_u32(row.11, "refused_wakes_today")?,
         refused_day_utc: row.12,
         updated_at: to_u64(row.13, "updated_at")?,
         retired_at: row.14.map(|v| to_u64(v, "retired_at")).transpose()?,

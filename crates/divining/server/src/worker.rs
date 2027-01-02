@@ -604,7 +604,7 @@ pub fn compute_ranked_feed(
 ) -> Result<Vec<RankedThread>> {
     let recent_since = now_epoch_secs.saturating_sub(RECENT_VELOCITY_WINDOW_SECS);
     let snapshots = store.load_rank_snapshots(board_id, filter, recent_since, now_epoch_secs)?;
-    let signals = store.attention_signals()?;
+    let signals = store.attention_signals(now_epoch_secs)?;
     let active = store.active_weights()?;
     let reads = store.operator_reads()?;
     let mut ranked = rank(&snapshots, &signals, &active.weights, now_epoch_secs);

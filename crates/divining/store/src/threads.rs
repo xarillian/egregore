@@ -269,10 +269,17 @@ impl DiviningStore {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if the attachment does not exist or already has a verdict, its thread is no longer
-    /// open, or the verdict violates the attachment kind's contract.
+    /// open, or the verdict violates the attachment kind's contract. Refuses `revise` too, which
+    /// [`Self::revise_spec_attachment`] records along with the edited spec.
     pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
         let tx = write_transaction(&self.conn)?;
         let verdict = record_verdict(&tx, request)?;
+        // Refuse it only once the checks above passed, so an attachment that is no spec gets its own error.
+        if verdict.verdict == VerdictKind::Revise {
+            return Err(Error::Validation(
+                "`revise` needs the edited spec: edit it in the window, or refuse it with a note".to_owned(),
+            ));
+        }
         tx.commit().db()?;
         Ok(verdict)
     }
@@ -917,7 +924,6 @@ fn next_message_id(conn: &Connection) -> Result<MessageId> {
     let next: i64 = conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0)).db()?;
     MessageId::parse(&format!("msg-{next}"))
 }
-
 pub(crate) fn insert_attachment(
     tx: &rusqlite::Connection,
     thread_id: &ThreadId,

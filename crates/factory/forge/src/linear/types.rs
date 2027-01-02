@@ -1,5 +1,6 @@
 use serde::Deserialize;
 
+use super::relations::FINISHED_TYPES;
 use crate::offered_issue::OfferedIssue;
 
 /// Linear's `/oauth/token` answer, which follows OAuth's snake_case field names, unlike its camelCase GraphQL API.
@@ -72,6 +73,13 @@ pub(super) struct RawInverseRelation {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) issue: RawRelatedIssue,
+}
+
+impl RawInverseRelation {
+    /// Returns whether the related issue still blocks this one.
+    pub(super) fn is_open_blocker(&self) -> bool {
+        self.kind == "blocks" && !FINISHED_TYPES.contains(&self.issue.state.kind.as_str())
+    }
 }
 
 #[derive(Debug, Deserialize)]

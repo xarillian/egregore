@@ -45,11 +45,17 @@ pub struct FileChange {
 
 impl FileChange {
     /// Returns the change as one hunk: a `@@ line N` heading, then each removed line after `-` and each added line after
-    /// `+`, leaving out the lines both versions start and end with. Returns nothing when the lines are the same.
+    /// `+`, leaving out the lines both versions start and end with. Returns nothing when both versions are the same.
+    ///
+    /// Lines that differ only in their ending count as different. A carriage return shows as `\r`, and a last line
+    /// without a newline is followed by `\ No newline at end of file`, as in `git diff`.
     #[must_use]
     pub fn diff(&self) -> Vec<String> {
-        let before: Vec<&str> = self.before.as_deref().unwrap_or_default().lines().collect();
-        let after: Vec<&str> = self.after.lines().collect();
+        if self.before.is_none() && self.after.is_empty() {
+            return vec!["@@ creates an empty file".to_owned()];
+        }
+        let before: Vec<&str> = self.before.as_deref().unwrap_or_default().split_inclusive('\n').collect();
+        let after: Vec<&str> = self.after.split_inclusive('\n').collect();
         let same_head = before.iter().zip(&after).take_while(|(old, new)| old == new).count();
         let (old_rest, new_rest) =
             (before.get(same_head..).unwrap_or_default(), after.get(same_head..).unwrap_or_default());
@@ -60,9 +66,18 @@ impl FileChange {
             return Vec::new();
         }
         let heading = format!("@@ line {}", same_head.saturating_add(1));
-        let removed = removed.iter().map(|line| format!("-{line}"));
-        let added = added.iter().map(|line| format!("+{line}"));
+        let removed = removed.iter().flat_map(|line| diff_rows('-', line));
+        let added = added.iter().flat_map(|line| diff_rows('+', line));
         std::iter::once(heading).chain(removed).chain(added).collect()
+    }
+}
+
+/// Returns the row for `line` after `sign`, and a second row when the line has no newline.
+fn diff_rows(sign: char, line: &str) -> Vec<String> {
+    let row = |text: &str| format!("{sign}{}", text.replace('\r', "\\r"));
+    match line.strip_suffix('\n') {
+        Some(text) => vec![row(text)],
+        None => vec![row(line), "\\ No newline at end of file".to_owned()],
     }
 }
 
@@ -408,6 +423,25 @@ mod tests {
         // Assert
         assert_eq!(diff, ["@@ line 2", "-unwrap = \"deny\"", "+unwrap = \"warn\""]);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_change_to_line_endings_or_an_empty_new_file_is_shown() {
+        // Setup
+        let change = |before: Option<&str>, after: &str| FileChange {
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+
+        // Execute
+        let dropped_newline = change(Some("a\nb\n"), "a\nb").diff();
+        let carriage_return = change(Some("a\n"), "a\r\n").diff();
+        let empty_file = change(None, "").diff();
+
+        // Assert
+        assert_eq!(dropped_newline, ["@@ line 2", "-b", "+b", "\\ No newline at end of file"]);
+        assert_eq!(carriage_return, ["@@ line 1", "-a", "+a\\r"]);
+        assert_eq!(empty_file, ["@@ creates an empty file"]);
     }
 
     #[test]

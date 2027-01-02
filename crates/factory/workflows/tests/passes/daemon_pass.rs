@@ -836,6 +836,26 @@ fn an_agent_stuck_on_one_status_is_nudged_once_and_stopped_a_window_later() -> T
 }
 
 #[test]
+fn a_pull_request_closed_while_the_issues_could_not_be_listed_returns_its_issue_later() -> TestResult {
+    // Setup
+    let (factory, _) = implementing("")?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    factory.app.abandon_all(1_100);
+    factory.app.tracker.fail_with(Some("HTTP 502"));
+    let best_effort = PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() };
+
+    // Execute
+    factory.pass_with(1_120, &best_effort)?;
+    factory.app.tracker.fail_with(None);
+    let listed = factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(listed.moved_issues, [(factory.app.repo.clone(), IssueId::GitLab(42))]);
+    Ok(())
+}
+
+#[test]
 fn the_aeon_hears_a_question_once_and_again_only_while_its_agent_still_waits() -> TestResult {
     // Setup
     let (factory, agent) = implementing("[aeon]\nwatch_minutes = 600\n")?;

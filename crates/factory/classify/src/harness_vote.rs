@@ -1,9 +1,9 @@
 //! Local coding-CLI classifier adapter implementing [`ClassifierBackend`] via multi-sample voting.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -13,12 +13,18 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::template::fill;
 
+use crate::child::{self, Finished};
+
+// One answer from a coding CLI takes well under a minute, so this only stops a hung process.
+const SAMPLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Evaluates classifier rubrics using a local CLI agent (such as `claude -p`) with N-sample voting.
 #[derive(Debug, Clone)]
 pub struct HarnessClassifierAdapter {
     command: Vec<String>,
     samples: NonZeroUsize,
     model: String,
+    timeout: Duration,
 }
 
 impl HarnessClassifierAdapter {
@@ -31,7 +37,14 @@ impl HarnessClassifierAdapter {
         if command.is_empty() {
             return Err(Error::Config("harness classifier command must not be empty".to_owned()));
         }
-        Ok(Self { command, samples, model: model.into() })
+        Ok(Self { command, samples, model: model.into(), timeout: SAMPLE_TIMEOUT })
+    }
+
+    /// Returns this adapter stopping any sample that takes longer than `timeout`.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn run_once(&self, prompt: &str) -> Result<BTreeMap<String, String>> {
@@ -40,30 +53,16 @@ impl HarnessClassifierAdapter {
             .split_first()
             .ok_or_else(|| Error::Config("harness classifier command is empty".to_owned()))?;
 
-        let mut child = Command::new(program)
+        let child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|err| Error::Classifier(format!("failed to spawn `{program}`: {err}")))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(prompt.as_bytes())
-                .map_err(|err| Error::Classifier(format!("failed writing prompt to `{program}`: {err}")))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|err| Error::Classifier(format!("failed waiting on `{program}`: {err}")))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Classifier(format!("`{program}` exited with {}: {}", output.status, stderr.trim())));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = child::finish(child, prompt.to_owned(), self.timeout)
+            .and_then(Finished::into_stdout)
+            .map_err(|detail| Error::Classifier(format!("`{program}` {detail}")))?;
         parse_answers_from_output(&stdout)
     }
 }
@@ -250,7 +249,38 @@ mod tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
 
-    use super::{Votes, cast, parse_answers_from_output, tally};
+    use std::time::Duration;
+
+    use super::{HarnessClassifierAdapter, Votes, cast, parse_answers_from_output, tally};
+
+    fn shell(script: &str) -> HarnessClassifierAdapter {
+        let command = ["sh", "-c", script].map(str::to_owned).to_vec();
+        HarnessClassifierAdapter::new(command, NonZeroUsize::MIN, "claude").expect("harness")
+    }
+
+    #[test]
+    fn a_command_that_fails_before_it_reads_the_prompt_reports_its_own_error() {
+        // Setup
+        let prompt = "x".repeat(1 << 20);
+
+        // Execute
+        let err = shell("echo 'not logged in' >&2; exit 3").run_once(&prompt).expect_err("exit 3").to_string();
+
+        // Assert
+        assert!(err.contains("exit status: 3") && err.contains("not logged in"), "{err}");
+    }
+
+    #[test]
+    fn a_command_that_never_answers_is_stopped_at_the_time_limit() {
+        // Setup
+        let harness = shell("exec sleep 60").with_timeout(Duration::from_millis(50));
+
+        // Execute
+        let err = harness.run_once("prompt").expect_err("no answer").to_string();
+
+        // Assert
+        assert!(err.contains("gave no answer within 50ms") && err.contains("stopped it"), "{err}");
+    }
 
     #[test]
     fn tally_picks_the_most_voted_choice_and_breaks_ties_toward_the_first_key() {
