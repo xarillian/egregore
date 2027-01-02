@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, missingReviewers, pageWarning, pages, pairName, reviewerCells, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
-import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
+import { DEFAULTED, Values, commandText, dotted, moved, placeholderName, steps, withLevel, words } from "../defaults/mods/config/values.js";
 import { KEYS } from "../defaults/mods/home/conditions.js";
 import { named, schema, source } from "./test-support";
 
@@ -118,6 +118,11 @@ test("a project's placeholders are its own with the draft on top, and a change b
   expect(drafted).toEqual([{ name: "desk", text: "", isChanged: true }, { name: "team", text: "Core", isChanged: true }]);
   expect(v.changes()).toEqual([{ path: placeholders.path, key: ["site"], value: null }, { path: placeholders.path, key: ["desk"], value: "" }]);
   expect(v.placeholders(null)).toEqual([]);
+});
+
+test("a placeholder name strips surrounding spaces before stripping template braces", () => {
+  expect(["team", "{{team}}", "  {{team}}  ", "  {{ team }}  ", "  {{}}  ", "   "].map(placeholderName))
+    .toEqual(["team", "team", "team", "team", "", ""]);
 });
 
 test("a threshold stays between its neighbours", () => {

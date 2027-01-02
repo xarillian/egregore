@@ -743,6 +743,11 @@ function fullName(project, name) {
   return project === null ? name : [...project.toLowerCase().split("/"), name].map(escapedPart).join("__");
 }
 
+// Normalizes a placeholder name as typed, stripping surrounding whitespace and optional `{{...}}` braces.
+export function placeholderName(written) {
+  return written.trim().replace(/^\{\{|\}\}$/g, "").trim();
+}
+
 // A part of an archon's name, as `escaped_part` in `crates/config/src/project_archons.rs` writes it.
 function escapedPart(part) {
   const isPlain = character => /^[a-z0-9-]$/.test(character ?? "");

@@ -3,6 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { message } from "egregore";
 import { mono } from "./controls.js";
+import { placeholderName } from "./values.js";
 
 const braces = name => `{{${name}}}`;
 
@@ -37,7 +38,7 @@ export class Placeholders {
   // Takes a name with its braces too, as a template writes it.
   add(written) {
     const { v, place } = this.page;
-    const name = written.replace(/^\{\{|\}\}$/g, "").trim();
+    const name = placeholderName(written);
     if (name && !v.placeholders(place).some(own => own.name === name)) v.setPlaceholder(place, name, "");
   }
 

@@ -67,7 +67,6 @@ export class Templates {
     // Text that says what the place gets anyway needs no file.
     const commit = next => {
       v.setText(path, next === inherited ? null : next);
-     
     };
     const height = name === "comment-signature" ? SHORT : this.height();
     const { placeholders } = shipped().templates.find(template => template.name === name);
