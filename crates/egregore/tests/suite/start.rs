@@ -292,7 +292,10 @@ fn starting_again_only_raises_the_window() -> io::Result<()> {
 
     // Assert
     assert!(first.status.success() && again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
-    assert!(setup.window_calls()?.contains(&"outside ".to_owned()), "raises the window");
+    // Wait for the detached `egregore-ui` raise process to log its call, because `Window::open` returns as soon as
+    // `status` answers against the already-open window.
+    let raised = wait_for(|| setup.window_calls().ok()?.into_iter().find(|call| call == "outside "));
+    assert!(raised.is_some(), "raises the window: {:?}", setup.window_calls()?);
     assert!(setup.daemon_starts()?.is_empty());
     Ok(())
 }
