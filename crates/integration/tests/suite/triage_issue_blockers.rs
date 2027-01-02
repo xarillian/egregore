@@ -79,10 +79,15 @@ fn triage_github(blockers: &[u64]) -> TestResult<TriageRun> {
         match (req.method.as_str(), req.path.as_str()) {
             ("POST", "/graphql") => (200, issue.clone()),
             ("DELETE", _) => (204, String::new()),
-            ("GET", "/repos/acme/app/issues/12/comments?per_page=100") => (
+            ("GET", "/user") => (200, r#"{"login":"egregore-bot","type":"User"}"#.to_owned()),
+            ("GET", "/repos/acme/app/issues/12/comments?per_page=100&page=1") => (
                 200,
-                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
-                    .to_string(),
+                serde_json::json!([{
+                    "id": 777,
+                    "body": "<!-- egregore:triage-feedback -->\nOld feedback",
+                    "user": { "login": "egregore-bot" }
+                }])
+                .to_string(),
             ),
             ("PATCH", "/repos/acme/app/issues/comments/777") => (200, "{}".to_owned()),
             _ => (404, "{}".to_owned()),

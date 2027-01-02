@@ -336,7 +336,7 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
         match (req.method.as_str(), req.path.as_str()) {
             ("POST", "/graphql") => (200, issue_graphql()),
             ("POST", "/repos/xarillian/work/issues/23/labels") => (200, "[]".to_owned()),
-            ("GET", "/repos/xarillian/work/issues/23/comments?per_page=100") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/23/comments?per_page=100&page=1") => (200, "[]".to_owned()),
             ("POST", "/repos/xarillian/work/issues/23/comments") => (201, "{}".to_owned()),
             _ => (404, "{}".to_owned()),
         }

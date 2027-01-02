@@ -212,7 +212,7 @@ fn github(req: &RecordedRequest, issues: &[(u64, &str)], status_of: &dyn Fn(u64)
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.ends_with("/comments?per_page=100") => {
+        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/comments?per_page=100") => {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("UPDATED_AT") => (200, support::NO_UPDATED_ISSUES.to_owned()),

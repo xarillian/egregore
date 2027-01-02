@@ -562,6 +562,7 @@ mod tests {
         // Setup
         let dir = temp_socket_dir("transcript-desks");
         let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let transcript = super::SandboxHost::for_machine().expect("host").home.join(".claude/s1.jsonl");
         let machine = DaemonConfig::parse("[archons.herald]\n").expect("machine config");
         let services = AgentServices { config: Live::new(machine), ..services() };
         let agents_with_sessions = || {
@@ -579,7 +580,7 @@ mod tests {
                         harness: HarnessKind::Claude,
                         session_id: "s1".to_owned(),
                         root_session_id: "s1".to_owned(),
-                        transcript: PathBuf::from("/s1.jsonl"),
+                        transcript: transcript.clone(),
                     };
                     tokio::task::spawn_blocking(move || report_session(&path, &session))
                         .await

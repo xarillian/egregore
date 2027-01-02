@@ -103,7 +103,7 @@ fn a_github_spec_saves_in_spec_store_leaving_the_issue_untouched_and_blocked_sen
                 *served.lock().expect("description") = written_field(req, "/body").expect("body");
                 (200, "{}".to_owned())
             }
-            ("GET", "/repos/acme/app/issues/21/comments?per_page=100") => (200, "[]".to_owned()),
+            ("GET", "/repos/acme/app/issues/21/comments?per_page=100&page=1") => (200, "[]".to_owned()),
             ("POST", "/repos/acme/app/issues/21/labels" | "/repos/acme/app/issues/21/comments") => {
                 (201, "{}".to_owned())
             }

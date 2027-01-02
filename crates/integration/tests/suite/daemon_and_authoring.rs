@@ -424,7 +424,7 @@ esac
             .to_string(),
         ),
         ("POST", "/repos/xarillian/green/issues/12/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/green/issues/12/comments?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/green/issues/12/comments?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/repos/xarillian/green/issues/12/comments") => (201, "{}".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),

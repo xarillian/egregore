@@ -287,7 +287,7 @@ fi\n",
                 ),
             ),
             ("POST", "/repos/xarillian/work/issues/20/labels") => (200, "[]".to_owned()),
-            ("GET", "/repos/xarillian/work/issues/20/comments?per_page=100") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/20/comments?per_page=100&page=1") => (200, "[]".to_owned()),
             ("POST", "/repos/xarillian/work/issues/20/comments") => (201, "{}".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -412,10 +412,15 @@ fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
                 ),
             ),
             ("POST", "/repos/xarillian/egregore/issues/14/labels") => (200, "[]".to_owned()),
-            ("GET", "/repos/xarillian/egregore/issues/14/comments?per_page=100") => (
+            ("GET", "/user") => (200, r#"{"login":"egregore-bot","type":"User"}"#.to_owned()),
+            ("GET", "/repos/xarillian/egregore/issues/14/comments?per_page=100&page=1") => (
                 200,
-                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
-                    .to_string(),
+                serde_json::json!([{
+                    "id": 777,
+                    "body": "<!-- egregore:triage-feedback -->\nOld feedback",
+                    "user": { "login": "egregore-bot" }
+                }])
+                .to_string(),
             ),
             ("PATCH", "/repos/xarillian/egregore/issues/comments/777") => {
                 if let Ok(mut guard) = patched_ref.lock() {
@@ -537,7 +542,7 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
                 ),
             ),
             ("POST", "/repos/xarillian/work/issues/22/labels") => (200, "[]".to_owned()),
-            ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100&page=1") => (200, "[]".to_owned()),
             ("POST", "/repos/xarillian/work/issues/22/comments") => (201, "{}".to_owned()),
             _ => (404, "{}".to_owned()),
         }

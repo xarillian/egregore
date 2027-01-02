@@ -97,7 +97,7 @@ pub(crate) fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
             json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.ends_with("/comments?per_page=100") => {
+        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/comments?per_page=100") => {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
