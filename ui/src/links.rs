@@ -77,12 +77,24 @@ pub enum Target {
     File(PathBuf),
 }
 
+/// URI schemes that [`open`] hands to the system opener without an explicit mod handler.
+/// Matches the schemes recognized by [`PATTERN`].
+const NATIVE_URL_SCHEMES: [&str; 16] = [
+    "http", "https", "mailto", "ftp", "file", "ssh", "git", "tel", "magnet", "ipfs", "ipns", "gemini", "gopher",
+    "news", "cursor", "vscode",
+];
+
 fn has_scheme(link: &str) -> bool {
     link.split_once(':').is_some_and(|(s, _)| {
         s.len() > 1
             && s.starts_with(|c: char| c.is_ascii_alphabetic())
             && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
     })
+}
+
+fn is_native_url_scheme(link: &str) -> bool {
+    link.split_once(':')
+        .is_some_and(|(scheme, _)| NATIVE_URL_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)))
 }
 
 /// A spelling selected by the native detector or supplied by OSC 8. Owned so
@@ -105,8 +117,10 @@ pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
         return resolve_guest_url(link, crate::wsl::file_link_paths);
     }
     let (native, spelling, guest_file) = if has_scheme(link) {
-        let native = existing_file_url(link, remote).map_or_else(|| Target::Url(link.to_owned()), Target::File);
-        (Some(native), link, None)
+        let native = existing_file_url(link, remote)
+            .map(Target::File)
+            .or_else(|| is_native_url_scheme(link).then(|| Target::Url(link.to_owned())));
+        (native, link, None)
     } else if let Some((host, path, spelling)) = local_file(link, cwd, guest, remote) {
         (Some(Target::File(host)), spelling, guest.then_some(path))
     } else {
@@ -240,7 +254,7 @@ fn resolve_guest_url(link: &str, paths: impl FnOnce(&Path) -> Result<(PathBuf, P
             resolved.native = Some(Target::File(host));
             resolved.guest_file = Some(guest);
         }
-    } else {
+    } else if is_native_url_scheme(link) {
         resolved.native = Some(Target::Url(link.to_owned()));
     }
     resolved
@@ -1302,5 +1316,40 @@ mod tests {
             assert_eq!(native_target(&url, None), Some(Target::Url(url.clone())), "{url}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unlisted_uri_schemes_do_not_open_natively_but_still_reach_matching_mod_rules() {
+        // Setup
+        let blocked = [
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=calc",
+            "smb://attacker.example/share",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "custom://open/item",
+        ];
+        let allowed = ["https://example.com", "HTTPS://example.com", "mailto:dev@example.com", "vscode://file/tmp/a"];
+        let active = vec![("custom".into(), rules(json!([{"kind": "url", "pattern": "^custom://"}])))];
+
+        // Execute / Assert
+        for uri in blocked {
+            assert_eq!(resolve(uri, None, false).native, None, "{uri}");
+            assert_eq!(resolve_guest_url(uri, |_| panic!("not a file")).native, None, "guest {uri}");
+        }
+        for uri in allowed {
+            assert_eq!(resolve(uri, None, false).native, Some(Target::Url(uri.to_owned())), "{uri}");
+            assert_eq!(
+                resolve_guest_url(uri, |_| panic!("not a file")).native,
+                Some(Target::Url(uri.to_owned())),
+                "guest {uri}"
+            );
+        }
+        let hit = resolve("custom://open/item", None, false).click(&active).expect("mod handles custom scheme");
+        assert_eq!(hit.native, None);
+        assert_eq!(
+            hit.handlers,
+            [("custom".to_owned(), json!({"kind": "url", "raw": "custom://open/item", "url": "custom://open/item"}))]
+        );
     }
 }
