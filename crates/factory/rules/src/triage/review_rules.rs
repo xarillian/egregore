@@ -175,7 +175,7 @@ pub fn labelled_after_push(
         .rfind(|event| {
             event.event == "labeled"
                 && event.label.as_deref() == Some(label_name)
-                && event.actor.as_deref() == Some(maintainer)
+                && event.actor.as_deref().is_some_and(|actor| actor.eq_ignore_ascii_case(maintainer))
         })
         .map(|event| event.created_at.as_str());
 
@@ -339,14 +339,35 @@ mod tests {
 
     #[test]
     fn external_review_label_must_be_applied_by_maintainer_after_ci_start() {
+        // Setup
         let labels = vec!["egregore:review".into()];
-        let events = vec![IssueEvent {
+        let other = vec![IssueEvent {
             event: "labeled".into(),
             label: Some("egregore:review".into()),
             actor: Some("contributor".into()),
             created_at: "2026-12-04T12:00:00Z".into(),
         }];
-        assert!(!labelled_after_push("egregore:review", "xarillian", &labels, &events, Some("2026-12-04T11:00:00Z")));
+        let maintainer_mixed_case = vec![IssueEvent {
+            event: "labeled".into(),
+            label: Some("egregore:review".into()),
+            actor: Some("Xarillian".into()),
+            created_at: "2026-12-04T12:00:00Z".into(),
+        }];
+
+        // Execute
+        let by_other =
+            labelled_after_push("egregore:review", "xarillian", &labels, &other, Some("2026-12-04T11:00:00Z"));
+        let by_maintainer = labelled_after_push(
+            "egregore:review",
+            "xarillian",
+            &labels,
+            &maintainer_mixed_case,
+            Some("2026-12-04T11:00:00Z"),
+        );
+
+        // Assert
+        assert!(!by_other);
+        assert!(by_maintainer);
     }
 
     #[test]
