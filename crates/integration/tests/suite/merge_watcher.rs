@@ -21,7 +21,9 @@ use egregore_factory_rules::config::{CiConfig, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
+use egregore_factory_rules::ports::{
+    ArchonWorktree, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager,
+};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -41,6 +43,8 @@ enum Fact {
     MainCiFailed,
     HeadMovesBeforeMerge,
     HeadCiFailed,
+    /// The head's CI run passed although one of its jobs was cancelled.
+    HeadJobCancelled,
     Draft,
     /// The passing `Review triage` status came from the agent identity rather than GitHub Actions.
     TriageByAgent,
@@ -96,7 +100,7 @@ impl Factory {
             ".agents/egregore.toml",
             &format!(
                 "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[forge]\nkind = \"{forge_kind}\"\n\n\
-                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nauto_merge = \"squash\"\n"
+                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n"
             ),
         )?;
         repo.write("README.md", "ok\n")?;
@@ -175,6 +179,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
         Ok(())
@@ -232,7 +239,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
     let server = MockServer::github(move |req| {
         let pr = lock(&served);
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (200, github_main_runs(&pr).to_string()),
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
+                (200, github_main_runs(&pr).to_string())
+            }
             ("GET", "/repos/acme/app/branches/main") => {
                 (200, serde_json::json!({ "name": "main", "commit": { "sha": pr.tip } }).to_string())
             }
@@ -258,7 +267,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, github_open_pull_requests(&pr).to_string())
             }
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("POST", "/graphql") => {
+                (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
+            }
             ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -292,11 +303,12 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
     } else {
         serde_json::json!([])
     };
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 7,
         "title": "Fix #7",
         "body": pr.body,
         "headRefOid": pr.head,
+        "isCrossRepository": false,
         "headRefName": BRANCH,
         "baseRefName": "main",
         "isDraft": pr.has(Fact::Draft),
@@ -308,7 +320,10 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
             "conclusion": if pr.has(Fact::HeadCiFailed) { "FAILURE" } else { "SUCCESS" },
             "createdAt": "2026-12-04T11:00:00Z",
             "updatedAt": "2026-12-04T11:00:00Z",
-            "workflowRun": { "url": "https://ci.example/7", "workflow": { "name": "CI" } }
+            "workflowRun": { "url": "https://ci.example/7", "workflow": { "name": "CI" } },
+            "checkRuns": { "nodes": [{
+                "conclusion": if pr.has(Fact::HeadJobCancelled) { "CANCELLED" } else { "SUCCESS" }
+            }] }
         }] } } }] }
     }] } } } })
 }
@@ -393,6 +408,37 @@ fn neither_forge_is_asked_to_merge_a_draft() -> TestResult {
 }
 
 #[test]
+fn neither_forge_is_asked_to_merge_a_head_with_a_cancelled_job_until_its_ci_passes_in_full() -> TestResult {
+    // Setup
+    let cancelled = [Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadJobCancelled];
+    let on_github = Factory::new("merge-gh-cancelled", "github")?;
+    let github_pr = on_github.pull_request(&cancelled);
+    let (github_server, github_forge) = github(&github_pr)?;
+    let on_gitlab = Factory::new("merge-gl-cancelled", "gitlab")?;
+    let gitlab_pr = on_gitlab.pull_request(&cancelled);
+    let (gitlab_server, gitlab_forge) = gitlab(&gitlab_pr)?;
+
+    // Execute
+    on_github.pass(&github_forge, &on_github.ledger()?)?;
+    on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
+
+    // Assert
+    assert_eq!(writes_to(&github_server, GITHUB_MERGE), Vec::<String>::new(), "GitHub head with a cancelled job");
+    assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE), Vec::<String>::new(), "GitLab head with a cancelled job");
+
+    // Execute
+    lock(&github_pr).facts.remove(&Fact::HeadJobCancelled);
+    lock(&gitlab_pr).facts.remove(&Fact::HeadJobCancelled);
+    on_github.pass(&github_forge, &on_github.ledger()?)?;
+    on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
+
+    // Assert
+    assert_eq!(writes_to(&github_server, GITHUB_MERGE).len(), 1, "the same GitHub head merges once its CI passes");
+    assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE).len(), 1, "the same GitLab head merges once its CI passes");
+    Ok(())
+}
+
+#[test]
 fn github_does_not_merge_a_pull_request_that_passed_review_triage_while_its_head_ci_failed() -> TestResult {
     let factory = Factory::new("merge-gh-red-head", "github")?;
     let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadCiFailed]);
@@ -473,6 +519,34 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
 }
 
 #[test]
+fn github_brings_main_into_an_archons_pull_request_and_merges_it_like_any_other() -> TestResult {
+    // Setup
+    let factory = Factory::new("update-archon", "github")?;
+    let pr = factory.pull_request(&[Fact::TriagePassed]);
+    let (server, forge) = github(&pr)?;
+    let ledger = factory.ledger()?;
+    ledger.record_archon_worktree(&ArchonWorktree {
+        repo: RepoId::parse("acme/app")?,
+        branch: BRANCH.to_owned(),
+        archon: "herald".to_owned(),
+        path: factory.worktree.clone(),
+        fingerprint: Fingerprint::parse("fxldr-aaaaaa").ok_or("fingerprint")?,
+    })?;
+
+    // Execute
+    factory.pass(&forge, &ledger)?;
+    let updates = writes_to(&server, GITHUB_UPDATE).len();
+    land_branch_update(&pr);
+    lock(&pr).facts.insert(Fact::TriagePassed);
+    factory.pass(&forge, &ledger)?;
+
+    // Assert
+    assert_eq!((updates, writes_to(&server, GITHUB_MERGE).len()), (1, 1));
+    assert_eq!((factory.sends()?, factory.launches()?), (Vec::new(), Vec::new()));
+    Ok(())
+}
+
+#[test]
 fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_run_out() -> TestResult {
     // Setup
     let factory = Factory::new("conflict-gh", "github")?;
@@ -534,7 +608,7 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
     let server = MockServer::start(move |req| {
         let pr = lock(&served);
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
+            ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => {
                 (200, gitlab_open_merge_requests(&pr).to_string())
             }
             ("GET", "/projects/acme%2Fapp/repository/branches/main") => {
@@ -548,6 +622,17 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             {
                 (200, serde_json::json!({ "id": if pr.has(Fact::BuiltOnTip) { pr.tip.as_str() } else { "older-main" } }).to_string())
             }
+            ("GET", p) if p.contains("/statuses?pipeline_id=") => (
+                200,
+                serde_json::json!([{
+                    "id": 2,
+                    "name": "audit",
+                    "status": if pr.has(Fact::HeadJobCancelled) { "canceled" } else { "success" },
+                    "allow_failure": true,
+                    "created_at": "2026-12-04T00:00:00Z"
+                }])
+                .to_string(),
+            ),
             ("GET", p) if p.contains("/statuses") && p.contains(&pr.head) && pr.has(Fact::TriagePassed) => (
                 200,
                 serde_json::json!([{
@@ -578,7 +663,7 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             ("PUT", GITLAB_REBASE) => (202, r#"{"rebase_in_progress":true}"#.to_owned()),
             ("GET", p) if p.contains("/pipelines?") => (
                 200,
-                serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
+                serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
                     .to_string(),
             ),
             ("GET", p)
@@ -603,6 +688,8 @@ fn gitlab_open_merge_requests(pr: &PullRequest) -> serde_json::Value {
         "description": pr.body,
         "sha": pr.head,
         "source_branch": BRANCH,
+        "source_project_id": 1,
+        "target_project_id": 1,
         "target_branch": "main",
         "labels": [],
         "has_conflicts": pr.has(Fact::Conflicting),

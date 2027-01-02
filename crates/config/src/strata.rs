@@ -7,8 +7,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
-use egregore_contracts::MODEL_LABEL;
-use egregore_contracts::TerminalInfo;
+use egregore_contracts::{MODEL_LABEL, TerminalInfo, archon_in, is_busy_status};
 
 /// The only harness whose models a Strata server serves.
 pub const PI_HARNESS: &str = "pi";
@@ -43,7 +42,7 @@ pub(crate) struct StrataFields {
     /// URL where the server answers OpenAI-compatible requests.
     #[serde(default = "default_base_url")]
     base_url: String,
-    /// Seconds egregore waits for the server to answer after `serve` exits.
+    /// Seconds `serve` and the server get to serve the model before the launch is refused.
     #[serde(default = "default_ready_timeout_secs")]
     ready_timeout_secs: u64,
     /// GiB of free memory the machine must have before egregore runs `serve`.
@@ -123,12 +122,14 @@ impl StrataModel {
         }
     }
 
-    /// Returns the addresses of the terminals whose agent runs on this entry's model.
+    /// Returns the addresses of the terminals whose agent runs on this entry's model. An archon uses it only in a turn,
+    /// because its terminal stays open between them and its next wake starts the server again.
     #[must_use]
     pub fn users(&self, terminals: &[TerminalInfo]) -> Vec<String> {
         terminals
             .iter()
             .filter(|terminal| terminal.labels.get(MODEL_LABEL).is_some_and(|model| model.trim() == self.model))
+            .filter(|terminal| archon_in(terminal).is_none() || !rests(terminal))
             .map(|terminal| terminal.address.clone())
             .collect()
     }
@@ -209,14 +210,18 @@ const fn default_idle_stop_minutes() -> u64 {
     30
 }
 
+/// Returns whether the harness in `terminal` reported that its turn is over. It reports nothing while it starts.
+fn rests(terminal: &TerminalInfo) -> bool {
+    !terminal.status_state.is_empty() && !is_busy_status(&terminal.status_state)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
     use crate::machine::DaemonConfig;
-    use egregore_contracts::MODEL_LABEL;
-    use egregore_contracts::{TerminalActivity, TerminalInfo};
+    use egregore_contracts::{ARCHON_LABEL, MODEL_LABEL, TerminalActivity, TerminalInfo};
 
     use super::{Readiness, ServerAnswer, StrataModel, strata_model_for, validate_entries};
 
@@ -272,6 +277,24 @@ mod tests {
 
         // Assert
         assert_eq!(users, ["t-pi"]);
+    }
+
+    #[test]
+    fn an_archon_uses_the_server_of_its_model_until_its_turn_ends() {
+        // Setup
+        let archon_in = |state: &str| {
+            let mut archon = terminal(state, Some(MODEL));
+            state.clone_into(&mut archon.status_state);
+            drop(archon.labels.insert(ARCHON_LABEL.to_owned(), "herald".to_owned()));
+            archon
+        };
+        let terminals = ["", "working", "blocked", "done", "idle", "error"].map(archon_in);
+
+        // Execute
+        let users = entry().users(&terminals);
+
+        // Assert
+        assert_eq!(users, ["", "working", "blocked"]);
     }
 
     #[test]

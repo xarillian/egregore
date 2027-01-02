@@ -14,7 +14,7 @@ use egregore_contracts::SwarmRuntimeState;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, is_aeon_terminal};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -69,10 +69,13 @@ fn green_ci() -> (u16, String) {
 fn minimal_github_server() -> std::io::Result<MockServer> {
     MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/actions/runs") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/pulls") || p.contains("/issues?state=closed") || p.contains("/comments") => {
             (200, "[]".to_owned())
         }
@@ -137,7 +140,8 @@ fn supervise_aeon_for_test(
     )?;
     if launched.is_none() {
         let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
-        let _sent = prompt_aeon_watch(cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+        let polling = deps.ledger.daemon_polling_state()?;
+        let _sent = prompt_aeon_watch(cfg, &services, aeon, polling, now, factory_aeon_watch_prompt(), &mut record)?;
     }
     Ok(())
 }
@@ -187,6 +191,9 @@ fn launch_aeon_with_config(
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
@@ -211,6 +218,19 @@ fn launch_aeon_with_agents(
 const CLAUDE_AEON: &str = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
+fn the_aeon_launches_with_the_context_limit_of_its_role_slots_entry() {
+    // Setup
+    let config = format!("{CLAUDE_AEON}context_limit = 240000\n");
+
+    // Execute
+    let (_work, runs, _messages) =
+        launch_aeon_with_config("aeon-context-limit", "", &config, "working").expect("aeon pass");
+
+    // Assert
+    assert!(runs.contains("--autocompact 240000"), "{runs}");
+}
+
+#[test]
 fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
     // Setup
     let manifest = "[agents.aeon]\ncontext_files = [\"notes.md\"]\n";
@@ -219,18 +239,12 @@ fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
     let (work, runs, messages) = launch_aeon_with_agents("aeon-environment", manifest).expect("aeon pass");
     // Assert
     let root = work.path.join("xdg-state/egregore/environments/acme__app/aeon/antigravity");
-    let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
-    let digest = runs
-        .split_once(&prefix)
-        .and_then(|(_, rest)| rest.split_once(" AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy "))
-        .map(|(digest, _)| digest);
+    let prefix = format!("env AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy --gemini_dir {}/", root.display());
+    let digest =
+        runs.split_once(&prefix).and_then(|(_, rest)| rest.split_once(" --no-server ")).map(|(digest, _)| digest);
     let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
-    assert!(runs.contains(&format!("--add-dir {}", environment.join("context").display())), "{runs}");
-    assert_eq!(
-        fs::read_link(environment.join("AGENTS.md")).expect("AGENTS.md symlink"),
-        Path::new("context/AGENTS.md")
-    );
-    let instructions = fs::read_to_string(environment.join("context/AGENTS.md")).expect("context/AGENTS.md");
+    assert!(!runs.contains("--add-dir"), "{runs}");
+    let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
     assert!(instructions.contains("# From Egregore"), "{instructions}");
     assert!(instructions.contains("# Egregore Aeon"), "{instructions}");
@@ -271,7 +285,7 @@ fn pi_aeon_loads_its_prompt_through_the_appended_system_prompt() {
 fn a_aeon_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
     let (_work, runs, messages) = launch_aeon_with_agents("aeon-baseline", "").expect("aeon pass");
 
-    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(runs.contains("agy --gemini_dir "), "{runs}");
     assert!(
         messages.iter().any(|message| message
             == "aeon agents in acme/app get only the baseline: neither the machine config nor \
@@ -285,7 +299,7 @@ fn no_context_silences_the_baseline_warning() {
     let (_work, runs, messages) =
         launch_aeon_with_agents("aeon-no-context", "[agents.aeon]\nno_context = true\n").expect("aeon pass");
 
-    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(runs.contains("agy --gemini_dir "), "{runs}");
     assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
 }
 
@@ -335,6 +349,9 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     // 1. Without [aeon], nothing launches.
@@ -354,7 +371,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
             .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     supervise_aeon_for_test(&with_aeon, &projects, &deps, &swarm_store, &daemon_dir, 14, 1_000).expect("supervise 1");
-    let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
+    let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, &ctx).expect("pass 1");
     assert_eq!(summary1.active_runs, 0, "aeon holds no harness slot");
     assert!(!inhibitor.is_active(), "aeon holds no sleep block");
 
@@ -423,6 +440,9 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -471,6 +491,9 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let pre_store = SwarmStore::open_in_memory().expect("pre store");
     supervise_aeon_for_test(&cfg, &[], &pre_deps, &pre_store, &temp.path, 14, 10_000).expect("pre-cooled pass");
@@ -506,6 +529,9 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
     let slow_store = SwarmStore::open_in_memory().expect("slow store");
@@ -551,6 +577,9 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -624,13 +653,14 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
             }
             (200, "{}".to_owned())
         }
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
-                "data": { "search": { "nodes": [{
+                "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                     "number": 5, "title": "Spec gated", "createdAt": "2026-12-01T00:00:00Z",
                     "issueType": { "name": "Feature" },
                     "status": { "name": "In progress" },
@@ -682,6 +712,9 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         board: &specs,
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
@@ -697,7 +730,7 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         )
         .expect("claim");
     ledger.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     let sends = || fs::read_to_string(&sends_log).expect("sends");
@@ -792,6 +825,9 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -833,6 +869,9 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -877,6 +916,9 @@ fn a_question_reaches_each_aeon_once_and_the_board_never() {
         board: &store,
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 600\n").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
@@ -918,6 +960,9 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -943,6 +988,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             get) echo '{{\"address\":\"t-legacy\",\"status\":{{\"state\":\"idle\"}},\"labels\":{{}}}}' ;;\n  \
              run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\n  \
              send) shift; printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\nesac\n"
         ),
@@ -963,6 +1009,9 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -972,6 +1021,25 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
 
     // Assert
     assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate aeon");
+}
+
+#[test]
+fn the_aeon_starts_with_the_operators_instructions_at_the_end_of_its_prompt() {
+    // Setup
+    let aeon = "[aeon]\ninstructions = \"Answer in one sentence.\"";
+
+    // Execute
+    let (work, runs, _messages) =
+        launch_aeon_with_config("aeon-instructions", "", aeon, "working").expect("the aeon starts");
+
+    // Assert
+    let root = work.path.join("xdg-state/egregore/environments/acme__app/aeon/antigravity");
+    let environment = runs.split_once(&format!("{}/", root.display())).and_then(|(_, rest)| rest.split_once(' '));
+    let environment = root.join(environment.expect("agy starts in an environment under the role's directory").0);
+    let prompt = fs::read_to_string(environment.join("AGENTS.md")).expect("AGENTS.md");
+    let instructions = prompt.find("Answer in one sentence.").expect("the prompt has the instructions");
+    let duties = prompt.find("### 5. Shape issues").expect("the prompt has the duties");
+    assert!(duties < instructions, "{prompt}");
 }
 
 #[test]
@@ -985,6 +1053,7 @@ fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_hel
     let prompt = render_aeon_standing_prompt(
         &[factory_aeon_section(&cfg, aeon)],
         "Egregore CLI help text\n\nUsage: egregore <COMMAND>",
+        "",
     );
 
     // Assert
@@ -1001,7 +1070,7 @@ fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_hel
         "Answer each one on its thread with `egregore divine reply <thread> <text>`, not in this session",
         "**No self-restart or self-removal.**",
         "**No unapproved external messages.**",
-        "**No approving pull requests.**",
+        "**No approving pull requests, and no sending them back.**",
         "**No merging or pushing to factory branches.**",
         "**No editing servitor worktrees.**",
         "Egregore CLI help text",

@@ -836,6 +836,7 @@ impl Drop for NestedFlushGuard<'_> {
 }
 
 mod code_cache;
+mod cpu_time;
 mod dock_api;
 mod entity_api;
 pub(crate) mod host;
@@ -1277,6 +1278,12 @@ struct RuntimeGlobal(Weak<ShellRuntime>);
 impl Global for RuntimeGlobal {}
 
 impl ShellRuntime {
+    /// Lets scripts run without a time budget, for tests of the limits that do not depend on time.
+    #[cfg(test)]
+    pub(crate) fn remove_time_budget(&self) {
+        self.js_runtime.set_interrupt_handler(None);
+    }
+
     fn with_jit_suspended<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         if !self.js_runtime.has_jit() {
             return operation();
@@ -1832,8 +1839,8 @@ impl ShellRuntime {
     /// host replacing one whose copies are still closing. [`Self::new`] refuses
     /// while the previous runtime is alive. Its copies keep it until they finish
     /// closing, and it is freed when the last of them drops it.
-    pub fn replace_default(cx: &mut App) -> Result<Rc<Self>> {
-        let runtime = Self::new_isolated_with_components(FrozenComponentRegistry::default())?;
+    pub fn replace_default(cx: &mut App, components: FrozenComponentRegistry) -> Result<Rc<Self>> {
+        let runtime = Self::new_isolated_with_components(components)?;
         runtime.set_global(cx);
         Ok(runtime)
     }
@@ -3092,10 +3099,13 @@ impl ShellRuntime {
                 }
                 element_id(ctx, &produced).map(Some)
             });
-            let arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
+            let mut arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
 
             match described {
-                Ok(root) => Some((arena, root)),
+                Ok(root) => {
+                    arena.identify(root.as_slice());
+                    Some((arena, root))
+                }
                 Err(error) => {
                     tracing::error!("error in a dock chrome handler: {error}");
                     None
@@ -4241,9 +4251,12 @@ impl ShellRuntime {
                 let value: Value = handler.call_arg(args)?;
                 if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
-            let arena = temporary.finish();
+            let mut arena = temporary.finish();
             match described {
-                Ok(Some(root)) => crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some),
+                Ok(Some(root)) => {
+                    arena.identify(&[root]);
+                    crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some)
+                }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error.into()),
             }
@@ -4327,7 +4340,7 @@ impl ShellRuntime {
                 let value: Value = handler.call_arg(args)?;
                 if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
-            let arena = temporary.finish();
+            let mut arena = temporary.finish();
             match described {
                 Ok(Some(root)) => {
                     if let Some(generation) = callback_generation {
@@ -4354,6 +4367,7 @@ impl ShellRuntime {
                                 .into_any_element(),
                         ))
                     } else {
+                        arena.identify(&[root]);
                         crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some)
                     }
                 }
@@ -6158,7 +6172,10 @@ globalThis.__gpui = (() => {
   // work. That gate is the whole difference between a call-scoped `cx` and an
   // async one, so a member added here is right for both flavors at once and
   // the two cannot drift.
-  const contextMembers = (check) => ({
+  //
+  // `start` gates in the same way, and is for a member whose work goes on
+  // after the call: that work belongs to the view this `cx` speaks for.
+  const contextMembers = (check, start) => ({
     theme: () => {
       check();
       return currentTheme();
@@ -6198,23 +6215,11 @@ globalThis.__gpui = (() => {
       }
       return entity(__view_new(Class, props));
     },
-    spawn: (body, opts) => {
-      check();
-      return __spawn(body, opts);
-    },
-    sleep: (ms) => {
-      check();
-      return __sleep(ms);
-    },
+    spawn: (body, opts) => start(() => __spawn(body, opts)),
+    sleep: (ms) => start(() => __sleep(ms)),
     timer: {
-      after: (ms, handler, opts) => {
-        check();
-        return __timer_after(ms, handler, opts);
-      },
-      every: (ms, handler, opts) => {
-        check();
-        return __timer_every(ms, handler, opts);
-      },
+      after: (ms, handler, opts) => start(() => __timer_after(ms, handler, opts)),
+      every: (ms, handler, opts) => start(() => __timer_every(ms, handler, opts)),
     },
   });
 
@@ -8697,6 +8702,7 @@ pub(crate) enum ContextBinding {
 pub(crate) struct TaskBinding {
     pub(crate) owner: Option<WeakEntity<ScriptView>>,
     pub(crate) application: Option<std::rc::Weak<ApplicationGeneration>>,
+    pub(crate) policy: Rc<Policy>,
 }
 
 impl TaskBinding {
@@ -8718,6 +8724,14 @@ impl ContextBinding {
     /// Refuses a `cx` that cannot speak for a live call, before any member acts.
     fn check(&self, ctx: &Ctx<'_>) -> JsResult<()> {
         self.with_app(ctx, |_| ())
+    }
+
+    /// Makes the view that owns a task the running one until the guard drops. `None` leaves the running call as it is.
+    fn enter_owner(&self) -> Option<scope::CallScopeGuard> {
+        let Self::Task(task) = self else { return None };
+        let owner = task.owner.as_ref()?.upgrade()?;
+        let application = task.application.as_ref().and_then(std::rc::Weak::upgrade);
+        scope::enter_owner(owner, task.policy.clone(), application)
     }
 
     /// The `App` of the call this `cx` speaks for.
@@ -8924,6 +8938,15 @@ fn async_context_object<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
     context_object(&ctx, ContextBinding::Ambient)
 }
 
+/// Binds `start(work)` of a `cx`, which runs `work` for the view that the `cx` speaks for.
+fn start_binding(binding: ContextBinding) -> impl for<'js> Fn(Ctx<'js>, Function<'js>) -> JsResult<Value<'js>> {
+    move |ctx, work| {
+        binding.check(&ctx)?;
+        let _owner = binding.enter_owner();
+        work.call(())
+    }
+}
+
 /// The script-side `cx`.
 ///
 /// It carries no state a script can reach — only the binding above, closed over
@@ -8938,7 +8961,8 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
         let binding = binding.clone();
         move |ctx: Ctx<'_>| -> JsResult<()> { binding.check(&ctx) }
     });
-    let members: Object = members.call((check,))?;
+    let start = Func::from(start_binding(binding.clone()));
+    let members: Object = members.call((check, start))?;
     for name in members.keys::<String>() {
         let name = name?;
         let member: Value = members.get(&name as &str)?;

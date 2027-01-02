@@ -1,6 +1,10 @@
-//! Antigravity reads its environment from `ANTIGRAVITY_CONFIG_REL_DIR`, a copy of `~/.gemini` whose instructions,
-//! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's. The MCP
-//! servers are the machine's own that the role names, with the role's own added.
+//! Antigravity reads its environment from `--gemini_dir`, which replaces `~/.gemini` for one process. The environment is
+//! a copy of `~/.gemini` whose instructions, skills, hooks, MCP servers, and plugins Egregore writes and whose sign-in
+//! and history link back to the machine's. The MCP servers are the machine's own that the role names, with the role's
+//! own added.
+//!
+//! `agy --help` does not list `--gemini_dir`. An `agy` without the flag refuses to start, so egregore launches no
+//! agent without its hooks.
 
 use std::path::Path;
 
@@ -10,15 +14,15 @@ use egregore_contracts::error::{Error, Result};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::{ANTIGRAVITY_HOOKS, PathKind};
 
+use super::antigravity_hooks::read_antigravity_hooks;
 use super::egregore_hooks::EgregoreHooks;
 use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
     write_json, write_owner_only_json,
 };
-use crate::COMPACT_AT_TOKENS;
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
-const CONTEXT_BEARING_ROOT: [&str; 4] = ["AGENTS.md", "GEMINI.md", "config", "context"];
+const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
 /// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
 
@@ -41,15 +45,7 @@ pub(super) fn write(
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
     let instructions = contents.context(&Value::Object(hooks.clone()), HarnessKind::Antigravity, &repo_files);
-    let flags = if contents.extra_context.is_some() {
-        // Pass an isolated directory holding only AGENTS.md via --add-dir because agy 1.5.32 ignores ANTIGRAVITY_CONFIG_REL_DIR.
-        write_file(&staging.join("context/AGENTS.md"), &instructions)?;
-        std::os::unix::fs::symlink("context/AGENTS.md", staging.join("AGENTS.md"))?;
-        vec![Word::plain("--add-dir"), Word::entry("context")]
-    } else {
-        write_file(&staging.join("AGENTS.md"), &instructions)?;
-        Vec::new()
-    };
+    write_file(&staging.join("AGENTS.md"), &instructions)?;
     egregore_hooks.join_antigravity_hooks(&mut hooks);
     write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
@@ -57,21 +53,20 @@ pub(super) fn write(
     write_owner_only_json(&config.join("mcp_config.json"), &mcp)?;
 
     Ok(LaunchPlan {
-        prefix: vec![
-            Word::plain("env"),
-            Word::dir("ANTIGRAVITY_CONFIG_REL_DIR="),
-            Word::Plain(format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={COMPACT_AT_TOKENS}")),
-        ],
-        flags,
+        prefix: vec![Word::plain("env"), Word::Plain(contents.spec.compaction.agy_override())],
+        // A shared `agy` server runs each turn on its own configuration, so an agent that attached to one would lose
+        // this environment.
+        flags: vec![Word::plain("--gemini_dir"), Word::Dir, Word::plain("--no-server")],
     })
 }
 
-/// Returns the user's hooks with the role's hooks file merged over them.
+/// Returns the user's hooks with the role's hooks file merged over them. Each file is checked before the merge, so that
+/// an error names the file that holds the mistake.
 fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
-    let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
+    let mut hooks = read_antigravity_hooks(&machine.antigravity_hooks_file())?;
     let declared = contents.spec.declared.antigravity.as_ref().map_or(&[][..], |agy| agy.hooks.as_slice());
     for path in contents.manifest.existing_all(declared, ANTIGRAVITY_HOOKS, PathKind::File)? {
-        merge_into(&mut hooks, &read_json_object(&path)?);
+        merge_into(&mut hooks, &read_antigravity_hooks(&path)?);
     }
     Ok(hooks)
 }

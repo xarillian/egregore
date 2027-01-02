@@ -6,23 +6,30 @@
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
+use egregore_config::templates::machine_templates_dir;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 
+use crate::agent_slice::{self, AGENTS_SLICE, Agent, BASH_ENV, CARGO_BUILD_JOBS, Limits, Shares, install_bash_env};
 use crate::xdg_path;
 
 mod approved;
 pub(crate) mod mounts;
 mod persistent;
+mod reviewer;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::{ArchonRoom, ResourceLimits};
+pub use persistent::{ArchonFolder, ArchonRoom, launch_hash};
+pub use reviewer::ReviewerRoom;
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -30,31 +37,15 @@ const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"
 const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
-/// Paths under the home directory a harness or its tools only read.
-pub(super) const HOME_READ_ONLY: [&str; 8] = [
-    ".local/bin",
-    ".local/share/claude",
-    ".cargo/bin",
-    ".rustup",
-    ".config/git",
-    ".ssh/known_hosts",
-    ".ssh/config",
-    ".gitconfig",
-];
-/// Paths under the home directory a harness or its tools write: sessions, sign-in, caches, and the servitor's `gh`
-/// config.
-const HOME_WRITABLE: [&str; 10] = [
-    ".claude",
-    ".claude.json",
-    ".cache/claude",
-    ".pi",
-    ".gemini",
-    ".config/antigravity",
-    ".cache/antigravity",
-    ".config/egregore/gh",
-    ".cargo/registry",
-    ".cargo/git",
-];
+/// Paths under the home directory that hold the programs of a harness and its tools, which an agent only reads.
+const HOME_PROGRAMS: [&str; 4] = [".local/bin", ".local/share/claude", ".cargo/bin", ".rustup"];
+/// Paths under the home directory that git and SSH read.
+const HOME_GIT_CONFIG: [&str; 4] = [".config/git", ".ssh/known_hosts", ".ssh/config", ".gitconfig"];
+/// Paths under the home directory that a harness writes: sessions, sign-in, and caches.
+const HARNESS_STATE: [&str; 7] =
+    [".claude", ".claude.json", ".cache/claude", ".pi", ".gemini", ".config/antigravity", ".cache/antigravity"];
+/// Paths under the home directory that a servitor's tools write: its `gh` config and the cargo caches.
+const SERVITOR_TOOL_STATE: [&str; 3] = [".config/egregore/gh", ".cargo/registry", ".cargo/git"];
 
 /// Harness configuration directories whose symlinks point at files the sandbox must also see, such as an `AGENTS.md`
 /// kept in a dotfiles repository.
@@ -66,14 +57,17 @@ const LINKED_CONFIG: [&str; 4] = [".claude", ".pi/agent", ".gemini", ".config/an
 pub struct SandboxHost {
     /// `bwrap` on `PATH`, absent when bubblewrap is not installed.
     pub bwrap: Option<PathBuf>,
-    /// `systemd-run` on `PATH`, used when cgroup v2 resource limits are configured.
+    /// The `systemd-run` that starts each agent in its scope in [`AGENTS_SLICE`], or `None` when agents run without
+    /// CPU and memory limits. [`agent_slice::probe`] finds it.
     pub systemd_run: Option<PathBuf>,
+    /// The shares of the machine that all agents have together. They apply only when `systemd_run` is set.
+    pub slice_shares: Shares,
     pub home: PathBuf,
     /// `$XDG_RUNTIME_DIR`, hidden behind an empty directory when set.
     pub runtime_dir: Option<PathBuf>,
     /// `$XDG_STATE_HOME/egregore`, which holds the agent environments the daemon writes before launch.
     pub state_dir: PathBuf,
-    /// Directory containing `memory.db`, mounted writable in every sandbox profile so SQLite WAL writes succeed.
+    /// Directory containing `memory.db`, mounted writable in every sandbox so SQLite WAL writes succeed.
     pub memory_dir: PathBuf,
     /// The credential socket, in a directory that holds nothing else.
     pub broker_socket: PathBuf,
@@ -89,7 +83,8 @@ pub struct SandboxHost {
 }
 
 impl SandboxHost {
-    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`.
+    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`. The host limits no
+    /// agent until [`Self::systemd_run`] is set.
     ///
     /// # Errors
     ///
@@ -103,12 +98,13 @@ impl SandboxHost {
         let memory_dir = resolve_memory_dir(&home);
         Ok(Self {
             bwrap: on_path("bwrap"),
-            systemd_run: on_path("systemd-run"),
+            systemd_run: None,
+            slice_shares: Shares::default(),
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             state_dir: state_dir.components().collect(),
             memory_dir,
             broker_socket: crate::secrets::broker::socket_path()?,
-            read_only: linked_targets(&home),
+            read_only: [linked_targets(&home), with_linked_files(machine_templates_dir()?)].concat(),
             writable: Vec::new(),
             locked: Vec::new(),
             // Mask the file itself, since bubblewrap cannot mount over a symlink such as `~/.local/bin/hc`.
@@ -116,6 +112,67 @@ impl SandboxHost {
             home,
         })
     }
+
+    /// Returns this host with the shares that `config` gives all agents and its `[sandbox] read_only` paths, which a
+    /// config reload may have changed.
+    #[must_use]
+    pub fn with_machine_config(&self, config: &DaemonConfig) -> Self {
+        let locked = config.sandbox.read_only.clone();
+        Self { slice_shares: Shares::of_machine(config), locked, ..self.clone() }
+    }
+
+    /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
+    /// without limits, or `None` when they have them or this machine has none to give.
+    pub fn limit_agents(&mut self, shares: Shares) -> Option<String> {
+        match agent_slice::probe(AGENTS_SLICE) {
+            Limits::Available(systemd_run) => match agent_slice::limit_unit(AGENTS_SLICE, shares) {
+                Ok(()) => {
+                    self.systemd_run = Some(systemd_run);
+                    self.slice_shares = shares;
+                    None
+                }
+                Err(err) => Some(err.to_string()),
+            },
+            Limits::Unavailable(reason) => Some(reason),
+            Limits::Unsupported => None,
+        }
+    }
+
+    /// Returns what starts `agent` in a scope of its own limited to `shares`, and installs the file its commands read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`agent_slice::scope_prefix`], [`agent_slice::build_jobs`], and [`install_bash_env`].
+    pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<AgentScope> {
+        let command = self.systemd_run.as_deref().map_or_else(
+            || Ok(Vec::new()),
+            |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
+        )?;
+        let bash_env = install_bash_env(&self.state_dir)?.display().to_string();
+        let mut env = BTreeMap::from([(BASH_ENV.to_owned(), bash_env)]);
+        if let Some(share) = self.systemd_run.as_ref().and(shares.within(self.slice_shares).cpu) {
+            env.insert(CARGO_BUILD_JOBS.to_owned(), agent_slice::build_jobs(share)?.to_string());
+        }
+        Ok(AgentScope { command, env })
+    }
+}
+
+/// What a host adds to an agent's launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentScope {
+    /// The command, up to `--`, that starts the agent in its scope, or nothing on a host that cannot limit agents. It
+    /// goes before `bwrap`, which hides the session bus that `systemd-run` needs.
+    pub command: Vec<String>,
+    /// The variables the agent's environment gets: [`agent_slice::BASH_ENV`], and on a host that limits agents
+    /// [`agent_slice::CARGO_BUILD_JOBS`] from the CPU limit of its scope.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Returns where the daemon writes the machine config's `[defaults]` below `state_dir`, in the directory every sandbox
+/// mounts read-only. A directory mount shows each later rewrite.
+#[must_use]
+pub fn manifest_defaults_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("environments").join("manifest_defaults.toml")
 }
 
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
@@ -143,7 +200,8 @@ fn resolve_memory_dir_from(
 }
 
 /// Returns where `program` is on `PATH`.
-fn on_path(program: &str) -> Option<PathBuf> {
+#[must_use]
+pub fn on_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
@@ -165,6 +223,15 @@ fn linked_targets(home: &Path) -> Vec<PathBuf> {
     targets.sort();
     targets.dedup();
     targets
+}
+
+/// Returns `dir` and the paths that the symlinks in it name. The directory above holds `secrets.env`, so it is never mounted.
+fn with_linked_files(dir: PathBuf) -> Vec<PathBuf> {
+    // Read through a link to the directory itself, which `entries` skips.
+    let files = fs::canonicalize(&dir).map_or_else(|_| Vec::new(), |real| entries(&real));
+    // Mount the path that a link names, not the end of a chain of links, because the link in `dir` names the former.
+    let targets = files.into_iter().filter_map(|link| Some(link.parent()?.join(fs::read_link(&link).ok()?)));
+    iter::once(dir).chain(targets).collect()
 }
 
 /// Returns the paths in `dir`, or none when it is not a readable directory or is itself a link.
@@ -189,6 +256,12 @@ impl Sandbox {
         Self { host }
     }
 
+    /// Returns the host the sandbox runs servitors on.
+    #[must_use]
+    pub const fn host(&self) -> &SandboxHost {
+        &self.host
+    }
+
     /// Returns the command, from `bwrap` to `--`, that runs an agent in `room`.
     ///
     /// # Errors
@@ -196,27 +269,42 @@ impl Sandbox {
     /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the checkout or the guardrails cannot be
     /// read.
     pub fn wrap(&self, room: &AgentRoom<'_>) -> Result<Vec<String>> {
-        let bwrap = self.host.bwrap.as_ref().ok_or_else(|| {
-            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
-        })?;
+        let bwrap = self.bwrap()?;
+        let locked = locked_paths(room.checkout, &self.host.locked)?;
         let paths = RoomPaths {
             guarded: guarded_paths(room.worktree)?,
-            locked: locked_paths(room.checkout, &self.host.locked)?,
+            git_locks: prepare_checkout_git(room.checkout, &[room.worktree])?,
+            worktree_git_file: worktree_git_pointer(room.worktree)?,
+            locked,
         };
         let mut command = vec![bwrap.display().to_string()];
         command.extend(bwrap_args(&self.host, room, &paths));
         Ok(command)
     }
 
-    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for an archon (long-lived persistent agent).
-    ///
-    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`] and no
-    /// resource limits are configured.
+    /// Returns the command, from `bwrap` to `--`, that runs a reviewer in `room`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `bwrap` is missing for a sandboxed profile or if `Worktree` is passed here, and
-    /// [`Error::Io`] if a `Workspace` directory cannot be created.
+    /// Returns [`Error::Config`] if bubblewrap is not installed.
+    pub fn wrap_reviewer(&self, room: &ReviewerRoom<'_>) -> Result<Vec<String>> {
+        let mut command = vec![self.bwrap()?.display().to_string()];
+        command.extend(reviewer::bwrap_args(&self.host, room));
+        Ok(command)
+    }
+
+    fn bwrap(&self) -> Result<&Path> {
+        self.host.bwrap.as_deref().ok_or_else(|| {
+            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
+        })
+    }
+
+    /// Returns the command, from `bwrap` to `--`, that runs an archon in `room`, and creates the archon's folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the archon's folder cannot be created
+    /// or a checkout or its guardrails cannot be read.
     pub fn wrap_archon(&self, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
         persistent::build_archon_command(&self.host, room)
     }
@@ -228,7 +316,7 @@ pub struct AgentRoom<'a> {
     pub worktree: &'a Path,
     /// The main checkout whose `.git` the worktree shares.
     pub checkout: &'a Path,
-    pub cargo_target: Option<&'a Path>,
+    pub shared_target: Option<&'a Path>,
     /// The agent's own socket, in a directory that holds only this agent's sockets.
     pub board_socket: Option<&'a Path>,
 }
@@ -238,6 +326,180 @@ struct RoomPaths {
     guarded: Vec<PathBuf>,
     /// The machine's `[sandbox] read_only` paths in this checkout.
     locked: Vec<PathBuf>,
+    /// Read-only isolation mounts for `checkout/.git/worktrees`, `config.worktree`, and this room's admin directory.
+    git_locks: CheckoutGitLocks,
+    /// `worktree/.git` when it is a regular gitdir pointer file.
+    worktree_git_file: Option<PathBuf>,
+}
+
+/// The git worktree mounts and lock files prepared for one checkout's `.git` directory.
+#[derive(Default)]
+pub(super) struct CheckoutGitLocks {
+    git_dir: Option<PathBuf>,
+    worktrees_dir: Option<PathBuf>,
+    main_worktree_config: Option<PathBuf>,
+    own_admins: Vec<WorktreeAdminLocks>,
+}
+
+/// One worktree's admin directory inside `checkout/.git/worktrees` and the files in it that stay read-only.
+struct WorktreeAdminLocks {
+    dir: PathBuf,
+    locked: Vec<PathBuf>,
+}
+
+/// Prepares read-only isolation for `checkout/.git/worktrees` and `checkout/.git/config.worktree`, plus the admin
+/// directories owned by `worktrees` beneath `checkout/.git/worktrees`.
+pub(super) fn prepare_checkout_git(checkout: &Path, worktrees: &[&Path]) -> Result<CheckoutGitLocks> {
+    let git_dir = checkout.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&git_dir) else {
+        return Ok(CheckoutGitLocks::default());
+    };
+    if !meta.is_dir() {
+        return Ok(CheckoutGitLocks::default());
+    }
+    let worktrees_dir = git_dir.join("worktrees");
+    ensure_real_dir(&worktrees_dir)?;
+    let main_worktree_config = git_dir.join("config.worktree");
+    ensure_real_file(&main_worktree_config)?;
+
+    let canonical_worktrees = fs::canonicalize(&worktrees_dir)?;
+    let mut admin_dirs = BTreeSet::new();
+    for worktree in worktrees {
+        if let Some(admin_dir) = worktree_admin_dir(&worktrees_dir, &canonical_worktrees, worktree)? {
+            admin_dirs.insert(admin_dir);
+        }
+    }
+
+    let mut own_admins = Vec::with_capacity(admin_dirs.len());
+    for dir in admin_dirs {
+        let config_worktree = dir.join("config.worktree");
+        ensure_real_file(&config_worktree)?;
+        let mut locked = vec![config_worktree];
+        for name in ["commondir", "gitdir"] {
+            let file = dir.join(name);
+            reject_symlink(&file)?;
+            if file.exists() {
+                locked.push(file);
+            }
+        }
+        locked.sort();
+        locked.dedup();
+        own_admins.push(WorktreeAdminLocks { dir, locked });
+    }
+
+    Ok(CheckoutGitLocks {
+        git_dir: Some(git_dir),
+        worktrees_dir: Some(worktrees_dir),
+        main_worktree_config: Some(main_worktree_config),
+        own_admins,
+    })
+}
+
+/// Returns `worktree/.git` when it is a regular file, refusing a symbolic link.
+pub(super) fn worktree_git_pointer(worktree: &Path) -> Result<Option<PathBuf>> {
+    let dot_git = worktree.join(".git");
+    let meta = match fs::symlink_metadata(&dot_git) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if meta.file_type().is_symlink() {
+        reject_symlink(&dot_git)?;
+    }
+    Ok(meta.is_file().then_some(dot_git))
+}
+
+/// Refuses to mount `path` when it is a symbolic link.
+pub(super) fn reject_symlink(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let display = path.display();
+        return Err(Error::Config(format!("{display} is a symbolic link, so the sandbox cannot mount it. Remove it")));
+    }
+    Ok(())
+}
+
+/// Ensures `dir` exists as a real directory, refusing a symbolic link or non-directory.
+fn ensure_real_dir(dir: &Path) -> Result<()> {
+    reject_symlink(dir)?;
+    if fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+        let display = dir.display();
+        return Err(Error::Config(format!("{display} is not a directory, so the sandbox cannot mount it")));
+    }
+    fs::create_dir_all(dir)?;
+    Ok(())
+}
+
+/// Ensures `file` exists as a regular file without truncating an existing file or following a symbolic link.
+fn ensure_real_file(file: &Path) -> Result<()> {
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_symlink() => return reject_symlink(file),
+        Ok(meta) if meta.is_file() => return Ok(()),
+        Ok(_) => {
+            let display = file.display();
+            return Err(Error::Config(format!("{display} is not a regular file, so the sandbox cannot mount it")));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let flags = rustix::fs::OFlags::WRONLY
+        | rustix::fs::OFlags::CREATE
+        | rustix::fs::OFlags::EXCL
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::CLOEXEC;
+    let mode = rustix::fs::Mode::from_raw_mode(0o644);
+    match rustix::fs::open(file, flags, mode) {
+        Ok(fd) => {
+            drop(fd);
+            Ok(())
+        }
+        Err(rustix::io::Errno::EXIST) => {
+            reject_symlink(file)?;
+            if fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) {
+                Ok(())
+            } else {
+                let display = file.display();
+                Err(Error::Config(format!("{display} is not a regular file, so the sandbox cannot mount it")))
+            }
+        }
+        Err(errno) => Err(std::io::Error::from(errno).into()),
+    }
+}
+
+/// Returns the admin directory inside `worktrees_dir` that `worktree/.git` names, or `None` when `worktree/.git` is
+/// absent, is a directory, or points outside `worktrees_dir`.
+fn worktree_admin_dir(worktrees_dir: &Path, canonical_worktrees: &Path, worktree: &Path) -> Result<Option<PathBuf>> {
+    let Some(dot_git) = worktree_git_pointer(worktree)? else {
+        return Ok(None);
+    };
+    let content = fs::read_to_string(&dot_git)?;
+    let Some(target) = content.lines().next().and_then(|line| line.strip_prefix("gitdir:")).map(str::trim) else {
+        return Ok(None);
+    };
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let raw = Path::new(target);
+    let candidate = if raw.is_absolute() { raw.to_path_buf() } else { worktree.join(raw) };
+    let Ok(canonical_admin) = fs::canonicalize(&candidate) else {
+        return Ok(None);
+    };
+    if canonical_admin.parent() != Some(canonical_worktrees) {
+        return Ok(None);
+    }
+    let Some(name) = canonical_admin.file_name() else {
+        return Ok(None);
+    };
+    let admin_in_checkout = worktrees_dir.join(name);
+    reject_symlink(&admin_in_checkout)?;
+    if !fs::symlink_metadata(&admin_in_checkout).is_ok_and(|found| found.is_dir()) {
+        return Ok(None);
+    }
+    Ok(Some(admin_in_checkout))
+}
+
+/// Returns whether `dir` is itself in `targets` or lies beneath an entry in `targets`.
+fn covered_by(dir: &Path, targets: &[PathBuf]) -> bool {
+    targets.iter().any(|target| dir.starts_with(target))
 }
 
 /// Returns the paths under `checkout` that `patterns` name. A listed directory without a wildcard that does not exist
@@ -371,40 +633,45 @@ fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf
 /// guardrails read-only over that, and the machine's read-only paths last.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
-    args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
-    args.system();
-    args.mount("--ro-bind", Path::new("/etc"));
-    args.mount("--ro-bind-try", Path::new("/run/systemd/resolve"));
-    args.flags(&["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    args.isolated_system();
+    args.flags(&["--tmpfs", "/tmp"]);
     args.at("--tmpfs", &host.home);
     if let Some(runtime_dir) = &host.runtime_dir {
         args.at("--tmpfs", runtime_dir);
     }
     args.mount("--ro-bind", room.checkout);
     // Git writes objects, refs, and each worktree's HEAD and index here.
-    args.mount("--bind", &room.checkout.join(".git"));
+    let checkout_git = room.checkout.join(".git");
+    args.mount("--bind", &checkout_git);
     args.mount("--bind", room.worktree);
-    if let Some(target) = room.cargo_target {
+    if let Some(target) = room.shared_target {
         args.mount("--bind-try", target);
     }
-    for dir in parents_of(room.worktree, &paths.guarded) {
-        args.mount("--bind", &dir);
+    let worktree_locked: Vec<PathBuf> = paths
+        .locked
+        .iter()
+        .filter(|path| path.starts_with(room.worktree) && *path != room.worktree && !path.starts_with(&checkout_git))
+        .cloned()
+        .collect();
+    args.guard_with_extra_parents(room.worktree, &paths.guarded, &worktree_locked);
+    // Re-pin `checkout/.git` when `worktree` covers `checkout` directly so `.git` cannot be renamed aside.
+    if room.worktree == room.checkout && paths.git_locks.git_dir.is_some() {
+        args.mount("--bind", &checkout_git);
     }
-    for path in &paths.guarded {
-        args.mount("--ro-bind", path);
+    args.mount_checkout_git_locks(&paths.git_locks, &paths.locked);
+    if let Some(dot_git) = &paths.worktree_git_file
+        && !paths.locked.contains(dot_git)
+    {
+        args.mount("--ro-bind", dot_git);
     }
-    for path in &paths.locked {
-        args.mount("--ro-bind", path);
-    }
-    for relative in HOME_READ_ONLY {
+    for relative in HOME_PROGRAMS.into_iter().chain(HOME_GIT_CONFIG) {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
     args.mount("--bind-try", &host.memory_dir);
-    for relative in HOME_WRITABLE {
+    for relative in HARNESS_STATE.into_iter().chain(SERVITOR_TOOL_STATE) {
         args.home_mount("--bind-try", &host.home, relative);
     }
-    args.mount("--ro-bind-try", &host.state_dir.join("environments"));
-    args.mount("--ro-bind-try", &host.state_dir.join("pi"));
+    args.agent_environment(host);
     args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
@@ -412,13 +679,7 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     for path in &host.writable {
         args.mount("--bind-try", path);
     }
-    // Without these, `hc` and the hooks that describe it would treat the agent as a Herdr terminal.
-    for herdr in HERDR_ENV {
-        args.flags(&["--unsetenv", herdr]);
-    }
-    for path in &host.masked {
-        args.mount_at("--ro-bind", Path::new("/dev/null"), path);
-    }
+    args.without_herdr(host);
     args.at("--chdir", room.worktree);
     args.flags(&["--"]);
     args.0
@@ -428,6 +689,84 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
 pub(super) struct Args(pub(super) Vec<String>);
 
 impl Args {
+    /// Mounts the directories above each path of `guarded` in `worktree` onto themselves, so none can be moved aside, and
+    /// the paths read-only over them.
+    fn guard(&mut self, worktree: &Path, guarded: &[PathBuf]) {
+        self.guard_with_extra_parents(worktree, guarded, &[]);
+    }
+
+    /// Mounts the directories above `guarded` and `extra_ro` in `worktree` onto themselves before mounting `guarded`
+    /// read-only over them, so no later parent mount hides an earlier read-only mount.
+    fn guard_with_extra_parents(&mut self, worktree: &Path, guarded: &[PathBuf], extra_ro: &[PathBuf]) {
+        let all_ro: Vec<PathBuf> = guarded.iter().chain(extra_ro.iter()).cloned().collect();
+        for dir in parents_of(worktree, &all_ro) {
+            if !covered_by(&dir, &all_ro) {
+                self.mount("--bind", &dir);
+            }
+        }
+        for path in guarded {
+            self.mount("--ro-bind", path);
+        }
+    }
+
+    /// Mounts read-only locks for one checkout's `.git` directory and `locked` paths. Pins intermediate parent
+    /// directories beneath writable roots (`checkout/.git` outside `.git/worktrees`, and each own worktree admin
+    /// directory) so none can be renamed aside.
+    pub(super) fn mount_checkout_git_locks(&mut self, git_locks: &CheckoutGitLocks, locked: &[PathBuf]) {
+        let mut mounted_ro = BTreeSet::new();
+        if let Some(git_dir) = &git_locks.git_dir {
+            let worktrees_dir = git_locks.worktrees_dir.as_deref();
+            let in_git: Vec<PathBuf> = locked
+                .iter()
+                .filter(|path| {
+                    path.starts_with(git_dir)
+                        && *path != git_dir
+                        && worktrees_dir.is_none_or(|wt| !path.starts_with(wt))
+                })
+                .cloned()
+                .collect();
+            for dir in parents_of(git_dir, &in_git) {
+                if !covered_by(&dir, &in_git) {
+                    self.mount("--bind", &dir);
+                }
+            }
+        }
+        if let Some(worktrees_dir) = &git_locks.worktrees_dir {
+            self.mount("--ro-bind", worktrees_dir);
+            mounted_ro.insert(worktrees_dir.clone());
+        }
+        if let Some(config_worktree) = &git_locks.main_worktree_config {
+            self.mount("--ro-bind", config_worktree);
+            mounted_ro.insert(config_worktree.clone());
+        }
+        for admin in &git_locks.own_admins {
+            self.mount("--bind", &admin.dir);
+            let in_admin: Vec<PathBuf> = locked
+                .iter()
+                .filter(|path| path.starts_with(&admin.dir) && *path != &admin.dir)
+                .chain(admin.locked.iter())
+                .cloned()
+                .collect();
+            for dir in parents_of(&admin.dir, &in_admin) {
+                if !covered_by(&dir, &in_admin) {
+                    self.mount("--bind", &dir);
+                }
+            }
+            for file in &admin.locked {
+                self.mount("--ro-bind", file);
+                mounted_ro.insert(file.clone());
+            }
+        }
+        for path in locked {
+            let under_ro_worktrees = git_locks.worktrees_dir.as_deref().is_some_and(|wt| path.starts_with(wt))
+                && !git_locks.own_admins.iter().any(|admin| path.starts_with(&admin.dir));
+            if !mounted_ro.contains(path) && !under_ro_worktrees {
+                self.mount("--ro-bind", path);
+                mounted_ro.insert(path.clone());
+            }
+        }
+    }
+
     pub(super) fn flags(&mut self, flags: &[&str]) {
         self.0.extend(flags.iter().map(|flag| (*flag).to_owned()));
     }
@@ -460,6 +799,34 @@ impl Args {
         let path = home.join(relative);
         let source = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         self.mount_at(flag, &source, &path);
+    }
+
+    /// Gives the sandbox its own processes and devices, and the host's programs and `/etc` read-only.
+    fn isolated_system(&mut self) {
+        self.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
+        self.system();
+        self.mount("--ro-bind", Path::new("/etc"));
+        self.mount("--ro-bind-try", Path::new("/run/systemd/resolve"));
+        self.flags(&["--proc", "/proc", "--dev", "/dev"]);
+    }
+
+    /// Mounts what the daemon wrote for the agents of `host`: their environments, pi's files, and the machine's defaults
+    /// for a manifest.
+    fn agent_environment(&mut self, host: &SandboxHost) {
+        self.mount("--ro-bind-try", &host.state_dir.join("environments"));
+        self.mount("--ro-bind-try", &host.state_dir.join("pi"));
+        let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+        self.flags(&["--setenv", MANIFEST_DEFAULTS_ENV, &defaults]);
+    }
+
+    /// Hides Herdr. Without this, `hc` and the hooks that describe it would treat the agent as a Herdr terminal.
+    fn without_herdr(&mut self, host: &SandboxHost) {
+        for herdr in HERDR_ENV {
+            self.flags(&["--unsetenv", herdr]);
+        }
+        for path in &host.masked {
+            self.mount_at("--ro-bind", Path::new("/dev/null"), path);
+        }
     }
 
     /// Mounts `/usr` and recreates the top-level directories that link into it.

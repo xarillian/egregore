@@ -6,9 +6,17 @@ use std::{fs, io, thread};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 use crate::error::{Error, Result};
+use crate::project::issue_of_worktree;
 
 /// Version of the schema below, recorded in `schema_migrations`.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+
+/// The version that brought dream notes. Only an older log still holds what [`DROP_RETIRED`] removes, and its `notes`
+/// table is not the one from this version on.
+const DREAM_NOTES_VERSION: i64 = 4;
+
+/// The version that gave each session its issue.
+const SESSION_ISSUE_VERSION: i64 = 5;
 
 /// What versions before 4 held besides the log: notes any agent could write, the bookkeeping that ranked them,
 /// vectors from a retired embedder, and a copy of the board's attention log. The `thinking` events go too, because no
@@ -56,7 +64,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   role TEXT,
   parent_session_id TEXT,
   started_at TEXT,
-  ended_at TEXT
+  ended_at TEXT,
+  issue TEXT,
+  origin TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
@@ -67,6 +77,7 @@ CREATE TABLE IF NOT EXISTS events (
   tool TEXT,
   call_id TEXT,
   content TEXT NOT NULL,
+  outcome TEXT,
   UNIQUE (session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS events_by_call ON events (session_id, call_id);
@@ -129,6 +140,17 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_started ON sessions (project, st
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions (parent_session_id);
 ";
 
+/// Partial covering indexes on `events` and `requests` that keep metrics and usage scans off event content.
+const METRICS_INDEXES: &str = r"
+CREATE INDEX IF NOT EXISTS idx_events_skill ON events (tool, session_id, at) WHERE kind = 'skill';
+CREATE INDEX IF NOT EXISTS idx_events_tool_call ON events (session_id, call_id, at, tool) WHERE kind = 'tool_call';
+CREATE INDEX IF NOT EXISTS idx_events_tool_result
+  ON events (session_id, call_id, outcome IS NULL, seq, outcome) WHERE kind = 'tool_result';
+CREATE INDEX IF NOT EXISTS idx_requests_at ON requests (at, session_id, output_tokens);
+";
+
+const METRICS_INDEX_COUNT: i64 = 4;
+
 /// Usage report views, created after column migrations because they read `sessions.role`.
 const VIEWS: &str = r"
 CREATE VIEW IF NOT EXISTS session_roles AS
@@ -186,7 +208,7 @@ fn db_path_with(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
 }
 
 /// Opens (or initializes) the memory log at `path` for writing. An older log is upgraded first, after a copy of it is
-/// saved beside it as `<name>.before-v4`.
+/// saved beside it as `<name>.before-v5`.
 ///
 /// # Errors
 ///
@@ -207,6 +229,8 @@ pub fn open_log(path: &Path) -> Result<Connection> {
         // SQLite ignores foreign_keys inside a transaction, so it stays off while the upgrade drops tables.
         conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         upgrade_schema(&mut conn)?;
+    } else {
+        ensure_metrics_indexes(&mut conn)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(conn)
@@ -230,19 +254,24 @@ pub fn open_log_read_only(path: &Path) -> Result<Connection> {
 /// take turns, and each one checks the state that the one before it left.
 fn upgrade_schema(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&tx)? >= SCHEMA_VERSION {
+    let version = schema_version(&tx)?;
+    if version >= SCHEMA_VERSION {
         return Ok(());
     }
-    let holds_older_log = table_exists(&tx, "events")?;
-    if holds_older_log {
+    let predates_dream_notes = version < DREAM_NOTES_VERSION && table_exists(&tx, "events")?;
+    if predates_dream_notes {
         tx.execute_batch(DROP_RETIRED)?;
     }
     tx.execute_batch(SCHEMA)?;
     add_missing_columns(&tx)?;
     tx.execute_batch(INDEXES)?;
+    tx.execute_batch(METRICS_INDEXES)?;
     tx.execute_batch(VIEWS)?;
-    if holds_older_log {
+    if predates_dream_notes {
         tx.execute_batch(REBUILD_TEXT_INDEXES)?;
+    }
+    if version < SESSION_ISSUE_VERSION {
+        give_sessions_their_issue(&tx)?;
     }
     tx.execute("INSERT INTO schema_migrations (component, version) VALUES ('oneironautics', ?1)", [SCHEMA_VERSION])?;
     tx.commit()?;
@@ -303,11 +332,49 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(found.is_some())
 }
 
+/// Creates [`METRICS_INDEXES`] on an existing schema-v5 log without triggering a backup or full migration.
+fn ensure_metrics_indexes(conn: &mut Connection) -> Result<()> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
+         ('idx_events_skill', 'idx_events_tool_call', 'idx_events_tool_result', 'idx_requests_at')",
+        [],
+        |row| row.get(0),
+    )?;
+    if present >= METRICS_INDEX_COUNT {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(METRICS_INDEXES)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn add_missing_columns(conn: &Connection) -> Result<()> {
-    let present = table_columns(conn, "sessions")?;
-    for column in ["title", "role", "parent_session_id", "started_at", "ended_at"] {
+    let sessions = ["title", "role", "parent_session_id", "started_at", "ended_at", "issue", "origin"];
+    add_text_columns(conn, "sessions", &sessions)?;
+    add_text_columns(conn, "events", &["outcome"])
+}
+
+fn add_text_columns(conn: &Connection, table: &str, columns: &[&str]) -> Result<()> {
+    let present = table_columns(conn, table)?;
+    for column in columns {
         if !present.iter().any(|name| name == column) {
-            conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"))?;
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives each stored session the issue of the worktree it ran in. A session outside an issue worktree keeps none.
+fn give_sessions_their_issue(conn: &Connection) -> Result<()> {
+    let mut select = conn.prepare("SELECT id, cwd FROM sessions")?;
+    let sessions = select
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut update = conn.prepare("UPDATE sessions SET issue = ?2 WHERE id = ?1")?;
+    for (id, cwd) in sessions {
+        if let Some(issue) = issue_of_worktree(Path::new(&cwd)) {
+            update.execute([id, issue])?;
         }
     }
     Ok(())
@@ -353,5 +420,36 @@ mod tests {
 
         // Assert
         assert!(path.is_err());
+    }
+
+    #[test]
+    fn reopening_a_v5_log_adds_missing_metrics_indexes_without_a_backup() {
+        // Setup
+        let dir = egregore_test_support::temp_socket_dir("log-metrics-indexes");
+        let path = dir.join("memory.db");
+        let conn = super::open_log(&path).expect("create log");
+        conn.execute_batch(
+            "DROP INDEX idx_events_skill;
+             DROP INDEX idx_events_tool_call;
+             DROP INDEX idx_events_tool_result;
+             DROP INDEX idx_requests_at;",
+        )
+        .expect("drop indexes");
+        drop(conn);
+
+        // Execute
+        let reopened = super::open_log(&path).expect("reopen log");
+        let count: i64 = reopened
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
+                 ('idx_events_skill', 'idx_events_tool_call', 'idx_events_tool_result', 'idx_requests_at')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("index count");
+
+        // Assert
+        assert_eq!(count, super::METRICS_INDEX_COUNT);
+        assert!(!super::beside(&path, "before-v5").exists());
     }
 }

@@ -20,13 +20,6 @@ prints the built-in command list even without an open window. Do not launch bare
 signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
-`app.check_updates` checks for newer releases on demand, even when automatic
-checks are off. When Settings → Updates finds a version available, use
-`app.download_update` to stage it and `app.update` to restart into it.
-Package-managed cores are checked but updated through their package manager.
-Dismiss a core update error with its × or `overlay.close {id:"core-update-error"}`;
-it stays dismissed until the error changes or the update recovers.
-
 ## Show something when asked
 
 New spaces and tabs are shown immediately: only create them when asked.
@@ -137,9 +130,8 @@ then the current environment stays active. If the selected distribution lacks
 herdr-core, Setup offers to install it there. egregore keeps WSL running after
 closing the window. Switching environments lets the old distro stop.
 `app.restart` saves layout
-documents before relaunching and keeps terminals running; `app.update` requires
-a downloaded update. Local folders, shells, and commands use that distribution,
-while the app home stays on Windows.
+documents before relaunching and keeps terminals running. Local folders, shells,
+and commands use that distribution, while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, egregore creates a tab in that space.
@@ -172,12 +164,12 @@ those files or the generated guide. The app rewrites them on start.
   that same color to round each pane. The focus line and program fill follow
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
-- egregore (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
-  in Settings > Look.
+- egregore (`main`) offers Pane gaps, Sidebar button and Space marks
+  in Settings > Look, and Classic (`egregore-classic`) also Helpers.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
   the sidebar to a narrow rail or hide it. Space marks use colors or letters.
-  Helpers start shown or folded in the agents list, and egregore remembers your
-  own folds.
+  Classic's Helpers start shown or folded in its agents list, and egregore
+  remembers your own folds.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
   `settings.json` under `layouts.<layout name>`. Mods read the resolved
@@ -201,6 +193,36 @@ those files or the generated guide. The app rewrites them on start.
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
+  `"page": {"name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": true}` in
+  `mod.json` adds a sidebar page, which `page.open {name}` shows in place of the tabs.
+  A page of your own replaces egregore's page of the same name.
+  Set `"api_version": 1` in every new mod's `mod.json`. The window does not load
+  a mod that names a version it does not support. `mod-api-changelog.md` in the
+  home says what each version changed.
+- The Config page is the mod `config`. `app.config {space}` opens it at the
+  project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
+  `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
+  native, and no command or mod reads or types a key there.
+- The Daemon page is the mod `daemon`. `page.open {"name": "Daemon"}` shows the
+  terminal that runs egregore's daemon, which has the label `egregore.role=daemon`
+  and prints its log. `ctrl-c` typed there stops the daemon.
+- The Archons page is the mod `archons`. `page.open {"name": "Archons"}` shows the
+  aeon and every archon, with their settings, mail and wakes. Its functions are
+  `archons`, `wakeArchon`, `messageArchon`, `dismissMail` and `openArchonTerminal`,
+  beside those of Config. An archon's terminal has the label `egregore.archon`.
+- The Metrics page reads its dashboards from `dashboards/<name>.json` in the app
+  home and from `mods/<mod>/dashboards/`, and shows a saved file at once. The
+  person's copy of a mod's dashboard is in `dashboards/<mod>/`. The format is
+  in the installed guide.
+- A mod acts on one issue with `start`, `pause`, `resume`, `hold`, `release`,
+  `addToQueue` and `removeFromQueue` from `egregore`. They start and stop real agents,
+  so never call them to try a mod out. `mod.open {"name": "add-issue"}` opens the
+  dialog that adds an issue to the queue.
+- `SnapScroll` from `egregore` slides between children one at a time, as the
+  Inbox does. `snapBy`, `snapTo` and `snapPosition` move it and say where it is.
+- A mod reads egregore's metrics with `queryMetrics(sql, {since, project})` from
+  `egregore`: one `select` on the tables that `MetricsTables` in `egregore.d.ts`
+  lists. A query stops after 5 seconds.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to egregore: duplicate with `mod.clone` before editing.
@@ -237,6 +259,7 @@ egregore-ui shot /tmp/mod.png   # then look at the picture
 `check` loads and renders the mod's view if it has one. It validates link rules.
 For mods with link rules and standalone link mods, it checks the `handleLink`
 export in `link.js` without running the module.
+It names each deprecated function the mod uses, with its replacement.
 It exits nonzero with the exact error. Its shared state starts empty and stays
 in memory, leaving shared.json untouched. Its `init()` still runs: import
 `checking` from `"herdr"` and guard

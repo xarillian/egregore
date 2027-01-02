@@ -2,14 +2,14 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_factory_rules::secrets::Credential;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
-use egregore_swarm_runtime::sandbox::{AgentRoom, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{AgentRoom, Sandbox, SandboxHost, on_path};
 use egregore_swarm_runtime::secrets::broker::{self, Serving, Startup};
 use egregore_test_support::temp_socket_dir;
 
@@ -25,10 +25,6 @@ until_exists stopped; ask down
 until_exists restarted; ask after
 ls -R "$XDG_RUNTIME_DIR" > visible
 "#;
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
-}
 
 /// Serves `key` as the Linear credential at `socket`.
 fn serve_credential(socket: &Path, key: &'static str) -> io::Result<Serving> {
@@ -61,11 +57,14 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
     let db = home.join("board/egregore.db");
     fs::create_dir_all(home.join("board"))?;
     fs::create_dir_all(sockets.join("agents/other"))?;
-    fs::write(sockets.join("divining.sock"), "")?;
+    for operator_socket in ["divining.sock", "factory.sock"] {
+        fs::write(sockets.join(operator_socket), "")?;
+    }
     let binary_dir = Path::new(env!("CARGO_BIN_EXE_egregore")).parent().ok_or_else(|| io::Error::other("no dir"))?;
     let sandbox = Sandbox::new(SandboxHost {
         bwrap: Some(bwrap),
         systemd_run: None,
+        slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
         runtime_dir: Some(home.join(".run")),
         state_dir: home.join(".local/state/egregore"),
         memory_dir: home.join(".local/state/oneironautics"),
@@ -76,7 +75,7 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
         masked: Vec::new(),
         home: home.clone(),
     });
-    let room = AgentRoom { worktree: &checkout, checkout: &checkout, cargo_target: None, board_socket: Some(&board) };
+    let room = AgentRoom { worktree: &checkout, checkout: &checkout, shared_target: None, board_socket: Some(&board) };
     let argv = sandbox.wrap(&room).map_err(io::Error::other)?;
 
     // Execute
@@ -109,7 +108,9 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
     assert_eq!(down.matches("no daemon answers").count(), 2, "{down}");
     assert!(after.contains("lin_second") && !after.contains("no daemon answers"), "{after}");
     assert!(visible.contains("board.sock") && visible.contains("broker.sock"), "{visible}");
-    assert!(!visible.contains("other") && !visible.contains("divining.sock"), "{visible}");
+    for hidden in ["other", "divining.sock", "factory.sock"] {
+        assert!(!visible.contains(hidden), "{hidden}: {visible}");
+    }
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

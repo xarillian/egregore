@@ -19,12 +19,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::PickupFilter;
-use egregore_factory_rules::ports::{IssueId, RepoId, StatusVerdict};
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::labels::{LabelNames, LabelSpec};
+use egregore_factory_rules::ports::{IssueId, RepoId, TrackedIssue};
+use egregore_factory_rules::queue::QueueFilter;
 
-use crate::http::TransportResult as _;
+use crate::http::{TransportResult as _, encode_path_segment};
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 pub use staged::StagedForgejoTracker;
 
@@ -42,7 +43,7 @@ pub struct ForgejoAdapter {
     web_base_url: String,
     token: String,
     agent: ureq::Agent,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     label_ids: Mutex<BTreeMap<String, u64>>,
     labels: LabelNames,
@@ -56,7 +57,7 @@ impl fmt::Debug for ForgejoAdapter {
             .field("repo", &self.repo)
             .field("api_base_url", &self.api_base_url)
             .field("token", &"[REDACTED]")
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish()
     }
@@ -75,7 +76,7 @@ impl ForgejoAdapter {
             web_base_url,
             token: token.into(),
             agent: crate::http::agent(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             label_ids: Mutex::new(BTreeMap::new()),
             labels: LabelNames::default(),
             user: Mutex::new(None),
@@ -90,10 +91,10 @@ impl ForgejoAdapter {
         self
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` login.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }
@@ -203,6 +204,28 @@ impl ForgejoAdapter {
             .collect()
     }
 
+    /// Returns the IDs of `names`, first creating each label the repository lacks, as GitHub does for a new issue.
+    fn label_ids_creating(&self, names: &[&str]) -> Result<Vec<u64>> {
+        let existing: Vec<ForgejoLabel> = self.rest_pages(&format!("{}/labels", self.encoded_repo()))?;
+        names
+            .iter()
+            .map(|name| match existing.iter().find(|label| label.name == **name) {
+                Some(label) => Ok(label.id),
+                None => self.post_label(&LabelSpec::plain(name)).map(|label| label.id),
+            })
+            .collect()
+    }
+
+    fn post_label(&self, spec: &LabelSpec) -> Result<ForgejoLabel> {
+        let path = format!("{}/labels", self.encoded_repo());
+        let payload = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        self.rest_post(&path, &payload)
+    }
+
     fn add_labels(&self, number: u64, names: &[&str]) -> Result<()> {
         if names.is_empty() {
             return Ok(());
@@ -233,18 +256,28 @@ impl ForgejoAdapter {
         Ok(())
     }
 
-    /// Posts `body` as a repository issue comment, or updates the last triage feedback note when one exists.
+    /// Posts `body` as a repository issue comment, or updates the last triage feedback note posted by this account.
     fn upsert_feedback_note(&self, number: u64, body: &str) -> Result<()> {
         let path = format!("{}/issues/{number}/comments", self.encoded_repo());
-        let comments: Vec<ForgejoComment> = self.rest_pages(&path)?;
-        let existing = comments
-            .into_iter()
-            .rev()
-            .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
-        let Some(comment) = existing else {
-            return self.post_comment(number, body);
+        let mut marked: Vec<ForgejoComment> = self.rest_pages(&path)?;
+        marked.retain(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
+        let existing = if marked.is_empty() {
+            None
+        } else {
+            let own_login = self.current_user()?;
+            marked
+                .into_iter()
+                .rev()
+                .find(|comment| comment.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&own_login)))
         };
-        let path = format!("{}/issues/comments/{}", self.encoded_repo(), comment.id);
+        match existing {
+            Some(comment) => self.edit_comment(comment.id, body),
+            None => self.post_comment(number, body),
+        }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.encoded_repo());
         let _: ForgejoComment = self.rest_patch(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }
@@ -257,6 +290,11 @@ impl ForgejoAdapter {
         self.rest_get(&format!("{}/issues/{number}", self.encoded_repo()))
     }
 
+    /// Returns the issue or pull request `number`, or `None` when Forgejo knows none.
+    fn known_issue(&self, number: u64) -> Result<Option<ForgejoIssue>> {
+        self.rest_get_optional(&format!("{}/issues/{number}", self.encoded_repo()))
+    }
+
     /// Lists open issues, leaving out the pull requests Forgejo lists alongside them.
     fn open_issues(&self, raw: Option<&str>) -> Result<Vec<ForgejoIssue>> {
         let mut path = format!("{}/issues?state=open&type=issues", self.encoded_repo());
@@ -267,17 +305,31 @@ impl ForgejoAdapter {
         Ok(self.rest_pages::<ForgejoIssue>(&path)?.into_iter().filter(|issue| issue.pull_request.is_none()).collect())
     }
 
+    /// Lists the issues updated at or after `since` (Unix epoch seconds), or every issue when it is `None`.
+    fn issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let since = since.map(rfc3339_utc).transpose()?;
+        let updated = since.map_or_else(String::new, |since| format!("&since={}", encode_path_segment(&since)));
+        let path = format!("{}/issues?state=all&type=issues{updated}", self.encoded_repo());
+        let listed: Vec<UpdatedIssue> = self.rest_pages(&path)?;
+        let issues = listed.into_iter().filter(|issue| !issue.is_pull_request());
+        issues.map(|issue| issue.tracked(IssueId::Forgejo)).collect()
+    }
+
     fn closed_issues(&self) -> Result<Vec<ForgejoIssue>> {
         self.rest_pages(&format!("{}/issues?state=closed&type=issues", self.encoded_repo()))
     }
 
-    /// Returns the issues that block `number`, read from its dependencies.
+    /// Returns the issues that block `number`, read from its dependencies, or none when the repository has turned
+    /// dependencies off.
     fn dependencies(&self, number: u64) -> Result<Vec<ForgejoIssue>> {
-        let path = format!("{}/issues/{number}/dependencies?limit={PAGE_SIZE}", self.encoded_repo());
-        self.rest_get_optional(&path).map(|found| found.unwrap_or_default())
+        let path = format!("{}/issues/{number}/dependencies", self.encoded_repo());
+        crate::http::read_all_pages(&path, "limit", PAGE_SIZE, |paged| {
+            Ok(self.rest_get_optional(paged)?.unwrap_or_default())
+        })
     }
 
-    /// Returns whether the repository carries at least one workflow other than the triage stub.
+    /// Returns whether the repository carries at least one workflow other than the triage stub. Forgejo runs the workflows
+    /// of the first workflow directory that exists, and ignores the others.
     fn has_ci_workflow(&self) -> Result<bool> {
         if let Some(known) = *self.lock(&self.has_ci)? {
             return Ok(known);
@@ -289,10 +341,8 @@ impl ForgejoAdapter {
             let Some(entries) = entries else {
                 continue;
             };
-            if entries.iter().any(|entry| entry.name != TRIAGE_WORKFLOW) {
-                present = true;
-                break;
-            }
+            present = entries.iter().any(|entry| entry.name != TRIAGE_WORKFLOW);
+            break;
         }
         *self.lock(&self.has_ci)? = Some(present);
         Ok(present)
@@ -307,36 +357,35 @@ impl ForgejoAdapter {
         Ok(matches!(permission.permission.as_str(), "write" | "admin" | "owner"))
     }
 
-    /// Returns the newest status named `context` on `sha`.
-    fn latest_status(&self, sha: &str, context: &str) -> Result<Option<ForgejoCommitStatus>> {
+    /// Reads the statuses of every context on `sha`.
+    fn head_statuses(&self, sha: &str) -> Result<Vec<ForgejoCommitStatus>> {
         let path = format!("{}/commits/{sha}/status", self.encoded_repo());
         let combined: ForgejoCombinedStatus = self.rest_get(&path)?;
-        Ok(combined
-            .statuses
-            .into_iter()
-            .filter(|status| status.context_matches(context))
-            .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at)))
+        Ok(combined.statuses.unwrap_or_default())
     }
 
     /// Reads the head CI run for `sha`, if the project ran one.
     ///
     /// Forgejo's `head_sha` filter does not match a pull request run's commit, so the runs are filtered here.
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
-        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
         Ok(self
-            .rest_get_optional::<ForgejoActionRuns>(&path)?
-            .unwrap_or_default()
-            .workflow_runs
+            .pull_request_runs()?
             .into_iter()
             .filter(|run| run.commit_sha.as_deref() == Some(sha))
             .max_by_key(|run| run.created_epoch_secs()))
     }
 
-    fn latest_status_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
-        Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
-            state: status.status,
-            description: status.description.unwrap_or_default(),
-            creator: status.creator.map(|user| user.login),
-        }))
+    /// Lists the newest page of runs that a pull request started, or none when the repository has no Actions.
+    fn pull_request_runs(&self) -> Result<Vec<ForgejoActionRun>> {
+        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
+        Ok(self.rest_get_optional::<ForgejoActionRuns>(&path)?.unwrap_or_default().workflow_runs)
     }
+}
+
+/// Returns the newest of `statuses` posted under `context`.
+fn latest_in(statuses: Vec<ForgejoCommitStatus>, context: &str) -> Option<ForgejoCommitStatus> {
+    statuses
+        .into_iter()
+        .filter(|status| status.context_matches(context))
+        .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at))
 }

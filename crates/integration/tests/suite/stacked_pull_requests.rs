@@ -140,6 +140,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext { policy, ..PassContext::default() })?;
         Ok(())
@@ -167,6 +170,7 @@ cmd=$1
 shift
 case "$cmd" in
   ls) cat '{shown}/terminals.json' ;;
+  get) printf '{{"address":"%s","status":{{"state":"idle"}},"labels":{{}}}}\n' "$2" ;;
   send) printf '%s\n' "$*" >> '{shown}/sends.log' ;;
 esac
 "#
@@ -226,7 +230,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let served = Arc::clone(stack);
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -251,7 +255,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, github_open_pull_requests(&lock(&served)).to_string())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
@@ -274,7 +278,7 @@ fn github_open_pull_requests(stack: &Stack) -> serde_json::Value {
     if let Some(number) = stack.unreadable_neighbour {
         nodes.push(github_open_node(number, &format!("egregore/issue-{number}"), "egregore/issue-90", ""));
     }
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } })
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } } })
 }
 
 fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_json::Value {
@@ -283,6 +287,7 @@ fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_js
         "title": format!("Pull request {number}"),
         "body": body,
         "headRefOid": format!("sha-{number}"),
+        "isCrossRepository": false,
         "headRefName": head,
         "baseRefName": base,
         "labels": { "nodes": [] },
@@ -298,12 +303,13 @@ fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_js
 
 fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let served = Arc::clone(stack);
-    let pipeline = serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
+    let pipeline = serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/pipelines?") => (200, pipeline.to_string()),
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
-            (200, gitlab_open_merge_requests(&lock(&served)).to_string())
-        }
+        (
+            "GET",
+            "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1",
+        ) => (200, gitlab_open_merge_requests(&lock(&served)).to_string()),
         ("GET", p) if p.contains("/merge_requests?source_branch=egregore%2Fissue-87&") => {
             (200, gitlab_underneath(&lock(&served)).to_string())
         }
@@ -327,7 +333,7 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
 }
 
 fn gitlab_open_merge_requests(stack: &Stack) -> serde_json::Value {
-    let open = |iid: u64, source: &str, target: &str, body: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "description": body, "sha": format!("sha-{iid}"), "source_branch": source, "target_branch": target, "labels": [] });
+    let open = |iid: u64, source: &str, target: &str, body: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "description": body, "sha": format!("sha-{iid}"), "source_branch": source, "source_project_id": 1, "target_project_id": 1, "target_branch": target, "labels": [] });
     let mut mrs = vec![open(105, STACKED_BRANCH, &stack.stacked_base, &stack.stacked_body)];
     if !stack.underneath_merged {
         mrs.push(open(87, RECORDED_BASE, "main", ""));

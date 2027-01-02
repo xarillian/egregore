@@ -15,7 +15,9 @@ egregore-ipc = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+egregore-client = { workspace = true }
 egregore-test-support = { workspace = true }
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true

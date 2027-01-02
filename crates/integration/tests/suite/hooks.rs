@@ -2,11 +2,12 @@ use std::path::Path;
 
 use crate::support::{
     ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
-    no_fallback, write_standard_classifiers,
+    no_fallback, shipped_body_rules, write_standard_classifiers,
 };
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::hooks::{HookVerdict, validate_commit_message};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::ClassifierBackend;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -31,8 +32,11 @@ fn commit_msg_and_pre_pr_enforce_conventions_and_humanize_rules() {
     let repo = TempRepo::new("hook-preflight").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
 
-    assert_eq!(validate_commit_message("feat(hooks): enforce humanize checks"), HookVerdict::Allow);
-    assert!(matches!(validate_commit_message("bad commit message"), HookVerdict::Refuse(_)));
+    assert_eq!(
+        validate_commit_message("feat(hooks): enforce humanize checks", ModelAttribution::Refused),
+        HookVerdict::Allow
+    );
+    assert!(matches!(validate_commit_message("bad commit message", ModelAttribution::Refused), HookVerdict::Refuse(_)));
 
     let valid_pr = "\
 Closes #19
@@ -43,32 +47,61 @@ Add commit message validation to the hooks command.
 ## Divergences
 None.
 
+# Testing
+## Suite
+Ran.
+## Benchmarks
+Not applicable.
+
 # Reversion
 Revert the merge commit.
+
+# Detail Log
+# Detail
+More.
+# Changelog
+- A file.
 ";
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
     assert_eq!(
-        run_preflight(&repo.path, valid_pr, "egregore/19-commit-hook", None, &lints).expect("preflight"),
+        run_preflight(
+            &repo.path,
+            &config,
+            valid_pr,
+            "egregore/19-commit-hook",
+            None,
+            &shipped_body_rules(ModelAttribution::Refused),
+            &lints
+        ),
         HookVerdict::Allow
     );
 
     let ai_slop_pr = valid_pr.replace("Add", "Delve into and leverage");
     assert!(matches!(
-        run_preflight(&repo.path, &ai_slop_pr, "egregore/19-commit-hook", None, &lints).expect("preflight"),
+        run_preflight(&repo.path, &config, &ai_slop_pr, "egregore/19-commit-hook", None, &shipped_body_rules(ModelAttribution::Refused), &lints),
         HookVerdict::Refuse(msg) if msg.contains("delve") && msg.contains("leverage")
     ));
 }
 
-const VALID_PR: &str =
-    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert the merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
 
 /// Runs `preflight` on `body` in `repo` with `model` judging its lints.
 fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Result<HookVerdict> {
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
     let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback };
-    run_preflight(&repo.path, body, "egregore/9-feature", None, &lints)
+    let config = ProjectConfig::load_or_default(&repo.path)?;
+    Ok(run_preflight(
+        &repo.path,
+        &config,
+        body,
+        "egregore/9-feature",
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+        &lints,
+    ))
 }
 
 #[test]
@@ -84,7 +117,7 @@ fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probabilit
     assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
     assert!(
         notice.contains(
-            "Review triage names a failing lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again"
+            "A failing lint fails the `Lints` status in CI, and an agent repairs it. `egregore lint --base origin/main` judges them again"
         ),
         "{notice}"
     );
@@ -100,7 +133,7 @@ fn preflight_still_refuses_a_bad_body_before_judging_lints() {
         preflight_judged_by(&repo, &model, &VALID_PR.replace("# Reversion", "# Rollback")).expect("preflight");
 
     let HookVerdict::Refuse(reason) = verdict else { panic!("a bad body must refuse, got {verdict:?}") };
-    assert!(reason.contains("missing required `reversion` section heading"), "{reason}");
+    assert!(reason.contains("missing the heading `Reversion` of the template that egregore ships"), "{reason}");
     assert!(model.diffs_seen().is_empty());
 }
 
@@ -119,28 +152,42 @@ fn preflight_allows_a_change_every_lint_passes() {
 fn preflight_without_lints_never_reaches_a_decision_model() {
     let repo = linted_repo_with_change("preflight-no-lints").expect("repo");
     std::fs::remove_dir_all(repo.path.join(".agents/lints")).expect("remove lints");
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
 
-    let verdict =
-        run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+    let verdict = run_preflight(
+        &repo.path,
+        &config,
+        VALID_PR,
+        "egregore/9-feature",
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+        &lint_deps_without_model(&LocalGit::default()),
+    );
 
-    assert_eq!(verdict.expect("preflight"), HookVerdict::Allow);
+    assert_eq!(verdict, HookVerdict::Allow);
 }
 
 #[test]
 fn preflight_allows_when_its_lints_cannot_run_saying_why() {
     let repo = linted_repo_with_change("preflight-lint-error").expect("linted repo");
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
 
-    let verdict =
-        run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+    let verdict = run_preflight(
+        &repo.path,
+        &config,
+        VALID_PR,
+        "egregore/9-feature",
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+        &lint_deps_without_model(&LocalGit::default()),
+    );
 
-    let HookVerdict::AllowWithNotice(notice) = verdict.expect("preflight") else {
-        panic!("lints that cannot run must only advise")
-    };
+    let HookVerdict::AllowWithNotice(notice) = verdict else { panic!("lints that cannot run must only advise") };
     assert!(
         notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
         "{notice}"
     );
-    assert!(notice.contains("Review triage in CI will judge the lints"), "{notice}");
+    assert!(notice.contains("The lints run in the `Lints` job"), "{notice}");
 }
 
 #[test]

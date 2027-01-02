@@ -33,11 +33,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-bidi = "0.3.18"
 fancy-regex = "0.19"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
 regex = "1"
 notify = "7"
 sha2 = "0.10"
 terminal = { path = "crates/terminal" }
 egregore-config = { path = "../crates/config" }
+egregore-contracts = { path = "../crates/foundation/contracts" }
 
 [[test]]
 name = "shot_pixels"
@@ -56,8 +59,18 @@ gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", features = ["render-to-image"] }
 
+# `egregore-ipc` speaks over Unix sockets, so the daemon is read on Unix only.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+capnp = "0.28"
+egregore-client = { path = "../crates/client" }
+egregore-ipc = { path = "../crates/foundation/ipc" }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+capnp-rpc = "0.28"
+egregore-test-support = { path = "../crates/foundation/test-support" }
+jiff = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14", features = ["render-to-image"] }

@@ -1,9 +1,10 @@
 // Runs egregore's hooks in a pi agent that egregore launched: `start` when the session starts, `guard` before each
 // edit or write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent
-// finishes. Compacts the session after any completed turn whose context reaches 400,000 tokens. `--egregore-hooks`
-// names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
+// finishes. With `--egregore-compact-at`, compacts the session after any completed turn whose context reaches that
+// many tokens. `--egregore-hooks` names the hooks the agent's role runs. `start` and `secrets` also report the session's
+// transcript to the daemon. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
 import { spawn } from "node:child_process";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type HookResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
@@ -16,9 +17,8 @@ const EDIT_TOOLS = new Set(["edit", "write"]);
 /** Milliseconds to wait for `stop`, which runs the project's `verify_cmd`, such as a whole test suite. */
 const STOP_TIMEOUT_MS = 1_800_000;
 
-/** Context token limit at which the extension compacts the session. Matches `COMPACT_AT_TOKENS` in Rust. */
-const COMPACT_AT_TOKENS = 400_000;
-
+/** Tokens the context must grow by after a failed compaction before the extension tries again. */
+const COMPACT_RETRY_TOKENS = 40_000;
 // Runs a hook without blocking pi's event loop, so the session stays responsive while it runs.
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
 	return new Promise((resolve) => {
@@ -41,6 +41,11 @@ function runHook(bin: string, event: string, payload: string, timeout = 30_000):
 	});
 }
 
+// Names the session in Claude Code's fields. `JSON.stringify` leaves out the path of a session that pi does not save.
+function sessionFields(ctx: ExtensionContext): { session_id: string; transcript_path: string | undefined } {
+	return { session_id: ctx.sessionManager.getSessionId(), transcript_path: ctx.sessionManager.getSessionFile() };
+}
+
 function failure(hook: string, result: HookResult): string {
 	const why = result.error?.message ?? `exit ${result.status}`;
 	return result.stderr.trim() || `Refused by egregore's ${hook} hook: it could not run (${why}).`;
@@ -55,6 +60,10 @@ export default function (pi: ExtensionAPI) {
 		description: "Comma-separated egregore hooks this agent runs, or every hook when absent",
 		type: "string",
 	});
+	pi.registerFlag("egregore-compact-at", {
+		description: "Context tokens at which this extension compacts the session, or never when absent",
+		type: "string",
+	});
 	const runs = (hook: string): boolean => {
 		const hooks = pi.getFlag("egregore-hooks");
 		return typeof hooks !== "string" || hooks.split(",").includes(hook);
@@ -65,15 +74,16 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Set once `stop` sends the agent back, so the next stop lets it finish, as Claude Code's `stop_hook_active` does.
 	let sentBack = false;
-	// Stays true while threshold compaction is in flight so the aborted run skips `stop`.
+	// True while a compaction this extension requested is in flight, which tells its failure from a manual `/compact`.
 	let compacting = false;
+	let compactRetryAt = 0;
 
 	pi.on("session_start", async (_event, ctx) => {
 		const bin = egregore();
 		if (bin === undefined || !runs("start")) {
 			return;
 		}
-		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd }));
+		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd, ...sessionFields(ctx) }));
 		if (start.status !== 0) {
 			ctx.ui.notify(failure("start", start), "error");
 		}
@@ -95,7 +105,12 @@ export default function (pi: ExtensionAPI) {
 		if (!runs("secrets")) {
 			return undefined;
 		}
-		const payload = JSON.stringify({ tool_name: event.toolName, tool_input: event.input, cwd: ctx.cwd });
+		const payload = JSON.stringify({
+			tool_name: event.toolName,
+			tool_input: event.input,
+			cwd: ctx.cwd,
+			...sessionFields(ctx),
+		});
 		const secrets = await runHook(bin, "secrets", payload);
 		if (secrets.error !== undefined || secrets.status !== 0) {
 			const why = secrets.error?.message ?? `exit ${secrets.status}`;
@@ -133,38 +148,62 @@ export default function (pi: ExtensionAPI) {
 		if (compacting || event.outcome !== "completed") {
 			return;
 		}
+		const flag = pi.getFlag("egregore-compact-at");
+		const limit = typeof flag === "string" ? Number(flag) : Number.NaN;
 		const usage = ctx.getContextUsage();
-		if (usage === undefined || usage.tokens === null || usage.tokens < COMPACT_AT_TOKENS) {
+		const threshold = Math.max(limit, compactRetryAt);
+		if (Number.isNaN(limit) || usage === undefined || usage.tokens === null || usage.tokens < threshold) {
 			return;
 		}
 		compacting = true;
+		compactRetryAt = usage.tokens + COMPACT_RETRY_TOKENS;
 		ctx.compact({
 			onComplete: () => {
 				compacting = false;
-				pi.sendUserMessage("Context was compacted at the 400k token limit. Continue your task.");
-			},
-			onError: (error) => {
-				compacting = false;
-				ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
+				compactRetryAt = 0;
+				pi.sendUserMessage(`Context was compacted at the ${limit} token limit. Continue your task.`);
 			},
 		});
 	});
 
-	pi.on("agent_end", async (_event, ctx) => {
-		if (compacting) {
+	// Compaction aborts the turn it interrupts, so an agent whose compaction fails stays idle until a message arrives.
+	// An operator who cancels the compaction keeps the agent stopped.
+	pi.on("session_compact_failed", async (event, ctx) => {
+		if (!compacting) {
 			return;
+		}
+		compacting = false;
+		if (event.aborted) {
+			return;
+		}
+		ctx.ui.notify(event.errorMessage ?? "Compaction failed", "error");
+		pi.sendUserMessage("Compacting the context failed. Continue your task.");
+	});
+
+	// pi emits this once no retry or queued message remains, and skips it for an aborted run.
+	pi.on("agent_before_settle", async (event, ctx) => {
+		if (event.outcome !== "completed") {
+			return undefined;
 		}
 		const bin = egregore();
 		if (bin === undefined || sentBack || !runs("stop")) {
 			sentBack = false;
-			return;
+			return undefined;
 		}
 		const stop = await runHook(bin, "stop", JSON.stringify({ cwd: ctx.cwd }), STOP_TIMEOUT_MS);
 		if (stop.status === REFUSED) {
 			sentBack = true;
-			pi.sendUserMessage(stop.stderr.trim());
-		} else if (stop.status !== 0) {
+			const refusal = {
+				type: "custom_message" as const,
+				customType: "egregore-stop",
+				content: stop.stderr.trim(),
+				display: true,
+			};
+			return { entries: [...event.entries, refusal], continue: true };
+		}
+		if (stop.status !== 0) {
 			ctx.ui.notify(failure("stop", stop), "error");
 		}
+		return undefined;
 	});
 }

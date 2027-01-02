@@ -220,7 +220,7 @@ fn head_and_tail_chars(text: &str, edge_chars: usize) -> String {
     format!("{head}\n[... {omitted} characters omitted ...]\n{tail}")
 }
 
-fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
+pub(crate) fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(repo_path);
     if let Some(index) = index_file {
@@ -236,10 +236,8 @@ fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::process::Command;
-
     use egregore_contracts::HookVerdict;
+    use egregore_test_support::git::{TempRepo, git_in};
 
     use super::{OUTPUT_EDGE_CHARS, WorktreeContent, head_and_tail_chars, run_stop};
 
@@ -250,20 +248,17 @@ mod tests {
     #[test]
     fn stop_skips_a_failing_command_only_while_the_worktree_holds_the_content_recorded_as_passed() {
         // Setup
-        let repo = std::env::temp_dir().join(format!("egregore-recorded-pass-{}", std::process::id()));
-        fs::create_dir_all(&repo).expect("directory");
-        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&repo).status().expect("git runs");
-        assert!(init.success());
-        fs::write(repo.join("work.txt"), "first").expect("work");
-        let stop = || run_stop(&repo, &["false".to_owned()], "main").expect("stop runs");
+        let repo = TempRepo::new("recorded-pass").expect("directory");
+        git_in(&repo.path, &["init", "--quiet"]).expect("git init");
+        repo.write("work.txt", "first").expect("work");
+        let stop = || run_stop(&repo.path, &["false".to_owned()], "main").expect("stop runs");
 
         // Execute
         let before_the_record = stop();
-        WorktreeContent::read(&repo).and_then(|content| content.record_pass()).expect("record");
+        WorktreeContent::read(&repo.path).and_then(|content| content.record_pass()).expect("record");
         let recorded = stop();
-        fs::write(repo.join("work.txt"), "second").expect("edit");
+        repo.write("work.txt", "second").expect("edit");
         let after_an_edit = stop();
-        fs::remove_dir_all(&repo).expect("cleanup");
 
         // Assert
         assert!(matches!(before_the_record, HookVerdict::Refuse(_)), "{before_the_record:?}");

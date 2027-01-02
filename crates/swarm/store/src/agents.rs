@@ -4,7 +4,7 @@ use egregore_contracts::Result;
 use egregore_swarm_core::{AgentLifecycle, ArchonRecord, ArchonState};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
 
 /// Parameters recorded when a persistent agent finishes a turn cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +12,6 @@ pub struct TurnCompletionUpdate {
     pub state: ArchonState,
     pub last_context_tokens: u64,
     pub turn_ended_at: u64,
-    pub idle_until: Option<u64>,
 }
 
 /// Active harness session binding for a persistent agent.
@@ -26,7 +25,8 @@ pub struct SessionBinding {
 }
 
 impl SwarmStore {
-    /// Ensures a row exists for `name` with `lifecycle`, updating `lifecycle` and `updated_at` if already present.
+    /// Ensures a row exists for `name` with `lifecycle`, updating `lifecycle` and `updated_at` if already present. A
+    /// retired agent returns with its session and history.
     ///
     /// # Errors
     ///
@@ -37,7 +37,8 @@ impl SwarmStore {
             .execute(
                 "INSERT INTO archons (name, lifecycle, state, updated_at)
                  VALUES (?1, ?2, 'sleeping', ?3)
-                 ON CONFLICT(name) DO UPDATE SET lifecycle = excluded.lifecycle, updated_at = excluded.updated_at",
+                 ON CONFLICT(name) DO UPDATE SET lifecycle = excluded.lifecycle, updated_at = excluded.updated_at,
+                                                 retired_at = NULL",
                 params![name, lifecycle.as_str(), now],
             )
             .map_err(|err| db_err(&err))?;
@@ -45,7 +46,22 @@ impl SwarmStore {
             .ok_or_else(|| egregore_contracts::Error::Database(format!("persistent agent `{name}` disappeared")))
     }
 
-    /// Reads one persistent agent row by name.
+    /// Retires `name`, which left the config: it leaves [`Self::list_agents`] and loses its schedule cursor, so it starts
+    /// a new interval when it returns. The row keeps everything else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
+    pub fn retire_archon(&self, name: &str, now_epoch_secs: u64) -> Result<()> {
+        let now = to_i64(now_epoch_secs, "retired_at")?;
+        let tx = write_transaction(&self.conn)?;
+        tx.execute("UPDATE archons SET retired_at = ?2, updated_at = ?2 WHERE name = ?1", params![name, now])
+            .map_err(|err| db_err(&err))?;
+        self.forget_schedule(name)?;
+        tx.commit().map_err(|err| db_err(&err))
+    }
+
+    /// Reads one persistent agent row by name, retired or not.
     ///
     /// # Errors
     ///
@@ -55,9 +71,9 @@ impl SwarmStore {
             .conn
             .query_row(
                 "SELECT name, lifecycle, state, terminal_address, active_session_id, session_harness,
-                        session_model, last_context_tokens, handoff_note, handoff_session_id,
-                        last_wake_at, last_turn_ended_at, idle_until,
-                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
+                        session_model, last_context_tokens, last_wake_at, last_turn_ended_at,
+                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at,
+                        retired_at
                  FROM archons
                  WHERE name = ?1",
                 params![name],
@@ -68,7 +84,7 @@ impl SwarmStore {
         row.map(decode_agent_row).transpose()
     }
 
-    /// Lists all persistent agent rows ordered by name.
+    /// Lists the persistent agent rows that are not retired, ordered by name.
     ///
     /// # Errors
     ///
@@ -78,10 +94,11 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT name, lifecycle, state, terminal_address, active_session_id, session_harness,
-                        session_model, last_context_tokens, handoff_note, handoff_session_id,
-                        last_wake_at, last_turn_ended_at, idle_until,
-                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
+                        session_model, last_context_tokens, last_wake_at, last_turn_ended_at,
+                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at,
+                        retired_at
                  FROM archons
+                 WHERE retired_at IS NULL
                  ORDER BY name ASC",
             )
             .map_err(|err| db_err(&err))?;
@@ -151,18 +168,16 @@ impl SwarmStore {
     pub fn record_turn_completion(&self, name: &str, update: &TurnCompletionUpdate) -> Result<()> {
         let tokens = to_i64(update.last_context_tokens, "last_context_tokens")?;
         let ended = to_i64(update.turn_ended_at, "last_turn_ended_at")?;
-        let idle = update.idle_until.map(|ts| to_i64(ts, "idle_until")).transpose()?;
         self.conn
             .execute(
                 "UPDATE archons
                  SET state = ?2,
                      last_context_tokens = ?3,
                      last_turn_ended_at = ?4,
-                     idle_until = ?5,
                      consecutive_failures = 0,
                      updated_at = ?4
                  WHERE name = ?1",
-                params![name, update.state.as_str(), tokens, ended, idle],
+                params![name, update.state.as_str(), tokens, ended],
             )
             .map_err(|err| db_err(&err))?;
         Ok(())
@@ -216,71 +231,6 @@ impl SwarmStore {
         to_u32(count, "refused_wakes_today")
     }
 
-    /// Saves the latest shift handoff note and the session ID that produced it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn save_handoff_note(&self, name: &str, note: &str, session_id: Option<&str>, updated_at: u64) -> Result<()> {
-        let updated = to_i64(updated_at, "updated_at")?;
-        self.conn
-            .execute(
-                "UPDATE archons
-                 SET handoff_note = ?2,
-                     handoff_session_id = ?3,
-                     updated_at = ?4
-                 WHERE name = ?1",
-                params![name, note, session_id, updated],
-            )
-            .map_err(|err| db_err(&err))?;
-        Ok(())
-    }
-
-    /// Recovers turns interrupted by a daemon crash or restart: closes `running` batches as `failed`,
-    /// releases `in_flight` mailbox items back to `pending` at `now_epoch_secs`, and returns
-    /// `working`/`starting`/`warm_idle`/`attached` agents to `sleeping`.
-    ///
-    /// Returns the number of agent rows reset to `sleeping`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn recover_interrupted_turns(&self, now_epoch_secs: u64) -> Result<usize> {
-        let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
-        self.conn
-            .execute(
-                "UPDATE archon_wake_batches
-                 SET outcome = 'failed',
-                     finished_at = ?1,
-                     error_text = COALESCE(error_text, 'daemon restarted while turn was in progress')
-                 WHERE outcome = 'running'",
-                params![now],
-            )
-            .map_err(|err| db_err(&err))?;
-        self.conn
-            .execute(
-                "UPDATE archon_mailbox
-                 SET status = 'pending',
-                     batch_id = NULL,
-                     next_eligible_at = ?1
-                 WHERE status = 'in_flight'",
-                params![now],
-            )
-            .map_err(|err| db_err(&err))?;
-        let reset = self
-            .conn
-            .execute(
-                "UPDATE archons
-                 SET state = 'sleeping',
-                     idle_until = NULL,
-                     updated_at = ?1
-                 WHERE state IN ('working', 'starting', 'warm_idle', 'attached')",
-                params![now],
-            )
-            .map_err(|err| db_err(&err))?;
-        Ok(reset)
-    }
-
     /// Clears `active_session_id` for `name` so the next wake starts a fresh harness session.
     ///
     /// # Errors
@@ -311,15 +261,13 @@ type RawAgentRow = (
     Option<String>,
     Option<String>,
     i64,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
     Option<i64>,
     Option<i64>,
     i64,
     i64,
     Option<String>,
     i64,
+    Option<i64>,
 );
 
 fn read_agent_row(r: &Row<'_>) -> rusqlite::Result<RawAgentRow> {
@@ -339,8 +287,6 @@ fn read_agent_row(r: &Row<'_>) -> rusqlite::Result<RawAgentRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
-        r.get(15)?,
-        r.get(16)?,
     ))
 }
 
@@ -354,14 +300,12 @@ fn decode_agent_row(row: RawAgentRow) -> Result<ArchonRecord> {
         session_harness: row.5,
         session_model: row.6,
         last_context_tokens: to_u64(row.7, "last_context_tokens")?,
-        handoff_note: row.8,
-        handoff_session_id: row.9,
-        last_wake_at: row.10.map(|v| to_u64(v, "last_wake_at")).transpose()?,
-        last_turn_ended_at: row.11.map(|v| to_u64(v, "last_turn_ended_at")).transpose()?,
-        idle_until: row.12.map(|v| to_u64(v, "idle_until")).transpose()?,
-        consecutive_failures: to_u32(row.13, "consecutive_failures")?,
-        refused_wakes_today: to_u32(row.14, "refused_wakes_today")?,
-        refused_day_utc: row.15,
-        updated_at: to_u64(row.16, "updated_at")?,
+        last_wake_at: row.8.map(|v| to_u64(v, "last_wake_at")).transpose()?,
+        last_turn_ended_at: row.9.map(|v| to_u64(v, "last_turn_ended_at")).transpose()?,
+        consecutive_failures: to_u32(row.10, "consecutive_failures")?,
+        refused_wakes: to_u32(row.11, "refused_wakes_today")?,
+        refused_day_utc: row.12,
+        updated_at: to_u64(row.13, "updated_at")?,
+        retired_at: row.14.map(|v| to_u64(v, "retired_at")).transpose()?,
     })
 }

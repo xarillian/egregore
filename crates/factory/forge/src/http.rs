@@ -1,28 +1,28 @@
-//! Shared HTTP transport, response, pagination, timestamp, path-encoding, and private cache helpers for forge adapters.
+//! Shared HTTP transport, response, pagination, timestamp, and private cache helpers for forge adapters.
 //! The transport and error-body helpers also serve the factory's other HTTP clients, such as the Jev classifier.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use egregore_contracts::FORGE_REQUEST_TIMEOUT;
+pub(crate) use egregore_contracts::url::encode_path_segment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
+use egregore_factory_rules::ports::RepoId;
 
 /// A forge's answer to one request.
 pub type Response = ureq::http::Response<ureq::Body>;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// Builds the blocking agent every adapter sends through. It hands back error statuses as responses, so each adapter
 /// reads the status itself.
 pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build().into()
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(FORGE_REQUEST_TIMEOUT)).build().into()
 }
 
 /// Converts a transport failure, one that left no response to read, into [`Error::Http`].
@@ -132,12 +132,6 @@ impl GraphQlEnvelope {
     }
 }
 
-/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
-pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let ts: jiff::Timestamp = iso.trim().parse().ok()?;
-    u64::try_from(ts.as_second()).ok()
-}
-
 /// Parses the RFC 3339 time the forge wrote on `what` into Unix epoch seconds.
 ///
 /// # Errors
@@ -147,6 +141,12 @@ pub(crate) fn forge_epoch_secs(what: &dyn std::fmt::Display, iso: &str) -> Resul
     parse_rfc3339_epoch_secs(iso).ok_or_else(|| Error::Forge(format!("{what} has an unreadable time {iso}")))
 }
 
+/// Reads the time a forge gave for the opening of pull request `number`, if it gave one.
+pub(crate) fn opened_at(number: u64, iso: Option<&str>) -> Result<Option<u64>> {
+    iso.map(|iso| forge_epoch_secs(&format!("pull request {number}"), iso)).transpose()
+}
+
+pub(crate) use egregore_contracts::time::parse_rfc3339_epoch_secs;
 pub(crate) use egregore_contracts::xdg_path;
 
 /// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.
@@ -203,19 +203,6 @@ pub(crate) fn open_or_newest<T>(newest_first: Vec<T>, is_open: impl Fn(&T) -> bo
     newest_first.into_iter().nth(index)
 }
 
-/// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
-pub(crate) fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _res = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
 /// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.
 pub(crate) const PAGE_SIZE: usize = 100;
 
@@ -225,19 +212,46 @@ pub(crate) fn read_all_pages<T>(
     path: &str,
     size_param: &str,
     page_size: usize,
+    fetch_page: impl FnMut(&str) -> Result<Vec<T>>,
+) -> Result<Vec<T>> {
+    read_pages_until(path, size_param, page_size, fetch_page, |_| false)
+}
+
+/// Reads the pages of the list at `path` as [`read_all_pages`] does, but no page after the first one with an item that
+/// `is_past` accepts. The items of that page are all returned.
+pub(crate) fn read_pages_until<T>(
+    path: &str,
+    size_param: &str,
+    page_size: usize,
     mut fetch_page: impl FnMut(&str) -> Result<Vec<T>>,
+    is_past: impl Fn(&T) -> bool,
 ) -> Result<Vec<T>> {
     let separator = if path.contains('?') { '&' } else { '?' };
     let mut all = Vec::new();
     let mut page = 1_u32;
     loop {
         let items = fetch_page(&format!("{path}{separator}{size_param}={page_size}&page={page}"))?;
-        let full = items.len() == page_size;
+        let last = items.len() < page_size || items.iter().any(&is_past);
         all.extend(items);
-        if !full {
+        if last {
             return Ok(all);
         }
         page = page.saturating_add(1);
+    }
+}
+
+/// Where a page of a GraphQL connection ends.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+impl PageInfo {
+    /// Returns the cursor to read the next page after, or `None` on the last page.
+    pub(crate) fn next_cursor(self) -> Option<String> {
+        self.end_cursor.filter(|_| self.has_next_page)
     }
 }
 
@@ -253,6 +267,22 @@ pub(crate) fn cached<K: Ord + Clone, V: Copy>(
     let resolved = resolve(key)?;
     cache.insert(key.clone(), resolved);
     Ok(resolved)
+}
+
+/// A repository, as every forge describes one.
+#[derive(serde::Deserialize)]
+pub(crate) struct Repository {
+    /// Absent, null, or empty while the repository has no branch.
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+impl Repository {
+    pub(crate) fn into_default_branch(self, repo: &RepoId) -> Result<String> {
+        self.default_branch
+            .filter(|branch| !branch.is_empty())
+            .ok_or_else(|| Error::Forge(format!("{repo} has no default branch")))
+    }
 }
 
 #[cfg(test)]

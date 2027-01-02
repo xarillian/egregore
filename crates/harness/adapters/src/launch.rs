@@ -4,10 +4,10 @@ use std::path::Path;
 
 use egregore_contracts::error::Result;
 use egregore_contracts::files::write_if_changed;
-use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
-use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
+use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
+use egregore_harness_core::{HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
-use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
+use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
 /// Pi extension that sets the terminal title to the `--egregore-heading` flag, since pi has no option for it.
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
@@ -19,14 +19,15 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 /// Returns an error if writing the harness environment or wrapping the identity fails.
 pub fn build_command(spec: &LaunchSpec, identity: &AgentIdentityConfig, machine: &Machine) -> Result<Vec<String>> {
     let inner = harness_command(spec, machine)?;
-    wrap_with_identity(inner, identity)
+    let attribution = AttributionCheck::for_setting(spec.environment.declared.model_attribution())?;
+    wrap_with_identity(inner, identity, &attribution)
 }
 
 /// Returns the argv that starts `spec.harness` in the prepared environment without identity wrapping.
-pub(crate) fn harness_command(spec: &LaunchSpec, machine: &Machine) -> Result<Vec<String>> {
-    let extra_context = match (spec.harness, &spec.prompt) {
-        (HarnessKind::Antigravity | HarnessKind::Pi, PromptDelivery::SystemContext(text)) => Some(text.as_str()),
-        _ => None,
+fn harness_command(spec: &LaunchSpec, machine: &Machine) -> Result<Vec<String>> {
+    let extra_context = match spec.harness {
+        HarnessKind::Antigravity | HarnessKind::Pi => spec.system_context.as_deref(),
+        HarnessKind::Claude => None,
     };
     let launch = environment::prepare(&spec.environment, spec.harness, machine, extra_context)?;
     match spec.harness {
@@ -51,17 +52,14 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
         "--permission-mode".to_owned(),
         mode.to_owned(),
         "--autocompact".to_owned(),
-        COMPACT_AT_TOKENS.to_string(),
+        spec.environment.compaction.claude_autocompact(),
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--name".to_owned(), spec.heading.clone()]);
-    match &spec.prompt {
-        PromptDelivery::InitialMessage(prompt) => cmd.push(prompt.clone()),
-        PromptDelivery::SystemContext(prompt) => {
-            cmd.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
-        }
-    }
+    push_resumed_session(&mut cmd, "--resume", spec);
+    push_flag_if_set(&mut cmd, "--append-system-prompt", spec.system_context.as_deref().unwrap_or_default());
+    cmd.extend(spec.first_message.clone());
     cmd
 }
 
@@ -78,13 +76,12 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
     push_flag_if_set(&mut cmd, "--model", &cli_model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
-    if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
-        cmd.extend(["--prompt-interactive".to_owned(), prompt.clone()]);
-    }
+    push_resumed_session(&mut cmd, "--resume", spec);
+    push_flag_if_set(&mut cmd, "--prompt-interactive", spec.first_message.as_deref().unwrap_or_default());
     cmd
 }
 
-pub(crate) fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
+fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
     let trimmed_model = model.trim();
     match mode.map(str::trim).filter(|m| !m.is_empty()) {
         Some("orchestrator") => {
@@ -113,14 +110,25 @@ fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnviro
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--thinking", &spec.effort);
-    if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
-        cmd.push(prompt.clone());
+    if let Some(dir) = &spec.session_dir {
+        cmd.extend(["--session-dir".to_owned(), dir.display().to_string()]);
     }
+    // `--session-id` would start a new session where the ID names none.
+    push_resumed_session(&mut cmd, "--session", spec);
+    if spec.startup_network == StartupNetwork::Offline {
+        cmd.push("--offline".to_owned());
+    }
+    cmd.extend(spec.first_message.clone());
     cmd
 }
 
+/// Appends `flag` and the ID of the session that `spec` continues, if any.
+fn push_resumed_session(cmd: &mut Vec<String>, flag: &str, spec: &LaunchSpec) {
+    push_flag_if_set(cmd, flag, spec.resume_session_id.as_deref().unwrap_or_default());
+}
+
 /// Appends `flag value` unless `value` is blank, so a blank setting leaves the harness on its own default.
-pub(crate) fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
+fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
     if !value.trim().is_empty() {
         cmd.extend([flag.to_owned(), value.to_owned()]);
     }
@@ -138,10 +146,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, CompactAt, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
-    use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
+    use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
     use egregore_harness_env::environment::{LaunchEnvironment, Machine};
     use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch};
@@ -165,6 +174,8 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
+            compaction: CompactAt(400_000),
+            limits: None,
         }
     }
 
@@ -176,7 +187,11 @@ mod tests {
             mode: None,
             heading: "(#86) Title".to_owned(),
             cwd: PathBuf::from("/wt/issue-86"),
-            prompt: PromptDelivery::InitialMessage("Implement #86".to_owned()),
+            system_context: None,
+            first_message: Some("Implement #86".to_owned()),
+            resume_session_id: None,
+            session_dir: None,
+            startup_network: StartupNetwork::Standard,
             environment: env_spec("implementation"),
         }
     }
@@ -189,7 +204,11 @@ mod tests {
             mode: mode.map(str::to_owned),
             heading: "aeon".to_owned(),
             cwd: PathBuf::from("/workspace"),
-            prompt: PromptDelivery::SystemContext("Run the factory".to_owned()),
+            system_context: Some("Run the factory".to_owned()),
+            first_message: None,
+            resume_session_id: None,
+            session_dir: None,
+            startup_network: StartupNetwork::Standard,
             environment: env_spec("aeon"),
         }
     }
@@ -221,6 +240,38 @@ mod tests {
                 "Implement #86"
             ]
         );
+    }
+
+    #[test]
+    fn claude_is_told_to_compact_at_the_agents_limit() {
+        // Setup
+        let mut agent = agent_spec(HarnessKind::Claude, "opus");
+        agent.environment.compaction = CompactAt(250_000);
+
+        // Execute
+        let cmd = claude_command(&agent, &bare());
+
+        // Assert
+        assert!(cmd.windows(2).any(|w| w == ["--autocompact", "250000"]), "{cmd:?}");
+    }
+
+    #[test]
+    fn an_archon_starts_with_its_standing_instructions_and_the_message_that_wakes_it() {
+        // Setup
+        let archon = |harness| LaunchSpec {
+            system_context: Some("Watch the queue".to_owned()),
+            session_dir: Some(PathBuf::from("/archons/herald/sessions")),
+            startup_network: StartupNetwork::Offline,
+            ..agent_spec(harness, "model")
+        };
+
+        // Execute
+        let claude = claude_command(&archon(HarnessKind::Claude), &bare());
+        let pi = pi_command(&archon(HarnessKind::Pi), Path::new("/state/heading.ts"), &bare());
+
+        // Assert
+        assert_eq!(claude[claude.len() - 3..], ["--append-system-prompt", "Watch the queue", "Implement #86"]);
+        assert_eq!(pi[pi.len() - 4..], ["--session-dir", "/archons/herald/sessions", "--offline", "Implement #86"]);
     }
 
     #[test]
@@ -309,6 +360,34 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_and_its_next_message_are_all_that_a_resume_adds_to_each_command_line() {
+        // Setup
+        let heading_extension = Path::new("/state/heading.ts");
+        let command = |spec: &LaunchSpec| match spec.harness {
+            HarnessKind::Claude => claude_command(spec, &bare()),
+            HarnessKind::Antigravity => antigravity_command(spec, &bare()),
+            HarnessKind::Pi => pi_command(spec, heading_extension, &bare()),
+        };
+        let expected = [
+            (HarnessKind::Claude, vec!["--resume", "8ee3ad3c", "Implement #86"]),
+            (HarnessKind::Antigravity, vec!["--resume", "8ee3ad3c", "--prompt-interactive", "Implement #86"]),
+            (HarnessKind::Pi, vec!["--session", "8ee3ad3c", "Implement #86"]),
+        ];
+
+        for (harness, tail) in expected {
+            // Execute
+            let new = agent_spec(harness, "model");
+            let resumed = LaunchSpec { resume_session_id: Some("8ee3ad3c".to_owned()), ..new.clone() };
+            let [new, resumed] = [new, resumed].map(|spec| command(&spec));
+
+            // Assert
+            assert_eq!(resumed[resumed.len() - tail.len()..], tail, "{resumed:?}");
+            let without_session = [&resumed[..resumed.len() - tail.len()], &resumed[resumed.len() - tail.len() + 2..]];
+            assert_eq!(without_session.concat(), new);
+        }
+    }
+
+    #[test]
     fn a_quoted_heading_reaches_the_shell_as_one_literal_word() {
         // Setup
         let heading = r#"(#9) Don't run $(touch pwned) or `id`; "quote" \ it"#;
@@ -323,8 +402,7 @@ mod tests {
     #[test]
     fn claude_takes_its_environment_flags_right_after_the_program() {
         // Setup
-        let launch =
-            LaunchEnvironment { prefix: Vec::new(), flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()] };
+        let launch = LaunchEnvironment { flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()], ..bare() };
 
         // Execute
         let cmd = claude_command(&agent_spec(HarnessKind::Claude, "opus"), &launch);
@@ -337,61 +415,30 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_starts_behind_its_environment_prefix() {
+    fn antigravity_agent_and_aeon_get_the_environment_and_no_shared_server_before_any_other_flag() {
         // Setup
-        let launch = LaunchEnvironment {
-            prefix: vec![
-                "env".to_owned(),
-                "ANTIGRAVITY_CONFIG_REL_DIR=/env".to_owned(),
-                "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
-            ],
-            flags: Vec::new(),
-        };
+        let scratch = ScratchMachine::new("agy-flags");
+        let specs =
+            [agent_spec(HarnessKind::Antigravity, "gemini"), system_spec(HarnessKind::Antigravity, "gemini", None, "")];
 
-        // Execute
-        let agent = antigravity_command(&agent_spec(HarnessKind::Antigravity, "gemini"), &launch);
-        let aeon = antigravity_command(&system_spec(HarnessKind::Antigravity, "gemini", None, ""), &launch);
+        for spec in specs {
+            // Execute
+            let cmd = harness_command(&spec, &scratch.machine).expect("agy command");
 
-        // Assert
-        assert_eq!(
-            agent[..5],
-            ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy", "--mode"]
-        );
-        assert_eq!(
-            aeon[..4],
-            ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy"]
-        );
-    }
-
-    #[test]
-    fn antigravity_agent_and_aeon_carry_the_compaction_override_before_agy() {
-        // Setup
-        let root = std::env::temp_dir().join(format!("egregore-agy-compact-{}", std::process::id()));
-        drop(fs::remove_dir_all(&root));
-        let machine = Machine::new(&root.join("home"), &root.join("state"));
-
-        // Execute
-        let agent = harness_command(&agent_spec(HarnessKind::Antigravity, "gemini"), &machine).expect("agent cmd");
-        let aeon =
-            harness_command(&system_spec(HarnessKind::Antigravity, "gemini", None, ""), &machine).expect("aeon cmd");
-
-        // Assert
-        assert_eq!(agent[0], "env");
-        assert!(agent[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{agent:?}");
-        assert_eq!(agent[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
-        assert_eq!(agent[3], "agy");
-        assert_eq!(aeon[0], "env");
-        assert!(aeon[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{aeon:?}");
-        assert_eq!(aeon[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
-        assert_eq!(aeon[3], "agy");
-
-        drop(fs::remove_dir_all(&root));
+            // Assert
+            assert_eq!(cmd[..4], ["env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy", "--gemini_dir"]);
+            assert!(Path::new(&cmd[4]).join("config/hooks.json").is_file(), "{cmd:?}");
+            assert_eq!(cmd[5..7], ["--no-server", "--mode"]);
+            for flag in ["--gemini_dir", "--no-server"] {
+                assert_eq!(cmd.iter().filter(|word| *word == flag).count(), 1, "{cmd:?}");
+            }
+        }
     }
 
     #[test]
     fn pi_takes_its_environment_flags_before_the_heading_extension() {
         // Setup
-        let launch = LaunchEnvironment { prefix: Vec::new(), flags: vec!["--agent-dir".to_owned(), "/env".to_owned()] };
+        let launch = LaunchEnvironment { flags: vec!["--agent-dir".to_owned(), "/env".to_owned()], ..bare() };
 
         // Execute
         let cmd = pi_command(&system_spec(HarnessKind::Pi, "", None, ""), Path::new("/state/heading.ts"), &launch);
@@ -514,14 +561,9 @@ mod tests {
         let cmd = harness_command(&spec, &scratch.machine).expect("antigravity aeon command");
 
         // Assert
-        let env_dir = cmd
-            .iter()
-            .find_map(|word| word.strip_prefix("ANTIGRAVITY_CONFIG_REL_DIR="))
-            .map(Path::new)
-            .expect("ANTIGRAVITY_CONFIG_REL_DIR");
-        let add_dir = Path::new(flag_value(&cmd, "--add-dir").expect("--add-dir"));
-        assert_eq!(add_dir, env_dir.join("context"));
-        let agents_md = fs::read_to_string(add_dir.join("AGENTS.md")).expect("context/AGENTS.md");
+        let env_dir = Path::new(flag_value(&cmd, "--gemini_dir").expect("--gemini_dir"));
+        let agents_md = fs::read_to_string(env_dir.join("AGENTS.md")).expect("AGENTS.md");
+        assert!(!cmd.iter().any(|word| word == "--add-dir"), "{cmd:?}");
         assert!(agents_md.contains("# From Egregore"), "{agents_md}");
         assert!(agents_md.contains("Run the factory"), "{agents_md}");
         assert!(!cmd.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")), "{cmd:?}");
@@ -610,11 +652,35 @@ mod tests {
         let expected_helper = format!("!'{}' token --git-credential", fake_bin.display());
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            format!("{}|unset|unset|unset|2|{expected_helper}", gh_dir.display())
+            format!("{}|unset|unset|unset|4|{expected_helper}", gh_dir.display())
         );
         assert!(gh_dir.is_dir(), "GH_CONFIG_DIR must be created");
 
         drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn every_harness_checks_commits_for_model_attribution_until_its_role_allows_it() {
+        // Setup
+        let scratch = ScratchMachine::new("attribution-check");
+        let identity = AgentIdentityConfig::operator(["TYPESAFE_API_KEY"]);
+        let script = |harness, model_attribution| {
+            let mut spec = agent_spec(harness, "");
+            spec.environment.declared.model_attribution = model_attribution;
+            build_command(&spec, &identity, &scratch.machine).expect("cmd").swap_remove(2)
+        };
+
+        for harness in HarnessKind::ALL {
+            // Execute
+            let refused = script(harness, None);
+            let allowed = script(harness, Some(ModelAttribution::Allowed));
+
+            // Assert
+            assert!(refused.contains("hook commit-attribution"), "{refused}");
+            assert!(refused.contains("EGREGORE_MODEL_ATTRIBUTION=refused"), "{refused}");
+            assert!(!allowed.contains("hook commit-attribution"), "{allowed}");
+            assert!(allowed.contains("EGREGORE_MODEL_ATTRIBUTION=allowed"), "{allowed}");
+        }
     }
 
     #[test]

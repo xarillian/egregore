@@ -1,35 +1,45 @@
 //! Factory daemon dispatch scheduling, reconcilers, world snapshots, and stall predicates.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::path::PathBuf;
 
 pub use egregore_config::machine::{
-    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
-    ScheduleConfig,
+    DEFAULT_STALL_MINUTES, DaemonConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry, ScheduleConfig,
 };
+pub use egregore_config::persistent::{ArchonConfig, ArchonSource};
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
+use egregore_contracts::issue_control::SlotGate;
 
-use crate::daemon::slots::{HoldReason, SkippedEntry, SlotCount, Slots};
+use crate::daemon::repair_fingerprint::RepairFingerprint;
+use crate::daemon::slots::{HoldReason, SlotCount, Slots};
+use crate::daemon::work_state::Condition;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
-use crate::ports::{IssueId, LabelActor, RepoId};
+use crate::ports::{IssueId, LabelActor, RepoId, StartChoice, StatusVerdict};
 use crate::roles::PoolEntry;
 use crate::roles::Role;
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
+use crate::triage::review_rules::sent_back_findings;
 
 pub mod comment_handover;
 pub mod conflict_handover;
 pub mod effect;
+pub mod failure_streak;
 pub mod implementing_agent;
 pub mod issue_triage;
+pub mod lint_gate;
+pub mod mentions;
 pub mod merge_queue;
+pub mod operator_send_back;
+pub mod overrule;
 pub mod reconciler;
+pub mod repair_fingerprint;
+pub mod review_moves;
 pub mod slots;
 pub mod stall;
 pub mod triage_runs;
+pub mod work_state;
 pub mod world;
 
 /// Issue candidate at an egregore stage collected from a project's tracker.
@@ -51,6 +61,12 @@ pub struct QueuedIssue {
 }
 
 impl QueuedIssue {
+    /// Returns what queued issues sort by for dispatch: the higher priority first, then the older issue.
+    #[must_use]
+    pub fn dispatch_order(&self) -> (Priority, &str) {
+        (self.priority, &self.created_at)
+    }
+
     /// Returns the branch the daemon opens for the issue: the tracker's suggestion, else `egregore/<slug>`.
     #[must_use]
     pub fn branch(&self) -> String {
@@ -72,10 +88,11 @@ impl QueuedIssue {
 pub struct ActiveHarnessState {
     pub name: String,
     pub slots: SlotCount,
-    pub cooldown_active: bool,
+    /// When the harness's cooldown ends (Unix epoch seconds), while it cools down.
+    pub cooldown_until: Option<u64>,
 }
 
-/// Chosen dispatch assignment produced by [`select_next_dispatch`].
+/// Chosen dispatch assignment produced by [`DispatchRules::select_next`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPlan {
     pub issue: QueuedIssue,
@@ -83,65 +100,12 @@ pub struct DispatchPlan {
     pub fingerprint: Fingerprint,
 }
 
-/// Reason a ready issue waits instead of being dispatched in a pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WaitReason {
-    DefaultBranchRed,
-    OpenBlockers(Vec<String>),
-    ProjectFull { limit: usize },
-    NoFreeSlot { role: Role, skipped: Vec<SkippedEntry> },
-    FingerprintLive { terminal: String },
-    AgentErrored { terminal: String },
-    NoFingerprint,
-    CheckedOutElsewhere { branch: String, path: PathBuf },
-    WorktreeCarriesOther { path: PathBuf, fingerprint: Fingerprint },
-    SpecWithAeon,
-    SpecWithOperator,
-    NoLiveAeon,
-}
-
-impl fmt::Display for WaitReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DefaultBranchRed => f.write_str("default branch CI is red"),
-            Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
-            Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
-            Self::NoFreeSlot { role, skipped } => {
-                if skipped.is_empty() {
-                    return write!(f, "no free {role} slot, because its pool has no entries");
-                }
-                let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
-                write!(f, "no free {role} slot: {}", skipped.join("; "))
-            }
-            Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
-            Self::AgentErrored { terminal } => {
-                write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
-            }
-            Self::NoFingerprint => {
-                f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")
-            }
-            Self::CheckedOutElsewhere { branch, path } => {
-                write!(
-                    f,
-                    "its branch {branch} is checked out in {}, which does not carry its fingerprint",
-                    path.display()
-                )
-            }
-            Self::WorktreeCarriesOther { path, fingerprint } => {
-                write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
-            }
-            Self::SpecWithAeon => f.write_str("its spec waits for the aeon's review"),
-            Self::SpecWithOperator => f.write_str("its spec waits for the operator's verdict"),
-            Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
-        }
-    }
-}
-
 /// Ready issue left undispatched and why it waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingIssue {
     pub issue: QueuedIssue,
-    pub reason: WaitReason,
+    /// Never empty.
+    pub conditions: Vec<Condition>,
 }
 
 /// Ready-queue forecast split into launches planned now and remaining issues with wait reasons.
@@ -159,12 +123,81 @@ pub struct CiRepairCandidate {
     pub title: String,
     pub head_sha: String,
     pub head_ref: String,
+    pub attempt: u32,
+    pub fingerprint: RepairFingerprint,
+    /// The issue the pull request belongs to.
+    pub issue: Option<IssueId>,
+    pub cause: RepairCause,
+}
+
+/// Why an agent has to change a pull request's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepairCause {
+    Check(FailedCheck),
+    /// Review triage sent the change back with this verdict.
+    SentBack(StatusVerdict),
+    SentBackByOperator(OperatorSendBack),
+}
+
+/// A change that the operator sent back through the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSendBack {
+    /// The ID of the operator's change. A second send-back of the same head has another.
+    pub change: u64,
+    /// The verdict of review triage on the head, unless it passed.
+    pub verdict: Option<StatusVerdict>,
+}
+
+impl OperatorSendBack {
+    /// Returns what review triage said about the head, for the agent that takes it.
+    #[must_use]
+    pub fn findings(&self) -> &str {
+        self.verdict.as_ref().map_or("nothing against it", sent_back_findings)
+    }
+}
+
+impl RepairCause {
+    /// Returns the wait of a pull request whose agent works on the repair.
+    pub(crate) const fn working(&self) -> Condition {
+        match self {
+            Self::Check(_) => Condition::FixingCi,
+            Self::SentBack(_) => Condition::AnsweringReview,
+            Self::SentBackByOperator(_) => Condition::Implementing,
+        }
+    }
+}
+
+/// The CI workflow or `Lints` status that failed on a pull request's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCheck {
     pub workflow_name: String,
     pub run_url: String,
     pub run_id: Option<u64>,
+    /// When the check failed on the current head.
     pub failed_at_epoch_secs: u64,
-    pub attempt: u32,
-    pub fingerprint: Fingerprint,
+    /// When the consecutive failures of the check began, on this head or an earlier one.
+    pub failing_since_epoch_secs: u64,
+    /// What the lints found, or `None` for a workflow.
+    pub lints: Option<FailedLints>,
+}
+
+/// What an agent repairing a failed `Lints` status is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLints {
+    /// The status description, which names the failed lints.
+    pub description: String,
+    /// The lint report on the head, or `None` when there is none to use.
+    pub report: Option<String>,
+}
+
+impl FailedLints {
+    /// Returns the lint report, or else the status description and how to see the findings.
+    #[must_use]
+    pub fn findings(&self) -> String {
+        self.report
+            .clone()
+            .unwrap_or_else(|| format!("{}. Run `egregore lint` to see what each failed lint found.", self.description))
+    }
 }
 
 /// Returns the role a newly claimed issue in `repo` launches for: `spec` when its project runs the spec stage.
@@ -173,61 +206,79 @@ pub fn launch_role(spec_repos: &BTreeSet<RepoId>, repo: &RepoId) -> Role {
     if spec_repos.contains(repo) { Role::Spec } else { Role::Implementation }
 }
 
-/// Selects the highest-priority eligible issue and the first free entry in its role's pool.
-#[must_use]
-pub fn select_next_dispatch(
-    config: &DaemonConfig,
-    slots: &Slots,
-    green_repos: &BTreeSet<RepoId>,
-    spec_repos: &BTreeSet<RepoId>,
-    queued_issues: &[QueuedIssue],
-    current_hour: u8,
-    fingerprint: impl Fn(&QueuedIssue) -> Fingerprint,
-) -> Option<DispatchPlan> {
-    let mut eligible: Vec<&QueuedIssue> = queued_issues
-        .iter()
-        .filter(|issue| project_hold(config, &slots.repo_counts, green_repos, issue).is_none())
-        .collect();
-    eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
-    eligible.into_iter().find_map(|issue| {
-        let entry = slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).ok()?;
-        Some(DispatchPlan { issue: issue.clone(), entry, fingerprint: fingerprint(issue) })
-    })
+/// What decides which queued issue launches next, beside the issues and the free slots.
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchRules<'a> {
+    pub config: &'a DaemonConfig,
+    /// The projects whose default branch CI passed.
+    pub green_repos: &'a BTreeSet<RepoId>,
+    /// The projects that run the spec stage.
+    pub spec_repos: &'a BTreeSet<RepoId>,
+    pub current_hour: u8,
+    /// The operator's due starts.
+    pub starts: &'a BTreeMap<(RepoId, IssueId), StartChoice>,
 }
 
-/// Explains why each remaining ready issue in `queued_issues` is not dispatched right now.
-#[must_use]
-pub fn waiting_issues(
-    config: &DaemonConfig,
-    slots: &Slots,
-    green_repos: &BTreeSet<RepoId>,
-    spec_repos: &BTreeSet<RepoId>,
-    queued_issues: &[QueuedIssue],
-    current_hour: u8,
-) -> Vec<WaitingIssue> {
-    queued_issues
-        .iter()
-        .filter_map(|issue| {
-            let reason = project_hold(config, &slots.repo_counts, green_repos, issue)
-                .or_else(|| slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).err())?;
-            Some(WaitingIssue { issue: issue.clone(), reason })
+impl DispatchRules<'_> {
+    /// Selects the first eligible issue that the operator started, or else the highest-priority one, and the first free
+    /// entry in its role's pool.
+    #[must_use]
+    pub fn select_next(
+        &self,
+        slots: &Slots,
+        queued_issues: &[QueuedIssue],
+        fingerprint: impl Fn(&QueuedIssue) -> Fingerprint,
+    ) -> Option<DispatchPlan> {
+        let mut eligible: Vec<&QueuedIssue> =
+            queued_issues.iter().filter(|issue| self.project_holds(slots, issue).is_empty()).collect();
+        eligible.sort_by(|a, b| {
+            let in_queue = a.dispatch_order().cmp(&b.dispatch_order());
+            self.start_of(a).is_none().cmp(&self.start_of(b).is_none()).then(in_queue)
+        });
+        eligible.into_iter().find_map(|issue| {
+            let entry = self.pick(slots, issue).ok()?;
+            Some(DispatchPlan { issue: issue.clone(), entry, fingerprint: fingerprint(issue) })
         })
-        .collect()
-}
+    }
 
-fn project_hold(
-    config: &DaemonConfig,
-    active_repo_counts: &BTreeMap<RepoId, usize>,
-    green_repos: &BTreeSet<RepoId>,
-    issue: &QueuedIssue,
-) -> Option<WaitReason> {
-    if !green_repos.contains(&issue.repo) {
-        return Some(WaitReason::DefaultBranchRed);
+    /// Explains why each remaining ready issue in `queued_issues` is not dispatched right now.
+    #[must_use]
+    pub fn waiting_issues(&self, slots: &Slots, queued_issues: &[QueuedIssue]) -> Vec<WaitingIssue> {
+        queued_issues
+            .iter()
+            .filter_map(|issue| {
+                let mut conditions = self.project_holds(slots, issue);
+                if conditions.is_empty() {
+                    conditions.extend(self.pick(slots, issue).err());
+                }
+                (!conditions.is_empty()).then(|| WaitingIssue { issue: issue.clone(), conditions })
+            })
+            .collect()
     }
-    if !issue.open_blockers.is_empty() {
-        return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
+
+    fn start_of(&self, issue: &QueuedIssue) -> Option<StartChoice> {
+        self.starts.get(&(issue.repo.clone(), issue.issue_id.clone())).copied()
     }
-    full_project_limit(config, active_repo_counts, &issue.repo).map(|limit| WaitReason::ProjectFull { limit })
+
+    fn slot_gate(&self, issue: &QueuedIssue) -> SlotGate {
+        self.start_of(issue).map_or(SlotGate::Respected, |start| start.slots)
+    }
+
+    fn pick(&self, slots: &Slots, issue: &QueuedIssue) -> Result<PoolEntry, Condition> {
+        slots.pick(self.config, &launch_role(self.spec_repos, &issue.repo), self.current_hour, self.slot_gate(issue))
+    }
+
+    /// Returns what about `issue`'s project keeps it from launching: a red default branch, open blockers, and a full
+    /// project, unless the operator started the issue without waiting for a slot.
+    fn project_holds(&self, slots: &Slots, issue: &QueuedIssue) -> Vec<Condition> {
+        let red = (!self.green_repos.contains(&issue.repo)).then_some(Condition::DefaultBranchRed);
+        let blocked = (!issue.open_blockers.is_empty()).then(|| Condition::OpenBlockers(issue.open_blockers.clone()));
+        let full = match self.slot_gate(issue) {
+            SlotGate::Respected => full_project_limit(self.config, &slots.repo_counts, &issue.repo),
+            SlotGate::Skipped => None,
+        };
+        [red, blocked, full.map(|limit| Condition::ProjectFull { limit })].into_iter().flatten().collect()
+    }
 }
 
 /// Returns `repo`'s `max_concurrent` when its runs in `active_repo_counts` have reached it.
@@ -249,10 +300,9 @@ pub(crate) fn harness_hold(
 ) -> Option<HoldReason> {
     let limit = pool.slot_limit(config.schedule, current_hour);
     let state = active_harnesses.iter().find(|s| s.name == pool.name);
-    let (slots, cooling) = state.map_or((SlotCount::default(), false), |s| (s.slots, s.cooldown_active));
-    if cooling {
-        Some(HoldReason::HarnessCooling { harness: pool.name.clone() })
-    } else {
-        slots.full(limit).map(|slots| HoldReason::HarnessFull { harness: pool.name.clone(), slots })
+    let (slots, cooldown) = state.map_or((SlotCount::default(), None), |s| (s.slots, s.cooldown_until));
+    match cooldown {
+        Some(until) => Some(HoldReason::HarnessCooling { harness: pool.name.clone(), until }),
+        None => slots.full(limit).map(|slots| HoldReason::HarnessFull { harness: pool.name.clone(), slots }),
     }
 }

@@ -1,26 +1,35 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
 
-use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, StructuredDaemonLog};
+use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, RefusedArchons, StructuredDaemonLog};
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::effect::{MessagePurpose, PullRequestEvent};
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
+use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
+use crate::daemon::world::testing::passed_pr;
 use crate::daemon::world::{LabelChange, LabelSubject};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
+use crate::ports::StatusSource;
 use crate::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, Mergeability, OpenPullRequest,
-    PullRequestObservation, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, UsageLimit, WaitObservation,
+    AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
+    FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
+    ObservedModels, OpenPullRequest, PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage,
+    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit,
+    UsageLimitObservation, WaitObservation,
 };
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
+use crate::triage::review_rules::SENT_BACK_TO_AGENT;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
 
@@ -30,8 +39,7 @@ fn app() -> RepoId {
 
 /// Words `event` with the runs of spaces that align its subject collapsed.
 fn line(event: &DaemonEvent<'_>) -> String {
-    let line = event.notice(&|secs| format!("<{secs}>")).line;
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&event.notice(&|secs| format!("<{secs}>")).line)
 }
 
 fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
@@ -58,7 +66,11 @@ fn comment(id: u64, target: CommentTarget) -> ForgeComment {
 }
 
 fn verdict() -> StatusVerdict {
-    StatusVerdict { state: "success".to_owned(), description: "May merge".to_owned(), creator: None }
+    StatusVerdict {
+        state: "success".to_owned(),
+        description: "May merge".to_owned(),
+        source: StatusSource::Forge(None),
+    }
 }
 
 #[test]
@@ -106,6 +118,8 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
     let moved = IssueTransition::State { to: "Todo".to_owned() };
     let not_ready = IssueTriageOutcome::NotReady(labels(&["has 1 entry under Open", "names no file"]));
     let triaged = |on_fail| DaemonEvent::IssueTriaged { repo: &app, issue_id: &ISSUE, outcome: &not_ready, on_fail };
+    let asked = |reasons: &[&str]| IssueTriageOutcome::Asked { thread: "thr-7".to_owned(), reasons: labels(reasons) };
+    let outside = IssueTriageOutcome::OutsideTriageStage("has status `In progress`, not `Todo`".to_owned());
     let on_fail = TriageOnFail::Comment;
     let repo = &app;
     let issue_id = &ISSUE;
@@ -129,6 +143,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
             cause: PullRequestEvent::AwaitsReview,
             transition: &moved,
         },
+        DaemonEvent::IssueOffered { repo, issue_id, transition: &moved },
         DaemonEvent::IssueReleased { repo, issue_id, removed: &labels(&["in-progress"]) },
         DaemonEvent::IssueStageReverted { repo, issue_id, actor: "bot", target: Stage::Triage },
         DaemonEvent::IssueSkipped { repo, issue_id, marked_ready_by: "bot" },
@@ -136,6 +151,9 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
         triaged(TriageOnFail::Move),
         triaged(on_fail),
         triaged(TriageOnFail::Nothing),
+        DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&["scope: 0.60"]), on_fail },
+        DaemonEvent::IssueTriaged { repo, issue_id, outcome: &asked(&[]), on_fail },
+        DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outside, on_fail },
         DaemonEvent::IssueUnlisted { repo, issue: "#11" },
         DaemonEvent::IssueResolved { repo, issue_id, episode: 2 },
         DaemonEvent::SpecSubmitted { repo, issue_id, episode: 2, commit: "abc" },
@@ -152,6 +170,7 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
             "#11 stage: Todo (PR 9 closed without merging) [app]",
             "#11 stage: Todo (PR 9 reopened) [app]",
             "#11 stage: Todo (PR 9 waits for review) [app]",
+            "#11 stage: Todo (the operator added it) [app]",
             "#11 stage: released (removed in-progress) [app]",
             "#11 stage: triage (bot is not the maintainer) [app]",
             "pick up #11 fault: bot, not the maintainer, moved it to ready [app]",
@@ -159,6 +178,9 @@ fn issue_events_name_the_issue_its_new_stage_and_why() {
             "#11 issue triage: sent back (has 1 entry under Open; names no file) [app]",
             "#11 issue triage: not ready, commented (has 1 entry under Open; names no file) [app]",
             "#11 issue triage: not ready, left alone (has 1 entry under Open; names no file) [app]",
+            "#11 issue triage: asked the operator in thr-7 (scope: 0.60) [app]",
+            "#11 issue triage: asked the operator in thr-7 [app]",
+            "#11 issue triage: not judged (has status `In progress`, not `Todo`) [app]",
             "#11 listing: no longer listed [app]",
             "#11 stage: already solved [app]",
             "#11 spec: submitted (claim episode 2, against abc) [app]",
@@ -210,7 +232,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
         default_tip: "tip".to_owned(),
         checkout: None,
         attempt: 2,
-        fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+        issue: None,
     };
     let batch = |work| CommentBatch {
         repo: app.clone(),
@@ -225,18 +248,23 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
     let (pr_number, terminal) = (7, "t7");
     let failed =
         |failed_run_url| DaemonEvent::RepairMessaged { repo, pr_number, terminal, workflow_name: "CI", failed_run_url };
+    let purpose = MessagePurpose::Conflict(Box::new(conflict.clone()));
+    let archon = "herald";
 
     // Execute
     let lines = [
         failed("https://ci.example/1"),
         failed(""),
         DaemonEvent::VerdictHandedOver { repo, pr_number, terminal, verdict: &verdict },
+        DaemonEvent::SendBackHandedOver { repo, pr_number, terminal },
         DaemonEvent::StackedBaseMessaged { repo, pr_number, underneath: 5, terminal, merged: Some("abc") },
         DaemonEvent::StackedBaseMessaged { repo, pr_number, underneath: 5, terminal, merged: None },
         DaemonEvent::BranchUpdateMessaged { notice: &notice, terminal },
         DaemonEvent::ConflictMessaged { conflict: &conflict, terminal },
         DaemonEvent::CommentsMessaged { batch: &on_both, terminal },
         DaemonEvent::CommentsMessaged { batch: &on_issue, terminal },
+        DaemonEvent::ArchonMailed { archon, pr_number, purpose: &purpose },
+        DaemonEvent::ArchonSandboxReplaced { conflict: &conflict, archon, paths: &["new.toml".to_owned()] },
     ]
     .map(|event| line(&event));
 
@@ -247,12 +275,15 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
             "PR 7 told: terminal t7 (CI failed in https://ci.example/1) [app]",
             "PR 7 told: terminal t7 (CI failed) [app]",
             "PR 7 told: terminal t7 (review triage is success: May merge) [app]",
+            "PR 7 told: terminal t7 (the operator sent it back) [app]",
             "PR 7 told: terminal t7 (PR 5 underneath merged as abc) [app]",
             "PR 7 told: terminal t7 (PR 5 underneath closed without merging) [app]",
             "PR 7 told: terminal t7 (main came in at new) [app]",
             "PR 7 told: terminal t7 (conflicts with main at tip, attempt 2) [app]",
             "PR 7 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "#11 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
+            "PR 7 told: archon herald (the conflict of pull request #7 with main) [app]",
+            "PR 7 agent: closed the terminal of archon herald (its sandbox does not mount new.toml read-only) [app]",
         ]
     );
 }
@@ -322,21 +353,7 @@ fn a_pull_request_event_names_what_the_daemon_did_to_it_and_why() {
 fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
     // Setup
     let app = app();
-    let pr = OpenPullRequest {
-        number: 151,
-        approval: crate::ports::Approval::None,
-        title: String::new(),
-        head_sha: "sha-151".to_owned(),
-        head_ref: "egregore/issue-150".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Passed,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        unresolved_threads: false,
-    };
+    let pr = OpenPullRequest { title: String::new(), ..passed_pr(151, "egregore/issue-150") };
     let run = FailedTriageRun {
         id: 5,
         url: "https://ci.example/5".to_owned(),
@@ -388,6 +405,18 @@ fn an_aeon_pause_names_its_harness_when_known_and_when_it_ends() {
 }
 
 #[test]
+fn an_ended_cooldown_names_its_harness_and_the_operator() {
+    // Setup
+    let event = DaemonEvent::CooldownEnded { harness: "claude" };
+
+    // Execute
+    let logged = line(&event);
+
+    // Assert
+    assert_eq!(logged, "claude cooldown: ended (by the operator)");
+}
+
+#[test]
 fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
     // Setup
     let events = [DaemonEvent::PollingStopped { until: 1_800 }, DaemonEvent::PollingRestarted];
@@ -409,6 +438,33 @@ fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
             ("Polling started again after a usage limit.".to_owned(), limit),
         ]
     );
+}
+
+#[test]
+fn each_usage_limit_a_harness_reports_is_stored_with_only_the_reset_time_it_gave() {
+    // Setup
+    let aeon = |harness: Option<&str>| AeonPause {
+        terminal: "t-aeon".to_owned(),
+        harness: harness.map(str::to_owned),
+        limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at: Some(1_800) },
+        rested_at: 100,
+    };
+    let (known, unknown) = (aeon(Some("claude")), aeon(None));
+    let events = [
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &known, cooldown_ends_at: 1_800 },
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &unknown, cooldown_ends_at: 1_800 },
+        DaemonEvent::HarnessRateLimited { harness: "pi", cooldown_ends_at: 7, reason: "no" },
+        DaemonEvent::AeonModelRateLimited { harness: "codex", model: "fable", cooldown_ends_at: 7, reason: "429" },
+    ];
+    let (ledger, records) = (Ledger::default(), Records::default());
+    let daemon_log = StructuredDaemonLog::new(&records);
+
+    // Execute
+    events.iter().try_for_each(|event| LedgerLog::new(&ledger, &daemon_log, 100).record(event)).expect("record");
+
+    // Assert
+    let stored = |harness: &str, resets_at| UsageLimitObservation { harness: harness.to_owned(), resets_at };
+    assert_eq!(*ledger.limits.borrow(), [stored("claude", Some(1_800)), stored("pi", None), stored("codex", None)]);
 }
 
 #[test]
@@ -440,6 +496,25 @@ fn a_limit_names_when_it_ends() {
     assert_eq!(agent, "#171 watch: paused (claude usage limit, until <7000>) [app]");
     assert_eq!(harness, "claude rate limit: until <7> (429)");
     assert_eq!(model, "aeon claude/fable rate limit: until <7> (429)");
+}
+
+#[test]
+fn a_waiting_repair_names_the_pull_request_its_start_and_since_when_the_workflow_fails() {
+    // Setup
+    let repair = WaitingRepair {
+        repo: app(),
+        pr_number: 7,
+        head_sha: "sha-7".to_owned(),
+        workflow_name: "Mutation testing".to_owned(),
+        failing_since_epoch_secs: 100,
+        starts_at: 1_300,
+    };
+
+    // Execute
+    let waiting = line(&DaemonEvent::RepairWaiting { repair: &repair });
+
+    // Assert
+    assert_eq!(waiting, "PR 7 CI repair: waits until <1300> (Mutation testing failing since <100>) [app]");
 }
 
 #[test]
@@ -482,6 +557,7 @@ fn board_news_names_its_subject_and_who_heard_it() {
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
@@ -520,7 +596,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
     let error = Error::Config("TOML parse error at line 3".to_owned());
     let reloaded = DaemonEvent::MachineConfigReloaded { config };
     let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
-    let warned = DaemonEvent::MachineConfigWarning { warning: "no Resend key" };
+    let warned = DaemonEvent::MachineConfigWarning { warning: "TYPESAFE_API_KEY is not set" };
 
     // Execute
     let sentences = [line(&reloaded), line(&refused), line(&warned)];
@@ -533,10 +609,73 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
             "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
             "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
              Configuration error: TOML parse error at line 3",
-            "The reloaded machine config needs attention: no Resend key"
+            "The reloaded machine config needs attention: TYPESAFE_API_KEY is not set"
         ]
     );
     assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
+}
+
+#[test]
+fn a_key_change_says_what_came_of_it_and_only_a_problem_is_a_warning() {
+    // Setup
+    let app = app();
+    let error = Error::Config("line 2 is not NAME=value".to_owned());
+    let events = [
+        DaemonEvent::KeysReloaded,
+        DaemonEvent::KeysRefused { error: &error },
+        DaemonEvent::ProjectWaits { warning: "Agents cannot work on acme/app: FORGEJO_TOKEN is not set" },
+        DaemonEvent::ProjectConnected { repo: &app },
+    ];
+
+    // Execute
+    let sentences = events.each_ref().map(line);
+    let looks = events.each_ref().map(verb_and_tone);
+
+    // Assert
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the keys.",
+            "Kept the keys in force, because the changed ones do not work: Configuration error: line 2 is not \
+             NAME=value",
+            "Agents cannot work on acme/app: FORGEJO_TOKEN is not set",
+            "Connected acme/app, which waited for a key.",
+        ]
+    );
+    let (plain, warning) = (("config", LogTone::Plain), LogTone::Warning);
+    assert_eq!(looks, [plain, ("config", warning), ("warning", warning), plain]);
+}
+
+#[test]
+fn a_change_to_a_projects_archons_names_the_project_and_what_became_of_them() {
+    // Setup
+    let error = Error::Config("/work/app/.agents/archons/docs.toml: unknown field `moddel`".to_owned());
+    let reloaded =
+        DaemonEvent::ProjectArchonsReloaded { repo: "acme/app", folder: Path::new("/work/app/.agents/archons") };
+    let refused = |archons| DaemonEvent::ProjectArchonsRefused { repo: "acme/app", error: &error, archons };
+    let events = [
+        reloaded,
+        refused(RefusedArchons::Kept),
+        refused(RefusedArchons::Stopped),
+        refused(RefusedArchons::NotStarted),
+    ];
+
+    // Execute
+    let sentences = events.each_ref().map(line);
+    let tones = events.each_ref().map(|event| verb_and_tone(event).1);
+
+    // Assert
+    let reason = "Configuration error: /work/app/.agents/archons/docs.toml: unknown field `moddel`";
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the archons of acme/app from /work/app/.agents/archons.".to_owned(),
+            format!("Kept the last valid archons of acme/app, because {reason}"),
+            format!("Stopped the archons of acme/app, because {reason}"),
+            format!("Started no archon of acme/app, because {reason}"),
+        ]
+    );
+    assert_eq!(tones, [LogTone::Plain, LogTone::Warning, LogTone::Warning, LogTone::Warning]);
 }
 
 #[test]
@@ -581,11 +720,43 @@ fn a_spec_review_reads_as_its_outcome_and_the_reason_given() {
     );
 }
 
-/// A ledger that names one agent, and keeps changes unless it is broken.
+#[test]
+fn a_change_that_review_triage_sends_back_to_its_agent_does_not_read_as_held() {
+    // Setup
+    let app = app();
+    let judged = |state: &str, description: &str| {
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            source: StatusSource::Ledger,
+        };
+        line(&DaemonEvent::ReviewJudged { repo: &app, pr_number: 9, verdict: &verdict })
+    };
+
+    // Execute
+    let lines = [
+        judged("success", "May merge"),
+        judged("failure", &format!("{SENT_BACK_TO_AGENT}: comments")),
+        judged("failure", "Requires maintainer review: Classifier held diff"),
+    ];
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "PR 9 review triage: passed (May merge) [app]",
+            "PR 9 review triage: sent back (Sent back to the agent: comments) [app]",
+            "PR 9 review triage: held (Requires maintainer review: Classifier held diff) [app]",
+        ]
+    );
+}
+
+/// A ledger that names one agent, and keeps changes and usage limits unless it is broken.
 #[derive(Default)]
 struct Ledger {
     broken: bool,
     changes: RefCell<Vec<Change>>,
+    limits: RefCell<Vec<UsageLimitObservation>>,
 }
 
 impl Ledger {
@@ -600,8 +771,59 @@ impl Ledger {
 }
 
 impl StateStore for Ledger {
-    fn observe_agents(&self, _agents: &[AgentObservation], _at: u64) -> Result<Vec<Change>> {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>> {
+        Ok(None)
+    }
+
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_stalls(&self) -> Result<Vec<StalledRun>> {
         Ok(Vec::new())
+    }
+
+    fn record_resume_timeout(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_sent_back(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn observe_agents(
+        &self,
+        _agents: &[AgentObservation],
+        _finished: &[FinishedTerminal],
+        _models: &ObservedModels,
+        _at: u64,
+    ) -> Result<Vec<Change>> {
+        Ok(Vec::new())
+    }
+
+    fn open_run_terminals(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn observe_steps(&self, _repo: &RepoId, _steps: &[StepObservation], _at: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, _at: u64) -> Result<()> {
+        self.limits.borrow_mut().push(limit.clone());
+        Ok(())
     }
 
     fn record_run_start(&self, agent: &AgentObservation, _at: u64) -> Result<Change> {
@@ -619,6 +841,18 @@ impl StateStore for Ledger {
         _closed: &[ClosedObservation],
         _at: u64,
     ) -> Result<Vec<Change>> {
+        Ok(Vec::new())
+    }
+
+    fn observe_issues(&self, _repo: &RepoId, _source: &str, _issues: &[crate::ports::TrackedIssue]) -> Result<()> {
+        Ok(())
+    }
+
+    fn issues_read_until(&self, _repo: &RepoId, _source: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn recorded_open_pull_requests(&self, _repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
         Ok(Vec::new())
     }
 
@@ -684,8 +918,7 @@ impl StructuredLog for Records {
 
 impl Records {
     fn lines(&self) -> Vec<(String, String)> {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.0.borrow().iter().map(|record| (record.verb.clone(), words(&record.text))).collect()
+        self.0.borrow().iter().map(|record| (record.verb.clone(), one_line(&record.text))).collect()
     }
 }
 
@@ -701,6 +934,7 @@ fn the_log_prints_the_change_the_ledger_committed_under_the_agents_own_name() ->
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute

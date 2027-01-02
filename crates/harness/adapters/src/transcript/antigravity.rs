@@ -5,20 +5,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_harness_core::antigravity;
-use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
 use super::{skill_read, str_at, text_event, tokens_at};
 
+/// Returns the session that a hook's `payload` describes. The transcript is the file itself, since `payload` names it
+/// through the agent's environment directory, which changes between launches of one session. A transcript that does
+/// not exist yet keeps the path that `payload` gives.
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "conversationId").to_owned();
+    let root_session_id = match str_at(payload, "rootConversationId") {
+        "" => session_id.clone(),
+        root => root.to_owned(),
+    };
     let raw_transcript = str_at(payload, "transcriptPath");
-    let transcript = expand_tilde(raw_transcript);
+    let named = expand_tilde(raw_transcript);
+    let transcript = fs::canonicalize(&named).unwrap_or(named);
     let cwd = antigravity::hook_cwd(payload)
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
-    HookSession { session_id, transcript, cwd }
+    HookSession { session_id, root_session_id, transcript, cwd }
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
@@ -43,6 +51,17 @@ pub fn sources(transcript: &Path, session_id: &str, is_logged: &dyn Fn(&Path) ->
         .filter(|full| full.is_file() && !is_logged(transcript))
         .unwrap_or_else(|| transcript.to_path_buf());
     vec![TranscriptSource { file: selected, session_id: session_id.to_owned(), parent_session_id: None }]
+}
+
+/// Returns how the tool call of `step` ended, or `None` for a step that has not ended or was cancelled.
+fn step_outcome(step: &serde_json::Value) -> Option<ToolOutcome> {
+    let status = str_at(step, "status");
+    let exit_code = step.get("exit_code").and_then(serde_json::Value::as_i64);
+    if matches!(status, "ERROR" | "INVALID") || exit_code.is_some_and(|code| code != 0) {
+        Some(ToolOutcome::Failed)
+    } else {
+        (status == "DONE").then_some(ToolOutcome::Succeeded)
+    }
 }
 
 /// Returns the file a `read_file` call reads.
@@ -77,6 +96,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                         call_id: Some(call_id),
                         content: args,
                         at: at.to_owned(),
+                        outcome: None,
                     });
                     out.extend(read_path(call).and_then(|path| skill_read(path, at)));
                 }
@@ -86,8 +106,10 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
         _ => {
             let mut out = text_event("tool_result", content, at);
             let call_id = step_index.to_string();
+            let outcome = step_outcome(record);
             for ev in &mut out {
                 ev.call_id = Some(call_id.clone());
+                ev.outcome = outcome;
             }
             out
         }
@@ -178,10 +200,7 @@ pub fn tool_call_failed(payload: &serde_json::Value) -> io::Result<bool> {
         .rev()
         .map_while(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .take_while(|step| str_at(step, "type") != "PLANNER_RESPONSE")
-        .any(|step| {
-            let exit_code = step.get("exit_code").and_then(serde_json::Value::as_i64);
-            str_at(&step, "status") == "ERROR" || exit_code.is_some_and(|code| code != 0)
-        }))
+        .any(|step| step_outcome(&step) == Some(ToolOutcome::Failed)))
 }
 
 #[must_use]
@@ -333,5 +352,28 @@ mod tests {
 
         // Assert
         assert_eq!(usage, None);
+    }
+
+    #[test]
+    fn a_tool_result_has_an_outcome_only_once_its_step_has_ended() {
+        // Setup
+        let steps = [("DONE", 0), ("DONE", 1), ("ERROR", 0), ("INVALID", 0), ("CANCELLED", 0)];
+        let records = steps.map(|(status, exit_code)| {
+            serde_json::json!({
+                "step_index": 9,
+                "source": "MODEL",
+                "type": "RUN_COMMAND",
+                "status": status,
+                "exit_code": exit_code,
+                "content": "ran"
+            })
+        });
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = records.iter().flat_map(events).map(|event| event.outcome).collect();
+
+        // Assert
+        let (succeeded, failed) = (Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed));
+        assert_eq!(outcomes, [succeeded, failed, failed, failed, None]);
     }
 }

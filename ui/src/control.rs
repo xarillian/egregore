@@ -6,6 +6,10 @@ use crate::mods::{self, Request};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd as _;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,8 +39,7 @@ pub fn listen(tx: async_channel::Sender<Request>) {
         tracing::warn!("another egregore is serving {}; `egregore-ui do` goes there", path.display());
         return;
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match bind_listener(&path) {
         Ok(l) => l,
         Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
     };
@@ -48,7 +51,95 @@ pub fn listen(tx: async_channel::Sender<Request>) {
     });
 }
 
+/// Binds the control socket at `path`, restricting permissions to the current user on Unix.
+fn bind_listener(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(dir) = path.parent()
+        && !dir.exists()
+    {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let listener = UnixListener::bind(path)?;
+    #[cfg(unix)]
+    if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        drop(std::fs::remove_file(path));
+        return Err(err);
+    }
+    Ok(listener)
+}
+
+#[cfg(unix)]
+fn peer_uid(stream: &UnixStream) -> std::io::Result<libc::uid_t> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        let mut euid: libc::uid_t = 0;
+        let mut egid: libc::gid_t = 0;
+        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut euid, &raw mut egid) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(euid)
+    }
+}
+
+#[cfg(unix)]
+fn is_same_uid(peer: libc::uid_t, expected: libc::uid_t) -> bool {
+    peer == expected
+}
+
+#[cfg(unix)]
+fn is_own_peer(stream: &UnixStream) -> bool {
+    let expected = unsafe { libc::geteuid() };
+    match peer_uid(stream) {
+        Ok(uid) if is_same_uid(uid, expected) => true,
+        Ok(uid) => {
+            tracing::warn!("rejected control socket connection from UID {uid} (expected {expected})");
+            false
+        }
+        Err(err) => {
+            tracing::warn!("rejected control socket connection: cannot read peer UID: {err}");
+            false
+        }
+    }
+}
+
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
+    #[cfg(unix)]
+    if !is_own_peer(&stream) {
+        return;
+    }
     let mut line = String::new();
     let mut reader = BufReader::new(&stream);
     if reader.read_line(&mut line).is_err() {
@@ -227,7 +318,13 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(&daemon).read_line(&mut reply).unwrap();
         daemon.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-        let held = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
+        // Read again after a signal, which can end a read before its timeout.
+        let held = loop {
+            let error = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                break error;
+            }
+        };
         drop(daemon);
 
         assert_eq!(reply, "{\"ok\":true}\n");
@@ -263,6 +360,32 @@ mod tests {
         assert!(raise_running_at(&path));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_socket_sets_owner_only_permissions_and_verifies_peer_uid() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-ui-ctrl-perms-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let path = dir.join("egregore-ui.sock");
+
+        // Execute
+        let listener = bind_listener(&path).expect("bind control socket");
+        let dir_mode = std::fs::metadata(&dir).expect("dir metadata").permissions().mode() & 0o777;
+        let sock_mode = std::fs::metadata(&path).expect("socket metadata").permissions().mode() & 0o777;
+        let client = UnixStream::connect(&path).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let own = is_own_peer(&server);
+        let expected_uid = unsafe { libc::geteuid() };
+
+        // Assert
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+        assert!(own);
+        assert!(is_same_uid(expected_uid, expected_uid));
+        assert!(!is_same_uid(expected_uid.wrapping_add(1), expected_uid));
+        drop((client, server, listener));
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     use proptest::prelude::*;

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -11,14 +12,22 @@ use egregore_factory_classify::jev::JevAdapter;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::adversarial_review::{
+    AgentModel, ChangeReview, ClaimedChange, FindingAnswer, FindingId, ReportedFinding, ReviewCase, ReviewId,
+    ReviewQuestion,
+};
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, RepoId,
-    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ChangeReviewStore, ChosenIssues,
+    ClassifierBackend, ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueAction,
+    IssueChange, IssueChoiceStore, IssueId, LedgerStore, ObservedModels, OverrideRecord, PullRequestAction,
+    PullRequestChange, PullRequestChangeStore, PullRequestChanges, PullRequestObservation, PullRequestOrigin,
+    RecordedPullRequest, RepoId, Resolution, ReviewRequest, ReviewVerdicts, SentBackIssue, ShownPullRequest, SnagInput,
+    SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation,
+    StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UndoTime, UnreportedEnd, UsageLimitObservation,
     WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
@@ -61,7 +70,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"squash\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nauto_merge = \"squash\"\n",
     )
     .expect("write config");
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n").expect("write base");
@@ -98,8 +107,8 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("enablePullRequestAutoMerge") => (
             200,
             serde_json::json!({ "data": { "enablePullRequestAutoMerge": { "pullRequest": { "number": 42 } } } })
@@ -233,8 +242,8 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/work/pulls/7/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/work/issues/7/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/work/pulls/7/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/work/issues/7/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/work/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -350,12 +359,12 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (200, serde_json::json!({ "workflow_runs": [] }).to_string()),
-        ("GET", "/repos/xarillian/egregore/pulls/50/reviews?per_page=100") => (
+        ("GET", "/repos/xarillian/egregore/pulls/50/reviews?per_page=100&page=1") => (
             200,
             serde_json::json!([{ "user": { "login": "xarillian" }, "state": "APPROVED", "commit_id": head_sha }])
                 .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/issues/50/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/issues/50/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -370,6 +379,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
                 number: 50,
                 head_sha: head_sha.to_owned(),
                 conclusion: CheckConclusion::ActionRequired,
+                description: "Requires maintainer review: Classifier held diff".to_owned(),
             },
             reasons: vec!["Classifier held diff".to_owned()],
             classifiers: vec!["diff".to_owned()],
@@ -425,7 +435,7 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\nreview_rules_cmd = [\"./check_rules.sh\"]\n\n[review]\nmax_diff_lines = 10\nmin_probability = 0.8\nauto_merge = \"off\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\nreview_rules_cmd = [\"./check_rules.sh\"]\n\n[review]\nmax_diff_lines = 10\nauto_merge = \"off\"\n",
     )
     .expect("write config");
     create_executable_script(
@@ -466,8 +476,8 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/51/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/51/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/51/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/51/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -556,8 +566,8 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/52/reviews?per_page=100") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/egregore/issues/52/events?per_page=100") => (
+        ("GET", "/repos/xarillian/egregore/pulls/52/reviews?per_page=100&page=1") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/issues/52/events?per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "event": "labeled",
@@ -673,6 +683,11 @@ struct ForgeAnswers {
     body: &'static str,
     /// The `.agents/egregore.toml` on the base.
     manifest: &'static str,
+    /// The message of the pull request's commit.
+    commit_message: &'static str,
+    /// A file the pull request adds, besides its change to `src/lib.rs`.
+    added_file: Option<&'static str>,
+    origin: PullRequestOrigin,
 }
 
 impl ForgeAnswers {
@@ -686,6 +701,9 @@ impl ForgeAnswers {
         test_lines: 0,
         body: "Closes #12",
         manifest: "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\n",
+        commit_message: "feat: return 2",
+        added_file: None,
+        origin: PullRequestOrigin::SameRepository,
     };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
@@ -702,6 +720,9 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         test_lines,
         body,
         manifest,
+        commit_message,
+        added_file,
+        origin,
     } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
@@ -717,7 +738,10 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
     if test_lines > 0 {
         repo.write("tests/size.rs", &"// test\n".repeat(test_lines))?;
     }
-    let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
+    if let Some(path) = added_file {
+        repo.write(path, "added\n")?;
+    }
+    let head_sha = repo.commit_branch("egregore/12-update-ok", commit_message)?;
     repo.git(&["checkout", "--quiet", "main"])?;
 
     let head_clone = head_sha.clone();
@@ -726,7 +750,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
             number: 42,
             author: "xarillian",
-            from_fork: false,
+            from_fork: origin == PullRequestOrigin::Fork,
             body,
             base_sha: &base_sha,
             head_sha: &head_clone,
@@ -740,8 +764,8 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
-        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
+        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("disablePullRequestAutoMerge") => {
             (disable_auto_merge_status, serde_json::json!({ "data": {} }).to_string())
         }
@@ -850,7 +874,7 @@ fn missing_classifier_key_publishes_action_required_status_and_fails() {
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_eq!(verdict.verdict, held_review(&head_sha, check["description"].as_str()));
     assert!(
         verdict.reasons.iter().any(|reason| reason.contains("TYPESAFE_API_KEY must be set")),
         "{:?}",
@@ -935,7 +959,7 @@ fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_eq!(verdict.verdict, held_review(&head_sha, check["description"].as_str()));
     assert!(verdict.reasons.iter().any(|held| held.contains(reason)), "{:?}", verdict.reasons);
 }
 
@@ -1020,9 +1044,14 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
     assert!(message.contains("recording the hold in the ledger also failed"), "error names the ledger: {message}");
 }
 
-/// Returns the verdict review triage records when it holds pull request #42 at `head_sha`.
-fn held_review(head_sha: &str) -> TriageVerdict {
-    TriageVerdict::Review { number: 42, head_sha: head_sha.to_owned(), conclusion: CheckConclusion::ActionRequired }
+/// Returns the verdict review triage records when it holds pull request #42 at `head_sha` and posts `description`.
+fn held_review(head_sha: &str, description: Option<&str>) -> TriageVerdict {
+    TriageVerdict::Review {
+        number: 42,
+        head_sha: head_sha.to_owned(),
+        conclusion: CheckConclusion::ActionRequired,
+        description: description.unwrap_or_default().to_owned(),
+    }
 }
 
 /// Records triage verdicts in memory, or refuses them when `fail_writes` is set.
@@ -1039,7 +1068,46 @@ fn unused_ledger_method() -> Error {
 }
 
 impl StateStore for VerdictLedger {
-    fn observe_agents(&self, _: &[AgentObservation], _: u64) -> Result<Vec<Change>, Error> {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn open_stalls(&self) -> Result<Vec<StalledRun>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_resume_timeout(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_sent_back(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_agents(
+        &self,
+        _: &[AgentObservation],
+        _: &[FinishedTerminal],
+        _: &ObservedModels,
+        _: u64,
+    ) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn open_run_terminals(&self) -> Result<Vec<String>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_steps(&self, _: &RepoId, _: &[StepObservation], _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_usage_limit(&self, _: &UsageLimitObservation, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
     fn record_run_start(&self, _: &AgentObservation, _: u64) -> Result<Change, Error> {
@@ -1055,6 +1123,20 @@ impl StateStore for VerdictLedger {
         _: &[ClosedObservation],
         _: u64,
     ) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_issues(
+        &self,
+        _: &RepoId,
+        _: &str,
+        _: &[egregore_factory_rules::ports::TrackedIssue],
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn issues_read_until(&self, _: &RepoId, _: &str) -> Result<Option<u64>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn recorded_open_pull_requests(&self, _: &RepoId) -> Result<Vec<RecordedPullRequest>, Error> {
         Err(unused_ledger_method())
     }
     fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
@@ -1080,6 +1162,113 @@ impl StateStore for VerdictLedger {
     }
 }
 
+impl IssueChoiceStore for VerdictLedger {
+    fn chosen_issues(&self) -> Result<ChosenIssues, Error> {
+        Err(unused_ledger_method())
+    }
+    fn change_issue(&self, _: &RepoId, _: &IssueId, _: IssueAction, _: UndoTime) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn bring_back_removed(&self, _: &RepoId, _: UndoTime) -> Result<Vec<IssueChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn settle_issue_change(&self, _: u64) -> Result<Option<IssueChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn undo_issue_change(&self, _: u64, _: u64) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn send_issue_change_again(&self, _: u64, _: UndoTime) -> Result<IssueChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn mark_issue_changes_not_applied(&self) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn take_start(&self, _: &RepoId, _: &IssueId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn drop_choices_of_closed_issues(&self, _: &RepoId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+}
+
+impl ChangeReviewStore for VerdictLedger {
+    fn request_review(&self, _: &ReviewRequest, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn reviews_of(&self, _: &ClaimedChange) -> Result<Vec<ChangeReview>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn unfinished_reviews(&self, _: &RepoId, _: TrackerKind) -> Result<Vec<ChangeReview>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_reviewer_start(&self, _: &ReviewId, _: &AgentModel, _: &str, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_failed_reviewer_start(&self, _: &ReviewId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_report(&self, _: &ReviewId, _: &[ReportedFinding], _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn answer_finding(&self, _: &ClaimedChange, _: FindingId, _: &FindingAnswer) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_review_question(&self, _: &ReviewId, _: &ReviewQuestion) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn close_review_question(&self, _: &ReviewId, _: Option<ReviewCase>) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn restart_review(&self, _: &ReviewId) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_review(&self, _: &ReviewId, _: UnreportedEnd, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_review_delivery(&self, _: &ReviewId, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_reviewer_closed(&self, _: &ReviewId, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+}
+
+impl PullRequestChangeStore for VerdictLedger {
+    fn pull_request_changes(&self) -> Result<PullRequestChanges, Error> {
+        Err(unused_ledger_method())
+    }
+    fn change_pull_request(
+        &self,
+        _: &ShownPullRequest,
+        _: PullRequestAction,
+        _: UndoTime,
+    ) -> Result<PullRequestChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn undo_pull_request_change(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn take_up_pull_request_change(&self, _: u64) -> Result<Option<PullRequestChange>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn conclude_pull_request_change(&self, _: u64, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn refuse_pull_request_change(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn send_pull_request_change_again(&self, _: u64, _: UndoTime) -> Result<PullRequestChange, Error> {
+        Err(unused_ledger_method())
+    }
+    fn refuse_unfinished_pull_request_changes(&self, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn drop_changes_of_closed_pull_requests(&self, _: &RepoId, _: &BTreeSet<u64>) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+}
+
 impl LedgerStore for VerdictLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<(), Error> {
         if self.fail_writes {
@@ -1087,6 +1276,14 @@ impl LedgerStore for VerdictLedger {
         }
         self.verdicts.borrow_mut().push(record.clone());
         Ok(())
+    }
+
+    fn review_verdicts(&self, _repo: &RepoId) -> Result<ReviewVerdicts, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn issues_sent_back(&self, _repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>, Error> {
+        Err(unused_ledger_method())
     }
 
     fn record_override(&self, _record: &OverrideRecord) -> Result<(), Error> {
@@ -1103,6 +1300,31 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn fingerprints(&self, _repo: &RepoId, _tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_pull_request_fingerprint(
+        &self,
+        _repo: &RepoId,
+        _pr: u64,
+        _fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn pull_request_fingerprints(&self, _repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_archon_worktree(&self, _worktree: &ArchonWorktree) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn forget_archon_worktree(&self, _repo: &RepoId, _branch: &str) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 
@@ -1164,23 +1386,15 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn last_digest_cursor(&self) -> Result<Option<String>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_digest_sent(&self, _sent_at: &str, _cursor_at: &str) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
-        Err(unused_ledger_method())
-    }
-
     fn is_effect_applied(&self, _key: &EffectKey) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn renew_effect(&self, _key: &EffectKey, _applied_at: u64, _detail: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn forget_effect(&self, _key: &EffectKey) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 
@@ -1217,6 +1431,26 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn stop_requests(&self) -> Result<Vec<StopRequest>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_stop_request(&self, _request: &StopRequest) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn clear_stop_request(&self, _terminal: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn mark_stop_request_resumed(&self, _terminal: &str, _resumed_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn drop_closed_stop_requests(&self, _live: &[TerminalInfo]) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }
@@ -1309,7 +1543,7 @@ fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_n
     let outcome = run_review_triage(&deps, &input).expect("a stale run is not an error");
 
     assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
     assert!(model.requests_seen().is_empty());
 }
@@ -1322,6 +1556,16 @@ fn dry_run(
     classifier: Option<&dyn ClassifierBackend>,
     ledger: &VerdictLedger,
 ) -> egregore_factory_rules::error::Result<ReviewVerdict> {
+    Ok(decide(repo, server, classifier, ledger)?.0)
+}
+
+/// Returns [`dry_run`]'s verdict with the model attribution lines the pull request's marker let through.
+fn decide(
+    repo: &TempRepo,
+    server: &MockServer,
+    classifier: Option<&dyn ClassifierBackend>,
+    ledger: &VerdictLedger,
+) -> egregore_factory_rules::error::Result<(ReviewVerdict, Vec<String>)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1340,20 +1584,10 @@ fn dry_run(
     };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
     match decide_review(&deps, &dispatch_input(repo), &config)? {
-        ReviewDecision::Decided { verdict, .. } => Ok(verdict),
+        ReviewDecision::Decided { verdict, allowed_attribution, .. } => Ok((verdict, allowed_attribution)),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
         ReviewDecision::Stale { head_sha } => Err(Error::Validation(format!("{head_sha} is stale"))),
     }
-}
-
-/// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
-fn forge_writes(server: &MockServer) -> Vec<String> {
-    server
-        .requests()
-        .into_iter()
-        .filter(|r| r.method != "GET" && !(r.path == "/graphql" && !r.body.contains("mutation")))
-        .map(|r| format!("{} {} {}", r.method, r.path, r.body))
-        .collect()
 }
 
 #[test]
@@ -1366,7 +1600,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_s
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
     let lines = verdict.lines();
     assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 
@@ -1385,7 +1619,7 @@ fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 
@@ -1407,6 +1641,90 @@ fn pull_request_whose_description_carries_model_attribution_is_held_naming_the_l
             "Verdict: Requires maintainer review",
         ]
     );
+}
+
+/// A pull request whose description carries the model attribution marker and whose commit is attributed to a model.
+const MARKED_AND_ATTRIBUTED: ForgeAnswers = ForgeAnswers {
+    body: "Closes #12\n\n<!-- egregore:model-attribution allowed -->",
+    commit_message: "feat: return 2\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    ..ForgeAnswers::PASSING
+};
+
+/// Returns how review triage names the attribution line of [`MARKED_AND_ATTRIBUTED`]'s commit at `head_sha`.
+fn attributed_line(repo: &TempRepo, head_sha: &str) -> io::Result<String> {
+    let short = repo.git(&["log", "-1", "--format=%h", head_sha])?;
+    Ok(format!("commit {short}: Co-Authored-By: Claude <noreply@anthropic.com>"))
+}
+
+#[test]
+fn marked_internal_pull_request_passes_with_an_attributed_commit_that_the_summary_names() {
+    // Setup
+    let (repo, head_sha, server) = auto_merging_pr("review-marked", MARKED_AND_ATTRIBUTED).expect("fixture");
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+    let line = attributed_line(&repo, &head_sha).expect("commit");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+    let (published, _) = publish_on(&repo, &server, &model).expect("triage publishes");
+
+    // Assert
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    assert_eq!(allowed, [line.as_str()]);
+    assert_eq!(published.status["description"], "May merge on its own");
+    let note = format!("Model attribution allowed by the marker in the pull request body:\n\n- {line}\n");
+    assert!(published.summary.contains(&note), "{}", published.summary);
+}
+
+#[test]
+fn marker_lifts_only_the_attribution_hold_and_a_protected_file_still_holds() {
+    // Setup
+    let answers = ForgeAnswers { added_file: Some("Cargo.toml"), ..MARKED_AND_ATTRIBUTED };
+    let (repo, head_sha, server) = auto_merging_pr("review-marked-protected", answers).expect("fixture");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    // Assert
+    assert_eq!(
+        verdict.lines(),
+        ["[FAIL] fixed rules          changes protected files: Cargo.toml", "Verdict: Requires maintainer review"]
+    );
+    assert_eq!(allowed, [attributed_line(&repo, &head_sha).expect("commit")]);
+}
+
+#[test]
+fn a_forks_marker_allows_no_model_attribution() {
+    // Setup
+    let answers = ForgeAnswers { origin: PullRequestOrigin::Fork, ..MARKED_AND_ATTRIBUTED };
+    let (repo, _head_sha, server) = auto_merging_pr("review-marked-fork", answers).expect("fixture");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    // Assert
+    let lines = verdict.lines();
+    assert!(lines.iter().any(|line| line.contains("carries model attribution: commit ")), "{lines:?}");
+    assert!(allowed.is_empty(), "{allowed:?}");
+}
+
+#[test]
+fn a_person_credited_as_coauthor_passes_with_or_without_the_marker() {
+    // Setup
+    let person = "feat: return 2\n\nCo-Authored-By: Ada Lovelace <ada@example.com>";
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+
+    for body in ["Closes #12", MARKED_AND_ATTRIBUTED.body] {
+        let answers = ForgeAnswers { body, commit_message: person, ..ForgeAnswers::PASSING };
+        let (repo, _head_sha, server) = auto_merging_pr("review-person", answers).expect("fixture");
+
+        // Execute
+        let (verdict, allowed) =
+            decide(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+
+        // Assert
+        assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{body}");
+        assert!(allowed.is_empty(), "{allowed:?}");
+    }
 }
 
 #[test]
@@ -1552,14 +1870,9 @@ fn classifier_pass_publishes_no_hold_reason_and_records_no_held_classifier() {
     assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
 }
 
-/// Lets the review classifier pass and answers the comments lint `clean` at `probability`.
-fn classifier_passing_and_lint_clean_at(probability: f64) -> FixedModel {
-    FixedModel::answering("diff", "same_intent", 0.95, "different").and_answering(
-        "comments",
-        "clean",
-        probability,
-        "restates",
-    )
+/// Lets the review classifier pass and would fail the comments lint, were it asked.
+fn classifier_passing_beside_a_failing_lint() -> FixedModel {
+    FixedModel::answering("diff", "same_intent", 0.95, "different").and_answering("comments", "clean", 0.3, "restates")
 }
 
 /// What review triage published: the commit status, and the job summary its details link shows.
@@ -1569,79 +1882,19 @@ struct Published {
 }
 
 #[test]
-fn failing_lint_passes_published_triage_naming_the_lint_on_the_status_for_the_agent() {
-    let model = classifier_passing_and_lint_clean_at(0.3);
+fn review_triage_in_a_project_with_lints_asks_the_model_once_and_never_mentions_them() {
+    // Setup
+    let model = classifier_passing_beside_a_failing_lint();
 
-    let (published, verdict) = publish_linted("review-lint-feedback", &model).expect("triage publishes");
+    // Execute
+    let (published, _verdict) = publish_linted("review-with-lints", &model).expect("triage publishes");
 
-    assert_eq!(published.status["state"], "success");
-    assert_eq!(
-        published.status["description"],
-        "May merge on its own; lint:comments failed (clean; passing choices 0.30, needs 0.80)"
-    );
-    let summary = &published.summary;
-    assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
-    assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
-    assert!(summary.contains("| Fail | `lint:comments` |"), "{summary}");
-    assert!(!summary.contains("egregore:bypass"), "a lint needs no override: {summary}");
-    assert!(verdict.reasons.is_empty(), "{:?}", verdict.reasons);
-    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
-}
-
-#[test]
-fn lints_judge_only_the_diff_the_review_classifiers_see_on_the_same_model() {
-    let model = classifier_passing_and_lint_clean_at(0.9);
-
-    publish_linted("review-lint-request", &model).expect("triage publishes");
-
+    // Assert
     let requests = model.requests_seen();
-    let [classifiers, lints] = requests.as_slice() else { panic!("expected two requests, got {}", requests.len()) };
-    assert!(classifiers.questions.contains_key("diff"));
-    assert!(!classifiers.questions.contains_key("comments"), "classifiers and lints ask separately");
-    assert_eq!(lints.questions.keys().collect::<Vec<_>>(), ["comments"]);
-    assert!(classifiers.state["diff"].as_str().is_some_and(|diff| diff.contains("+pub fn ok() -> u8 { 2 }")));
-    assert_eq!(lints.state, serde_json::json!({ "diff": classifiers.state["diff"] }));
-}
-
-#[test]
-fn passing_lint_lets_published_triage_merge() {
-    let model = classifier_passing_and_lint_clean_at(0.9);
-
-    let (published, verdict) = publish_linted("review-lint-pass", &model).expect("triage publishes");
-
-    assert_eq!(published.status["state"], "success");
+    let [classifiers] = requests.as_slice() else { panic!("expected one request, got {}", requests.len()) };
+    assert!(!classifiers.questions.contains_key("comments"), "review triage never asks about a lint");
     assert_eq!(published.status["description"], "May merge on its own");
-    let summary = &published.summary;
-    assert!(summary.contains("**Lints passed:** `lint:comments` (90%)"), "{summary}");
-    assert!(summary.contains("Full lint breakdown"), "{summary}");
-    assert!(verdict.reasons.is_empty(), "{:?}", verdict.reasons);
-    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
-}
-
-#[test]
-fn classifier_hold_names_a_failing_lint_after_the_hold() {
-    let model = FixedModel::answering("diff", "different", 0.9, "same_intent")
-        .and_answering("comments", "clean", 0.3, "restates");
-
-    let (published, verdict) = publish_linted("review-lint-and-classifier-hold", &model).expect("triage publishes");
-
-    assert_eq!(
-        published.status["description"],
-        "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
-         0.80)"
-    );
-    assert_eq!(verdict.classifiers, ["diff"]);
-}
-
-#[test]
-fn pull_request_without_lints_asks_the_model_once_and_shows_no_lints() {
-    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
-
-    let (published, _verdict) = publish_classified("review-no-lints", &model).expect("triage publishes");
-
-    assert_eq!(model.requests_seen().len(), 1);
-    let summary = &published.summary;
-    assert!(!summary.contains("lint"), "{summary}");
+    assert!(!published.summary.to_lowercase().contains("lint"), "{}", published.summary);
 }
 
 /// Starts a pull request ready for the classifier whose checkout carries `COMMENTS_LINT` and `manifest`.
@@ -1653,73 +1906,26 @@ fn linted_pr(name: &str, manifest: &str) -> io::Result<(TempRepo, MockServer)> {
 }
 
 #[test]
-fn dry_run_passes_a_pull_request_whose_lint_fails_without_publishing() {
+fn dry_run_in_a_project_with_lints_never_mentions_them() {
+    // Setup
     let (repo, server) = linted_pr("review-dry-run-lint", "default_branch = \"main\"\n").expect("fixture");
-    let ledger = VerdictLedger::default();
+    let model = classifier_passing_beside_a_failing_lint();
 
-    let verdict =
-        dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.3)), &ledger).expect("dry run decides");
+    // Execute
+    let verdict = dry_run(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    // Assert
     assert_eq!(
         verdict.lines(),
         [
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
-            "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
             "Verdict: May merge on its own",
         ]
     );
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
-    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 
-#[test]
-fn lint_between_the_floors_fails_under_a_higher_lint_floor_without_holding() {
-    let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
-    let (repo, server) = linted_pr("review-lint-floor-high", manifest).expect("fixture");
-
-    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.85)), &VerdictLedger::default())
-        .expect("dry run decides");
-
-    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
-    assert!(
-        verdict.lines().contains(&"[FAIL] lint:comments        clean; passing choices 0.85, needs 0.90".to_owned()),
-        "{:?}",
-        verdict.lines()
-    );
-}
-
-#[test]
-fn lint_between_the_floors_passes_under_a_lower_lint_floor() {
-    let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.9\n[lint]\nmin_probability = 0.5\n";
-    let (repo, server) = linted_pr("review-lint-floor-low", manifest).expect("fixture");
-
-    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.6)), &VerdictLedger::default())
-        .expect("dry run decides");
-
-    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
-    assert!(verdict.lines().contains(&"[PASS] lint:comments        clean; passing choices 0.60".to_owned()));
-}
-
-#[test]
-fn fixed_rules_hold_before_any_lint_reaches_the_model() {
-    let (repo, _head_sha, server) =
-        auto_merging_pr("review-lint-held-first", ForgeAnswers::FAILING_CI).expect("fixture");
-    repo.write(".agents/lints/comments.yml", COMMENTS_LINT).expect("lint");
-    let model = classifier_passing_and_lint_clean_at(0.3);
-
-    let verdict = dry_run(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
-
-    assert_eq!(
-        verdict.lines(),
-        ["[FAIL] fixed rules          CI has not passed", "Verdict: Requires maintainer review"]
-    );
-    assert!(model.requests_seen().is_empty());
-}
-
-/// Publishes review triage on a linted pull request with no decision model, returning what triage returned, the check,
-/// and the ledger.
+/// Publishes review triage with no decision model, returning what triage returned, the check, and the ledger.
 fn publish_without_a_model(
     repo: &TempRepo,
     server: &MockServer,
@@ -1749,25 +1955,6 @@ fn publish_without_a_model(
 }
 
 #[test]
-fn lints_without_a_decision_model_publish_the_cannot_classify_hold_and_fail() {
-    let (repo, server) = linted_pr("review-lint-no-model", "default_branch = \"main\"\n").expect("fixture");
-
-    let (outcome, check, ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
-
-    let Err(Error::Config(message)) = outcome else { panic!("expected a config error, got {outcome:?}") };
-    assert!(message.contains("lints need a decision model"), "{message}");
-    let check = check.expect("Review triage check published");
-    assert_eq!(check["state"], "failure");
-    assert_eq!(
-        check["description"],
-        "Review triage could not classify: Configuration error: lints need a decision model, but [classifier].backend \
-         is `none`"
-    );
-    assert!(disabled_auto_merge(&server), "auto-merge from an earlier push must be turned off");
-    assert_eq!(ledger.verdicts.borrow().len(), 1);
-}
-
-#[test]
 fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
     let (repo, _head_sha, server) = pr_ready_for_classifier("review-no-lints-no-model").expect("fixture");
 
@@ -1775,21 +1962,4 @@ fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
 
     assert_eq!(outcome.expect("triage concludes"), ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(check.expect("check")["description"], "May merge on its own (fixed rules only)");
-}
-
-#[test]
-fn invalid_lint_publishes_the_cannot_classify_hold_before_asking_the_model() {
-    let (repo, server) = linted_pr("review-lint-invalid", "default_branch = \"main\"\n").expect("fixture");
-    repo.write(".agents/lints/broken.yml", "instructions: Is it broken?\n").expect("broken lint");
-    let model = classifier_passing_and_lint_clean_at(0.9);
-
-    let outcome = publish_on(&repo, &server, &model);
-
-    assert!(outcome.is_err(), "triage must fail so the workflow run shows red");
-    let check = published_check(&server).expect("Review triage check published");
-    assert_eq!(check["state"], "failure");
-    let title = check["description"].as_str().unwrap_or_default();
-    assert!(title.starts_with("Review triage could not classify: "), "{title}");
-    assert!(title.contains("invalid lint `broken`"), "{title}");
-    assert!(model.requests_seen().is_empty());
 }

@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::support::TestResult;
-use crate::support::{PlainBuilder, TempRepo, create_executable_script};
+use crate::support::{PlainBuilder, TempRepo, aeon_spec, create_executable_script};
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchRoom, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 
 fn agent() -> TestResult<AgentLaunchSpec> {
@@ -23,13 +24,17 @@ fn agent() -> TestResult<AgentLaunchSpec> {
         harness: "claude".to_owned(),
         model: String::new(),
         effort: String::new(),
+        context_limit: ContextLimit::Default,
         work: AgentWork::Implement(IssueId::GitHub(421)).to_work_ref(),
         worktree: PathBuf::from("/wt/issue-421"),
         branch: "egregore/issue-421".to_owned(),
         prompt: "Implement #421".to_owned(),
-        cargo_target_dir: None,
+        shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
-        fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        fingerprint: Some(Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?),
+        issue: None,
+        resume: None,
+        room: LaunchRoom::Servitor,
     })
 }
 
@@ -60,17 +65,7 @@ fn the_aeon_starts_with_its_own_socket_too() -> TestResult {
     let dir = TempRepo::new("aeon-socket-launch")?;
     let runs = dir.path.join("runs.log");
     fake_hc(&dir, &runs)?;
-    let aeon = AeonLaunchSpec {
-        name: "aeon".to_owned(),
-        heading: "Aeon".to_owned(),
-        harness: "claude".to_owned(),
-        model: String::new(),
-        mode: None,
-        effort: String::new(),
-        cwd: dir.path.clone(),
-        prompt: "Watch".to_owned(),
-        environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
-    };
+    let aeon = aeon_spec(&dir.path);
 
     // Execute
     launcher(&dir).launch_aeon(&aeon)?;

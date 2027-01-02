@@ -4,8 +4,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::ProjectConfig;
-use crate::error::Result;
+use egregore_contracts::git::git_in;
+use egregore_contracts::ids::RepoId;
+
+use crate::config::{ManifestDefaults, ProjectConfig};
+use crate::error::{Error, Result};
 use crate::machine::{DaemonConfig, ProjectEntry};
 
 /// A parsed config file and the path it was read from.
@@ -53,8 +56,10 @@ impl ResolvedConfig {
         let machine = DaemonConfig::load_if_present(machine_path)?
             .map(|config| Loaded { path: machine_path.to_path_buf(), config });
         let listed = machine.as_ref().map_or(&[][..], |machine| &machine.config.projects);
+        let no_defaults = ManifestDefaults::default();
+        let defaults = machine.as_ref().map_or(&no_defaults, |machine| &machine.config.defaults);
         let project = match main_checkout(folder)? {
-            Some(root) => ResolvedProject::at(root, listed)?,
+            Some(root) => ResolvedProject::at(root, listed, defaults)?,
             None => None,
         };
         Ok(Self { machine, project })
@@ -62,11 +67,14 @@ impl ResolvedConfig {
 }
 
 impl ResolvedProject {
-    fn at(root: PathBuf, listed: &[ProjectEntry]) -> Result<Option<Self>> {
+    fn at(root: PathBuf, listed: &[ProjectEntry], defaults: &ManifestDefaults) -> Result<Option<Self>> {
         let entry = listed.iter().find(|entry| fs::canonicalize(&entry.path).is_ok_and(|path| path == root)).cloned();
         let path = ProjectConfig::manifest_path(&root);
-        let manifest =
-            if path.is_file() { Some(Loaded { config: ProjectConfig::load_from_repo(&root)?, path }) } else { None };
+        let manifest = if path.is_file() {
+            Some(Loaded { config: ProjectConfig::load_layered(&root, defaults)?, path })
+        } else {
+            None
+        };
         Ok((entry.is_some() || manifest.is_some()).then_some(Self { root, entry, manifest }))
     }
 }
@@ -75,7 +83,11 @@ impl ResolvedProject {
 /// for a folder that does not exist.
 ///
 /// This reads git's files instead of running git, because the window resolves a folder while it draws.
-pub(crate) fn main_checkout(folder: &Path) -> Result<Option<PathBuf>> {
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Io`] when git's own files cannot be read.
+pub fn main_checkout(folder: &Path) -> Result<Option<PathBuf>> {
     let Some(folder) = present(fs::canonicalize(folder))? else { return Ok(None) };
     let Some(checkout) = folder.ancestors().find(|dir| dir.join(".git").exists()) else { return Ok(None) };
     let git = checkout.join(".git");
@@ -91,6 +103,24 @@ pub(crate) fn main_checkout(folder: &Path) -> Result<Option<PathBuf>> {
     let common = fs::canonicalize(git_dir.join(common.trim()))?;
     let main = common.parent().filter(|_| common.ends_with(".git")).unwrap_or(checkout);
     Ok(Some(main.to_path_buf()))
+}
+
+/// Returns the main checkout of the repository that holds `folder`, and the repository's name in the address of its
+/// `origin` remote.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when `folder` is in no repository, or the repository has no `origin` remote, and
+/// [`Error::Validation`] when the address names no repository.
+pub fn repository_at(folder: &Path) -> Result<(PathBuf, RepoId)> {
+    let root = main_checkout(folder)?
+        .ok_or_else(|| Error::Config(format!("{} is not in a git repository", folder.display())))?;
+    let remote = git_in(&root).args(["remote", "get-url", "origin"]).output()?;
+    if !remote.status.success() {
+        return Err(Error::Config(format!("{} has no remote named origin", root.display())));
+    }
+    let repo = RepoId::from_remote_url(&String::from_utf8_lossy(&remote.stdout))?;
+    Ok((root, repo))
 }
 
 fn present<T>(read: io::Result<T>) -> Result<Option<T>> {

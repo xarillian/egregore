@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_harness_core::environment::CompactAt;
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 use super::Word;
@@ -21,14 +22,14 @@ pub(super) const PI_EXTENSION: &str = include_str!("pi_egregore_hooks.ts");
 pub(super) const PI_EXTENSION_ENTRY: &str = "egregore-hooks.ts";
 
 /// The hooks' name among agy's named hooks.
-const ANTIGRAVITY_HOOK_NAME: &str = "egregore";
+pub const ANTIGRAVITY_HOOK_NAME: &str = "egregore";
 
 /// Claude Code tools that write a file.
 const CLAUDE_EDIT_TOOLS: &str = "Edit|Write|MultiEdit";
 
 /// agy tools that write a file.
 const ANTIGRAVITY_EDIT_TOOLS: &str =
-    "write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file";
+    "write_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file";
 
 /// Seconds a harness waits for `start`, `guard`, `secrets`, or `filter`. Claude Code and agy run the call when a hook times
 /// out, so this stays far above a secret scan's twentieth of a second.
@@ -78,8 +79,8 @@ impl EgregoreHooks {
         Self { bin: PathBuf::from(bin), events: events.to_vec() }
     }
 
-    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own. `disableAllHooks` is forced
-    /// false, since either could set it true.
+    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own, and the status line command
+    /// that reports usage limits. `disableAllHooks` is forced false, since either could set it true.
     pub(super) fn join_claude_settings(&self, settings: &mut Map<String, Value>) -> Result<()> {
         settings.insert("disableAllHooks".to_owned(), Value::Bool(false));
         let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
@@ -91,35 +92,57 @@ impl EgregoreHooks {
             let Value::Array(entries) = entries else {
                 return Err(Error::Config(format!("Claude Code settings hold `hooks.{}` that is not a list", hook.on)));
             };
-            entries.push(self.entry("claude", &hook));
+            entries.push(grouped(&self.handler("claude", &hook), hook.tools));
         }
+        self.wrap_status_line(settings);
         Ok(())
     }
 
-    /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds.
+    /// Puts `egregore hook claude-status-line` in front of the status line command that `settings` hold, which it runs.
+    /// The status line keeps its other settings, such as `padding`.
+    fn wrap_status_line(&self, settings: &mut Map<String, Value>) {
+        let mut status_line = match settings.remove("statusLine") {
+            Some(Value::Object(status_line)) => status_line,
+            _ => Map::new(),
+        };
+        let mut command = self.hook_command("claude-status-line");
+        if let Some(own) = status_line.get("command").and_then(Value::as_str) {
+            command = format!("{command} --then {}", shell_quote(own));
+        }
+        status_line.insert("type".to_owned(), Value::String("command".to_owned()));
+        status_line.insert("command".to_owned(), Value::String(command));
+        settings.insert("statusLine".to_owned(), Value::Object(status_line));
+    }
+
+    /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds. agy groups only
+    /// the handlers of tool events. When another event holds a group, a session refuses the whole file, although `/hooks`
+    /// still lists its hooks.
     pub(super) fn join_antigravity_hooks(&self, hooks: &mut Map<String, Value>) {
         let mut named = Map::from_iter([("enabled".to_owned(), Value::Bool(true))]);
         for hook in self.enabled(HarnessKind::Antigravity, ANTIGRAVITY_EDIT_TOOLS) {
             let entries = named.entry(hook.on).or_insert_with(|| json!([]));
             if let Value::Array(entries) = entries {
-                entries.push(self.entry("antigravity", &hook));
+                let handler = self.handler("antigravity", &hook);
+                entries.push(if hook.tools.is_some() { grouped(&handler, hook.tools) } else { handler });
             }
         }
         hooks.insert(ANTIGRAVITY_HOOK_NAME.to_owned(), Value::Object(named));
     }
 
-    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run
-    /// and which hooks.
-    pub(super) fn pi_flags(&self) -> [Word; 6] {
+    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run,
+    /// which hooks, and where to compact.
+    pub(super) fn pi_flags(&self, CompactAt(limit): CompactAt) -> Vec<Word> {
         let events: Vec<_> =
             LAUNCH_EVENTS.into_iter().filter(|event| self.events.contains(event)).map(HookEvent::name).collect();
-        [
+        vec![
             Word::plain("-e"),
             Word::entry(PI_EXTENSION_ENTRY),
             Word::plain("--egregore-bin"),
             Word::Plain(self.bin.display().to_string()),
             Word::plain("--egregore-hooks"),
             Word::Plain(events.join(",")),
+            Word::plain("--egregore-compact-at"),
+            Word::Plain(limit.to_string()),
         ]
     }
 
@@ -136,19 +159,28 @@ impl EgregoreHooks {
         hooks.into_iter().filter(|hook| self.events.contains(&hook.event))
     }
 
-    fn entry(&self, harness: &str, hook: &Hook) -> Value {
-        let command = format!("{} hook {harness} {}", shell_quote(&self.bin.display().to_string()), hook.event.name());
-        let mut entry = json!({ "hooks": [{ "type": "command", "command": command, "timeout": hook.timeout }] });
-        if let (Some(tools), Value::Object(object)) = (hook.tools, &mut entry) {
-            object.insert("matcher".to_owned(), Value::String(tools.to_owned()));
-        }
-        entry
+    fn hook_command(&self, args: &str) -> String {
+        format!("{} hook {args}", shell_quote(&self.bin.display().to_string()))
     }
+
+    fn handler(&self, harness: &str, hook: &Hook) -> Value {
+        let command = self.hook_command(&format!("{harness} {}", hook.event.name()));
+        json!({ "type": "command", "command": command, "timeout": hook.timeout })
+    }
+}
+
+/// Returns `handler` in a group of its own, which watches `tools` when there are any.
+fn grouped(handler: &Value, tools: Option<&str>) -> Value {
+    let mut group = json!({ "hooks": [handler] });
+    if let (Some(tools), Value::Object(group)) = (tools, &mut group) {
+        group.insert("matcher".to_owned(), Value::String(tools.to_owned()));
+    }
+    group
 }
 
 /// Returns the running binary's path. On Linux a binary replaced while it runs, as by `egregore update`, reads as
 /// `<path> (deleted)`, and the replacement the hooks should run sits at `<path>`.
-fn running_binary() -> Result<PathBuf> {
+pub(crate) fn running_binary() -> Result<PathBuf> {
     let exe = env::current_exe()?;
     let replaced = exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map(PathBuf::from);
     Ok(replaced.unwrap_or(exe))
@@ -159,6 +191,7 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use egregore_harness_core::HookEvent;
+    use egregore_harness_core::environment::CompactAt;
 
     use super::{ANTIGRAVITY_HOOK_NAME, EgregoreHooks};
 
@@ -206,6 +239,28 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_reports_limits_and_then_runs_the_users_own_command_with_its_other_settings() {
+        // Setup
+        let own = json!({"type": "command", "command": "echo 'hi'", "padding": 2});
+        let joined = |settings: Value| {
+            let mut settings = object(&settings);
+            EgregoreHooks::at("/opt/egregore bin/egregore", ALL_EVENTS)
+                .join_claude_settings(&mut settings)
+                .expect("join");
+            settings["statusLine"].clone()
+        };
+
+        // Execute
+        let [with, without] = [json!({"statusLine": own}), json!({})].map(joined);
+
+        // Assert
+        let command = "'/opt/egregore bin/egregore' hook claude-status-line";
+        let then = format!("{command} --then {}", crate::shell_quote("echo 'hi'"));
+        assert_eq!(with, json!({"type": "command", "command": then, "padding": 2}));
+        assert_eq!(without, json!({"type": "command", "command": command}));
+    }
+
+    #[test]
     fn claude_settings_with_unreadable_hooks_fail_the_launch() {
         // Setup
         let mut settings = object(&json!({"hooks": {"PreToolUse": "everything"}}));
@@ -230,13 +285,16 @@ mod tests {
         let ours = &hooks[ANTIGRAVITY_HOOK_NAME];
         assert_eq!(hooks["lint"], lint);
         assert_eq!(ours["enabled"], true);
-        assert_eq!(command(&ours["SessionStart"][0]), "'/bin/egregore' hook antigravity start");
-        assert_eq!(ours["PreToolUse"][0]["matcher"], super::ANTIGRAVITY_EDIT_TOOLS);
+        assert_eq!(ours["SessionStart"][0]["command"], "'/bin/egregore' hook antigravity start");
+        assert_eq!(
+            ours["PreToolUse"][0]["matcher"],
+            "write_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file"
+        );
         assert_eq!(command(&ours["PreToolUse"][0]), "'/bin/egregore' hook antigravity guard");
         assert_eq!(command(&ours["PreToolUse"][1]), "'/bin/egregore' hook antigravity secrets");
         assert_eq!(ours["PostToolUse"][0]["matcher"], "run_command");
         assert_eq!(command(&ours["PostToolUse"][0]), "'/bin/egregore' hook antigravity filter");
-        assert_eq!(command(&ours["Stop"][0]), "'/bin/egregore' hook antigravity stop");
+        assert_eq!(ours["Stop"][0]["command"], "'/bin/egregore' hook antigravity stop");
     }
 
     #[test]
@@ -267,7 +325,7 @@ mod tests {
     fn pi_is_told_to_run_every_requested_hook_event() {
         // Setup
         let hooks_flag = |events: &[HookEvent]| {
-            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags();
+            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(CompactAt(400_000));
             flags
                 .into_iter()
                 .map(|word| word.resolve(std::path::Path::new("/env")))
@@ -283,20 +341,15 @@ mod tests {
     }
 
     #[test]
-    fn pi_extension_compacts_at_400k_tokens_on_turn_end() {
+    fn pi_is_told_where_to_compact() {
         // Setup
-        let extension = super::PI_EXTENSION;
+        let hooks = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER);
 
         // Execute
-        let has_threshold = extension.contains("const COMPACT_AT_TOKENS = 400_000;");
-        let has_turn_end = extension.contains("pi.on(\"turn_end\"");
-        let reads_usage = extension.contains("ctx.getContextUsage()");
-        let compacts = extension.contains("ctx.compact(");
+        let words = hooks.pi_flags(CompactAt(250_000));
 
         // Assert
-        assert!(has_threshold, "missing 400_000 compaction threshold in pi extension");
-        assert!(has_turn_end, "missing turn_end handler in pi extension");
-        assert!(reads_usage, "missing ctx.getContextUsage() in pi extension");
-        assert!(compacts, "missing ctx.compact() in pi extension");
+        let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
+        assert_eq!(crate::flag_value(&flags, "--egregore-compact-at"), Some("250000"));
     }
 }

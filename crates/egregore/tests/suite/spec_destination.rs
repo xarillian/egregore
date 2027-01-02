@@ -2,11 +2,12 @@
 //! right or wrong.
 
 use crate::isolated;
+use crate::support::{git, text};
 use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// Holds a git checkout unique to one test and removes it on drop, even when the test fails.
 struct Project(PathBuf);
@@ -21,8 +22,7 @@ impl Project {
         fs::write(path.join(".agents/egregore.toml"), format!("[spec]\nenabled = true\n{spec_table}"))?;
         fs::write(path.join("spec.md"), "1. Do the thing.\n")?;
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
-            let status = Command::new("git").args(args).current_dir(&path).status()?;
-            assert!(status.success(), "git {args:?}");
+            git(&path, args)?;
         }
         Ok(Self(path))
     }
@@ -44,16 +44,10 @@ impl Drop for Project {
 /// untracked.
 fn add_worktree(project: &Project) -> io::Result<PathBuf> {
     fs::write(project.0.join(".git/info/exclude"), ".agents/\n")?;
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
     for args in [&["commit", "--quiet", "--allow-empty", "-m", "init"][..], &["worktree", "add", "--quiet", "wt"]] {
-        let status = Command::new("git").args(identity).args(args).current_dir(&project.0).status()?;
-        assert!(status.success(), "git {args:?}");
+        git(&project.0, args)?;
     }
     Ok(project.0.join("wt"))
-}
-
-fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 #[test]
@@ -105,4 +99,18 @@ fn diagnose_reports_worktree_dir_and_fails_the_manifest_for_removed_destination(
 
     assert!(reported.contains("spec") && reported.contains("enabled, with specs stored in egregore.db"), "{reported}");
     assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
+}
+
+#[test]
+fn spec_show_fails_when_no_spec_is_stored_for_the_issue() {
+    // Setup
+    let project = Project::new("show-none", "").expect("project");
+
+    // Execute
+    let output = project.egregore(&["spec", "show", "21"]).expect("run egregore");
+
+    // Assert
+    assert!(!output.status.success(), "{output:?}");
+    let out = text(&output);
+    assert!(out.contains("no stored spec found for acme/app"), "{out}");
 }

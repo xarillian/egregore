@@ -1,9 +1,9 @@
-//! Runs `egregore run --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
+//! Runs `egregore daemon serve --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
 
 use crate::isolated;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -46,8 +46,9 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     let ledger_path = dir.0.join("ledger.db");
     let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)
+        .expect("window")
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(&ledger_path)
@@ -65,15 +66,22 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     assert!(log.contains("list terminals   fault: Configuration error: `hc ls --json` failed"), "{log}");
 }
 
-/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,
-/// returning stderr and whether the daemon logged a pass.
-fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
+/// Returns whether the daemon logged a pass, which lists terminals first.
+fn has_passed(state_dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_to_string(state_dir.join("egregore/daemon.log"))?.contains("list terminals"))
+}
+
+const MAINTAINER: &str = "maintainer = \"austin\"\n";
+
+/// Runs `egregore daemon serve --once` over one GitLab project `acme/billing` whose manifest holds `maintainer` in
+/// `[tracker]` and `queue` after its tables, returning stderr and whether the daemon logged a pass.
+fn run_billing(maintainer: &str, queue: &str) -> io::Result<(bool, String, bool)> {
     let dir = ScratchDir::new()?;
     let project = dir.0.join("billing");
     fs::create_dir_all(project.join(".agents"))?;
     let manifest = format!(
         "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
-         [tracker]\nkind = \"gitlab\"\n\n{pickup}"
+         [tracker]\nkind = \"gitlab\"\n{maintainer}\n{queue}"
     );
     fs::write(project.join(".agents/egregore.toml"), manifest)?;
     let config_path = dir.0.join("config.toml");
@@ -83,8 +91,8 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
     write_executable(&bin_dir.join("hc"), "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
     let state_dir = dir.0.join("state");
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)?
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))
@@ -95,26 +103,35 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
         .stdin(Stdio::null())
         .output()?;
 
-    let passed = state_dir.join("egregore/daemon.log").exists();
+    let passed = has_passed(&state_dir)?;
     Ok((output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned(), passed))
 }
 
 #[test]
-fn run_once_refuses_a_project_without_a_pickup_section_before_any_pass() {
-    let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
+fn run_once_refuses_a_project_without_a_queue_section_before_any_pass() {
+    let (succeeded, stderr, passed) = run_billing(MAINTAINER, "").expect("run egregore");
 
     assert!(!succeeded);
-    assert!(stderr.contains("egregore daemon run starts no project while any manifest lacks [pickup]"), "{stderr}");
+    assert!(stderr.contains("egregore starts no project while any manifest lacks [queue]"), "{stderr}");
     assert!(stderr.contains("acme/billing: "), "{stderr}");
     assert!(!passed, "the daemon logs no pass");
 }
 
 #[test]
 fn run_once_gets_past_the_gate_when_the_project_takes_every_issue() {
-    let (_succeeded, stderr, passed) = run_billing("[pickup]\nunfiltered = true\n").expect("run egregore");
+    let (_succeeded, stderr, passed) = run_billing(MAINTAINER, "[queue]\nunfiltered = true\n").expect("run egregore");
 
-    assert!(!stderr.contains("[pickup]"), "{stderr}");
+    assert!(!stderr.contains("[queue]"), "{stderr}");
     assert!(passed, "the daemon starts a pass");
+}
+
+#[test]
+fn run_once_refuses_a_gitlab_project_without_a_maintainer_before_any_pass() {
+    let (succeeded, stderr, passed) = run_billing("", "[queue]\nunfiltered = true\n").expect("run egregore");
+
+    assert!(!succeeded);
+    assert!(stderr.contains("acme/billing: tracker.maintainer is required"), "{stderr}");
+    assert!(!passed, "the daemon logs no pass");
 }
 
 #[test]
@@ -124,7 +141,7 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     fs::create_dir_all(project.join(".agents")).expect("project dir");
     fs::write(
         project.join(".agents/egregore.toml"),
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[pickup]\nassignee = [\"@daemon\"]\n",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[queue]\nassignee = [\"@daemon\"]\n",
     )
     .expect("write manifest");
     let config_path = dir.0.join("config.toml");
@@ -132,8 +149,9 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
         .expect("write config");
     let state_dir = dir.0.join("state");
 
-    let output = isolated::egregore(&dir.0)
-        .args(["daemon", "run", "--once", "--config"])
+    let output = isolated::daemon(&dir.0)
+        .expect("window")
+        .args(["--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))
@@ -150,5 +168,5 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("acme/billing: tracker.maintainer is required"), "{stderr}");
-    assert!(!state_dir.join("egregore/daemon.log").exists(), "the daemon logs no pass");
+    assert!(!has_passed(&state_dir).expect("daemon.log"), "the daemon logs no pass");
 }

@@ -69,6 +69,29 @@ esac
     Ok(path)
 }
 
+/// A fake `hc` that lists each agent it ran as a working terminal, with the labels it ran with.
+fn fake_hc_listing_its_agents(dir: &TempRepo) -> Result<PathBuf> {
+    create_executable_script(
+        &dir.path,
+        "fake_hc.sh",
+        r#"#!/usr/bin/env sh
+set -eu
+runs="$(dirname "$0")/hc_runs"
+agent() {
+  labels=$(sed -n 's/^\(egregore\.[a-z_]*\)=\(.*\)$/"\1":"\2"/p' "$runs" 2>/dev/null | paste -sd, -)
+  printf '{"address":"t10","name":"agent","cwd":"/wt","state":"live","status":{"state":"working"},"labels":{%s}}' "$labels"
+}
+case "$1" in
+  ls) if [ -e "$runs" ]; then echo "{\"terminals\":[$(agent)]}"; else echo '{"terminals":[]}'; fi ;;
+  run) printf '%s\n' "$@" >> "$runs" ;;
+  get) agent ;;
+  kill|rm) exit 0 ;;
+esac
+"#,
+    )?;
+    Ok(dir.path.join("fake_hc.sh"))
+}
+
 fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
     let mut raw = String::from(
         "[harnesses.claude]\ndaytime_slots = 4\nnighttime_slots = 4\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
@@ -109,7 +132,7 @@ fn green_ci() -> (u16, String) {
 #[test]
 fn restart_after_failed_claim_retries_claim_without_relaunching() {
     let (_bare, work) = setup_repo("restart-idempotency").expect("setup");
-    let hc_bin = fake_hc(&work).expect("fake hc");
+    let hc_bin = fake_hc_listing_its_agents(&work).expect("fake hc");
     let fail_claim = Arc::new(AtomicBool::new(true));
     let fail_claim_srv = Arc::clone(&fail_claim);
 
@@ -121,17 +144,19 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
             ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
             ),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => {
+                (200, "[]".to_owned())
+            }
             _ => (404, "{}".to_owned()),
         }
     })
@@ -166,6 +191,9 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("pass 1 finishes");
@@ -193,6 +221,9 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("pass 2 recovers");
@@ -229,22 +260,22 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => green_ci(),
-            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=100") => green_ci(),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") if req.body.contains("repo:acme/bad ") => (
                 200,
                 serde_json::json!({
-                    "data": { "search": { "nodes": [todo_issue_node(1, "First"), todo_issue_node(2, "Second")] } }
+                    "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(1, "First"), todo_issue_node(2, "Second")] } }
                 })
                 .to_string(),
             ),
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
             ),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
@@ -290,6 +321,9 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -336,7 +370,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     let hc_bin = fake_hc(&work).expect("fake hc");
 
     let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
@@ -344,10 +378,12 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 9,
                                 "title": "Open PR",
                                 "headRefOid": "sha-9",
+                                "isCrossRepository": false,
                                 "headRefName": "feat/open-pr",
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },
@@ -361,7 +397,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string(),
         ),
         ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
@@ -396,6 +432,9 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
     let baseline_requests: Vec<_> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
@@ -417,6 +456,9 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
     run_pass(
         &cfg,
@@ -448,17 +490,17 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
-            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=100") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+                (200, r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned())
             }
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
-                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
             ),
-            ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
+            ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string()),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -500,6 +542,9 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(
@@ -543,8 +588,9 @@ impl Reconciler for DiffRecorder<'_> {
 /// Serves pull request #7, whose CI passes and whose review triage is pending until `pass_two_srv` turns true.
 fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockServer> {
     MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("UPDATED_AT") => (200, support::NO_UPDATED_ISSUES.to_owned()),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             let is_two = pass_two_srv.load(Ordering::Relaxed);
@@ -557,10 +603,12 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
                     "data": {
                         "repository": {
                             "pullRequests": {
+                                "pageInfo": { "hasNextPage": false },
                                 "nodes": [{
                                     "number": 7,
                                     "title": "Tracked PR",
                                     "headRefOid": "sha-7",
+                                    "isCrossRepository": false,
                                     "headRefName": "feat/7",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -595,11 +643,14 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
                 .to_string(),
             )
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}"#.to_owned())
+        }
         ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => (
             200,
             serde_json::json!([{
                 "number": 4,
+                "title": "Store the tags",
                 "head": { "ref": "feat/4" },
                 "base": { "ref": "main" },
                 "labels": [],
@@ -647,6 +698,9 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     let diffs = Mutex::new(Vec::new());
@@ -682,17 +736,20 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
             "PR 7 state: open (for #7) [app]",
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
+            "#7 wait: it does not pass [queue], so no agent repairs its pull request [app]",
         ]
     );
     assert_eq!(p2.closed_prs.len(), 1);
     assert_eq!(p2.closed_prs[0].number, 4);
     assert!(p2.closed_prs[0].merged);
+    assert_eq!(p2.closed_prs[0].title, "Store the tags");
+    assert_eq!(p2.closed_prs[0].url, adapter.pull_request_url(4));
 }
 
 #[test]
 fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&assignee_id=None&per_page=100") => (
+        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&assignee_id=None&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 2,
@@ -706,7 +763,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ),
         (
             "GET",
-            "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&assignee_id=None&per_page=100",
+            "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&assignee_id=None&per_page=100&page=1",
         ) => (
             200,
             serde_json::json!([{
@@ -723,7 +780,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ("GET", p) if p.ends_with("/links") || p.contains("/resource_label_events") => (200, "[]".to_owned()),
         (
             "GET",
-            "/api/v4/projects/group%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true",
+            "/api/v4/projects/group%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1",
         ) => (
             200,
             serde_json::json!([{
@@ -731,6 +788,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
                 "title": "Fix widget",
                 "sha": "sha-8",
                 "source_branch": "egregore/3-widget",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "target_branch": "main",
                 "labels": ["p1"]
             }])
@@ -739,12 +798,16 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ("GET", "/api/v4/projects/group%2Fapp/pipelines?sha=sha-8&per_page=20") => (
             200,
             serde_json::json!([{
+                "id": 1,
                 "status": "success",
                 "web_url": "https://gitlab.example/p/1",
                 "created_at": "2026-12-07T00:00:00Z"
             }])
             .to_string(),
         ),
+        ("GET", p) if p.ends_with("/statuses?name=Lints") || p.contains("/statuses?pipeline_id=1&") => {
+            (200, "[]".to_owned())
+        }
         ("GET", "/api/v4/projects/group%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => {
             (
                 200,
@@ -759,8 +822,11 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             200,
             serde_json::json!([{
                 "iid": 6,
+                "title": "Drop the old branch",
                 "state": "merged",
                 "source_branch": "egregore/old",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "target_branch": "main",
                 "labels": [],
                 "merged_at": "2026-12-07T00:05:00Z",
@@ -789,6 +855,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     let closed_mrs = adapter.list_closed_pull_requests(1_796_601_600).expect("closed MRs");
     assert_eq!(closed_mrs.len(), 1);
     assert_eq!(closed_mrs[0].number, 6);
+    assert_eq!(closed_mrs[0].title, "Drop the old branch");
+    assert_eq!(closed_mrs[0].url, format!("{}/group/app/-/merge_requests/6", server.base_url));
     assert!(closed_mrs[0].merged);
 }
 
@@ -800,10 +868,10 @@ fn gitlab_with_closed_claimed_issue(req: &support::RecordedRequest) -> (u16, Str
     match (req.method.as_str(), path) {
         ("GET", p) if p.starts_with("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
                 .to_string(),
         ),
-        ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
+        ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 15,
@@ -823,7 +891,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
     let (_bare, work) = setup_repo("claim-release").expect("setup");
     work.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )
     .expect("gitlab config");
     let hc_bin = fake_hc(&work).expect("fake hc");
@@ -858,6 +926,9 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     let first = run_pass(
@@ -907,11 +978,12 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
     let reprioritised_srv = Arc::clone(&reprioritised);
 
     let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
         ("POST", "/graphql") => {
             let (labels, labeled, unlabeled) = if reprioritised_srv.load(Ordering::Relaxed) {
                 (
@@ -933,7 +1005,11 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
                 "labeled": { "nodes": labeled },
                 "unlabeled": { "nodes": unlabeled }
             });
-            (200, serde_json::json!({ "data": { "search": { "nodes": [issue] } } }).to_string())
+            (
+                200,
+                serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [issue] } } })
+                    .to_string(),
+            )
         }
         _ => (404, "{}".to_owned()),
     })
@@ -963,6 +1039,9 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("first pass");
@@ -1009,6 +1088,9 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");
     };
@@ -1025,6 +1107,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
         [
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
+            "#7 wait: it does not pass [queue], so no agent repairs its pull request [app]",
         ]
     );
 }

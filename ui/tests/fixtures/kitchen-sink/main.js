@@ -111,7 +111,6 @@ import {
   panes,
   setAgentOrder,
   terminals,
-  resolvedConfig,
   terminalRows,
   focused,
   layout,
@@ -137,6 +136,13 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
+import {
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
+  setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, issueChanges, issuesOutsideQueue, start, pause, resume, hold,
+  release, addToQueue, removeFromQueue, bringBackRemoved, approvePullRequest, sendBackPullRequest, pullRequestChanges, reply, answer, react, removeReaction, remind, removeReminder,
+  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, queueChoices, countPassingFilter,
+  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, message, apiVersion,
+} from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -431,8 +437,33 @@ export default class KitchenSink extends View {
     void agents();
     void panes();
     setAgentOrder(["t1"]);
+    void pages();
+    setPageCount(1);
+    setFloatClearance({ right: 0, bottom: 0 });
+    if (snapPosition("cards").at) snapBy("cards", 1);
+    snapTo("cards", "one", "instant");
     void terminals();
     void resolvedConfig("s1");
+    void configPlaces();
+    void configRevision();
+    void needsKey();
+    void message("config-placeholders-own");
+    void apiVersion();
+    void prompts();
+    void daemon();
+    void archons();
+    void inbox();
+    void thread("thr-1");
+    void waitingAnswers();
+    void work();
+    void workItem("acme/app#4");
+    void graph("acme/app");
+    void mergedPullRequests(1);
+    void workForOperator();
+    void issueChanges();
+    void pullRequestChanges();
+    void mentionNames();
+    void usage();
     void terminalRows("t1", 0, 5);
     void focused();
     void layout();
@@ -478,6 +509,39 @@ export default class KitchenSink extends View {
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
       await nextCommand();
+      await reply("thr-1", "Yes");
+      await answer("att-1", { verdict: "approve" });
+      await react({ thread: "thr-1" }, "dismiss");
+      await undo("1");
+      await sendAgain("1");
+      await projectAt("/app");
+      await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
+      await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
+      await removeReaction("thr-1", "pin");
+      await remind("thr-1", "tomorrow_morning");
+      await removeReminder("thr-1");
+      await reactToWork({ id: "issue:acme/app#4", revision: "1" }, "pin");
+      await removeWorkReaction("issue:acme/app#4", "pin");
+      await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
+      await setDaemon("paused");
+      await wakeArchon("triage");
+      await openArchonTerminal("triage");
+      await messageArchon("triage", "Look at #7");
+      await dismissMail("triage", "item-1");
+      await start("acme/app#4", { skip: ["triage", "slots"] });
+      await pause("acme/app#4");
+      await resume("acme/app#4");
+      await hold("acme/app#4");
+      await release("acme/app#4");
+      await addToQueue("acme/app#4");
+      await removeFromQueue("acme/app#4");
+      await bringBackRemoved("acme/app");
+      await approvePullRequest({ id: "pull_request:acme/app#12", revision: "abc" });
+      await sendBackPullRequest({ id: "pull_request:acme/app#12", revision: "abc" });
+      await issuesOutsideQueue("store");
+      await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
+      await queueChoices("acme/app");
+      await countPassingFilter("acme/app", { labels: ["agent"] });
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);
@@ -820,6 +884,8 @@ export default class KitchenSink extends View {
       .h(760)
       .bg("#111827")
       .text_color("#f8fafc")
+      .child(div().size(20).child(Terminal.new("agent", { terminal: "t1" }))
+        .child(SnapScroll.new("cards", { items: ["one"] }).child(div())))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {
           this.events.push("size-change");

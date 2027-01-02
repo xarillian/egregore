@@ -47,8 +47,9 @@ elements, a native GPU UI (`div()`, flex, children,
 `.on_click`). There's no DOM: the script describes, Rust draws. Background:
 https://gpui-kit.com. The egregore app carries its own copy with additions
 (`frames`, `loop`), so **the type files here are the truth**:
-`gpui-kit.d.ts` for elements and `herdr.d.ts` for the app's data and
-commands. They're rewritten on every start to match this version.
+`gpui-kit.d.ts` for elements, `herdr.d.ts` for the app's data and
+commands, and `egregore.d.ts` for egregore's config, daemon, and board. They're rewritten on every start to match this
+version.
 
 ## Changing things safely
 
@@ -83,8 +84,12 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
+| `dashboards/` | the Metrics page's dashboards: the person's own, and in `dashboards/<mod>/` their copies of those that a mod ships | live |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by egregore |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
+| `messages.ftl` | the window's own text, on top of the shipped one in `locales/` | live |
+| `locales/en-US/` | the shipped text of the window, with the ID of each message | rewritten by egregore on every start: put yours in `messages.ftl` |
+| `mod-api-changelog.md` | what each version of the mod API removed, changed, or deprecated | rewritten by egregore on every start |
 | `icons/` | the shipped program icons | written by egregore (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by egregore on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by egregore |
@@ -165,7 +170,7 @@ the highlighted line shows where it will land.
   records the starter as `parent` (see `terminals()`). Parent addresses use
   the app's machine names, or a bare ID for this computer, when they can be
   mapped; otherwise they stay as the core reported them. They belong to their
-  parent's tab without a pane; the default sidebar shows them,
+  parent's tab without a pane; the Classic layout's sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
   When the shown space is on another machine, the peek's Keep button uses the
   nearest ancestor's space on the terminal's machine, or the first space there
@@ -183,27 +188,39 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("egregore"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
-`sheet-side` groups spaces by machine and shows agents and their helpers.
-`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
-status row; the agent count sits in the Agents heading (with how many need
-you when agents are grouped by space), and pane headers
-show their folder's git branch.
+shown one's name. The default is `main` ("egregore"). Its sidebar has
+search, the pages mods add, the spaces and the running agents (`sheet-side`,
+blocks with the prop `look: "pages"`). Its tabs (`sheet-tabs`) open the
+new-tab menu and remember the Files or Changes panel per space, closed until
+the person opens one there. Right of them,
+`daemon-buttons` has Stop, Play and Pause for egregore's daemon. Beside them,
+the active tab joins the terminal surface, with Files and Changes beside the
+panes when open. `sheet-pane` draws pane headers, with each folder's git
+branch, and the banner over the aeon's pane in a window wider than 860 px.
+There is no status row. The welcome sets which panels are available in
+shared `"workspace.panels"`. `egregore-classic` ("Classic") is the window
+`main` was before: spaces grouped by machine, with agents and their helpers.
+
+The sidebar lists an agent by its work: `aeon` first, then egregore's agents
+as their stage and number (`impl-528`, from the `egregore.stage`,
+`egregore.issue` or `egregore.pull_request` labels, with `egregore.title` on
+hover), then every other running agent by its tab. A helper has a row there only
+while it is blocked.
+A window narrower than 1100 px folds the sidebar to a rail of icons, until
+the person folds or unfolds it (`sheet-tabs.fold`, the palette's Fold or
+unfold the sidebar).
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
-also on the rail. Helpers sets whether an agent's helpers start shown or
-folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
-groups remember their folds. The Idle section remembers whether it is
-open. Other agent groups fold for the current session.
+also on the rail. Classic also has Helpers, which sets whether an agent's
+helpers start shown or folded; a person's own fold per agent is kept across
+restarts, and a helper that needs you always shows. These choices are saved
+under `settings.json`'s `layouts.<layout>` as `pane_gaps`, `sidebar_button`,
+`space_marks` and `helpers`. The sidebar remembers its size. In Classic,
+machine groups remember their folds, the Idle section remembers whether it
+is open, and other agent groups fold for the current session.
 
 egregore also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
@@ -215,6 +232,21 @@ only when expanded. For either panel, put `bare` in the layout block's
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
+
+To add the daemon's buttons to another layout, put this block in a row, at least 42 px high. For your own buttons, name
+your mod there instead: it reads `daemon()` and calls `setDaemon`.
+
+```json
+{ "id": "daemon-buttons", "type": "block", "size": { "px": 144 }, "content": { "mod": "daemon-buttons" } }
+```
+
+`sheet-tabs` draws the window's own buttons at its right end. With other blocks right of it, give those buttons a block
+of their own, and `sheet-tabs` shows it where the window needs one:
+
+```json
+{ "id": "window-buttons", "type": "block", "hidden": true, "size": { "px": 120 },
+  "content": { "mod": "sheet-tabs", "props": { "look": "pages", "part": "window-buttons" } } }
+```
 
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 `pane`, `workspace-chrome`, and `workspace-status` mods.
@@ -248,6 +280,7 @@ paths and self-opening overlay names to the new name. Point your layout's
 If you edit a shipped file anyway, the next start moves it to
 `<name>-edited` (a mod folder or layout JSON; a number is added if taken),
 copies its layout clicks, restores egregore's version and shows a toast.
+A layout that was on screen stays there, under its new name.
 No-longer-shipped things go if
 untouched, otherwise they stay.
 
@@ -472,19 +505,21 @@ layout's look and a block can differ:
   "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
 ```
 
-- `theme`: `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
-  of a file in `themes/`; or one for each appearance:
+- `theme`: `egregore-light`, `egregore-dark`, `graphite`, `ink`, `moss` (dark),
+  `paper` (light), or the name of a file in `themes/`; or one for each appearance:
   `"theme": { "light": "paper", "dark": "graphite" }` follows the system's
   light or dark mode (or the person's `appearance`). `app.theme {name}`
   sets the half of the name's lightness. A layout without a theme shows
-  settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
+  settings.json's theme, else `egregore-light` or `egregore-dark`. `colors`
+  overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. egregore ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
+  `egregore-light`, `egregore-dark` and `atom-one-dark`; a file of the same
+  name in `themes/` replaces the shipped one. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
@@ -507,18 +542,18 @@ layout's look and a block can differ:
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
   diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
   in px, and follow zoom). Optional: without them a layout uses settings.json's,
-  else egregore's (JetBrains Mono 14, Geist).
+  else egregore's (JetBrains Mono 14, Jost).
   egregore (main) leaves these unset; Terminals sets text size 15, and Herdr 98
   brings its own fonts.
-  JetBrains Mono, Geist Mono and Geist ship with egregore; any installed font
+  JetBrains Mono, Jost, Geist Mono and Geist ship with egregore; any installed font
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
   folder (or the home's `fonts/`) load at start and on the next look change,
   so a layout and its mod folder travel together (Herdr 98's do: its pixel
   fonts are in `mods/win98/fonts/`).
-- `font_weight` (100..900): the terminals' text weight. Default 500
-  (Medium); 400 is Regular, 300 Light, using the family's nearest face.
-- `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
+- `font_weight` (100..900): the terminals' text weight. Default 400
+  (Regular); 500 is Medium, 300 Light, using the family's nearest face.
+- `font_weight_bold` (100..900): bold terminal weight (default 600), using the nearest face.
 - `pane_scrollbars` in settings.json (default `true`): show terminal scrollback
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
@@ -601,6 +636,12 @@ The tab block says how each pane of the shown tab is wrapped:
   when the tab has one pane or a pane is zoomed. The header and the rest
   of the frame still show. By default the focus line shows whenever a
   framed pane has the keyboard.
+- `labelled_headers` gives some terminals another header:
+  `[{ "label": "egregore.role=aeon", "wider_than": 860, "header": { "content": { "mod": "sheet-pane", "props": { "part": "banner" } }, "height": 118 } }]`.
+  The first entry whose `label` (`key=value`) is on the pane's terminal, and
+  whose `wider_than` the window's width in logical pixels exceeds, replaces
+  `header` for that pane. Leave out `wider_than` for any width.
+- A page (`page` in mod.json) has no header.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 
@@ -621,6 +662,10 @@ edge show until it's hovered, then the rest slides out; it slides back a
 moment after the pointer leaves. The mod draws one full layout and never
 changes it on hover (that's what keeps it smooth): put what should peek
 (status, icons) on the edge side of each row.
+
+`"frame": "none"` leaves out that frame and the 5 px, and the block cannot be
+dragged: the mod draws all there is to see, as the shipped `undo` mod does.
+The block is never wider than its node, so the mod can truncate a long line.
 
 egregore draws the frame around a floating mod (theme background, border,
 rounded corners, shadow; accent border while dragged), like a dialog's,
@@ -651,7 +696,8 @@ A small layout using the retained sidebar and tab mods:
 Sidebar on the right: swap the two children of `root`. No sidebar: set
 `"hidden": true` on `sidebar` (the user can toggle it: `ctrl-shift-b`).
 Narrower than 160px, the sidebar mods draw a compact rail; folding resizes
-`sidebar` to 44 (76 on macOS, room for the traffic lights). On macOS,
+`sidebar` to 44, or 54 for a sidebar with pages (76 on macOS, room for the
+traffic lights). On macOS,
 the tabs also leave room for the window buttons when the sidebar is narrower.
 
 ### Layouts and mods other people made
@@ -783,27 +829,39 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": egregore's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
+- Pages: `page.open {name, mod?, props?, title?}` shows the page a mod adds (`page` in its mod.json),
+  the one of `mod` when two share a name. A page fills the window's surface in place of
+  the shown tab. It belongs to no space and has no tab, and it cannot be closed or split:
+  selecting a tab, a space, or another page leaves it. `pages()` marks the shown one with `shown`.
+  `props` go to the mod, and `title` names the pane (default: the page's name).
+  An open page takes both when its props differ, and keeps what it shows without
+  `props`. `page.open {name: "Issue", title: "#12", props: {item}}`
+  shows one issue, where `item` is an `id` from `work()`.
+  Answers `{tab, pane}`.
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
-  in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  in beside it like any tab), `tab.close {id?}` (a space stays when its last tab
+  closes, and only `space.close` removes it),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- egregore's interface: `interface.start {argv, folder, beside?}` runs `argv` by itself (its pane closes when it ends) to the left of
-  the pane showing the terminal `beside`, else in the space made for `folder`, or in a new one. A bare `egregore` calls it.
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
-  `tab.new` keeps the shown space and the target space's selected tab (with no
+- Each start of the window shows the page called Home. The restored tabs stay
+  behind it. Without a page of that name, the window shows its last tab.
+- egregore's daemon: `daemon.start {argv, folder}` runs `argv` in `folder`, in a terminal that no pane shows, and
+  returns `{terminal}`. While a daemon runs, it returns that daemon's terminal and starts nothing. A bare `egregore`
+  calls it. The Daemon page (`page.open {"name": "Daemon"}`) draws that terminal, which prints the daemon's log.
+- New spaces and tabs are shown at once. `focus: false` on `space.new`
+  or `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
-  `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
+  `pane.zoom {pane?}`, `pane.focus {pane | terminal, select?}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -813,16 +871,18 @@ The main ones:
   pane doesn't zoom, and a zoom ends when its tab is back to one pane.
   `pane.go` prefers the most recently focused pane along the nearest edge in that
   direction; unvisited panes fall back to overlap, then top/left layout order.
-  `pane.go` also reaches visible mods whose `mod.json` says `"focusable": true`, and
-  starts from that mod while it holds the keyboard.
+  `pane.go` also reaches visible mods whose `mod.json` or block props say
+  `"focusable": true`, and starts from that mod while it holds the keyboard.
   `pane.swap {direction}` uses geometry only. Focus history lasts until the window closes.
   `pane.swap {target}` trades the places of `pane` (default: the focused one) and
   `target`, another pane of the same tab; give `direction` or `target`, not both.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
+  With `select: false`, `pane.focus` only makes the model pane the focused one of its tab: the shown space
+  and tab stay. The keyboard stays too, unless that tab is the shown one.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and
-  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
+  `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down and no `beside`.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
   Closing panes, tabs or spaces ends the terminals in them. Core ends dependent
@@ -833,7 +893,8 @@ The main ones:
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
-  `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
+  `terminal.keep {terminal, place?, beside?}` (`beside`: right of or below the pane showing that
+  terminal, without showing its tab), `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
@@ -889,7 +950,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`, `app.config {space?}` (egregore's config for a space, or for this computer without one; again: closes it)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, issues, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (the Config page, at the project of a space, or at this computer's config without one)
   (sections: `look`, `machines`, `alerts`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.welcome`, `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1065,6 +1126,21 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - It follows what runs in the terminal now (lazygit, nvim), else what it
   started with.
 
+## Text: `messages.ftl`
+
+The window's text is in the [Fluent](https://projectfluent.org/fluent/guide/) format, and each message has an ID. To
+change one, find its ID in `locales/en-US/` and give the ID a new text in `messages.ftl`:
+
+```ftl
+config-template-snag = Papercut
+```
+
+- A `{ $name }` in a message is a value that the window fills in. Keep it, or the message loses that value.
+- An ID that the window does not have, or a file that does not parse, is reported in `messages.error`. The window then
+  shows the shipped text.
+- So far the Placeholders, Prompts, and Templates pages of Config have their text here. The other text is still in the
+  code of each mod.
+
 ## Mods: `mods/<name>/`
 
 ```
@@ -1072,14 +1148,84 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   main.js       the mod's view, if it has one
   link.js       the terminal link handler, if it has one
   mod.json      where it first appears: { "place": "right" | "left" | "top" | "bottom" | "none", "size": 320 }
+  dashboards/   dashboards for the Metrics page, if it has any
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
 
-- `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard.
-  It gets `"focus"` from `nextCommand()`: focus your own handle then
+- `"api_version": 1` in `mod.json` names the version of the mod API that the mod
+  needs. Set it in every new mod (see Versions of the mod API).
+
+- `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard,
+  and in a block's `props` that block's copy alone. It gets `"focus"` from `nextCommand()`: focus your own handle then
   (`this.handle.focus()`) and handle keys with `on_key_down`. The copy gets `"focus"`
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
+
+- `"page"` in `mod.json` adds a page to the sidebar:
+  `"page": { "name": "Inbox", "icon": "mods/inbox/inbox.svg", "order": 20, "count": true }`.
+  `name` and `icon` (an svg path) are needed, and so is `main.js`. Pages sort
+  by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
+  Inbox, 25 for Daemon, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
+  removes the page. Selecting it runs `page.open {name}`, which shows the mod
+  as the page of the window. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
+  for as long as the window is open, drawn at no size with
+  `props().part === "count"`: call `setPageCount(n)` there with how much waits
+  for the person. The sidebar shows a count over 0, and the banner's red band
+  shows while any page has one. With `"sidebar": "unlisted"` (default `"listed"`),
+  the sidebar and the search leave the page out and only `page.open` shows it: for
+  a page that needs props. A broken `page` adds no page and shows in
+  `egregore-ui status`.
+
+- `dashboards/<file>.json` in a mod adds a dashboard to the Metrics page. The mod needs no `main.js` for it:
+
+  ```json
+  {
+    "name": "Reviews",
+    "order": 40,
+    "charts": [
+      { "title": "Reviews per day", "type": "columns", "wide": true,
+        "query": { "table": "reviews", "measure": "reviews", "by": "day", "split": "result" } },
+      { "title": "Sessions per harness", "type": "bars",
+        "query": "select harness, sum(sessions) as sessions\nfrom sessions\nwhere day >= :since\ngroup by harness" }
+    ]
+  }
+  ```
+
+  `order` sorts the dashboards (default 100). egregore's Usage, Issues and Skills have 10, 20 and 30. `type` is
+  `bars`, `columns`, `line`, `grid`, `number` or `table`. `"wide": true` gives a chart the full width. `query` is SQL
+  for `queryMetrics`, or the choices of the page's menus. SQL returns a name, then an optional split, then a number. A
+  `number` chart needs only the number, and a `table` draws any columns. For the choices, an unknown `table`,
+  `measure`, `by` or `split` shows an error that lists the known ones. When the person changes the dashboard, the page
+  writes a copy to `dashboards/<mod>/<file>.json` and shows it in place of the mod's. Deleting the copy, or **Restore
+  the original** on the page, brings the mod's back.
+
+- `Terminal` of the `egregore` module draws a live terminal inside a mod's view:
+  `Terminal.new("session", { terminal: address })`, as large as its parent. A click
+  gives it the keyboard. The id must be unique in the mod's whole view.
+
+- `SnapScroll` of the `egregore` module shows one child at a time, as large as
+  its parent, and slides between them with the wheel, a touchpad, or your code:
+
+  ```js
+  SnapScroll.new("cards", { items: cards.map(({ id }) => id) })
+    .children(cards.map((card) => this.card(card)))
+  ```
+
+  - `items` names the children in order, with one key for each. The area stays on
+    the same key when the list changes.
+  - `snapBy("cards", 1)` and `snapBy("cards", -1)` slide one item on or back.
+    `snapTo("cards", id, "smooth")` slides to an item, and `"instant"` shows it
+    at once.
+  - `snapPosition("cards")` returns `{ at, to, moving }`. Check `moving` before a
+    press or a key acts on an item, because that item may be on its way out.
+  - Each child gets the size of the area. Put longer content in an
+    `overflow_y_scrollbar()` area, and stop the wheel from reaching the
+    `SnapScroll` with `on_scroll_wheel` and `cx.stop_propagation()` on an element
+    around it, until the content is at its end. The `inbox` mod does this.
+  - Pass an empty `div()` for a child that is not between `at` and `to`, and not
+    next to them.
+  - The id must be unique in the mod's whole view. With reduced motion, the area
+    changes items without a slide.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
@@ -1125,6 +1271,26 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are egregore's; duplicate with `mod.clone` before editing.
 
+### Versions of the mod API
+
+The mod API has one version, a whole number, which covers `herdr`, `egregore`
+and `gpui-kit`. `apiVersion()` from `"egregore"` returns it. It goes up only when a change
+can break a mod, not when egregore adds or deprecates a function.
+
+- The window supports one version at a time. It does not load a mod whose
+  `api_version` is another one. The mod's place and `egregore-ui status` say
+  which version the mod needs and which one the window supports, and every other
+  mod runs. A mod that is already running keeps its old code, as after any
+  broken save, until the window restarts its mods because their memory is
+  nearly used up.
+- A mod without `api_version` loads without this check, and fails only where
+  it calls something that is gone.
+- `@deprecated` in a `.d.ts` file marks a function that goes away, and says
+  what to use instead. The function works until the next version.
+  `egregore-ui check` names each one that a mod uses.
+- `mod-api-changelog.md` beside this file says what to change for each version.
+  Change the mod, then its `api_version`.
+
 ### Terminal link handlers
 
 In `mod.json`, declare what the mod can open:
@@ -1142,7 +1308,7 @@ The first time a mod has link rules on a personal layout, egregore adds it to
 that layout. Edit `link_handlers` to reorder or remove it.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
-`{link, source}` and can import the usual functions from `"herdr"`. The source
+`{link, source}` and can import the usual functions from `"herdr"` and `"egregore"`. The source
 names the clicked terminal and its machine, cwd, pane, tab and space.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
@@ -1168,7 +1334,11 @@ answer. A load or handler error stops the click, shows a toast and appears in
 egregore-ui check ~/.config/egregore-ui/mods/<name>
 ```
 
-Loads and renders the mod's view if it has one. It validates link rules.
+Loads and renders the mod's view if it has one. It validates link rules. It
+fails when the window does not support the mod's `api_version`. It prints a line for each
+deprecated function that the mod's scripts import, with what to use instead, and still
+passes: `main.js:3: oldName of "herdr" is deprecated. Use newName from "egregore". ...`.
+It reads the text of the scripts, so it misses a name that a script builds while it runs.
 For mods with link rules and standalone link mods, it verifies that `link.js`
 exports `handleLink` without running the module or its imports. It exits
 nonzero with the exact error. Run it after every change.
@@ -1350,15 +1520,15 @@ The full surface is in `gpui-kit.d.ts` next to this file.
 All of it is in `herdr.d.ts`. In short:
 
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
-  machine, kind, branch), `resolvedConfig(spaceId)` (the egregore config that applies to a space: every
-  setting in force by its dotted key, from the project's manifest and this computer's config; read-only),
+  machine, kind, branch),
   `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
   `agents()` (status, app, space, tab, pinned, focused and `since`, which is
   null when the initial time is unknown and stays the same when looking at a
   "done" agent on any Herdr client turns it "idle"), `terminals()` (every core
-  terminal), `focused()`, `layout()`, `theme()` (every color by
+  terminal),
+  `focused()`, `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
@@ -1385,6 +1555,8 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops egregore's border, corners and shadow so the mod draws its own.
+  `at: "top"` with `offset` centers a dialog or popup that many pixels below
+  the window's top. An `offset` up to 1 is a share of the window's height.
   `notify({ title, body, level, icon, timeout })` posts a notification, drawn
   by the layout-chosen mod (default: `toast`).
 - Windows (`kind: "window"`): stay open until closed, over the layout and
@@ -1444,6 +1616,117 @@ All of it is in `herdr.d.ts`. In short:
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/egregore-ui`).
+
+### The `egregore` module
+
+What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
+draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, `saveConfig`, and the
+functions that change the board, an issue, or an archon write anything.
+
+- `apiVersion()`: the version of the mod API that this window supports.
+- `message(id, values)`: the text of a message from `locales/en-US/`, or the person's own from `messages.ftl`, with
+  `values` filled in. Call it while drawing, so that an edit shows at once. It throws for an ID that does not exist.
+- `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
+  the mod's own page.
+- `setFloatClearance({ right, bottom })` keeps that much of this copy's pane free of the frameless blocks that float on
+  the window's bottom edge, such as the `undo` bar, while the pane is on screen. Give the width of what stands at the
+  right and the height of what stands at the bottom, in logical px, and `null` to end it. The `inbox` mod keeps its list
+  and its answer buttons free with it.
+- `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
+  key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
+  from the `[defaults]` of this computer's config, or from egregore.
+- `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
+  egregore reads, its triage rules, lints, instruction files, templates, issue templates, the `placeholders` that the person added, skills, commands and `archons`). It is a lot to take on
+  each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
+  changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
+  them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.
+  `seen` is the `before` text of each file in the preview, and the save rejects when a file has changed since. Undo a save
+  with `{path, text: before}` for each of its files. An archon's `path` and `key` say where a change to one of its settings
+  goes. `projectAt(folder)` resolves with the main checkout of a folder's
+  repository and the name that `[projects]` gives it. These functions concern this computer alone. The shipped `config`
+  and `archons` mods are the pages that use them.
+- `needsKey()`: whether a project needs a key that is missing or locked. It is false while no
+  daemon runs. `keys_page()` from the module `egregore-ui` keeps the place where the window draws the keys itself. It
+  takes nothing and tells nothing, and only the last one drawn shows the keys. Never ask for a key or a password in a mod.
+- `prompts()` (`prompts`: every prompt egregore sends and every skill it gives its agents; `placeholders`: what each
+  `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
+- `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
+  stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
+  ranked order, each with its `reminder`, or null; leave out those that have one. `parent_ref` is what it is about and
+  `parent_kind` whether that is an "issue" or a "pull_request", or null when unknown) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  text).
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step`,
+  the `conditions` it waits for, the `labels` of its tracker, and `unique_key`, which is false when a pull request can
+  have the same number, and `actions`, the functions below that the daemon takes for it now), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
+  egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
+- `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
+  running `cooldowns`, and the output `tokens` of each role). A harness whose limits nothing reports has none.
+- `mentionNames()` (`names`: who a reply can reach with `@`, which is the aeon when the machine config turns it on, the agents that run, and the archons.
+  Each has its `name` without the `@`, its `kind`, what it is `about`, and the `project` of an agent).
+- `mergedPullRequests(count)` (`pull_requests`: the newest merged pull requests of the projects egregore polls, at most
+  `count`). Each `count` is a read of its own, so keep the rows of the smaller one on screen until the larger one has
+  some.
+- `workForOperator()` (`work`: the pull requests held for the operator, then the issues that triage marked under-specified
+  and no agent started, each with the `reasons` triage gave, the `size` of a pull request, and whether the operator
+  `pinned` or `dismissed` it). It includes the dismissed ones, so leave them out of a list. `reactToWork(work, "pin" |
+  "dismiss")` takes an item of it, and `removeWorkReaction(id, reaction)` takes a reaction off. `undo` holds the last
+  reaction while `undo(undo.id)` can take it back.
+- `start(id, { skip })`, `pause(id)`, `resume(id)`, `hold(id)`, `release(id)`, `addToQueue(id)` and `removeFromQueue(id)`
+  change one issue as the operator, for real: an agent starts or is asked to stop. `id` is that of `work()`. A start and a
+  resume take effect when the undo time ends, and the others at once. Each resolves with the id that `undo(id)` takes, and
+  rejects as the board functions do. Draw a button for an action only while the issue's `actions` has it. `skip` lists
+  "triage", "slots", or both. A start that skips slots can go past the limit of a harness and use up its allowance.
+- `issueChanges()` (`changes`: each change of an issue that `undo` can take back, and those that the daemon did not apply
+  before it stopped, which `sendAgain(id)` sends). `issuesOutsideQueue(query)` resolves with the open issues that the queue
+  does not list, and `bringBackRemoved(project)` lets the filter decide again about those that the operator removed. The
+  shipped `add-issue` mod is the dialog that adds one, and `mod.open {"name": "add-issue"}` opens it.
+- `approvePullRequest(work)` and `sendBackPullRequest(work)` answer a held pull request of `workForOperator()` as the
+  operator, for real: the first posts an approving review on the forge in their name, and the pull request can merge
+  after it. Pass the item that you drew, since its `revision` names the version that they saw. Both take effect when the
+  undo time ends. `pullRequestChanges()` (`changes`) lists those that `undo(id)` can take back, and those not applied,
+  with the `reason`, which `sendAgain(id)` sends.
+- All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
+  the value is not current, else null). The daemon is asked for each only while a loaded copy reads
+  it. Right after the daemon starts, `work()`, `workItem()`, and `workForOperator()` say in `error` that it has not read its projects yet,
+  and `graph()` gives a null graph. Without a daemon they keep their last value and say "The daemon is not running." A
+  copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
+  A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
+- `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `removeReaction(thread, reaction)`,
+  `remind(thread, when)`, `removeReminder(thread)`, `reactToWork(work, reaction)`, `removeWorkReaction(id, reaction)`,
+  `undo(id)`, and `sendAgain(id)` change the board as the operator. The daemon holds a reply or an answer for the undo
+  time (`undo_secs` in the machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it
+  holds. A reminder (`when`: "in_an_hour", "tomorrow_morning", or "when_something_changes") is set at once, and `undo`
+  takes it back. Each function
+  that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
+  The shipped `undo` mod draws the bar with the Undo button.
+- `recordEngagement([{ thread, kind }])` records what the operator opened, passed over, and answered, which the order of
+  the Inbox learns from. A page that lists threads records it, and a copy that only counts does not.
+- `archons()` (`archons`: what each archon that the daemon runs does, with its next wake, its mail and its last 8 wakes;
+  `changes`: what you did to one, while `undo` can take it back). `wakeArchon(name)`, `messageArchon(name, text)` and
+  `dismissMail(name, item)` resolve with the id that `undo(id)` takes. A wake and a message reach the archon when the undo
+  time ends, and a dismissal applies at once. They reject as the board functions do. `openArchonTerminal(name)`
+  resolves with the address of the archon's terminal, and starts one that resumes its session when none is open. Its
+  terminal has the label `egregore.archon`. `name` is the `full_name` that `configPlaces()` gives the archon.
+- To replace the Inbox page, clone it with `mod.clone {"name": "inbox"}` or write a mod with its own `page` in
+  `mod.json`. It needs only the functions above. egregore restores the shipped `inbox` folder on every start, so both
+  pages are in the sidebar.
+- `setDaemon("polling" | "paused" | "stopped")` plays, pauses, or stops this computer's daemon, for real: agents start,
+  or are asked to stop. Pause and Stop apply at once, and Play when the undo time ends. `undo(id)` takes the change back.
+  The id is null when nothing changed. It rejects as the board functions do. The shipped `daemon-buttons` mod draws
+  the three buttons.
+- `queryMetrics(sql, { since, project })` runs one `select`, joins included, over the tables that `MetricsTables` in
+  `egregore.d.ts` lists: `skill_uses`, `tokens`, `sessions`, `tool_calls`, `reviews`, `answers`, `snags`, `issues`,
+  `pull_requests`, `runs`, `step_changes`, `skills`, and `usage_limits`. It resolves with `columns`, `rows` (arrays in the order of
+  `columns`), and `cut_short`. `:since` and `:project` are parameters of every query, so write
+  `where day >= :since and project = coalesce(:project, project)`. A query is stopped after 5 seconds. It resolves once, so
+  call it from an event, a timer, or the first render, and never on each render. Every number of tokens or uses is a sum
+  for a day, so add them up with `sum`. Issues and pull requests are values such as `egregore#528`, which join tables.
+- `queueChoices(project)` reads what the open issues of a project offer a `[queue]` filter: how many there are (`open`),
+  their `labels` and `creators`, and the `statuses` that the tracker has. `countPassingFilter(project, queue)` counts the
+  open issues that pass a `[queue]` table, which need not be saved. Both ask the tracker, so call them as `queryMetrics`,
+  and only after something changed. They reject after 30 seconds without an answer. The Filter panel of the shipped `home`
+  mod uses both.
 
 ## herdr-core (`hc`)
 

@@ -2,10 +2,13 @@
 
 //! Fixtures that more than one crate's tests write, kept in one place so they cannot drift apart.
 
+pub mod compiled_unit;
+pub mod git;
 pub mod http;
 
 use std::fs;
 use std::io::{self, Write as _};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +23,40 @@ pub fn temp_socket_dir(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("eg-{label}-{}-{seq}", std::process::id()))
+}
+
+/// The path of a database that does not exist yet, in a directory of its own. Dropping it removes the database with the
+/// files that SQLite keeps beside it.
+#[derive(Debug)]
+pub struct TempDatabase {
+    path: PathBuf,
+    _dir: git::TempRepo,
+}
+
+impl TempDatabase {
+    /// Creates the directory, and leaves the database to the store that opens it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from creating the directory.
+    pub fn new(label: &str) -> io::Result<Self> {
+        let dir = git::TempRepo::new(label)?;
+        Ok(Self { path: dir.path.join("egregore.db"), _dir: dir })
+    }
+}
+
+impl Deref for TempDatabase {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TempDatabase {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Writes `body` to `path` as an executable script, creating its directory.
@@ -87,23 +124,18 @@ pub fn checkout_commit(dir: &Path) -> io::Result<String> {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use super::git::TempRepo;
     use super::write_executable;
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("egregore-test-support-{name}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        dir
-    }
 
     #[test]
     fn writes_a_runnable_script_and_its_directory() {
         // Setup
-        let path = scratch("plain").join("nested/script");
+        let dir = TempRepo::new("plain").expect("directory");
+        let path = dir.path.join("nested/script");
 
         // Execute
         write_executable(&path, "#!/bin/sh\nprintf 'hello\\n'").expect("writes");
@@ -121,8 +153,7 @@ mod tests {
     #[test]
     fn a_script_runs_while_other_threads_spawn_processes() {
         // Setup
-        let dir = scratch("spawning");
-        fs::create_dir_all(&dir).expect("scratch");
+        let dir = TempRepo::new("spawning").expect("directory");
         let deadline = Instant::now() + Duration::from_millis(500);
 
         // Execute
@@ -133,7 +164,7 @@ mod tests {
         });
         let writers: Vec<_> = (0..4)
             .map(|writer| {
-                let dir = dir.clone();
+                let dir = dir.path.clone();
                 thread::spawn(move || {
                     for round in 0..25 {
                         let path = dir.join(format!("{writer}-{round}"));

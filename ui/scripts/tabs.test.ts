@@ -35,7 +35,7 @@ const values: Record<string, unknown> = {
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
-  window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
+  window: () => null, checking: () => false, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
@@ -43,7 +43,7 @@ const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/
 let now = 1_000_000;
 function wheel() {
   const view = new Tabs();
-  view.init();
+  view.init(undefined, { spawn() {} });
   // The mod is plain JS: its handler's shape is the documented ScrollWheelEvent listener.
   const handler = (view.render() as Element).calls.on_scroll_wheel[0] as Handler;
   return (y: number, touch_phase = "moved", lines?: number, ms = 8) => {
@@ -178,7 +178,7 @@ test("a shell's title never replaces its tab's name", () => {
 
 const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 
-function sheetTabs(tabIds: string[], hidden?: string[]) {
+function sheetTabs(tabIds: string[], hidden?: string[], listed: { name: string; icon: string; shown: boolean }[] = []) {
   let ids = tabIds;
   const viewport = { width: 0, x: 0 };
   const scrolledTo: number[] = [];
@@ -193,19 +193,20 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
   const globals = {
     ...values, v_flex: element,
     spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
+    pages: () => listed, svg: element,
     props: () => ({ hidden }), closeOverlay() {},
     run: (_command: string, { id }: { id: string }) => picked.push(id),
     openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
     ScrollHandle: { new: () => scroll },
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
-    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail", pagesLook: () => false,
   };
   const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();
   const pending = new Set<() => void>();
   const cx = {
-    focus_handle: () => ({ focus() {} }),
+    spawn() {}, focus_handle: () => ({ focus() {} }),
     notify() {}, stop_propagation() {},
     timer: { after(_ms: number, callback: (context: unknown) => void) {
       const fire = () => { pending.delete(fire); callback(cx); };
@@ -254,6 +255,17 @@ test("closing and moving tabs keeps overflow counts and popup targets tied to ea
   expect(moved.findById("more-left")).toBeUndefined();
   clickMore(moved, "right", 2);
   expect(sheet.overlays.at(-1)).toEqual(["d", "c"]);
+});
+
+test("a shown page has its name in place of the tabs and of the button for a new one", () => {
+  const inbox = (shown: boolean) => [{ name: "Inbox", icon: "inbox.svg", shown }];
+  const drawn = (shown: boolean) => {
+    const root = sheetTabs(["a", "b"], undefined, inbox(shown)).render();
+    return ["page-title", "tab-slot-a", "tab-new"].map(id => Boolean(root.findById(id)));
+  };
+
+  expect(drawn(true)).toEqual([true, false, false]);
+  expect(drawn(false)).toEqual([false, true, true]);
 });
 
 test("an empty or collapsed strip leaves no retry timer and measures again when laid out", () => {

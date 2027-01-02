@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, IssueId, Letter, NewStoredSpec, OpenRequest, RepoId, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, Mention,
+    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, ReviewAnswer, ReviewInquiry, SpecOnBoard, SpecReview,
+    SpecRuling, SpecStore, StallAnswer, StallQuestion, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -16,6 +18,18 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    pub(crate) mentions: Mutex<Vec<Mention>>,
+    /// Each notice posted, with its thread.
+    pub(crate) notices: Mutex<Vec<(String, String)>>,
+    /// The requests work waited on, one list for each time they were recorded.
+    pub(crate) blocking: Mutex<Vec<Vec<BlockingRequest>>>,
+    issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
+    /// Each question about a stalled agent's work, on the thread `thr-stall-<position>`, with what the operator answered.
+    stall_questions: Mutex<Vec<(StallQuestion, StallAnswer)>>,
+    /// Each question about a review, on the thread `thr-review-<position>`, with what the operator answered.
+    pub(crate) review_questions: Mutex<Vec<(ReviewInquiry, ReviewAnswer)>>,
+    /// Each spec put on the board, on a thread named by its spec id, with what its thread says last.
+    spec_threads: Mutex<Vec<(SpecOnBoard, String)>>,
 }
 
 impl MemorySpecStore {
@@ -37,6 +51,42 @@ impl MemorySpecStore {
         letters.entry(to.to_owned()).or_default().push(letter);
         Ok(())
     }
+
+    /// Returns each spec put on the board, open or not, with what its thread says last: why the operator is asked, or why
+    /// the spec was withdrawn.
+    pub(crate) fn spec_threads(&self) -> Result<Vec<(SpecOnBoard, String)>> {
+        Ok(self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
+    }
+
+    /// Returns each question asked about a stalled agent's work, oldest first.
+    pub(crate) fn stall_questions(&self) -> Result<Vec<StallQuestion>> {
+        let questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        Ok(questions.iter().map(|(question, _)| question.clone()).collect())
+    }
+
+    /// Answers every question about a stalled agent's work as the operator does.
+    pub(crate) fn answer_stall_questions(&self, given: &StallAnswer) -> Result<()> {
+        let mut questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        questions.iter_mut().for_each(|(_, answer)| *answer = given.clone());
+        Ok(())
+    }
+
+    /// Answers every open question about a review.
+    pub(crate) fn answer_review_questions(&self, given: ReviewAnswer) -> Result<()> {
+        let mut questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = questions.iter_mut().filter(|(_, answer)| *answer == ReviewAnswer::Unanswered);
+        open.for_each(|(_, answer)| *answer = given);
+        Ok(())
+    }
+
+    /// Answers the issue question in `thread` as the operator does.
+    pub(crate) fn answer_issue_question(&self, thread: &str, given: &IssueAnswer) -> Result<()> {
+        let mut questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        for (_, answer) in questions.iter_mut().filter(|(question, _)| question.thread == thread) {
+            *answer = given.clone();
+        }
+        Ok(())
+    }
 }
 
 impl BoardStore for MemorySpecStore {
@@ -47,6 +97,100 @@ impl BoardStore for MemorySpecStore {
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>> {
         let letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         Ok(letters.get(agent).cloned().unwrap_or_default())
+    }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(self.mentions.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
+    }
+
+    fn post_mention_notice(&self, thread: &str, _: &str, text: &str, _: u64) -> Result<()> {
+        let mut notices = self.notices.lock().map_err(|e| Error::Database(e.to_string()))?;
+        notices.push((thread.to_owned(), text.to_owned()));
+        Ok(())
+    }
+
+    fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
+        Ok(HoldPost::Posted)
+    }
+
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], _: u64) -> Result<()> {
+        self.blocking.lock().map_err(|e| Error::Database(e.to_string()))?.push(requests.to_vec());
+        Ok(())
+    }
+
+    fn ask_about_issue(&self, question: &IssueQuestion, _: u64) -> Result<String> {
+        let mut questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let thread = format!("thr-{}", questions.len() + 1);
+        let IssueQuestion { repo, issue_id, .. } = question;
+        let open = OpenIssueQuestion { thread: thread.clone(), repo: repo.to_string(), issue: issue_id.to_string() };
+        questions.push((open, IssueAnswer::Unanswered));
+        Ok(thread)
+    }
+
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        let questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = questions.iter().filter(|(_, answer)| *answer == IssueAnswer::Unanswered);
+        Ok(open.map(|(question, _)| question.clone()).collect())
+    }
+
+    fn issue_answer(&self, thread: &str) -> Result<IssueAnswer> {
+        let questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let asked = questions.iter().find(|(question, _)| question.thread == thread);
+        Ok(asked.map_or(IssueAnswer::Withdrawn, |(_, answer)| answer.clone()))
+    }
+
+    fn ask_about_stall(&self, question: &StallQuestion, _: u64) -> Result<String> {
+        let mut questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let thread = format!("thr-stall-{}", questions.len() + 1);
+        questions.push((question.clone(), StallAnswer::Unanswered));
+        Ok(thread)
+    }
+
+    fn stall_answer(&self, thread: &str) -> Result<StallAnswer> {
+        let questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let gone = StallAnswer::HandBack { note: String::new(), at: 0 };
+        let mut asked = questions.iter().enumerate();
+        let found = asked.find(|(index, _)| format!("thr-stall-{}", index + 1) == thread);
+        Ok(found.map_or(gone, |(_, (_, answer))| answer.clone()))
+    }
+
+    fn ask_about_review(&self, inquiry: &ReviewInquiry, _: u64) -> Result<String> {
+        let mut questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        questions.push((inquiry.clone(), ReviewAnswer::Unanswered));
+        Ok(format!("thr-review-{}", questions.len()))
+    }
+
+    fn review_answer(&self, thread: &str) -> Result<ReviewAnswer> {
+        let questions = self.review_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let mut asked = questions.iter().zip(1..);
+        let found = asked.find(|(_, position)| format!("thr-review-{position}") == thread);
+        Ok(found.map_or(ReviewAnswer::Withdrawn, |((_, answer), _)| *answer))
+    }
+
+    fn withdraw_question(&self, thread: &str, _: &str, _: u64) -> Result<()> {
+        if self.review_answer(thread)? == ReviewAnswer::Unanswered {
+            return self.answer_review_questions(ReviewAnswer::Withdrawn);
+        }
+        if self.issue_answer(thread)? == IssueAnswer::Unanswered {
+            self.answer_issue_question(thread, &IssueAnswer::Withdrawn)?;
+        }
+        Ok(())
+    }
+
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        let threads = self.spec_threads()?;
+        let reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = threads.into_iter().filter(|(spec, _)| reviews.get(&spec.thread) == Some(&SpecReview::WithOperator));
+        Ok(open.map(|(spec, _)| spec).collect())
+    }
+
+    fn withdraw_spec(&self, thread: &str, why: &str, _: u64) -> Result<()> {
+        let mut threads = self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?;
+        for (_, said) in threads.iter_mut().filter(|(spec, _)| spec.thread == thread) {
+            why.clone_into(said);
+        }
+        self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?.remove(thread);
+        Ok(())
     }
 }
 
@@ -99,9 +243,16 @@ impl SpecStore for MemorySpecStore {
         Ok(())
     }
 
-    fn send_spec_to_operator(&self, spec: &StoredSpec, _why: &str, _at: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, spec: &StoredSpec, _by: &str, why: &str, _at: u64) -> Result<()> {
         let mut reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
         reviews.insert(spec.id.clone(), SpecReview::WithOperator);
+        let posted = SpecOnBoard {
+            thread: spec.id.clone(),
+            repo: spec.repo.to_string(),
+            issue: spec.issue.to_string(),
+            episode: spec.episode,
+        };
+        self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.push((posted, why.to_owned()));
         Ok(())
     }
 }

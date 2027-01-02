@@ -1,4 +1,4 @@
-//! One-shot, idempotent migrator from legacy `egregore.db` tables into `divining.db`.
+//! One-shot, idempotent migrator from legacy `egregore.db` tables into the `divining` tables of `egregore.db`.
 
 use std::path::Path;
 
@@ -6,12 +6,13 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile,
-    Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ParentRef,
+    RequestedFile, Urgency, VerdictKind,
 };
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::{DbResult, DiviningStore, to_u64};
+use crate::threads::record_verdict;
+use crate::{DbResult, DiviningStore, to_u64, write_transaction};
 
 /// Summary counts produced by migrating legacy decision and spec review tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,7 +57,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(count > 0)
 }
 
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+pub(crate) fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
     let names = stmt.query_map([], |r| r.get::<_, String>(1)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
     Ok(names.iter().any(|n| n == column))
@@ -129,7 +130,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
 
         let att_id = AttachmentId::parse(&format!("legacy-decision-{id}-att"))?;
         let payload = if !files.is_empty() {
-            AttachmentPayload::FileRequest { files }
+            AttachmentPayload::FileRequest { files, fingerprint: None }
         } else if options.len() >= 2 {
             AttachmentPayload::Poll { question: question.clone(), why_now: why, options, recommendation }
         } else {
@@ -148,7 +149,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
             title,
             body: context,
             urgency: Urgency::Normal,
-            parent_ref: Some(format!("{repo}#{issue}")),
+            parent_ref: Some(ParentRef::issue(&repo, format_args!("#{issue}"))),
             attachments: vec![NewAttachment { id: Some(att_id.clone()), payload: payload.clone() }],
             created_at,
         })?;
@@ -243,7 +244,7 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             title: format!("Spec review: {repo} {issue} (episode {ep})"),
             body: format!("Migrated legacy spec review outcome: {outcome}"),
             urgency: Urgency::Normal,
-            parent_ref: Some(format!("{repo}#{issue}")),
+            parent_ref: Some(ParentRef::issue(&repo, format_args!("#{issue}"))),
             attachments: vec![NewAttachment {
                 id: Some(att_id.clone()),
                 payload: AttachmentPayload::SpecDraft {
@@ -259,7 +260,7 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             created_at: ts,
         })?;
         let verdict = if outcome.eq_ignore_ascii_case("revised") { VerdictKind::Revise } else { VerdictKind::Approve };
-        target.submit_verdict(&NewVerdict {
+        let recorded = NewVerdict {
             attachment_id: att_id,
             actor_id: operator_name(),
             actor_role: AuthorRole::Operator,
@@ -268,7 +269,10 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             note: outcome,
             message_id: None,
             resolved_at: ts,
-        })?;
+        };
+        let tx = write_transaction(&target.conn)?;
+        record_verdict(&tx, &recorded)?;
+        tx.commit().db()?;
         report.spec_reviews_migrated = report.spec_reviews_migrated.saturating_add(1);
     }
     Ok(())

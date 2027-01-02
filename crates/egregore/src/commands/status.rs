@@ -6,8 +6,14 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_client::{
+    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_archons,
+    rpc_swarm_snapshot,
+};
 use egregore_contracts::xdg::resolve_swarm_socket_path;
-use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_contracts::{
+    ActivityMark, AgentReadings, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc,
+};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
@@ -16,10 +22,7 @@ use egregore_factory_workflows::time::regina_hour;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{
-    ArchonSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_archons,
-};
+use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 
 use crate::credentials::daemon_build;
@@ -27,8 +30,8 @@ use crate::divining_adapter::DiviningSpecStore;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
 use crate::rpc::call_if_live;
 use crate::wiring::{
-    build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
-    resolve_ledger_path,
+    build_readonly_herdr_launcher, decision_model, load_daemon_config_with_valid_archons, now_epoch_secs, open_ledger,
+    open_projects, resolve_ledger_path,
 };
 
 #[derive(Args)]
@@ -69,6 +72,10 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
 
     fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
         self.fallback.save_agent_activity(marks)
+    }
+
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        self.fallback.agent_readings()
     }
 
     fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
@@ -112,11 +119,22 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
     }
 
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        if let Some(snapshot) = self.query(|svc| async move { rpc_swarm_snapshot(&svc).await }) {
+            return Ok(snapshot.cooldowns);
+        }
         self.fallback.cooldowns(now_epoch_secs)
     }
 
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.fallback.set_aeon_limit(terminal, until_epoch_secs)
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        self.fallback.end_cooldowns(harness, ended_at_epoch_secs)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        self.fallback.set_cooldown_unless_ended(cooldown, limited_at_epoch_secs)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_aeon_limit(terminal, harness, until_epoch_secs)
     }
 
     fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
@@ -126,10 +144,17 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
         self.fallback.set_launch_stop(until_epoch_secs)
     }
+
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        if let Some(snapshot) = self.query(|svc| async move { rpc_swarm_snapshot(&svc).await }) {
+            return Ok(snapshot.memory_limit_since);
+        }
+        self.fallback.memory_limit_since()
+    }
 }
 
 pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
-    let daemon_cfg = load_daemon_config(args.config.as_deref())?;
+    let daemon_cfg = load_daemon_config_with_valid_archons(args.config.as_deref())?;
     let scope = args.scope.scope()?;
     let owned = open_projects(&chosen_projects(&daemon_cfg, &scope)?, &daemon_cfg, args.ledger.as_deref())?;
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
@@ -153,6 +178,9 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         board: &specs,
         log: &log,
         decision_model: &judge,
+        review: None,
+        archons: None,
+        machine_templates: None,
     };
 
     let now = now_epoch_secs();
@@ -175,7 +203,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::ArchonSummary]) -> io::Result<()> {
+fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_core::ArchonSummary]) -> io::Result<()> {
     if persistent.is_empty() {
         return Ok(());
     }
@@ -201,7 +229,7 @@ fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::
 
 #[cfg(test)]
 mod tests {
-    use egregore_swarm_server::ArchonSummary;
+    use egregore_swarm_core::ArchonSummary;
 
     use super::write_archons;
 

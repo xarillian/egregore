@@ -1,4 +1,4 @@
-const PROJECT_CONFIG: &str = "poll_interval_secs = 300\n\n[aeon]\neffort = \"high\"\n";
+const PROJECT_CONFIG: &str = "poll_interval_secs = 300\n\n[aeon]\neffort = \"high\"\n\n[defaults.spec]\nenabled = true\n";
 
 /// Runs `name` alone, with a machine config that lists the project in `app`.
 fn with_a_project(name: &str) {
@@ -30,7 +30,8 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
     }
     let main = r#"
         import { View, div } from "gpui-kit";
-        import { resolvedConfig, setShared, spaces } from "herdr";
+        import { resolvedConfig } from "egregore";
+        import { setShared, spaces } from "herdr";
         export default class Probe extends View {
           render() {
             const space = spaces()[0];
@@ -46,21 +47,14 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |this, window, cx| {
         this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
         this.documents.get_mut("").unwrap().available = true;
-        this.new_space("", Some(app.to_str().unwrap().into()), None, super::Program::Alone(vec!["sh".into()]), None, true, window)
+        this.new_space("", Some(app.to_str().unwrap().into()), None, super::Program { argv: None, task: None }, None, super::TabSelection::Select, window)
             .unwrap();
         this.publish(cx);
     });
     let until = |cx: &mut gpui::VisualTestContext, pointer: &str, wanted: serde_json::Value| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            cx.run_until_parked();
-            let read = crate::mods::shared("probe.config").unwrap_or_default();
-            if read.pointer(pointer) == Some(&wanted) {
-                return read;
-            }
-            assert!(std::time::Instant::now() < deadline, "{pointer} is not {wanted}: {read}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for(cx, &format!("{pointer} to be {wanted}"), || {
+            crate::mods::shared("probe.config").filter(|read| read.pointer(pointer) == Some(&wanted))
+        })
     };
 
     let first = until(cx, "/machine/settings/aeon.effort", json!("high"));
@@ -70,62 +64,7 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
 
     assert_eq!(first["kind"], "egregore-project");
     assert_eq!(first["manifest"]["settings"]["default_branch"], "trunk");
+    let sources = ["default_branch", "spec.enabled", "spec.dir"].map(|key| first["manifest"]["sources"][key].clone());
+    assert_eq!(sources, ["file", "defaults", "egregore"]);
     assert_eq!(second["error"], serde_json::Value::Null);
-}
-
-#[test]
-fn the_config_command_opens_the_panel_and_closes_it_again() {
-    with_a_project("config_command");
-}
-
-#[gpui::test]
-fn config_command(cx: &mut gpui::TestAppContext) {
-    if !running_alone("config_command") {
-        return;
-    }
-    let layout = serde_json::json!({ "id": "main", "type": "block", "content": { "mod": "config-probe" } });
-    let (view, cx) = open_window(cx, "config-probe", "export default () => null;", layout);
-    // The config watcher calls from its own thread.
-    cx.executor().allow_parking();
-    let press = |cx: &mut gpui::VisualTestContext| {
-        view.update_in(cx, |this, window, cx| {
-            this.run("app.config", serde_json::json!({}), window, cx);
-            this.copies.get("overlay:config").map(|copy| copy.panel.is_some())
-        })
-    };
-
-    let opened = press(cx);
-    let closed = press(cx);
-
-    assert_eq!((opened, closed), (Some(true), None));
-}
-
-#[test]
-fn a_tab_shows_a_panel_by_name() {
-    with_a_project("panel_tab");
-}
-
-#[gpui::test]
-fn panel_tab(cx: &mut gpui::TestAppContext) {
-    use serde_json::json;
-    if !running_alone("panel_tab") {
-        return;
-    }
-    let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
-    let (view, cx) = open_window(cx, "config-probe", "export default () => null;", layout);
-    // The config watcher calls from its own thread.
-    cx.executor().allow_parking();
-    let shown = view.update_in(cx, |this, window, cx| {
-        this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
-        this.documents.get_mut("").unwrap().available = true;
-        let program = super::Program::Alone(vec!["sh".into()]);
-        this.new_space("", Some("/work".into()), None, program, None, true, window).unwrap();
-
-        let tab = this.new_mod_tab(None, "", crate::panels::CONFIG.into(), json!({}), true).unwrap();
-        this.sync(window, cx);
-
-        this.copies.get(tab["pane"].as_str().unwrap()).is_some_and(|copy| copy.panel.is_some())
-    });
-
-    assert!(shown);
 }

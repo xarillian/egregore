@@ -1,10 +1,12 @@
 //! Claude Code transcript parser and hook formatting adapter.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
+use super::activity::unless_missing;
 use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
 /// Model name Claude Code gives to messages it writes itself, which are not model requests.
@@ -17,12 +19,18 @@ const AEON_AGENT_NAME: &str = "aeon";
 const LEGACY_AEON_AGENT_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
+/// Returns the session that a hook's `payload` describes. A subagent's payload names the session that started it.
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "session_id").to_owned();
     let transcript = str_at(payload, "transcript_path");
     let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(".");
-    HookSession { session_id, transcript: PathBuf::from(transcript), cwd: PathBuf::from(cwd) }
+    HookSession {
+        root_session_id: session_id.clone(),
+        session_id,
+        transcript: PathBuf::from(transcript),
+        cwd: PathBuf::from(cwd),
+    }
 }
 
 #[must_use]
@@ -69,6 +77,37 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
         }
     }
     out
+}
+
+/// Adds the transcript of each subagent of the session at `transcript` to `paths`, including the agents of a workflow,
+/// which [`sources`] leaves out.
+pub(super) fn add_subagent_transcripts(
+    transcript: &Path,
+    session_id: &str,
+    paths: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let Some(project) = transcript.parent() else {
+        return Ok(());
+    };
+    add_jsonl_files(&project.join(session_id).join("subagents"), paths)
+}
+
+/// Adds each `.jsonl` file below `dir` to `files`, at any depth, since the agents of a workflow write to
+/// `workflows/<id>/`. It follows no symbolic link to a directory, which could lead back to `dir`.
+fn add_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    let Some(entries) = unless_missing(fs::read_dir(dir))? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            add_jsonl_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "jsonl") {
+            files.push(path);
+        }
+    }
+    Ok(())
 }
 
 #[must_use]
@@ -126,6 +165,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id: id,
                     content: input,
                     at: at.to_owned(),
+                    outcome: None,
                 });
             }
             "tool_result" => {
@@ -137,12 +177,19 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id,
                     content: text,
                     at: at.to_owned(),
+                    outcome: Some(outcome(block)),
                 });
             }
             _ => {}
         }
     }
     out
+}
+
+/// Returns how the call of a `tool_result` block ended. Claude Code leaves `is_error` out of a result that succeeded.
+fn outcome(block: &serde_json::Value) -> ToolOutcome {
+    let failed = block.get("is_error").and_then(serde_json::Value::as_bool) == Some(true);
+    if failed { ToolOutcome::Failed } else { ToolOutcome::Succeeded }
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +211,7 @@ fn spoken_text(role: &str, origin: MessageOrigin, text: &str, at: &str) -> Vec<N
             call_id: None,
             content: text.to_owned(),
             at: at.to_owned(),
+            outcome: None,
         }];
     }
     text_event("harness", text, at)
@@ -338,5 +386,26 @@ mod tests {
 
         // Assert
         assert_eq!(found, (true, true, true, false));
+    }
+
+    #[test]
+    fn a_tool_result_failed_only_when_claude_code_marks_it_as_an_error() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "8", "content": "ran" },
+                { "type": "tool_result", "tool_use_id": "9", "content": "ran", "is_error": false },
+                { "type": "tool_result", "tool_use_id": "10", "content": "exit 1", "is_error": true }
+            ] }
+        });
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = events(&record).iter().map(|event| event.outcome).collect();
+
+        // Assert
+        let (succeeded, failed) = (Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed));
+        assert_eq!(outcomes, [succeeded, succeeded, failed]);
     }
 }

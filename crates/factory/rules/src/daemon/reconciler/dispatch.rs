@@ -3,17 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
+use crate::daemon::work_state::{Condition, issues_with_factory_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{
-    DispatchForecast, QueuedIssue, Stage, WaitReason, WaitingIssue, select_next_dispatch, waiting_issues,
-};
+use crate::daemon::{DispatchForecast, DispatchRules, QueuedIssue, Stage, WaitingIssue};
 use crate::fingerprint::Fingerprint;
-use crate::ports::RepoId;
+use crate::ports::{RepoId, StartChoice};
 
 use super::Reconciler;
 
 /// Reconciles red default branches and picked-up issues into agent launches and claims. An issue offered on a tracker
-/// that triages at pickup must have passed issue triage in this pass.
+/// that triages in the queue must have passed issue triage in this pass.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Dispatch;
 
@@ -34,8 +33,9 @@ impl Reconciler for Dispatch {
             .collect();
 
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
-            !project.tracker.triages_at_pickup()
+            !project.tracker.triages_queued_issues()
                 || issue.stage == Stage::Ready
+                || skips_triage(world, project, issue)
                 || world.passed_triage(&project.repo, &issue.issue_id)
         };
         for plan in forecast(world, triaged).dispatched {
@@ -44,7 +44,7 @@ impl Reconciler for Dispatch {
             let episode = world.claim_episode(&repo, &issue_id);
             let launch = match plan.entry.role {
                 Role::Spec => LaunchIntent::Spec(plan),
-                Role::Implementation | Role::Aeon | Role::Archon(_) => LaunchIntent::Implement(plan),
+                Role::Implementation | Role::Reviewer | Role::Aeon | Role::Archon(_) => LaunchIntent::Implement(plan),
             };
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
@@ -53,26 +53,64 @@ impl Reconciler for Dispatch {
     }
 }
 
-/// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
+/// Computes the queue forecast split into launches planned now and waiting issues with reasons. Offered issues
 /// that issue triage has yet to judge count as candidates.
 #[must_use]
 pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     forecast(world, |_, _| true)
 }
 
-/// Returns whether `issue` in `project` may take a slot: at the stage its tracker picks issues up at, not marked ready
-/// by an untrusted actor, and neither reverted, sent back by issue triage, nor claimed earlier in this pass.
+/// Returns whether `issue` in `project` may take a slot: nothing keeps it from queue, no earlier intent of this
+/// pass claimed it, and issue triage did not find it outside the triage stage in this pass.
 #[must_use]
-fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
-    project.tracker.pickup_stages().contains(&issue.stage)
-        && issue.untrusted_ready_marker(&project.maintainer).is_none()
-        && !world.is_issue_reverted(&project.repo, &issue.issue_id)
-        && !world.was_sent_back(&project.repo, &issue.issue_id)
-        && !project.left_judged_in_place(issue)
+pub(super) fn is_queue_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+    launch_hold(world, project, issue).is_none()
         && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+        && !world.has_left_triage_stage(&issue.repo, &issue.issue_id)
 }
 
-/// Computes the forecast over the pickup candidates that `admit` lets through.
+/// Returns why `issue` in `project` is not ready for the queue: marked ready by an untrusted actor, not at the stage its
+/// tracker picks issues up at, reverted in this pass, waiting for the operator to say whether to start it, or sent back
+/// by issue triage. An issue that the operator added waits first for the undo time, and one that they started without
+/// issue triage for nothing.
+pub(crate) fn launch_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
+    if let Some(until) = world.just_added(&project.repo, &issue.issue_id) {
+        return Some(Condition::JustAdded { until });
+    }
+    if skips_triage(world, project, issue) { None } else { unchosen_launch_hold(world, project, issue) }
+}
+
+/// Returns why `issue` in `project` is not ready for the queue, whatever the operator chose about it.
+pub(crate) fn unchosen_launch_hold(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    issue: &QueuedIssue,
+) -> Option<Condition> {
+    if project.unstaged.contains(&issue.issue_id) {
+        return Some(Condition::NotReady { stage: issue.stage });
+    }
+    if let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) {
+        return Some(Condition::UntrustedReady { actor: actor.to_owned() });
+    }
+    if !project.tracker.queue_stages().contains(&issue.stage) || world.is_issue_reverted(&project.repo, &issue.issue_id)
+    {
+        return Some(Condition::NotReady { stage: issue.stage });
+    }
+    if issue.stage == Stage::Triage
+        && let Some(thread) = world.open_issue_question(&project.repo, &issue.issue_id)
+    {
+        return Some(Condition::StartWithOperator { thread: thread.to_owned() });
+    }
+    let sent_back = world.was_sent_back(&project.repo, &issue.issue_id) || project.left_judged_in_place(issue);
+    sent_back.then_some(Condition::NotReady { stage: Stage::UnderSpecified })
+}
+
+/// Returns whether the operator started `issue` in `project` without issue triage, and no agent has begun it.
+fn skips_triage(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+    !issue.stage.is_claimed() && world.start_of(&project.repo, &issue.issue_id).is_some_and(StartChoice::skips_triage)
+}
+
+/// Computes the forecast over the queue candidates that `admit` lets through.
 fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -> bool) -> DispatchForecast {
     let green_repos: BTreeSet<RepoId> = world
         .snapshot
@@ -87,8 +125,14 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         .iter()
         .filter_map(|project| {
             let issues = project.issues.as_ref()?;
+            let underway = issues_with_factory_pull_request(world, project);
             let admit = &admit;
-            Some(issues.iter().filter(move |issue| is_pickup_candidate(world, project, issue) && admit(project, issue)))
+            Some(issues.iter().filter(move |issue| {
+                !underway.contains(&issue.issue_id)
+                    && !world.is_paused(&issue.repo, &issue.issue_id)
+                    && is_queue_candidate(world, project, issue)
+                    && admit(project, issue)
+            }))
         })
         .flatten()
         .cloned()
@@ -108,8 +152,8 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             fingerprints.insert((issue.repo.clone(), issue.issue_id.clone()), fingerprint);
             true
         }
-        Err(reason) => {
-            carried.push(WaitingIssue { issue: issue.clone(), reason });
+        Err(hold) => {
+            carried.push(WaitingIssue { issue: issue.clone(), conditions: vec![hold] });
             false
         }
     });
@@ -119,17 +163,32 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             .cloned()
             .unwrap_or_else(|| Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title))
     };
-    let hour = world.snapshot.current_hour;
+    // Launch nothing where the open pull requests are unread, since one may already carry an issue's work. Such an issue
+    // still waits for whatever else holds it.
+    let (mut queued, unread): (Vec<QueuedIssue>, Vec<QueuedIssue>) = queued
+        .into_iter()
+        .partition(|issue| world.project(&issue.repo).is_some_and(|project| project.open_prs.as_ref().is_some()));
+    let starts = queued.iter().filter_map(|issue| {
+        let start = world.start_of(&issue.repo, &issue.issue_id)?;
+        Some(((issue.repo.clone(), issue.issue_id.clone()), start))
+    });
+    let starts: BTreeMap<_, _> = starts.collect();
+    let rules = DispatchRules {
+        config: world.config,
+        green_repos: &green_repos,
+        spec_repos: &spec_repos,
+        current_hour: world.snapshot.current_hour,
+        starts: &starts,
+    };
     let mut slots = Slots::from_world(world);
     let mut dispatched = Vec::new();
-    while let Some(plan) =
-        select_next_dispatch(world.config, &slots, &green_repos, &spec_repos, &queued, hour, fingerprint)
-    {
+    while let Some(plan) = rules.select_next(&slots, &queued, fingerprint) {
         slots.occupy(&plan.entry, &plan.issue.repo);
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
-    let mut waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
+    queued.extend(unread);
+    let mut waiting = rules.waiting_issues(&slots, &queued);
     waiting.extend(carried);
     DispatchForecast { dispatched, waiting }
 }
@@ -139,8 +198,9 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
 ///
 /// # Errors
 ///
-/// Returns why the issue waits: a live agent already carries its fingerprint, or its worktree carries other work's.
-fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, WaitReason> {
+/// Returns why the issue waits: a live or errored agent already carries its fingerprint, an open stall holds it, or its
+/// worktree carries other work's.
+fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, Condition> {
     let branch = issue.branch();
     let worktree = world
         .active_checkouts(&issue.repo)
@@ -150,12 +210,11 @@ fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fi
     let carried = worktree.and_then(|checkout| checkout.fingerprint.as_ref());
     let fingerprint = match (world.issue_fingerprint(&issue.repo, &issue.issue_id), worktree, carried) {
         (Some(stored), Some(worktree), Some(carried)) if carried != stored => {
-            return Err(WaitReason::WorktreeCarriesOther { path: worktree.path.clone(), fingerprint: carried.clone() });
+            return Err(Condition::WorktreeCarriesOther { path: worktree.path.clone(), fingerprint: carried.clone() });
         }
         (Some(stored), _, _) => stored.clone(),
         (None, _, Some(carried)) => carried.clone(),
         (None, _, None) => Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title),
     };
-    let live = world.live_agents_with(&fingerprint).next().map(|terminal| terminal.address.clone());
-    live.map_or(Ok(fingerprint), |terminal| Err(WaitReason::FingerprintLive { terminal }))
+    Condition::fingerprint_held(world, &fingerprint, world.live_agents_with(&fingerprint)).map_or(Ok(fingerprint), Err)
 }

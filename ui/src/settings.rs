@@ -1,13 +1,15 @@
 //! Live settings and the resolved layout look, including persisted app zoom.
 //!
 //! A theme is a palette plus optional color overrides: a built-in preset
-//! (graphite, ink, moss, paper) or `themes/<name>.json`. Chrome colors are
+//! (graphite, ink, moss, paper) or `themes/<name>.json`. A window with no
+//! chosen theme shows `egregore-light` or `egregore-dark`. Chrome colors are
 //! derived from the palette (dark or light by its background), so every
 //! theme is consistent and overrides only need what they change.
 
 use crate::vt::Rgb;
 use gpui::{Hsla, Pixels, Rgba, px};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -80,8 +82,8 @@ const PAPER: Palette = Palette {
 pub const PRESETS: &[&str] = &["graphite", "ink", "moss", "paper"];
 
 /// The theme a layout without one shows, by appearance.
-pub const DEFAULT_DARK: &str = "graphite";
-pub const DEFAULT_LIGHT: &str = "paper";
+pub const DEFAULT_DARK: &str = "egregore-dark";
+pub const DEFAULT_LIGHT: &str = "egregore-light";
 
 fn preset(name: &str) -> Option<&'static Palette> {
     match name {
@@ -96,6 +98,8 @@ fn preset(name: &str) -> Option<&'static Palette> {
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    (DEFAULT_DARK, include_str!("../defaults/themes/egregore-dark.json")),
+    (DEFAULT_LIGHT, include_str!("../defaults/themes/egregore-light.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
 
@@ -181,16 +185,35 @@ fn install_theme(path: &std::path::Path, name: &str, text: &str) {
     }
 }
 
-/// A theme by name: a preset, or `themes/<name>.json`.
+/// A theme by name: a preset, or `themes/<name>.json`. A shipped theme whose file is missing is read from the binary.
 fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
     if let Some(p) = preset(name) {
         return Ok((p.clone(), BTreeMap::new()));
     }
-    let path = theme_path(name);
-    let text = std::fs::read_to_string(&path).map_err(|_| {
-        format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", "))
-    })?;
-    parse_theme_file(name, &text)
+    match std::fs::read_to_string(theme_path(name)) {
+        Ok(text) => parse_theme_file(name, &text),
+        Err(e) => match shipped_theme(name).filter(|_| e.kind() == std::io::ErrorKind::NotFound) {
+            Some(text) => parse_theme_file(name, text),
+            None => {
+                Err(format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))
+            }
+        },
+    }
+}
+
+fn shipped_theme(name: &str) -> Option<&'static str> {
+    THEMES.iter().find(|(shipped, _)| *shipped == name).map(|(_, text)| *text)
+}
+
+/// The shipped theme `name` as the binary holds it, for when the theme to show cannot be read.
+fn built_in_theme(name: &str) -> (Palette, BTreeMap<String, String>) {
+    shipped_theme(name)
+        .ok_or_else(|| format!("{name:?} is not a shipped theme"))
+        .and_then(|text| parse_theme_file(name, text))
+        .unwrap_or_else(|e| {
+            tracing::error!("{e}");
+            (GRAPHITE.clone(), BTreeMap::new())
+        })
 }
 
 fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
@@ -276,20 +299,20 @@ fn is_light(c: u32) -> bool {
     0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) > 0.5
 }
 
-/// Every theme that can be shown, presets first, each with its colors
-/// (the settings screen draws them as swatches).
+/// Every theme that can be shown, the two defaults and then the presets first,
+/// each with its colors (the settings screen draws them as swatches).
 pub fn themes() -> Vec<(String, Theme)> {
+    let first = || [DEFAULT_LIGHT, DEFAULT_DARK].into_iter().chain(PRESETS.iter().copied());
     let mut files: Vec<String> = std::fs::read_dir(crate::mods::app_dir().join("themes"))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
-        .filter(|n| !PRESETS.contains(&n.as_str()))
+        .filter(|n| first().all(|listed| listed != n))
         .collect();
     files.sort();
-    PRESETS
-        .iter()
-        .map(|n| n.to_string())
+    first()
+        .map(str::to_owned)
         .chain(files)
         .filter_map(|n| palette(&n).ok().map(|(p, o)| (n, resolve(&p, &o))))
         .collect()
@@ -378,7 +401,32 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    fill_signal_colors(&mut t);
     t
+}
+
+/// Adds each red, yellow, and blue that a theme leaves out, from its status and terminal colors.
+fn fill_signal_colors(t: &mut Theme) {
+    for (name, from) in [
+        ("red", "blocked"),
+        ("red_text", "blocked"),
+        ("yellow", "ansi3"),
+        ("yellow_text", "ansi3"),
+        ("blue", "ansi4"),
+        ("blue_text", "ansi4"),
+    ] {
+        if let Some(color) = t.get(from).cloned() {
+            t.entry(name.to_owned()).or_insert(color);
+        }
+    }
+    if let Some(red) = t.get("red").map(|red| rgb(red)) {
+        let on_red = ["#ffffff", "#1a1a18"]
+            .into_iter()
+            .max_by(|a, b| ::terminal::contrast(rgb(a), red).total_cmp(&::terminal::contrast(rgb(b), red)));
+        if let Some(on_red) = on_red {
+            t.entry("red_foreground".to_owned()).or_insert_with(|| on_red.to_owned());
+        }
+    }
 }
 
 /// settings.json: preferences used where a layout leaves its look unset.
@@ -580,15 +628,15 @@ impl Default for Settings {
         Settings {
             font_family: DEFAULT_FONT.into(),
             font_size: 14.0,
-            font_weight: 500,
-            font_weight_bold: 700,
+            font_weight: 400,
+            font_weight_bold: 600,
             font_ligatures: false,
             terminal_rtl: false,
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
-            ui_font_family: "Geist".into(),
-            ui_font_size: 13.0,
+            ui_font_family: DEFAULT_UI_FONT.into(),
+            ui_font_size: 15.0,
             zoom: 1.0,
             theme: DEFAULT_DARK.into(),
             theme_light: DEFAULT_LIGHT.into(),
@@ -718,8 +766,10 @@ pub fn path() -> std::path::PathBuf {
 }
 
 thread_local! {
-    static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
-        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+    static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> = RefCell::new({
+        let (palette, colors) = built_in_theme(DEFAULT_DARK);
+        (Rc::new(Settings::default()), Rc::new(resolve(&palette, &colors)))
+    });
 }
 
 const ZOOM_MIN: f32 = 0.5;
@@ -909,7 +959,9 @@ pub fn set(s: Settings) -> bool {
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let fallback = if s.dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
+        // `Settings::problems` reports why the chosen theme cannot be read.
+        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| built_in_theme(fallback));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
@@ -1043,14 +1095,39 @@ pub fn terminal_font() -> String {
 }
 
 /// Fonts egregore ships, so the defaults look the same everywhere.
-pub const BUNDLED_FONTS: &[&[u8]] = &[
+const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
     include_bytes!("../assets/fonts/Geist.ttf"),
+    include_bytes!("../assets/fonts/Jost-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,
 ];
+
+/// The interface and terminal fonts at weights 500, 600, and 700, from `scripts/weight-instances.py`.
+///
+/// The Linux text system draws a variable font at its default weight only. Remove these files when
+/// `gpui-pre-wgpu` sets the `wght` axis.
+#[cfg(target_os = "linux")]
+const WEIGHT_INSTANCES: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Jost-Medium.ttf"),
+    include_bytes!("../assets/fonts/Jost-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Jost-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-Medium.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-Bold.ttf"),
+];
+#[cfg(not(target_os = "linux"))]
+const WEIGHT_INSTANCES: &[&[u8]] = &[];
+
+/// Returns the fonts to load at start, before any that a person adds.
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    BUNDLED_FONTS.iter().chain(WEIGHT_INSTANCES).map(|font| Cow::Borrowed(*font)).collect()
+}
 
 /// The symbols font itself: terminals read icons' glyphs from it directly.
 pub const SYMBOLS_FONT_FILE: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFont-Regular.ttf");
@@ -1061,8 +1138,14 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 /// Terminals' font unless a layout or settings.json picks another.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
 
+/// The panels' font unless a layout or settings.json picks another.
+pub const DEFAULT_UI_FONT: &str = "Jost";
+
 #[cfg(test)]
 mod property_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod weight_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1084,6 +1167,7 @@ mod tests {
             ("apple.json", THEME),
             ("broken.json", "{"),
             ("graphite.json", THEME),
+            ("egregore-dark.json", THEME),
             ("notes.txt", THEME),
         ] {
             std::fs::write(home.join("themes").join(file), text).unwrap();
@@ -1094,7 +1178,10 @@ mod tests {
 
         // Assert
         let names: Vec<&str> = themes.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, [super::PRESETS, &["apple", "zebra"]].concat());
+        let defaults = [super::DEFAULT_LIGHT, super::DEFAULT_DARK];
+        assert_eq!(names, [&defaults, super::PRESETS, &["apple", "zebra"]].concat());
+        assert_eq!(themes[0].1["background"], "#f5f2e8", "a default theme loads without a file in themes/");
+        assert_eq!(themes[1].1["background"], "#fdf6e3", "the home's file replaces the default theme of its name");
         assert_eq!(themes.last().unwrap().1["background"], "#fdf6e3");
         assert!(super::theme_exists("apple") && !super::theme_exists("broken") && !super::theme_exists("missing"));
         assert!(super::theme_is_light("apple") && super::theme_is_light("paper"));
@@ -1410,6 +1497,78 @@ mod tests {
     }
 
     #[test]
+    fn without_a_chosen_theme_the_window_shows_the_default_theme_of_its_appearance() {
+        // Setup
+        let shown = |appearance, system_dark| {
+            let person = Person { appearance, ..Person::default() };
+            Settings::compose(&person, &crate::layout::Look::default(), system_dark).theme
+        };
+
+        for (appearance, system_dark, theme) in [
+            (Appearance::System, false, super::DEFAULT_LIGHT),
+            (Appearance::System, true, super::DEFAULT_DARK),
+            (Appearance::Light, true, super::DEFAULT_LIGHT),
+            (Appearance::Dark, false, super::DEFAULT_DARK),
+        ] {
+            // Execute / Assert
+            assert_eq!(shown(appearance, system_dark), theme);
+        }
+    }
+
+    #[test]
+    fn a_theme_chosen_in_settings_is_shown_under_both_appearances() {
+        use crate::layout::ThemeChoice;
+        // Setup
+        let shown = |theme: &ThemeChoice, system_dark| {
+            let person = Person { theme: Some(theme.clone()), ..Person::default() };
+            Settings::compose(&person, &crate::layout::Look::default(), system_dark).theme
+        };
+        let one = ThemeChoice::One("moss".into());
+        let pair = ThemeChoice::Pair { light: "paper".into(), dark: "ink".into() };
+
+        // Execute
+        let themes = [shown(&one, false), shown(&one, true), shown(&pair, false), shown(&pair, true)];
+
+        // Assert
+        assert_eq!(themes, ["moss", "moss", "paper", "ink"]);
+    }
+
+    #[test]
+    fn text_of_the_default_themes_has_a_contrast_of_4_5_to_1_on_every_ground_it_is_drawn_on() {
+        const TEXT: &[&str] =
+            &["foreground", "muted", "dim", "blocked", "done", "red_text", "yellow_text", "blue_text"];
+        const GROUNDS: &[&str] = &["background", "chrome", "raised", "popover", "hover", "selected"];
+        const OWN_GROUNDS: &[(&str, &str)] = &[
+            ("accent_foreground", "accent"),
+            ("solid_foreground", "solid"),
+            ("red_foreground", "red"),
+            ("foreground", "selection"),
+            ("terminal_foreground", "background"),
+        ];
+
+        // The dark theme's ANSI black is a ground for programs, not a text color.
+        for (name, first_ansi_text) in [(super::DEFAULT_LIGHT, 0), (super::DEFAULT_DARK, 1)] {
+            // Setup
+            let (palette, colors) = super::parse_theme_file(name, super::shipped_theme(name).unwrap()).unwrap();
+            let ansi: Vec<String> = (first_ansi_text..16).map(|index| format!("ansi{index}")).collect();
+            let pairs = TEXT
+                .iter()
+                .flat_map(|text| GROUNDS.iter().map(move |ground| (*text, *ground)))
+                .chain(OWN_GROUNDS.iter().copied())
+                .chain(ansi.iter().map(|text| (text.as_str(), "background")));
+
+            // Execute
+            let theme = super::resolve(&palette, &colors);
+
+            for (text, ground) in pairs {
+                // Assert
+                let ratio = ::terminal::contrast(super::rgb(&theme[text]), super::rgb(&theme[ground]));
+                assert!(ratio >= 4.5, "{name}: {text} on {ground} is {ratio:.2} to 1");
+            }
+        }
+    }
+
+    #[test]
     fn option_as_alt_defaults_to_auto_and_round_trips() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(default.option_as_alt, OptionAsAlt::Auto);
@@ -1429,9 +1588,9 @@ mod tests {
     }
 
     #[test]
-    fn font_weight_defaults_to_medium_and_validates_the_range() {
+    fn font_weight_defaults_to_regular_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 500);
+        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 400);
         assert!(serde_json::to_value(&default).unwrap().get("font_weight").is_none());
         for weight in [100, 300, 400, 900, 50, 950] {
             let person: Person = serde_json::from_value(serde_json::json!({"font_weight": weight})).unwrap();
@@ -1445,9 +1604,9 @@ mod tests {
     }
 
     #[test]
-    fn bold_weight_defaults_to_bold_and_validates_the_range() {
+    fn bold_weight_defaults_to_semibold_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold, 700);
+        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold, 600);
         assert!(serde_json::to_value(&default).unwrap().get("font_weight_bold").is_none());
         for weight in [100, 600, 900, 50, 950] {
             let person: Person = serde_json::from_value(serde_json::json!({"font_weight_bold": weight})).unwrap();

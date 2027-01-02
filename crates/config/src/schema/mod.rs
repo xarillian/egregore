@@ -1,14 +1,18 @@
-//! The JSON schemas of the machine config and the project manifest, generated from the types that parse them, and the
+//! The JSON schemas of the machine config, the project manifest, and an archon's own file, generated from the types that parse them, and the
 //! lookups and reference text that `egregore config explain` and the documentation read from them.
 
 mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Field, Setting, Source, effective, fields, pools};
+pub use effective::{
+    ArchonPool, Field, Setting, Source, archon_fields, archon_pool, checkout_fields, effective, fields, layered_fields,
+    pools,
+};
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -17,6 +21,7 @@ use crate::config::manifest_schema;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
+use crate::persistent::ArchonFields;
 
 /// Returns the JSON schema of `file`, with every subschema inlined so each key's description sits under the key.
 #[must_use]
@@ -26,6 +31,7 @@ pub fn schema(file: ConfigFile) -> Value {
     let schema = match file {
         ConfigFile::Machine => generator.root_schema_for::<DaemonConfig>(),
         ConfigFile::Manifest => manifest_schema(&mut generator),
+        ConfigFile::Archon => generator.root_schema_for::<ArchonFields>(),
     };
     schema.to_value()
 }
@@ -46,13 +52,49 @@ pub struct KeyDoc {
     pub nullable: bool,
 }
 
-/// Returns every key of `file` in schema order, tables before the keys under them.
+impl KeyDoc {
+    /// Returns whether no key of `docs` sits under this one, so a file gives it a value rather than a table of keys.
+    #[must_use]
+    pub fn is_leaf<'a>(&self, docs: impl IntoIterator<Item = &'a Self>) -> bool {
+        let table = format!("{}.", self.key);
+        let list = format!("{}[].", self.key);
+        !docs.into_iter().any(|other| other.key.starts_with(&table) || other.key.starts_with(&list))
+    }
+}
+
+/// Returns every key of `file` in schema order, tables before the keys under them. The first call generates the schema.
 #[must_use]
-pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
-    let root = schema(file);
+pub fn keys(file: ConfigFile) -> &'static [KeyDoc] {
+    static MACHINE: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Machine));
+    static MANIFEST: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Manifest));
+    static ARCHON: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Archon));
+    match file {
+        ConfigFile::Machine => &MACHINE,
+        ConfigFile::Manifest => &MANIFEST,
+        ConfigFile::Archon => &ARCHON,
+    }
+}
+
+/// Returns the [`keys`] of `file` that hold a value rather than a table of keys.
+pub(crate) fn leaves(file: ConfigFile) -> &'static [&'static KeyDoc] {
+    static MACHINE: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Machine)));
+    static MANIFEST: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Manifest)));
+    static ARCHON: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Archon)));
+    match file {
+        ConfigFile::Machine => &MACHINE,
+        ConfigFile::Manifest => &MANIFEST,
+        ConfigFile::Archon => &ARCHON,
+    }
+}
+
+fn walked(file: ConfigFile) -> Vec<KeyDoc> {
     let mut found = Vec::new();
-    walk(&root, "", &mut found);
+    walk(&schema(file), "", &mut found);
     found
+}
+
+fn without_tables(docs: &[KeyDoc]) -> Vec<&KeyDoc> {
+    docs.iter().filter(|doc| doc.is_leaf(docs)).collect()
 }
 
 /// Returns the key of `file` that `dotted` names, such as `aeon.watch_minutes` or `projects."acme/app".path`,
@@ -63,23 +105,29 @@ pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
 pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
     let wanted = segments(dotted);
     keys(file)
-        .into_iter()
+        .iter()
         .filter(|doc| {
             let listed = segments(&doc.key);
             listed.len() >= wanted.len() && listed.iter().zip(&wanted).all(|(listed, wanted)| matches(listed, wanted))
         })
+        .cloned()
         .collect()
 }
 
-fn matches(listed: &str, wanted: &str) -> bool {
-    let without_list = |segment: &str| segment.strip_suffix("[]").unwrap_or(segment).to_owned();
-    listed == NAME || without_list(listed) == without_list(wanted)
+/// Matches one segment of a dotted key. A `pattern` of `<name>` matches any `segment`.
+fn matches(pattern: &str, segment: &str) -> bool {
+    let without_list = |part: &str| part.strip_suffix("[]").unwrap_or(part).to_owned();
+    pattern == NAME || without_list(pattern) == without_list(segment)
 }
 
-/// Returns the keys of `file` whose schema carries no description.
+/// Returns whether `concrete`, a setting's key such as `projects."acme/app".path`, is one that `wanted` names, as
+/// [`explain`] reads it.
 #[must_use]
-pub fn undocumented_keys(file: ConfigFile) -> Vec<String> {
-    keys(file).into_iter().filter(|doc| doc.description.is_none()).map(|doc| doc.key).collect()
+pub fn names(wanted: &str, concrete: &str) -> bool {
+    let (wanted, concrete) = (segments(wanted), segments(concrete));
+    let unlisted = |segment: &str| segment.split('[').next().unwrap_or(segment).to_owned();
+    concrete.len() >= wanted.len()
+        && concrete.iter().zip(&wanted).all(|(concrete, wanted)| matches(&unlisted(wanted), &unlisted(concrete)))
 }
 
 /// Returns the reference table of `file`'s keys, as the generated section of its documentation note holds it.
@@ -87,8 +135,8 @@ pub fn undocumented_keys(file: ConfigFile) -> Vec<String> {
 pub fn reference(file: ConfigFile) -> String {
     let mut table = String::from("| Key | Type | Default | Description |\n|---|---|---|---|\n");
     for doc in keys(file) {
-        let default = doc.default.map_or_else(String::new, |default| format!("`{default}`"));
-        let mut description = doc.description.unwrap_or_default().replace('\n', " ");
+        let default = doc.default.as_ref().map_or_else(String::new, |default| format!("`{default}`"));
+        let mut description = doc.description.as_deref().unwrap_or_default().replace('\n', " ");
         if !doc.allowed.is_empty() {
             let allowed: Vec<String> = doc.allowed.iter().map(|(value, _)| format!("`{value}`")).collect();
             description.push_str(&format!(" Allowed: {}.", allowed.join(", ")));
@@ -104,12 +152,13 @@ pub fn url(file: ConfigFile) -> String {
     format!("https://raw.githubusercontent.com/xarillian/egregore/main/schemas/{}.schema.json", file_stem(file))
 }
 
-/// Returns the name `file`'s schema and reference go by: `machine` or `manifest`.
+/// Returns the name `file`'s schema and reference go by: `machine`, `manifest`, or `archon`.
 #[must_use]
 pub const fn file_stem(file: ConfigFile) -> &'static str {
     match file {
         ConfigFile::Machine => "machine",
         ConfigFile::Manifest => "manifest",
+        ConfigFile::Archon => "archon",
     }
 }
 
@@ -120,27 +169,28 @@ pub struct GeneratedFile {
     pub content: String,
 }
 
-/// Returns the committed schema and the documentation note of each config file in the checkout at `root`. A note keeps
-/// its text outside the generated reference.
+/// Returns the committed schema of each config file in the checkout at `root`, and the documentation notes with a
+/// generated reference. A note keeps its text outside the reference. The keys of an archon's own file are in the
+/// machine config's reference, under `archons.<name>`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if a schema does not serialize, or if a note cannot be read or lacks a reference marker.
 pub fn generated_files(root: &Path) -> Result<Vec<GeneratedFile>> {
-    let mut files = Vec::new();
-    for file in [ConfigFile::Machine, ConfigFile::Manifest] {
-        let schema = root.join("schemas").join(format!("{}.schema.json", file_stem(file)));
-        files.push(GeneratedFile { path: schema, content: pretty(file)? });
-        files.push(generated_note(root, file)?);
-    }
-    Ok(files)
+    let schema = |file| -> Result<GeneratedFile> {
+        let path = root.join("schemas").join(format!("{}.schema.json", file_stem(file)));
+        Ok(GeneratedFile { path, content: pretty(file)? })
+    };
+    Ok(vec![
+        schema(ConfigFile::Machine)?,
+        generated_note(root, ConfigFile::Machine, "Machine config.md")?,
+        schema(ConfigFile::Manifest)?,
+        generated_note(root, ConfigFile::Manifest, "Project manifest.md")?,
+        schema(ConfigFile::Archon)?,
+    ])
 }
 
-fn generated_note(root: &Path, file: ConfigFile) -> Result<GeneratedFile> {
-    let name = match file {
-        ConfigFile::Machine => "Machine config.md",
-        ConfigFile::Manifest => "Project manifest.md",
-    };
+fn generated_note(root: &Path, file: ConfigFile, name: &str) -> Result<GeneratedFile> {
     let path = root.join("docs/wiki/Configuration").join(name);
     let note =
         fs::read_to_string(&path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))?;
@@ -322,6 +372,7 @@ fn title(file: ConfigFile) -> &'static str {
     match file {
         ConfigFile::Machine => "egregore machine config",
         ConfigFile::Manifest => "egregore project manifest",
+        ConfigFile::Archon => "egregore archon",
     }
 }
 

@@ -87,7 +87,7 @@ impl<W: Write> StructuredLogWriter<W> {
 impl<W: Write> StructuredLog for StructuredLogWriter<W> {
     fn emit(&self, record: &LogRecord) -> Result<()> {
         let stamp = if record.timestamp.is_empty() { self.stamp(Timestamp::now()) } else { record.timestamp.clone() };
-        // A pass boundary is live status for the interface, so only the hub carries it.
+        // A pass boundary is live status for the window, so only the hub carries it.
         if record.block == LogBlock::None {
             self.write_to_console(&stamp, record)?;
             self.append_to_file(&format!("{stamp} {}\n", record.sentences.join(" ")))?;

@@ -9,9 +9,14 @@ import {
   checkKitchenSinkCoverage,
   checkKitchenSinkCoverageSource,
   loadRepoApi,
+  type ModApi,
 } from "./api-lock";
+import { apiVersion, checkApiVersion, describeBreak } from "./api-version";
 
-const { releasedKit, releasedHerdr, currentKit, currentHerdr } = loadRepoApi();
+const repo = loadRepoApi();
+const { kit: releasedKit, herdr: releasedHerdr } = repo.released;
+const { kit: currentKit, herdr: currentHerdr, egregore: currentEgregore } = repo.current;
+const currentHost = { herdr: currentHerdr, egregore: currentEgregore };
 
 /**
  * Explicit allowlist for symbols intentionally not exercised in the headless
@@ -55,20 +60,52 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
 ]);
 
 describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
-  test("current api/ is backwards compatible with api/released/", () => {
-    const report = checkApiCompatibility(releasedKit, releasedHerdr, currentKit, currentHerdr);
-    if (!report.ok) {
-      const details = report.failures
-        .map((f) => `  - ${f.target}: ${f.message}`)
-        .join("\n");
-      throw new Error(
-        `BREAKING mod API change(s) detected against api/released/:\n${details}\n\n` +
-          `This breaks users' mods. Keep the old declaration/signature working for backwards\n` +
-          `compatibility, or accept the break with:\n` +
-          `  cargo xtask ui api --bless\n`,
-      );
+  test("current api/ breaks nothing in api/released/ without the next version", () => {
+    const report = checkApiVersion(repo.released, repo.current);
+    if (!report.ok) throw new Error(describeBreak(report));
+  });
+
+  // --- Versions ---
+
+  const withVersion = (api: ModApi, version: number): ModApi => ({
+    ...api,
+    egregore: api.egregore.replace(/apiVersion\(\): \d+/, `apiVersion(): ${version}`),
+  });
+  // Small declarations: the type check of the real ones takes almost 4 GB of memory.
+  const small: ModApi = {
+    kit: 'declare module "gpui-kit" { export class Context { notify(target?: string): void; } }',
+    herdr: "export function spaces(): string[];",
+    egregore: "export function apiVersion(): 1;\nexport function daemon(): string;",
+  };
+  const breaks: [string, Partial<ModApi>][] = [
+    ["a function removed from egregore", { egregore: "export function apiVersion(): 1;" }],
+    ["a function removed from herdr", { herdr: "" }],
+    ["a changed gpui-kit method", { kit: small.kit.replace("target?", "target") }],
+  ];
+  for (const [label, change] of breaks) {
+    test(`${label} needs the next version`, () => {
+      const broken = { ...small, ...change };
+      expect(checkApiVersion(small, broken).ok).toBe(false);
+      expect(checkApiVersion(small, withVersion(broken, 2)).ok).toBe(true);
+    });
+  }
+
+  test("a version that does not follow the released one fails and names both", () => {
+    for (const version of [2, 5]) {
+      const report = checkApiVersion(withVersion(small, 3), withVersion(small, version));
+      expect(report.ok).toBe(false);
+      expect(report.failures[0].message).toContain("the released version is 3");
+      expect(report.failures[0].message).toContain(`not ${version}`);
     }
-    expect(report.ok).toBe(true);
+  });
+
+  test("an added function needs no new version", () => {
+    const added = { ...small, egregore: `${small.egregore}\nexport function added(): string;` };
+    expect(checkApiVersion(small, added).failures).toEqual([]);
+  });
+
+  test("declarations without a version are refused", () => {
+    expect(() => apiVersion("export function daemon(): void;")).toThrow("apiVersion");
   });
 
   // --- Breaking changes (method bivariance, narrowing, removals) ---
@@ -585,7 +622,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
   test("kitchen-sink fixture type-checks and covers the entire API baseline", () => {
     const report = checkKitchenSinkCoverage(
       currentKit,
-      currentHerdr,
+      currentHost,
       fixturePath,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -621,7 +658,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
     const report = checkKitchenSinkCoverageSource(
       currentKit,
-      currentHerdr,
+      currentHost,
       mutated,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -646,13 +683,15 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
         "    abstract render(cx: Context): Element | Entity | string;",
         "    abstract render(cx: Context): Element | Entity | string;\n    experimental(): void;",
       )}\ndeclare module "newmodule" {\n  export default function ping(): void;\n}\n`;
+    const extraEgregore = `${currentEgregore}\nexport function experimentalRead(): boolean;\n`;
     const report = checkKitchenSinkCoverageSource(
       extraKit,
-      extraHerdr,
+      { herdr: extraHerdr, egregore: extraEgregore },
       source,
       KITCHEN_SINK_ALLOWLIST,
     );
     expect(report.uncovered).toContain("herdr::experimentalPing");
+    expect(report.uncovered).toContain("egregore::experimentalRead");
     expect(report.uncovered).toContain("gpui-kit::NativeElement.experimental_slot");
     expect(report.uncovered).toContain("gpui-base::ExperimentalState.ping");
     expect(report.uncovered).toContain("gpui-base::AliasState.pong");

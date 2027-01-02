@@ -1,6 +1,6 @@
 //! Linear GraphQL adapter implementing [`egregore_factory_rules::ports::IssueTracker`].
 
-mod pickup;
+mod queue;
 mod relations;
 mod tracker;
 mod types;
@@ -21,8 +21,8 @@ use egregore_factory_rules::config::{LinearStates, TrackerConfig};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::{LabelNames, LabelSpec};
-use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::IssueId;
+use egregore_factory_rules::queue::QueueFilter;
 
 use crate::http::TransportResult as _;
 
@@ -77,7 +77,7 @@ pub struct LinearAdapter {
     graphql_url: String,
     team_key: Option<String>,
     project: Option<String>,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: Option<String>,
     states: LinearStates,
     labels: LabelNames,
@@ -93,7 +93,7 @@ impl fmt::Debug for LinearAdapter {
             .field("graphql_url", &self.graphql_url)
             .field("team_key", &self.team_key)
             .field("project", &self.project)
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .field("states", &self.states)
             .field("oauth_cache_path", &self.oauth_cache_path)
@@ -126,7 +126,7 @@ impl LinearAdapter {
             graphql_url: graphql_url.into(),
             team_key: None,
             project: None,
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             maintainer: None,
             states,
             labels: LabelNames::default(),
@@ -144,12 +144,12 @@ impl LinearAdapter {
         self
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, and files new issues into its project, so the daemon picks
+    /// Lists unclaimed issues only when they pass `queue`, and files new issues into its project, so the daemon picks
     /// up from the project it files into.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter) -> Self {
-        self.project = pickup.project().map(str::to_owned);
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter) -> Self {
+        self.project = queue.project().map(str::to_owned);
+        self.queue = queue;
         self
     }
 
@@ -167,7 +167,7 @@ impl LinearAdapter {
         self
     }
 
-    /// Sets the Linear project, by name, that created issues join. Listing follows the pickup filter's project.
+    /// Sets the Linear project, by name, that created issues join. Listing follows the queue filter's project.
     #[must_use]
     pub fn with_project(mut self, project: Option<String>) -> Self {
         self.project = project;
@@ -187,6 +187,18 @@ impl LinearAdapter {
             (None, _) => Err(Error::Tracker(format!("Linear project `{name}` was not found"))),
             (Some(_), Some(_)) => Err(Error::Tracker(format!("Linear has more than one project named `{name}`"))),
         }
+    }
+
+    /// Looks up the team with key `team_key`, with its workflow states.
+    fn team(&self, team_key: &str) -> Result<RawTeam> {
+        let query = r"
+            query($key: String!) {
+              teams(filter: {key: {eq: $key}}) { nodes { id key states { nodes { id name type } } } }
+            }
+        ";
+        let data: TeamLookupData = self.graphql(query, &serde_json::json!({ "key": team_key }))?;
+        let team = data.teams.nodes.into_iter().next();
+        team.ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))
     }
 
     fn require_identifier(id: &IssueId) -> Result<&str> {
@@ -280,7 +292,7 @@ impl LinearAdapter {
                 state { name }
                 assignee { id }
                 labels { nodes { name } }
-                comments { nodes { body createdAt user { name app } } }
+                comments { nodes { body createdAt user { name app isMe } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
                 team { id key states { nodes { id name type } } }
               }
@@ -338,8 +350,8 @@ impl LinearAdapter {
         })
     }
 
-    /// Returns the id of `name` on the issue's team or the workspace, if one exists.
-    fn find_team_label_id(&self, raw: &RawLinearIssue, name: &str) -> Result<Option<String>> {
+    /// Returns the id of `name` on `team` or the workspace, if one exists.
+    fn find_team_label_id(&self, team: &RawTeam, name: &str) -> Result<Option<String>> {
         let query = r"
             query($name: String!) {
               issueLabels(filter: {name: {eq: $name}}) { nodes { id team { id } } }
@@ -351,23 +363,23 @@ impl LinearAdapter {
             .nodes
             .into_iter()
             .find(|label| match &label.team {
-                Some(team) => team.id == raw.team.id,
+                Some(owner) => owner.id == team.id,
                 None => true,
             })
             .map(|label| label.id))
     }
 
-    /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
+    /// Returns the id of `spec`'s label on `team` or the workspace, creating it on the team when neither has it.
     ///
     /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
-    fn team_label_id(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
-        match self.find_team_label_id(raw, &spec.name)? {
+    fn team_label_id(&self, team: &RawTeam, spec: &LabelSpec) -> Result<String> {
+        match self.find_team_label_id(team, &spec.name)? {
             Some(id) => Ok(id),
-            None => self.create_team_label(raw, spec),
+            None => self.create_team_label(team, spec),
         }
     }
 
-    fn create_team_label(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
+    fn create_team_label(&self, team: &RawTeam, spec: &LabelSpec) -> Result<String> {
         let mutation = r"
             mutation($input: IssueLabelCreateInput!) {
               issueLabelCreate(input: $input) { success issueLabel { id } }
@@ -377,13 +389,13 @@ impl LinearAdapter {
             "name": spec.name,
             "color": format!("#{}", spec.color),
             "description": spec.description,
-            "teamId": raw.team.id,
+            "teamId": team.id,
         });
         let data: IssueLabelCreateData = self.graphql(mutation, &serde_json::json!({ "input": input }))?;
         match data.issue_label_create {
             LabelCreatePayload { success: true, issue_label: Some(label) } => Ok(label.id),
             LabelCreatePayload { .. } => {
-                Err(Error::Tracker(format!("Linear refused creating label `{}` on team {}", spec.name, raw.team.key)))
+                Err(Error::Tracker(format!("Linear refused creating label `{}` on team {}", spec.name, team.key)))
             }
         }
     }
@@ -403,7 +415,7 @@ impl LinearAdapter {
 
     /// Returns the viewer that a passing triage assigns, or none when the filter or an existing assignee says to leave it.
     fn assignee_on_ready(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
-        if self.pickup.assigns_viewer_on_ready() && raw.assignee.is_none() {
+        if self.queue.assigns_viewer_on_ready() && raw.assignee.is_none() {
             return self.viewer_id().map(Some);
         }
         Ok(None)
@@ -423,14 +435,18 @@ impl LinearAdapter {
     }
 
     /// Builds the `IssueFilter` for the team's staged issues: every claimed one, and the unclaimed ones that pass the
-    /// pickup filter.
+    /// queue filter.
     fn open_issues_filter(&self, team_key: &str) -> Result<serde_json::Value> {
-        let states = pickup::ListedStates {
+        let states = queue::ListedStates {
             unclaimed: [self.states.triage.as_str(), self.states.not_ready.as_str(), self.states.ready.as_str()],
             claimed: self.states.claimed.as_str(),
         };
-        let project_id = self.pickup.project().map(|name| self.project_id(name)).transpose()?;
-        pickup::open_issues_filter(&self.pickup, team_key, &states, self.maintainer.as_deref(), project_id.as_deref())
+        let project_id = self.queue_project_id()?;
+        queue::open_issues_filter(&self.queue, team_key, &states, self.maintainer.as_deref(), project_id.as_deref())
+    }
+
+    fn queue_project_id(&self) -> Result<Option<String>> {
+        self.queue.project().map(|name| self.project_id(name)).transpose()
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {

@@ -5,9 +5,9 @@ use egregore_swarm_core::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AlarmStatus, MutedPeer,
     PacingRecord,
 };
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, next_prefixed_id, to_i64, to_u32, to_u64, write_transaction};
 
 /// Input payload for recording an outbound action in `archon_action_ledger`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +80,18 @@ impl SwarmStore {
                      next_due_at = excluded.next_due_at",
                 params![schedule.agent_name, launched, last_fired, boundary, next_due],
             )
+            .map_err(|err| db_err(&err))?;
+        Ok(())
+    }
+
+    /// Deletes the schedule cursor of `agent_name`, which has no schedule any more.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn forget_schedule(&self, agent_name: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM archon_schedules WHERE agent_name = ?1", params![agent_name])
             .map_err(|err| db_err(&err))?;
         Ok(())
     }
@@ -276,9 +288,10 @@ impl SwarmStore {
         if brief_key.trim().is_empty() || body.trim().is_empty() {
             return Err(Error::Validation("briefing `brief_key` and `body` must not be empty".to_owned()));
         }
-        let id = self.next_prefixed_id("archon_briefings", "brf")?;
         let expires = expires_at.map(|v| to_i64(v, "expires_at")).transpose()?;
         let created = to_i64(created_at, "created_at")?;
+        let tx = write_transaction(&self.conn)?;
+        let id = next_prefixed_id(&tx, "archon_briefings", "brf")?;
         self.conn
             .execute(
                 "INSERT INTO archon_briefings (id, agent_name, brief_key, body, expires_at, created_at)
@@ -290,6 +303,7 @@ impl SwarmStore {
                 params![id, agent_name, brief_key, body, expires, created],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         let row = self
             .conn
             .query_row(
@@ -384,35 +398,10 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn record_action(&self, entry: &NewActionEntry<'_>) -> Result<ActionLedgerEntry> {
-        let id = self.next_prefixed_id("archon_action_ledger", "act")?;
-        let created = to_i64(entry.created_at, "created_at")?;
-        let detail = if entry.detail_json.trim().is_empty() { "{}" } else { entry.detail_json };
-        self.conn
-            .execute(
-                "INSERT INTO archon_action_ledger (id, agent_name, batch_id, action_kind, target_ref, status, detail_json, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    id,
-                    entry.agent_name,
-                    entry.batch_id,
-                    entry.action_kind,
-                    entry.target_ref,
-                    entry.status.as_str(),
-                    detail,
-                    created
-                ],
-            )
-            .map_err(|err| db_err(&err))?;
-        Ok(ActionLedgerEntry {
-            id,
-            agent_name: entry.agent_name.to_owned(),
-            batch_id: entry.batch_id.map(str::to_owned),
-            action_kind: entry.action_kind.to_owned(),
-            target_ref: entry.target_ref.to_owned(),
-            status: entry.status,
-            detail_json: detail.to_owned(),
-            created_at: entry.created_at,
-        })
+        let tx = write_transaction(&self.conn)?;
+        let recorded = insert_action(&tx, entry)?;
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(recorded)
     }
 
     /// Lists recent action ledger entries for `agent_name`, newest first.
@@ -464,39 +453,19 @@ impl SwarmStore {
         Ok(entries)
     }
 
-    /// Counts recorded outbound write actions for `agent_name` at or after `since_epoch_secs`.
-    ///
-    /// Declines and abstentions do not count against outbound write caps.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub fn count_writes_since(&self, agent_name: &str, since_epoch_secs: u64) -> Result<u32> {
-        let since = to_i64(since_epoch_secs, "since_epoch_secs")?;
-        let count: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM archon_action_ledger
-                 WHERE agent_name = ?1
-                   AND created_at >= ?2
-                   AND status IN ('recorded', 'verified')
-                   AND action_kind != 'mailbox_dismissed'",
-                params![agent_name, since],
-                |r| r.get(0),
-            )
-            .map_err(|err| db_err(&err))?;
-        to_u32(count, "writes_count")
-    }
-
     /// Maximum pending self-scheduled alarms permitted per persistent agent.
     pub const MAX_PENDING_ALARMS_PER_AGENT: usize = 32;
+
+    /// The `created_by` of an alarm that the daemon schedules. No archon can have this name.
+    pub const DAEMON: &str = "daemon";
 
     /// Schedules a one-shot alarm for `agent_name` to fire at `fire_at` with `reason`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `reason` is empty or the agent already holds
-    /// [`Self::MAX_PENDING_ALARMS_PER_AGENT`] pending alarms, or [`Error::Database`] on SQLite failure.
+    /// [`Self::MAX_PENDING_ALARMS_PER_AGENT`] pending alarms, or [`Error::Database`] on SQLite failure. Alarms created by
+    /// [`Self::DAEMON`] neither count nor are refused.
     pub fn schedule_alarm(
         &self,
         agent_name: &str,
@@ -509,23 +478,25 @@ impl SwarmStore {
         if trimmed_reason.is_empty() {
             return Err(Error::Validation("alarm `reason` must not be empty".to_owned()));
         }
+        let tx = write_transaction(&self.conn)?;
         let pending_count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM archon_alarms WHERE agent_name = ?1 AND status = 'pending'",
-                params![agent_name],
+                "SELECT COUNT(*) FROM archon_alarms
+                 WHERE agent_name = ?1 AND status = 'pending' AND created_by <> ?2",
+                params![agent_name, Self::DAEMON],
                 |r| r.get(0),
             )
             .map_err(|err| db_err(&err))?;
         let pending_usize = usize::try_from(pending_count).unwrap_or(usize::MAX);
-        if pending_usize >= Self::MAX_PENDING_ALARMS_PER_AGENT {
+        if created_by != Self::DAEMON && pending_usize >= Self::MAX_PENDING_ALARMS_PER_AGENT {
             return Err(Error::Validation(format!(
                 "persistent agent `{agent_name}` already has {} pending alarms (limit {})",
                 pending_usize,
                 Self::MAX_PENDING_ALARMS_PER_AGENT
             )));
         }
-        let id = self.next_prefixed_id("archon_alarms", "alm")?;
+        let id = next_prefixed_id(&tx, "archon_alarms", "alm")?;
         let fire_i64 = to_i64(fire_at, "fire_at")?;
         let now_i64 = to_i64(now_epoch_secs, "created_at")?;
         self.conn
@@ -535,6 +506,7 @@ impl SwarmStore {
                 params![id, agent_name, fire_i64, trimmed_reason, created_by, now_i64],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         Ok(AgentAlarm {
             id,
             agent_name: agent_name.to_owned(),
@@ -624,4 +596,36 @@ impl SwarmStore {
         }
         Ok(alarms)
     }
+}
+
+/// Appends `entry` as [`SwarmStore::record_action`] does, inside `tx`.
+pub(crate) fn insert_action(tx: &Transaction<'_>, entry: &NewActionEntry<'_>) -> Result<ActionLedgerEntry> {
+    let id = next_prefixed_id(tx, "archon_action_ledger", "act")?;
+    let created = to_i64(entry.created_at, "created_at")?;
+    let detail = if entry.detail_json.trim().is_empty() { "{}" } else { entry.detail_json };
+    tx.execute(
+        "INSERT INTO archon_action_ledger (id, agent_name, batch_id, action_kind, target_ref, status, detail_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            entry.agent_name,
+            entry.batch_id,
+            entry.action_kind,
+            entry.target_ref,
+            entry.status.as_str(),
+            detail,
+            created
+        ],
+    )
+    .map_err(|err| db_err(&err))?;
+    Ok(ActionLedgerEntry {
+        id,
+        agent_name: entry.agent_name.to_owned(),
+        batch_id: entry.batch_id.map(str::to_owned),
+        action_kind: entry.action_kind.to_owned(),
+        target_ref: entry.target_ref.to_owned(),
+        status: entry.status,
+        detail_json: detail.to_owned(),
+        created_at: entry.created_at,
+    })
 }

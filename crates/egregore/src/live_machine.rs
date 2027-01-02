@@ -1,8 +1,7 @@
 //! What a running daemon builds from its machine config, replaced as a whole when the config changes between passes.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use egregore_contracts::window::window_socket;
 use egregore_factory_rules::config::ProjectConfig;
@@ -10,46 +9,53 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId,
+    TerminalInfo,
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
-use egregore_factory_workflows::daemon::{Applied, OwnedProject};
-use egregore_factory_workflows::digest::DigestDelivery;
-use egregore_interface::Update;
-use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
+use egregore_factory_workflows::daemon::{Applied, PolledProject};
+use egregore_swarm_runtime::agent_limits::agent_limits_context;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
+use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
+use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
+use tokio::sync::watch;
 
-use crate::commands::daemon::unset_optional_secrets;
 use crate::credentials::{LocalCredentials, secret};
-use crate::interface::mode_choice;
+use crate::held_secrets::HeldSecrets;
+use crate::needed_secrets::{SecretNeed, needed_secrets, project_needs, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project, reload_projects,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_polled, reconnect_project, reload_projects,
 };
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
 #[derive(Debug)]
-pub(crate) struct Live<T>(Arc<RwLock<Arc<T>>>);
+pub(crate) struct Live<T>(watch::Sender<Arc<T>>);
 
 impl<T> Clone for Live<T> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self(self.0.clone())
     }
 }
 
 impl<T> Live<T> {
     pub(crate) fn new(value: T) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(value))))
+        Self(watch::Sender::new(Arc::new(value)))
     }
 
     pub(crate) fn current(&self) -> Arc<T> {
-        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.0.borrow())
     }
 
     pub(crate) fn replace(&self, value: T) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
+        self.0.send_replace(Arc::new(value));
+    }
+
+    /// Returns a receiver that is told of every later [`Self::replace`].
+    pub(crate) fn changes(&self) -> watch::Receiver<Arc<T>> {
+        self.0.subscribe()
     }
 }
 
@@ -66,16 +72,15 @@ pub(crate) struct MachineBuilder {
     pub(crate) config_path: Option<PathBuf>,
     /// The sandbox host before `[sandbox] read_only` applies.
     pub(crate) sandbox: SandboxHost,
-    pub(crate) aeon_place: AeonPlace,
     pub(crate) board_sockets: BoardSockets,
     pub(crate) own_egregore: PathBuf,
 }
 
 impl MachineBuilder {
     pub(crate) fn build(&self, config: &DaemonConfig) -> Result<Machine> {
-        let sandbox = SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.clone() };
-        let herdr = build_herdr_launcher(config, self.config_path.as_deref())?
-            .with_aeon_place(self.aeon_place)
+        let sandbox = self.sandbox.with_machine_config(config);
+        let limits = agent_limits_context(&sandbox, None)?;
+        let herdr = build_herdr_launcher(config, self.config_path.as_deref(), limits)?
             .with_board_sockets(self.board_sockets.clone())
             .with_sandbox(Sandbox::new(sandbox))
             .with_window(window_socket())
@@ -202,6 +207,14 @@ impl HarnessLauncher for LiveLauncher {
         self.strata.machine.current().herdr.kill_and_remove(address)
     }
 
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.strata.machine.current().herdr.finished_at(address)
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.strata.machine.current().herdr.last_message(session)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.strata.machine.current().herdr.name_pending_tabs(terminals)
     }
@@ -214,50 +227,80 @@ pub(crate) struct LiveMachine {
     pub(crate) scope: ProjectScope,
     pub(crate) ledger_path: Option<PathBuf>,
     pub(crate) credentials: Live<LocalCredentials>,
+    pub(crate) secrets: Arc<HeldSecrets>,
+    /// What the polled projects and the enabled features need from `secrets`.
+    pub(crate) needs: Live<Vec<SecretNeed>>,
     /// The config servitors' issue commands act by. It is apart from `strata`'s machine, whose launcher needs the board
     /// sockets that serve those commands.
     pub(crate) issue_config: Live<DaemonConfig>,
     pub(crate) bridge: Live<Option<OperatorBridge>>,
-    /// The config whose slots tell the interface when an agent can next start.
+    /// The config whose slots tell the window when an agent can next start.
     pub(crate) slots: Live<DaemonConfig>,
     pub(crate) strata: LiveStrata,
-    /// The interface's update channel, when one runs.
-    pub(crate) interface: Option<Sender<Update>>,
 }
 
 impl LiveMachine {
-    /// Builds what `config` needs and then puts all of it in force. A project in `running` keeps
-    /// the manifest it runs by, which the roster reloads on its own.
+    /// Builds what `config` needs and then puts all of it in force. A project in `polled` keeps the manifest it runs by,
+    /// which the roster reloads on its own. A project whose key is missing waits.
     ///
     /// # Errors
     ///
     /// Returns why the config cannot be applied, having changed nothing.
-    pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
-        let loaded = reload_projects(config, &self.scope, running)?;
-        let warnings = unset_optional_secrets(config, &loaded, secret);
-        let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
+    pub(crate) fn apply(&self, config: &DaemonConfig, polled: &[&PolledProject]) -> Result<Applied> {
+        let loaded = reload_projects(config, &self.scope, polled)?;
+        let needs = needed_secrets(config, &loaded);
+        self.secrets.reread(&needs)?;
+        let mut warnings = unset_optional_secrets(&needs, secret);
+        let projects = connect_polled(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
+        config.defaults.write(&manifest_defaults_file(&self.builder.sandbox.state_dir))?;
 
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
         self.strata.set_outgoing(outgoing);
         self.strata.machine.replace(machine);
         self.credentials.replace(credentials);
+        self.needs.replace(needs);
         self.issue_config.replace(config.clone());
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
         self.slots.replace(config.clone());
-        if let Some(interface) = &self.interface {
-            // An interface that already closed has nothing left to redraw.
-            drop(interface.send(Update::Mode(mode_choice(config))));
+        if self.builder.sandbox.systemd_run.is_some() {
+            warnings.extend(relimit(config));
         }
         Ok(Applied { projects, warnings })
     }
 
-    /// Rebuilds a project whose manifest changed.
-    pub(crate) fn reconnect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
-        reconnect_project(&self.strata.machine.current().config, repo, path, config, self.ledger_path.as_deref())
+    /// Rebuilds a project whose manifest changed or whose key may have arrived, and returns a warning for each optional
+    /// secret that it needs but lacks, once it connects. The keys that `config` needs count as needed even while the project waits for them.
+    pub(crate) fn reconnect(
+        &self,
+        repo: &RepoId,
+        path: &Path,
+        config: ProjectConfig,
+    ) -> Result<(PolledProject, Vec<String>)> {
+        let machine = self.strata.machine.current();
+        let loaded = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
+        let own = project_needs(&machine.config, &loaded);
+        self.need(repo, &own)?;
+        let project = reconnect_project(&machine.config, loaded, self.ledger_path.as_deref())?;
+        // A project that waits is rebuilt before every pass, so warn once it connects.
+        let warnings = if project.connected().is_some() { unset_optional_secrets(&own, secret) } else { Vec::new() };
+        Ok((project, warnings))
+    }
+
+    /// Makes `own` the needs of `repo`, and reads what they name from the password managers that ask nobody.
+    fn need(&self, repo: &RepoId, own: &[SecretNeed]) -> Result<()> {
+        let before = self.needs.current();
+        let is_own = |need: &&SecretNeed| need.project == *repo;
+        if before.iter().filter(is_own).eq(own) {
+            return Ok(());
+        }
+        let needs: Vec<SecretNeed> = before.iter().filter(|need| !is_own(need)).chain(own).cloned().collect();
+        self.secrets.reread(&needs)?;
+        self.needs.replace(needs);
+        Ok(())
     }
 
     /// Builds the decision model that judges a project's triage.
@@ -265,18 +308,28 @@ impl LiveMachine {
         let machine = self.strata.machine.current();
         build_classifier(&choose_decision_model(None, &project.classifier, machine.config.decision.as_ref())?)
     }
+}
 
-    pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        let mut delivery = digest_delivery(&self.strata.machine.current().config)?;
-        if let Ok(db_path) = crate::wiring::resolve_ledger_path(self.ledger_path.as_deref())
-            && let Ok(store) = egregore_swarm_store::SwarmStore::open(&db_path)
-            && let Ok(Some(section)) =
-                crate::commands::brief::persistent_digest_section(&store, crate::wiring::now_epoch_secs())
-        {
-            delivery.extra_sections.push(section);
-        }
-        Some(delivery)
+/// Puts the CPU and memory limits of `config` on the agents that already run, returning a warning for each that could
+/// not be. Sets every limit, so that one that failed before is tried again.
+fn relimit(config: &DaemonConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Err(err) = limit_unit(AGENTS_SLICE, Shares::of_machine(config)) {
+        warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
     }
+    warnings.extend(relimit_archons(config));
+    warnings
+}
+
+/// Puts the limits of `config` on each archon that already runs, returning a warning for each that could not be.
+pub(crate) fn relimit_archons(config: &DaemonConfig) -> Vec<String> {
+    let archons = config.archons.iter();
+    archons
+        .filter_map(|archon| {
+            let err = limit_archon_scopes(&archon.name, Shares::of_archon(archon)).err()?;
+            Some(format!("the limits of archon {} did not change: {err}", archon.name))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -284,7 +337,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{self, Receiver};
+    use std::slice;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use egregore_factory_rules::config::ProjectConfig;
@@ -292,26 +346,36 @@ mod tests {
     use egregore_factory_rules::daemon::world::MODEL_LABEL;
     use egregore_factory_rules::error::{Error, Result};
     use egregore_factory_rules::ports::{
-        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
+        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalActivity,
+        TerminalInfo,
     };
+    use egregore_factory_rules::secrets::Secret;
     use egregore_factory_rules::strata::StrataModel;
-    use egregore_interface::{ModeChoice, Update};
-    use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
+    use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
     use egregore_swarm_runtime::sandbox::SandboxHost;
+    use egregore_swarm_runtime::secrets::{Keyring, SecretTools};
     use egregore_swarm_runtime::strata::{StrataEntries as _, StrataServer};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
     use egregore_test_support::{temp_socket_dir, write_executable};
 
     use super::{Live, LiveLauncher, LiveMachine, LiveStrata, Machine, MachineBuilder};
     use crate::credentials::LocalCredentials;
+    use crate::held_secrets::HeldSecrets;
+    use crate::needed_secrets::{SecretNeed, Without};
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
+
+    /// A Claude Code transcript in which the agent wrote `on it`.
+    const SAID_ON_IT: &str = concat!(
+        r#"{"type":"assistant","uuid":"u1","sessionId":"s1","timestamp":"2026-12-07T00:00:00.000Z","#,
+        r#""message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+        "\n"
+    );
 
     /// A live machine started on a config, whose Strata markers sit in a directory of their own.
     struct Fixture {
         dir: PathBuf,
         live: LiveMachine,
-        updates: Receiver<Update>,
     }
 
     impl Fixture {
@@ -322,13 +386,11 @@ mod tests {
             let builder = MachineBuilder {
                 config_path: None,
                 sandbox: sandbox_host(&dir),
-                aeon_place: AeonPlace::OwnTab,
                 board_sockets: BoardSockets::new(|_| Ok(PathBuf::from("/nonexistent/board.sock"))),
                 own_egregore: dir.join("egregore"),
             };
             let machine = Live::new(builder.build(&config).expect("machine"));
             let server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
-            let (interface, updates) = mpsc::channel();
             let live = LiveMachine {
                 builder,
                 scope: ProjectScope::All,
@@ -338,9 +400,10 @@ mod tests {
                 issue_config: Live::new(config.clone()),
                 bridge: Live::new(OperatorBridge::from_config(config.notify.as_ref())),
                 slots: Live::new(config),
-                interface: Some(interface),
+                secrets: Arc::new(no_secrets(&dir)),
+                needs: Live::new(Vec::new()),
             };
-            Self { dir, live, updates }
+            Self { dir, live }
         }
 
         /// Records that egregore started a server for `served`, the part of a `local/<served>` model after the slash.
@@ -372,10 +435,16 @@ mod tests {
         }
     }
 
+    fn no_secrets(dir: &Path) -> HeldSecrets {
+        let tools = SecretTools { keyring: Keyring::Absent, ..SecretTools::default() };
+        HeldSecrets::open(dir.join("secrets.env"), tools, Box::new(|_| None)).expect("no secrets file")
+    }
+
     fn sandbox_host(dir: &Path) -> SandboxHost {
         SandboxHost {
             bwrap: None,
             systemd_run: None,
+            slice_shares: Default::default(),
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
@@ -405,11 +474,32 @@ mod tests {
     }
 
     #[test]
-    fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
+    fn a_changed_manifest_replaces_what_its_own_project_needs_and_nothing_else() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed =
-            "[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
+        let need = |repo: &RepoId, secret| SecretNeed {
+            secret,
+            project: repo.clone(),
+            reason: repo.to_string(),
+            without: Without::NoAgents,
+        };
+        let [billing, web] = ["acme/billing", "acme/web"].map(|repo| RepoId::parse(repo).expect("repo"));
+        let other = need(&web, Secret::GitLabToken);
+        fixture.live.needs.replace(vec![need(&billing, Secret::ForgejoToken), other.clone()]);
+
+        // Execute
+        let moved = need(&billing, Secret::LinearApiKey);
+        fixture.live.need(&billing, slice::from_ref(&moved)).expect("needed");
+
+        // Assert
+        assert!(*fixture.live.needs.current() == [other, moved]);
+    }
+
+    #[test]
+    fn an_applied_config_replaces_every_live_value() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let changed = "cpu_share = 0.05\n[notify.herdr]\n[sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);
@@ -420,8 +510,8 @@ mod tests {
         assert_eq!(*fixture.live.slots.current(), parsed(changed));
         assert_eq!(*fixture.live.issue_config.current(), parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
+        assert!(format!("{:?}", machine.herdr).contains("CpuShare(0.05)"), "new launches follow cpu_share");
         assert!(fixture.live.bridge.current().is_some());
-        assert_eq!(fixture.updates.try_recv(), Ok(Update::Mode(ModeChoice::Night)));
     }
 
     #[test]
@@ -444,11 +534,10 @@ mod tests {
         assert_eq!(*fixture.live.slots.current(), parsed(&strata("old", 1)));
         assert_eq!(*fixture.live.issue_config.current(), parsed(&strata("old", 1)));
         assert_eq!(fixture.tended(), [entry("old", 1)]);
-        assert!(fixture.updates.try_recv().is_err());
     }
 
     #[test]
-    fn a_new_project_whose_manifest_lacks_pickup_refuses_the_config() {
+    fn a_new_project_whose_manifest_lacks_queue_refuses_the_config() {
         // Setup
         let fixture = Fixture::started_on("");
         fs::create_dir_all(fixture.dir.join(".agents")).expect("project");
@@ -459,8 +548,8 @@ mod tests {
         let refused = fixture.live.apply(&listed, &[]);
 
         // Assert
-        let message = refused.expect_err("no [pickup]").to_string();
-        assert!(message.contains("lacks [pickup]"), "{message}");
+        let message = refused.expect_err("no [queue]").to_string();
+        assert!(message.contains("lacks [queue]"), "{message}");
         assert!(fixture.live.strata.machine.current().config.projects.is_empty());
     }
 
@@ -531,20 +620,6 @@ mod tests {
         assert_eq!(fixture.tended(), [entry("first", 1), entry("running", 2), entry("new", 3)]);
     }
 
-    #[test]
-    fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
-        // Setup
-        let fixture = Fixture::started_on("");
-        let digest = parsed("[digest]\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
-
-        // Execute
-        let applied = fixture.live.apply(&digest, &[]).expect("applied");
-
-        // Assert
-        assert_eq!(applied.warnings.len(), 1, "{:?}", applied.warnings);
-        assert!(applied.warnings[0].contains("RESEND_API_KEY"), "{:?}", applied.warnings);
-    }
-
     /// Lists one terminal whose agent runs on `model`.
     #[derive(Debug)]
     struct OneAgentOn(&'static str);
@@ -575,6 +650,14 @@ mod tests {
 
         fn kill_and_remove(&self, _: &str) -> Result<()> {
             Ok(())
+        }
+
+        fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
+        }
+
+        fn last_message(&self, _: &egregore_factory_rules::ports::AgentSession) -> Result<Option<String>> {
+            Ok(None)
         }
 
         fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -645,22 +728,50 @@ mod tests {
     }
 
     #[test]
-    fn a_message_and_a_kill_go_through_the_herdr_adapter_in_force() {
+    fn the_last_message_of_a_session_is_read_from_its_transcript() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let launcher = LiveLauncher::new(fixture.live.strata.clone());
+        let transcript = fixture.dir.join("s1.jsonl");
+        fs::write(&transcript, SAID_ON_IT).expect("transcript");
+        let session = |harness: &str| egregore_factory_rules::ports::AgentSession {
+            harness: harness.to_owned(),
+            session_id: "s1".to_owned(),
+            transcript: transcript.clone(),
+        };
+
+        // Execute
+        let written = launcher.last_message(&session("claude"));
+        let unknown = launcher.last_message(&session("abacus"));
+
+        // Assert
+        assert_eq!(written.expect("last_message").as_deref(), Some("on it"));
+        assert!(unknown.is_err_and(|refused| refused.to_string().contains("`abacus` is no harness")));
+    }
+
+    #[test]
+    fn a_message_a_kill_and_a_finish_time_go_through_the_herdr_adapter_in_force() {
         // Setup
         let fixture = Fixture::started_on("");
         let launcher = LiveLauncher::new(fixture.live.strata.clone());
         let (hc, calls) = (fixture.dir.join("hc"), fixture.dir.join("hc.calls"));
-        write_executable(&hc, &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display())).expect("fake hc");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = get ]; then echo '{{\"address\":\"t7\",\"finished_ms\":9000}}'; fi\n",
+            calls.display()
+        );
+        write_executable(&hc, &script).expect("fake hc");
         let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
         fixture.live.strata.machine.replace(Machine { config: parsed(""), herdr });
 
         // Execute
         let sent = launcher.send("t7", "hello");
+        let finished_at = launcher.finished_at("t7");
         let killed = launcher.kill_and_remove("t7");
 
         // Assert
         assert!(sent.is_ok() && killed.is_ok(), "{sent:?} {killed:?}");
-        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nkill t7\nrm t7\n");
+        assert_eq!(finished_at.expect("finished_at"), Some(9));
+        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nget --json t7\nkill t7\nrm t7\n");
     }
 
     #[test]

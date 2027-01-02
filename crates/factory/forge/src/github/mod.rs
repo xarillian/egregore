@@ -3,7 +3,7 @@
 pub mod app_auth;
 mod forge;
 mod job_log;
-mod pickup;
+mod queue;
 mod relations;
 mod retire;
 mod status;
@@ -20,15 +20,16 @@ use types::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use egregore_factory_rules::daemon::QueuedIssue;
+use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
+
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{Assignee, AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     CodeForge, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadGuarded, IssueId, RepoId, RequiredCheck,
     WatchedTargets,
 };
+use egregore_factory_rules::queue::{Assignee, AssigneeTerm, QueueFilter};
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use crate::http::TransportResult as _;
@@ -79,11 +80,15 @@ pub struct GitHubAdapter {
     auth: GitHubAuth,
     agent: ureq::Agent,
     statuses: OnceLock<Vec<status::PlanningStatus>>,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     labels: LabelNames,
+    /// The status of issues that are not ready.
+    backlog: String,
     /// The login `@daemon` searches for, or `None` for an App bot, which GitHub never lets anyone assign an issue to.
     daemon_login: OnceLock<Option<String>>,
+    /// The authenticated login for this token, cached once resolved.
+    own_login: OnceLock<String>,
 }
 
 impl fmt::Debug for GitHubAdapter {
@@ -93,7 +98,7 @@ impl fmt::Debug for GitHubAdapter {
             .field("rest_base_url", &self.rest_base_url)
             .field("graphql_url", &self.graphql_url)
             .field("auth", &self.auth)
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish_non_exhaustive()
     }
@@ -139,16 +144,18 @@ impl GitHubAdapter {
             auth,
             agent: crate::http::agent(),
             statuses: OnceLock::new(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             labels: LabelNames::default(),
+            backlog: IssueStatus::Backlog.name().to_owned(),
             daemon_login: OnceLock::new(),
+            own_login: OnceLock::new(),
         }
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` login.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }
@@ -160,16 +167,23 @@ impl GitHubAdapter {
         self
     }
 
-    /// Returns the pickup assignees with `@daemon` resolved to the credentials' login, each login sent once. A bot
+    /// Moves issues that are not ready to the status named `backlog`.
+    #[must_use]
+    pub fn with_backlog(mut self, backlog: impl Into<String>) -> Self {
+        self.backlog = backlog.into();
+        self
+    }
+
+    /// Returns the queue assignees with `@daemon` resolved to the credentials' login, each login sent once. A bot
     /// daemon drops out, since no issue can be assigned to it.
-    fn pickup_assignees(&self) -> Result<Vec<AssigneeTerm<'_>>> {
-        if !self.pickup.assignees().contains(&Assignee::Daemon) {
-            return Ok(self.pickup.assignee_terms(None, Some(&self.maintainer)));
+    fn queue_assignees(&self) -> Result<Vec<AssigneeTerm<'_>>> {
+        if !self.queue.assignees().contains(&Assignee::Daemon) {
+            return Ok(self.queue.assignee_terms(None, Some(&self.maintainer)));
         }
         Ok(match self.daemon_login()? {
-            Some(login) => self.pickup.assignee_terms(Some(login), Some(&self.maintainer)),
+            Some(login) => self.queue.assignee_terms(Some(login), Some(&self.maintainer)),
             None => {
-                let mut terms = self.pickup.assignee_terms(None, Some(&self.maintainer));
+                let mut terms = self.queue.assignee_terms(None, Some(&self.maintainer));
                 terms.retain(|term| *term != AssigneeTerm::Daemon);
                 terms
             }
@@ -181,8 +195,17 @@ impl GitHubAdapter {
             return Ok(login.as_deref());
         }
         let actor = self.authenticated_actor()?;
+        let _cached = self.own_login.get_or_init(|| actor.login.clone());
         let login = (!actor.is_bot).then_some(actor.login);
         Ok(self.daemon_login.get_or_init(|| login).as_deref())
+    }
+
+    fn own_login(&self) -> Result<&str> {
+        if let Some(login) = self.own_login.get() {
+            return Ok(login);
+        }
+        let login = self.authenticated_actor()?.login;
+        Ok(self.own_login.get_or_init(|| login))
     }
 
     fn bearer_token(&self) -> Result<String> {
@@ -247,17 +270,13 @@ impl GitHubAdapter {
         crate::http::require_success("DELETE", path, response).map(|_| true)
     }
 
-    /// Returns the issue `node` describes, or `None` when its status holds no stage the daemon tracks.
-    fn queued_issue(&self, node: GraphQlOpenIssue) -> Result<Option<QueuedIssue>> {
-        let status = node.status.as_ref().and_then(|status| IssueStatus::from_name(&status.name));
-        let Some(stage) = status.and_then(IssueStatus::stage) else {
-            return Ok(None);
-        };
+    /// Returns the issue `node` describes at `stage`.
+    fn queued_issue(&self, node: GraphQlOpenIssue, stage: Stage) -> Result<QueuedIssue> {
         let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
         let priority = self.labels.from_labels(labels.iter().map(String::as_str));
         let open_blockers = self.open_blocker_names(node.blocked_by);
         let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
-        Ok(Some(QueuedIssue {
+        Ok(QueuedIssue {
             repo: self.repo.clone(),
             issue_id: IssueId::GitHub(node.number),
             stage,
@@ -271,7 +290,7 @@ impl GitHubAdapter {
             stage_actor: None,
             previous_stage: None,
             label_actors,
-        }))
+        })
     }
 
     fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {
@@ -288,17 +307,29 @@ impl GitHubAdapter {
     }
 
     fn upsert_feedback_comment(&self, number: u64, body: &str) -> Result<()> {
-        let existing: Vec<RestIssueComment> =
-            self.rest_get(&format!("{}/comments?per_page=100", self.issue_path(number)))?;
-        let found_id = existing.into_iter().rev().find(|c| c.body.contains(crate::feedback::MARKER)).map(|c| c.id);
-
-        if let Some(comment_id) = found_id {
-            let patch_path = format!("{}/issues/comments/{comment_id}", self.repo_path());
-            let payload = serde_json::json!({ "body": body });
-            let _: serde_json::Value = self.rest_json("PATCH", &patch_path, Some(&payload))?;
+        let mut marked: Vec<RestIssueComment> = self.rest_pages(&format!("{}/comments", self.issue_path(number)))?;
+        marked.retain(|c| c.body.contains(crate::feedback::MARKER));
+        let found_id = if marked.is_empty() {
+            None
         } else {
-            self.post_comment(number, body)?;
+            let own_login = self.own_login()?;
+            marked
+                .into_iter()
+                .rev()
+                .find(|c| c.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(own_login)))
+                .map(|c| c.id)
+        };
+
+        match found_id {
+            Some(comment_id) => self.edit_comment(comment_id, body),
+            None => self.post_comment(number, body),
         }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.repo_path());
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
         Ok(())
     }
 
@@ -369,6 +400,29 @@ impl GitHubAdapter {
             crate::http::read_json_response("POST", &self.graphql_url, response)?;
         envelope.into_data("GraphQL", Error::Forge)
     }
+
+    fn repository_not_found(&self) -> Error {
+        Error::Forge(format!("GitHub has no repository {}", self.repo))
+    }
+
+    /// Returns the nodes of every page of the list that `page_of` takes from an answer. `query` must read the cursor
+    /// from `$after`.
+    fn graphql_pages<Resp: DeserializeOwned, T>(
+        &self,
+        query: &str,
+        mut variables: serde_json::Value,
+        page_of: impl Fn(Resp) -> Result<Page<T>>,
+    ) -> Result<Vec<T>> {
+        let mut nodes = Vec::new();
+        loop {
+            let page = page_of(self.graphql(query, &variables)?)?;
+            nodes.extend(page.nodes);
+            match page.page_info.next_cursor() {
+                Some(cursor) => variables["after"] = cursor.into(),
+                None => return Ok(nodes),
+            }
+        }
+    }
 }
 
 /// Adds the headers every GitHub REST and GraphQL request carries, authenticated with `token`.
@@ -381,6 +435,39 @@ pub(super) fn with_github_headers<B>(builder: ureq::RequestBuilder<B>, token: &s
 }
 
 impl GitHubAdapter {
+    /// Returns the first of `runs` that GitHub cancelled because a job ran past its `timeout-minutes`.
+    ///
+    /// GitHub concludes such a run as `cancelled`, like one that a newer push cancelled. The annotation on the job is
+    /// what tells them apart. Sends no request when no run was cancelled.
+    fn newest_timed_out<'a>(&self, runs: &'a [RestWorkflowRun]) -> Result<Option<&'a RestWorkflowRun>> {
+        let cancelled = runs.iter().filter(|run| run.conclusion.as_deref() == Some(CANCELLED));
+        let suites: Vec<&str> = cancelled.filter_map(|run| run.check_suite_node_id.as_deref()).collect();
+        if suites.is_empty() {
+            return Ok(None);
+        }
+        let query = r"
+            query($suites: [ID!]!) {
+              nodes(ids: $suites) {
+                ... on CheckSuite {
+                  id
+                  checkRuns(first: 100, filterBy: { checkType: LATEST }) {
+                    nodes { conclusion annotations(first: 10) { nodes { message } } }
+                  }
+                }
+              }
+            }
+        ";
+        let data: GraphQlCheckSuitesData = self.graphql(query, &serde_json::json!({ "suites": suites }))?;
+        let timed_out: Vec<String> = data
+            .nodes
+            .into_iter()
+            .flatten()
+            .filter(GraphQlSuiteJobs::has_timed_out_job)
+            .map(|suite| suite.id)
+            .collect();
+        Ok(runs.iter().find(|run| run.check_suite_node_id.as_ref().is_some_and(|suite| timed_out.contains(suite))))
+    }
+
     fn get_ruleset(&self, id: u64) -> Result<RestRuleset> {
         self.rest_get(&format!("{}/rulesets/{id}", self.repo_path()))
     }
@@ -498,15 +585,21 @@ impl GitHubAdapter {
         })
     }
 
-    /// Reads `path`'s body with `read`, or `None` when GitHub answers 404.
+    /// Reads `path`'s body with `read`, or `None` when GitHub answers 404, or 410 for a deleted issue.
     fn rest_get_body<T>(&self, path: &str, read: impl FnOnce(&mut ureq::Body) -> Result<T>) -> Result<Option<T>> {
         let url = format!("{}{path}", self.rest_base_url);
         let response =
             self.send_authorized(|token| with_github_headers(self.agent.get(&url), token).call().transport())?;
-        if response.status().as_u16() == 404 {
+        if matches!(response.status().as_u16(), 404 | 410) {
             return Ok(None);
         }
         read(crate::http::require_success("GET", path, response)?.body_mut()).map(Some)
+    }
+
+    /// Lists the workflow runs that a pull request event started on `sha`, newest first.
+    fn pull_request_runs(&self, sha: &str) -> Result<Vec<types::RestWorkflowRun>> {
+        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
+        Ok(self.rest_get::<types::RestWorkflowRuns>(&path)?.workflow_runs)
     }
 
     fn repo_path(&self) -> String {

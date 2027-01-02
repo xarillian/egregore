@@ -17,9 +17,17 @@ Each reads one JSON payload from stdin, takes the session id, transcript path, a
 
 `context` registers the session row and replies with the instructions described in [[Searching the log]]. A session gets the instructions even when the log cannot be opened. A session row records the project it started in, and a later ingest never changes it.
 
+The row also takes these values when the session is first logged:
+
+| Column | Source |
+|---|---|
+| `started_at` | The time of the `context` hook, or the first transcript event when `ingest` creates the row |
+| `issue` | `EGREGORE_ISSUE`, which the daemon sets in the terminal of each agent it launches for an issue, or else a `worktrees/issue-<n>` directory in `cwd` |
+| `origin` | `egregore` when `EGREGORE_BOARD_SOCKET` or `EGREGORE_WINDOW` is set, or `TERM_PROGRAM` is `egregore`. Empty when `HC_TERMINAL_ID` alone is set. `outside` otherwise |
+
 ## Ingest
 
-1. Look up the file's **watermark**, the byte offset already ingested.
+1. Look up the file's **watermark**, the byte offset already ingested. Antigravity names a transcript through the agent's environment directory, which changes between launches, so its watermark belongs to the file that the path resolves to.
 2. Read from the watermark to the last newline. A line the agent is still writing is left for the next call.
 3. Parse each complete line as JSON and drop lines that are not objects.
 4. Turn records into events, and give each tool result the name of its tool by matching `call_id` against the calls in the same batch, or against earlier events in the database.

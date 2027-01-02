@@ -1,15 +1,15 @@
-//! The settings of a config file as a person reads and types them.
+//! The settings in force in each config file of a folder.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use toml_edit::Value;
 
-use crate::edit::set_value;
+use crate::archon_files::{ArchonFiles, MachineText};
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
-use crate::schema::{Field, Source, fields};
+use crate::schema::{Field, checkout_fields, fields};
 
 /// A config file and every setting in force in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,14 +24,13 @@ impl ResolvedConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Io`] when a file can no longer be read, and [`Error::Config`] when it is no longer TOML.
+    /// Returns [`crate::Error::Io`] when a file can no longer be read, and [`crate::Error::Config`] when it is no longer TOML.
     pub fn settings_files(&self) -> Result<Vec<SettingsFile>> {
         let manifest = self.project.as_ref().and_then(|project| project.manifest.as_ref()).map(|loaded| &loaded.path);
-        let machine = self.machine.as_ref().map(|loaded| &loaded.path);
-        [(ConfigFile::Manifest, manifest), (ConfigFile::Machine, machine)]
-            .into_iter()
-            .filter_map(|(file, path)| path.map(|path| SettingsFile::read(file, path)))
-            .collect()
+        let machine = self.machine.as_ref().map(|loaded| loaded.path.as_path());
+        let manifest = manifest.map(|path| SettingsFile::read_manifest(path, machine));
+        let machine = machine.map(|path| SettingsFile::read(ConfigFile::Machine, path));
+        manifest.into_iter().chain(machine).collect()
     }
 }
 
@@ -40,14 +39,13 @@ impl SettingsFile {
         Ok(Self { file, path: path.to_path_buf(), fields: fields(file, &fs::read_to_string(path)?)? })
     }
 
-    /// Sets `field` to `text` as a person types it, or back to its default when `text` is `None`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`], and leaves the file as it was, when `text` is not a value the setting accepts.
-    pub fn set(&self, field: &Field, text: Option<&str>) -> Result<()> {
-        let value = text.map(|text| field.parse(text)).transpose()?;
-        set_value(self.file, &self.path, &field.steps, value)
+    /// Reads the manifest at `path` over the `[defaults]` of the machine config at `machine`.
+    fn read_manifest(path: &Path, machine: Option<&Path>) -> Result<Self> {
+        let machine = machine.map(|path| Ok::<_, Error>((fs::read_to_string(path)?, ArchonFiles::beside(path)?)));
+        let machine = machine.transpose()?;
+        let machine = machine.as_ref().map(|(text, archons)| MachineText { text, archons });
+        let fields = checkout_fields(path, &fs::read_to_string(path)?, machine)?;
+        Ok(Self { file: ConfigFile::Manifest, path: path.to_path_buf(), fields })
     }
 }
 
@@ -62,21 +60,6 @@ impl Field {
             .unwrap_or_else(|| value.clone())
     }
 
-    /// Returns the values to pick from, or nothing for a setting that takes any value of its type.
-    #[must_use]
-    pub fn choices(&self) -> Vec<String> {
-        match self.doc.kind.as_str() {
-            "boolean" => vec!["true".to_owned(), "false".to_owned()],
-            _ => self.doc.allowed.iter().map(|(value, _)| value.clone()).collect(),
-        }
-    }
-
-    /// Whether the file sets the value.
-    #[must_use]
-    pub fn is_set(&self) -> bool {
-        self.setting.source != Source::Default
-    }
-
     /// Returns the value as JSON, or its TOML text when JSON has no form for it.
     #[must_use]
     pub fn json(&self) -> serde_json::Value {
@@ -85,15 +68,6 @@ impl Field {
             .ok()
             .and_then(|mut table| serde_json::to_value(table.remove("value")).ok())
             .unwrap_or_else(|| value.clone().into())
-    }
-
-    fn parse(&self, text: &str) -> Result<Value> {
-        if self.is_string() {
-            return Ok(text.into());
-        }
-        text.trim().parse().ok().ok_or_else(|| {
-            Error::Config(format!("`{}` takes a value of type {}, not `{text}`", self.setting.key, self.doc.kind))
-        })
     }
 
     fn is_string(&self) -> bool {

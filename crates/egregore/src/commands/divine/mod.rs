@@ -2,7 +2,6 @@
 
 mod approval;
 mod posts;
-mod proposals;
 mod questions;
 mod threads;
 mod views;
@@ -43,13 +42,8 @@ pub(crate) enum DivineAction {
     Verdict(threads::VerdictArgs),
     /// Record an already-settled conversational outcome as a resolved thread.
     Record(posts::RecordArgs),
-    /// Migrate legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews`.
+    /// Migrate legacy `decisions` and `spec_reviews`.
     Migrate(MigrateArgs),
-    /// List, approve, or reject pending rank weight proposals that the daemon learned from your attention.
-    Proposals {
-        #[command(subcommand)]
-        action: proposals::ProposalAction,
-    },
 }
 
 #[derive(Args)]
@@ -92,7 +86,7 @@ pub(crate) struct MigrateArgs {
     /// Source legacy ledger path (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     from: Option<PathBuf>,
-    /// Target `divining.db` path (defaults to `$XDG_DATA_HOME/egregore/divining.db`).
+    /// Target database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     db: Option<PathBuf>,
 }
@@ -134,7 +128,6 @@ pub(crate) fn handle_divine(action: DivineAction) -> Result<ExitCode> {
         DivineAction::Verdict(args) => threads::handle_verdict(&args),
         DivineAction::Record(args) => posts::handle_record(&args),
         DivineAction::Migrate(args) => handle_migrate(&args),
-        DivineAction::Proposals { action } => proposals::handle_proposals(action),
     }
 }
 

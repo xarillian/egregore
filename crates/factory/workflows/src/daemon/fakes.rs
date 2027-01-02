@@ -13,14 +13,14 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec, OpenRequest,
-    ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState,
-    TerminalInfo, WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, AgentSession, BlockingRequest, BoardStore, Checkout,
+    CommitMessage, Cooldown, GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion,
+    KeepAwake, LaunchOutcome, Letter, LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion,
+    OpenRequest, ProjectMirrorState, RepoId, ReviewAnswer, ReviewInquiry, SleepInhibitor, SpecOnBoard, SpecReview,
+    SpecRuling, SpecStore, StallAnswer, StallQuestion, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
-use crate::digest::DigestDelivery;
 
 /// Locks `value`, failing the test if another thread panicked while holding it.
 pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -58,17 +58,19 @@ impl Fakes {
             board: &TestSpecStore,
             log: &self.log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         }
     }
 }
 
 /// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
-pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, fn() -> Option<DigestDelivery>, io::Sink> {
+pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, io::Sink> {
     ControllerOptions {
         interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         now_epoch_secs,
-        connect_digest: || None,
         stderr: io::sink(),
     }
 }
@@ -93,6 +95,9 @@ impl SwarmRuntimeState for FakeSwarm {
         *locked(&self.activity) = marks.to_vec();
         Ok(())
     }
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(AgentReadings::default())
+    }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         Ok(())
     }
@@ -115,7 +120,17 @@ impl SwarmRuntimeState for FakeSwarm {
     fn cooldowns(&self, now: u64) -> Result<Vec<Cooldown>> {
         Ok(locked(&self.cooldowns).iter().filter(|cooldown| cooldown.until > now).cloned().collect())
     }
-    fn set_aeon_limit(&self, terminal: &str, until: u64) -> Result<()> {
+    fn end_cooldowns(&self, harness: &str, ended_at: u64) -> Result<Vec<Cooldown>> {
+        let of_harness = |cooldown: &mut Cooldown| cooldown.harness == harness;
+        let mut ended: Vec<_> = locked(&self.cooldowns).extract_if(.., of_harness).collect();
+        ended.retain(|cooldown| cooldown.until > ended_at);
+        Ok(ended)
+    }
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, _: u64) -> Result<bool> {
+        locked(&self.cooldowns).push(cooldown.clone());
+        Ok(true)
+    }
+    fn set_aeon_limit(&self, terminal: &str, _: Option<&str>, until: u64) -> Result<()> {
         *locked(&self.aeon_limit) = Some((terminal.to_owned(), until));
         Ok(())
     }
@@ -125,6 +140,9 @@ impl SwarmRuntimeState for FakeSwarm {
     fn set_launch_stop(&self, until: Option<u64>) -> Result<()> {
         *locked(&self.stop) = until;
         Ok(())
+    }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 
@@ -157,6 +175,15 @@ impl WorktreeManager for NoopWorktrees {
     fn bring_guarded_files(&self, _: &Path, _: &str, _: &str) -> Result<GuardedFiles> {
         Ok(GuardedFiles::Brought(Vec::new()))
     }
+    fn copy_commit(&self, _: &Path, _: &str, _: &str, _: &Path) -> Result<String> {
+        Err(Error::Config("unused in test".to_owned()))
+    }
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        Err(Error::Config("unused in test".to_owned()))
+    }
+    fn remove_copy(&self, _: &Path) -> Result<()> {
+        Ok(())
+    }
     fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
         Ok(())
     }
@@ -178,8 +205,8 @@ impl WorktreeManager for NoopWorktrees {
     fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
         Ok(())
     }
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        repo_path.to_path_buf()
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf> {
+        Ok(repo_path.to_path_buf())
     }
 }
 
@@ -207,6 +234,13 @@ impl HarnessLauncher for CountingLauncher {
     fn kill_and_remove(&self, _: &str) -> Result<()> {
         Ok(())
     }
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -230,7 +264,7 @@ impl DaemonLog for CaptureLog {
 #[derive(Default)]
 pub(crate) struct NoopInhibitor;
 impl SleepInhibitor for NoopInhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
+    fn acquire(&mut self, _: KeepAwake, _: &str) -> Result<()> {
         Ok(())
     }
     fn release(&mut self) -> Result<()> {
@@ -268,7 +302,7 @@ impl SpecStore for TestSpecStore {
     fn rule_on_spec(&self, _: &StoredSpec, _: &SpecRuling) -> Result<()> {
         Ok(())
     }
-    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }
@@ -279,5 +313,47 @@ impl BoardStore for TestSpecStore {
     }
     fn letters_to(&self, _: &str) -> Result<Vec<Letter>> {
         Ok(Vec::new())
+    }
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(Vec::new())
+    }
+    fn post_mention_notice(&self, _: &str, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
+        Ok(HoldPost::Posted)
+    }
+    fn record_blocking_requests(&self, _: &[BlockingRequest], _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn ask_about_issue(&self, _: &IssueQuestion, _: u64) -> Result<String> {
+        Ok("thr-1".to_owned())
+    }
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        Ok(Vec::new())
+    }
+    fn issue_answer(&self, _: &str) -> Result<IssueAnswer> {
+        Ok(IssueAnswer::Withdrawn)
+    }
+    fn ask_about_stall(&self, _: &StallQuestion, _: u64) -> Result<String> {
+        Ok("thr-2".to_owned())
+    }
+    fn stall_answer(&self, _: &str) -> Result<StallAnswer> {
+        Ok(StallAnswer::Unanswered)
+    }
+    fn ask_about_review(&self, _: &ReviewInquiry, _: u64) -> Result<String> {
+        Ok("thr-3".to_owned())
+    }
+    fn review_answer(&self, _: &str) -> Result<ReviewAnswer> {
+        Ok(ReviewAnswer::Unanswered)
+    }
+    fn withdraw_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        Ok(Vec::new())
+    }
+    fn withdraw_spec(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
 }

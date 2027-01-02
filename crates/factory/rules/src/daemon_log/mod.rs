@@ -13,23 +13,37 @@ mod tests;
 
 use std::path::Path;
 
+use crate::adversarial_review::ReviewId;
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::{PullRequestEvent, SpecDenial};
+use crate::daemon::effect::{MessagePurpose, PullRequestEvent, SpecDenial};
+use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
+use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::LabelChange;
 use crate::error::Error;
 use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
     FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RepoId, SpecReviewOutcome, Stage,
-    StatusVerdict,
+    StallOutcome, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
+
+/// What the daemon does with a project's archons after it refuses their files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedArchons {
+    /// The archons from before the change run on.
+    Kept,
+    /// None runs, because the machine config no longer allows the ones from before the change either.
+    Stopped,
+    /// None runs, because the daemon never read a valid set, such as from a project that a reload adds.
+    NotStarted,
+}
 
 #[derive(Debug)]
 pub enum DaemonEvent<'a> {
@@ -73,17 +87,74 @@ pub enum DaemonEvent<'a> {
         workflow_name: &'a str,
         failed_run_url: &'a str,
     },
+    /// Work on a pull request was queued for the archon that owns its branch.
+    ArchonMailed {
+        archon: &'a str,
+        pr_number: u64,
+        purpose: &'a MessagePurpose,
+    },
+    /// An archon's process was stopped because its sandbox does not mount paths the merge needs guarded.
+    ArchonSandboxReplaced {
+        conflict: &'a ConflictRepair,
+        archon: &'a str,
+        paths: &'a [String],
+    },
+    /// A CI repair waits out the project's repair delay.
+    RepairWaiting {
+        repair: &'a WaitingRepair,
+    },
     VerdictHandedOver {
         repo: &'a RepoId,
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
     },
+    /// An agent got a pull request that the operator sent back.
+    SendBackHandedOver {
+        repo: &'a RepoId,
+        pr_number: u64,
+        terminal: &'a str,
+    },
     AgentNudged {
         notice: &'a StallNotice,
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    /// The harness did not continue the session of a stalled agent. A new agent takes the work over, or after a first
+    /// timeout the next pass resumes the session once more.
+    SessionNotResumed {
+        agent: &'a LabelledAgent,
+        reason: &'a str,
+    },
+    /// The daemon asked the operator on the board what becomes of a stalled agent's work.
+    StallAsked {
+        agent: &'a LabelledAgent,
+        thread: &'a str,
+    },
+    /// The work of a stalled agent went on, or no longer needs the agent.
+    StallEnded {
+        agent: &'a LabelledAgent,
+        outcome: StallOutcome,
+    },
+    /// A review of a change moved on, such as `asked the operator`.
+    ReviewMoved {
+        id: &'a ReviewId,
+        event: &'a str,
+        why: String,
+    },
+    /// The implementing agent heard how a review of its change ended.
+    ReviewOutcomeMessaged {
+        id: &'a ReviewId,
+        terminal: &'a str,
+    },
+    /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
+    AgentAskedToStop {
+        agent: &'a LabelledAgent,
+    },
+    /// An agent that was asked to stop was told to continue.
+    AgentToldToContinue {
+        agent: &'a LabelledAgent,
     },
     AgentPausedAtUsageLimit {
         pause: &'a UsageLimitPause,
@@ -178,15 +249,35 @@ pub enum DaemonEvent<'a> {
         cause: PullRequestEvent,
         transition: &'a IssueTransition,
     },
+    /// The daemon moved an issue that the operator added or started to the triage stage.
+    IssueOffered {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        transition: &'a IssueTransition,
+    },
     IssueTriaged {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         outcome: &'a IssueTriageOutcome,
         on_fail: TriageOnFail,
     },
+    /// The daemon judged a pull request head and stored the verdict.
+    ReviewJudged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        verdict: &'a StatusVerdict,
+    },
     ProjectPaused {
         repo: &'a RepoId,
         failed_run_url: &'a str,
+    },
+    LintHoldPosted {
+        repo: &'a RepoId,
+        pr_number: u64,
+        description: &'a str,
+    },
+    MentionNoticePosted {
+        notice: &'a MentionNotice,
     },
     IssueSkipped {
         repo: &'a RepoId,
@@ -214,6 +305,11 @@ pub enum DaemonEvent<'a> {
         repo: Option<&'a RepoId>,
         terminal: &'a str,
         letter: &'a Letter,
+    },
+    /// A reply or an answer the daemon held is not on the board, and nothing adds it unless the operator sends it again.
+    AnswerNotApplied {
+        thread: &'a str,
+        reason: &'a str,
     },
     CallFailed {
         repo: Option<&'a RepoId>,
@@ -269,6 +365,10 @@ pub enum DaemonEvent<'a> {
         /// When the aeon's harness can start agents again: the reset time, or the default cooldown without one.
         cooldown_ends_at: u64,
     },
+    /// The operator ended the cooldowns of a harness and its models.
+    CooldownEnded {
+        harness: &'a str,
+    },
     AeonUnavailable {
         reason: &'a str,
     },
@@ -292,7 +392,7 @@ pub enum DaemonEvent<'a> {
         /// Why a denied spec was denied.
         reason: Option<&'a str>,
     },
-    /// The daemon put a spec on the board, because no aeon is configured to review it.
+    /// A spec went on the board for the operator to approve, from the daemon or after the aeon approved it.
     SpecSentToOperator {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -301,7 +401,7 @@ pub enum DaemonEvent<'a> {
         denial: &'a SpecDenial,
         terminal: &'a str,
     },
-    /// A startup step of the daemon's interface finished, saying what it found.
+    /// A startup step of the daemon finished, saying what it found.
     StartupStep {
         step: &'a str,
         outcome: &'a str,
@@ -327,6 +427,11 @@ pub enum DaemonEvent<'a> {
         manifest: &'a Path,
         error: &'a Error,
     },
+    /// A changed manifest is in force, but something it turns on cannot work.
+    ManifestWarning {
+        repo: &'a RepoId,
+        warning: &'a str,
+    },
     /// The machine config changed between passes, and the daemon now runs by it.
     MachineConfigReloaded {
         config: &'a Path,
@@ -341,9 +446,38 @@ pub enum DaemonEvent<'a> {
         config: &'a Path,
         error: &'a Error,
     },
+    /// A key changed between passes, and the daemon now uses it.
+    KeysReloaded,
+    /// The keys changed to ones that cannot be read or do not connect every project, so the daemon keeps running by the
+    /// earlier ones.
+    KeysRefused {
+        error: &'a Error,
+    },
+    /// No pass runs over a project until a key it needs arrives.
+    ProjectWaits {
+        /// The project and the key, as [`Self::StartupWarning`] says them at startup.
+        warning: &'a str,
+    },
+    /// The key that a project waited for arrived.
+    ProjectConnected {
+        repo: &'a RepoId,
+    },
+    /// The archon files of a project changed between passes, and the daemon now runs the archons they define.
+    ProjectArchonsReloaded {
+        repo: &'a str,
+        folder: &'a Path,
+    },
+    /// The archon files of a project do not load, or ask for more than the machine config approves.
+    ProjectArchonsRefused {
+        repo: &'a str,
+        error: &'a Error,
+        archons: RefusedArchons,
+    },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
-    /// Daemon resumed polling after being paused.
+    /// The operator set the daemon to Stop: it does not poll, and asks working agents to stop.
+    DaemonSetToStop,
+    /// Daemon resumed polling after being paused or stopped.
     DaemonResumed,
     /// Every harness with slots is cooling down, so the daemon runs no pass until one can start an agent.
     PollingStopped {

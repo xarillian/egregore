@@ -1,20 +1,24 @@
 //! Runs `egregore hook`, `egregore prompt`, and `egregore verify` as an operator or a harness does.
 
+use crate::board_agent_socket::serve_agent_with_desks;
 use crate::isolated;
+use crate::support::{git, stderr, stdout, text};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use capnp::capability::Rc;
+use egregore_contracts::factory_capnp::issue_desk;
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
+use egregore_divining_server::AgentDesks;
+
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn egregore(dir: &Path, args: &[&str]) -> io::Result<Output> {
     isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).current_dir(dir).output()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
@@ -34,6 +38,8 @@ fn hook_list_names_every_hook_whoever_answers_it() {
         "oneironautics ingest",
         "pi compaction",
         "pi heading",
+        "claude-status-line",
+        "commit-attribution",
         "pre-commit",
     ];
 
@@ -100,7 +106,7 @@ fn verify_outside_a_project_fails_and_names_the_manifest() {
 
     // Assert
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("egregore.toml"));
+    assert!(stderr(&output).contains("egregore.toml"));
 }
 
 /// A git repository whose `verify_cmd` adds a line to a log outside it, and exits with `exit_code`.
@@ -118,8 +124,7 @@ impl CountedProject {
         let manifest =
             format!("verify_cmd = [\"sh\", \"-c\", \"echo ran >> '{}'; exit {exit_code}\"]\n", log.display());
         fs::write(root.join(".agents/egregore.toml"), manifest)?;
-        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status()?;
-        assert!(init.success());
+        git(&root, &["init", "--quiet"])?;
         Ok(Self { home, root })
     }
 
@@ -129,7 +134,33 @@ impl CountedProject {
 
     /// Runs the `stop` hook as Claude Code does when a session in this project finishes.
     fn finish_session(&self) -> io::Result<Output> {
-        let mut hook = isolated::egregore(&self.home)
+        self.run_stop_hook(isolated::egregore(&self.home), Ending::First)
+    }
+
+    /// Runs the `stop` hook for a session that the hook has already sent back once.
+    fn finish_sent_back_session(&self) -> io::Result<Output> {
+        self.run_stop_hook(isolated::egregore(&self.home), Ending::SentBack)
+    }
+
+    /// Runs the `stop` hook as for a servitor whose daemon answers on a board socket, saying it was asked to stop from
+    /// the `asked_from`th time the hook asks.
+    fn finish_servitor_session(&self, asked_from: usize) -> io::Result<Output> {
+        let socket = self.home.join("board.sock");
+        let desks = move || AgentDesks {
+            issue: Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) })),
+            ..AgentDesks::default()
+        };
+        let (stop, served) = serve_agent_with_desks(&self.home.join("board.db"), &socket, "servitor", desks)?;
+        let mut command = isolated::egregore(&self.home);
+        command.env(BOARD_SOCKET_ENV, &socket);
+        let finished = self.run_stop_hook(command, Ending::First);
+        drop(stop);
+        drop(served.join());
+        finished
+    }
+
+    fn run_stop_hook(&self, mut command: Command, ending: Ending) -> io::Result<Output> {
+        let mut hook = command
             .args(["hook", "claude", "stop"])
             .current_dir(&self.root)
             .stdin(Stdio::piped())
@@ -137,13 +168,38 @@ impl CountedProject {
             .stderr(Stdio::piped())
             .spawn()?;
         let mut stdin = hook.stdin.take().ok_or_else(|| io::Error::other("the hook took no stdin"))?;
-        write!(stdin, r#"{{"cwd":"{}","stop_hook_active":false}}"#, self.root.display())?;
+        write!(stdin, r#"{{"cwd":"{}","stop_hook_active":{}}}"#, self.root.display(), ending == Ending::SentBack)?;
         drop(stdin);
         hook.wait_with_output()
     }
 
     fn runs(&self) -> io::Result<usize> {
         Ok(fs::read_to_string(self.home.join("runs"))?.lines().count())
+    }
+}
+
+/// Which of a session's turn ends the `stop` hook is run for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    First,
+    SentBack,
+}
+
+/// An issue desk that says its servitor was asked to stop from the `asked_from`th question on.
+struct StopDesk {
+    asked_from: usize,
+    questions: Cell<usize>,
+}
+
+impl issue_desk::Server for StopDesk {
+    async fn stop_asked(
+        self: Rc<Self>,
+        _params: issue_desk::StopAskedParams,
+        mut results: issue_desk::StopAskedResults,
+    ) -> capnp::Result<()> {
+        self.questions.set(self.questions.get() + 1);
+        results.get().set_asked(self.questions.get() >= self.asked_from);
+        Ok(())
     }
 }
 
@@ -183,7 +239,7 @@ fn a_session_whose_verify_failed_is_checked_again_when_it_finishes() {
     // Assert
     assert!(!verified.status.success());
     assert_eq!(project.runs().expect("log"), 2);
-    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    let shown = text(&finished);
     assert!(shown.contains("Checks failed in"), "{shown}");
 }
 
@@ -197,7 +253,8 @@ const PI_HANDLERS: &[(&str, &str, &str)] = &[
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "tool_result", "filter"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "input", "stop"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "turn_end", "pi compaction"),
-    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "agent_end", "stop"),
+    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "session_compact_failed", "pi compaction"),
+    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "agent_before_settle", "stop"),
 ];
 
 fn listed_hooks() -> io::Result<BTreeSet<String>> {
@@ -256,4 +313,59 @@ fn every_memory_command_that_answers_a_hook_is_listed() {
 
     // Assert
     assert_eq!(answering, listed);
+}
+
+#[test]
+fn a_servitor_asked_to_stop_ends_its_turn_without_the_checks() {
+    // Setup
+    let project = CountedProject::new("asked", 1).expect("project");
+    fs::write(project.home.join("runs"), "").expect("log");
+
+    // Execute
+    let finished = project.finish_servitor_session(1).expect("egregore runs");
+
+    // Assert
+    assert!(finished.status.success());
+    assert_eq!(project.runs().expect("log"), 0);
+    assert_eq!(stdout(&finished), "");
+}
+
+#[test]
+fn a_servitor_asked_to_stop_while_its_checks_run_is_not_sent_back() {
+    // Setup
+    let project = CountedProject::new("midway", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_servitor_session(2).expect("egregore runs");
+
+    // Assert
+    assert_eq!(project.runs().expect("log"), 1);
+    let shown = text(&finished);
+    assert!(!shown.contains("Checks failed in"), "{shown}");
+}
+
+#[test]
+fn a_servitor_not_asked_to_stop_is_sent_back_to_a_failed_check() {
+    // Setup
+    let project = CountedProject::new("unasked", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_servitor_session(usize::MAX).expect("egregore runs");
+
+    // Assert
+    let shown = text(&finished);
+    assert!(shown.contains("Checks failed in"), "{shown}");
+}
+
+#[test]
+fn a_session_already_sent_back_ends_without_the_checks_running_again() {
+    // Setup
+    let project = CountedProject::new("sent-back", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_sent_back_session().expect("egregore runs");
+
+    // Assert
+    assert!(finished.status.success(), "{}", stdout(&finished));
+    assert_eq!(project.runs().ok().unwrap_or(0), 0);
 }

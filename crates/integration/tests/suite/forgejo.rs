@@ -6,13 +6,15 @@ use crate::support::MockServer;
 use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::MergeMethod;
+use egregore_factory_rules::config::SnagPriorities;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::labels::{LabelNames, Priority};
 use egregore_factory_rules::ports::{
-    CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
+    CodeForge, HeadGuarded, IssueId, IssueReadinessState, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
 };
-use egregore_factory_workflows::snags::report_snag;
+use egregore_factory_rules::templates::SNAG;
+use egregore_factory_workflows::snags::{SnagDestination, report_snag};
 
 const ISSUE: &str = r#"{"number":7,"title":"Seven","body":"","state":"open","labels":[],"assignees":null,
 "user":{"login":"xarillian"},"created_at":"2026-12-13T00:00:00Z","html_url":"http://forge/acme/app/issues/7",
@@ -28,7 +30,7 @@ fn issue_server() -> std::io::Result<MockServer> {
         ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
         ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
         ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
-        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => (200, "[]".to_owned()),
         ("PATCH", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -59,12 +61,61 @@ fn an_issue_queues_at_triage_then_reads_as_in_progress_once_claimed() {
 }
 
 #[test]
+fn a_closed_issue_without_a_recorded_stage_is_outside_the_triage_stage() {
+    // Setup
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7" => (200, ISSUE.to_owned()),
+        "/api/v1/repos/acme/app/issues/8" => (200, ISSUE.replace(r#""state":"open""#, r#""state":"closed""#)),
+        _ => (200, "[]".to_owned()),
+    })
+    .expect("mock forgejo");
+    let tracker = tracker(&server).expect("tracker");
+
+    // Execute
+    let open = tracker.get_issue(&IssueId::Forgejo(7)).expect("open issue");
+    let closed = tracker.get_issue(&IssueId::Forgejo(8)).expect("closed issue");
+
+    // Assert
+    assert_eq!(open.readiness_state, IssueReadinessState::ReadyForTriage);
+    let outside = "is in the `closed` stage, not the triage stage".to_owned();
+    assert_eq!(closed.readiness_state, IssueReadinessState::OutsideTriageStage(outside));
+}
+
+#[test]
+fn only_an_open_dependency_blocks_an_issue() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => {
+            let closed = ISSUE.replace(r#""number":7"#, r#""number":5"#).replace("open", "closed");
+            let open = ISSUE.replace(r#""number":7"#, r#""number":6"#);
+            (200, format!("[{closed},{open}]"))
+        }
+        ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
+        ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let tracker = tracker(&server).expect("tracker");
+
+    // Execute
+    let queued = tracker.list_open_issues().expect("queued issues");
+    let issue = tracker.get_issue(&IssueId::Forgejo(7)).expect("issue");
+
+    // Assert
+    assert_eq!(queued[0].open_blockers, ["#6"]);
+    assert_eq!(issue.open_blockers, ["#6"]);
+}
+
+#[test]
 fn a_reported_snag_is_recorded_as_under_specified() {
     // Setup
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/repos/acme/app/labels?limit=50&page=1") => {
             (200, r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#.to_owned())
         }
+        ("POST", "/api/v1/repos/acme/app/labels") => (201, r#"{"id":3,"name":"Bug"}"#.to_owned()),
         ("POST", "/api/v1/repos/acme/app/issues") => (201, r#"{"number":8}"#.to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -79,10 +130,20 @@ fn a_reported_snag_is_recorded_as_under_specified() {
         model: "claude-sonnet".into(),
         summary: "node is missing from PATH in daemon-launched shells".into(),
         hypothesis: None,
+        reporter: None,
     };
 
     // Execute
-    let outcome = report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+    let outcome = report_snag(
+        &SqliteLedger::open_in_memory().expect("ledger"),
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &snag,
+    )
+    .expect("snag");
 
     // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Forgejo(8)));
@@ -146,14 +207,11 @@ fn an_issue_reads_a_priority_label_the_project_renamed() {
             (200, format!("[{labelled}]"))
         }
         ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
-        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
-    let names = LabelNames::new(
-        "already-solved".to_owned(),
-        ["urgent".to_owned(), "high".to_owned(), "normal".to_owned(), "low".to_owned()],
-    );
+    let names = LabelNames::new("already-solved".to_owned(), ["urgent", "soon", "later"].map(str::to_owned).to_vec());
     let adapter =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
             .with_labels(names);
@@ -165,7 +223,7 @@ fn an_issue_reads_a_priority_label_the_project_renamed() {
 
     // Assert
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].priority, Priority::P0);
+    assert_eq!(queued[0].priority, Priority::Position(0));
 }
 
 #[test]
@@ -183,10 +241,7 @@ fn closing_as_solved_applies_the_duplicate_label_the_project_renamed() {
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
-    let names = LabelNames::new(
-        "already-solved".to_owned(),
-        ["p0".to_owned(), "p1".to_owned(), "p2".to_owned(), "p3".to_owned()],
-    );
+    let names = LabelNames::new("already-solved".to_owned(), vec!["p0".to_owned()]);
     let adapter =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
             .with_labels(names);
@@ -239,12 +294,13 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
             (200, r#"{"workflow_runs":[]}"#.to_owned())
         }
         ("GET", "/api/v1/repos/acme/app/pulls/9/reviews?limit=50&page=1") => (200, reviews.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/pulls/9/reviews/1/comments") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
     let forge =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
-            .with_pickup(egregore_factory_rules::pickup::PickupFilter::default(), "xarillian");
+            .with_queue(egregore_factory_rules::queue::QueueFilter::default(), "xarillian");
 
     // Execute
     let open = forge.list_open_pull_requests().expect("open pull requests");

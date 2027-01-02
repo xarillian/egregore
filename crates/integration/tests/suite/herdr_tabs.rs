@@ -16,8 +16,8 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-/// Fake `hc`: lists `terminals.json`, records each run, and reports every terminal as working in Herdr space
-/// `sp-test`.
+/// Fake `hc`: lists `terminals.json`, records each run, and reports every terminal as working, with agents that
+/// join Herdr space `sp-test`.
 const FAKE_HC: &str = r#"#!/usr/bin/env sh
 set -eu
 dir=$(dirname "$0")
@@ -25,7 +25,7 @@ cmd=$1
 shift
 case "$cmd" in
   ls) if [ -f "$dir/terminals.json" ]; then cat "$dir/terminals.json"; else echo '{"terminals":[]}'; fi ;;
-  get) echo '{"address":"t42","parent":null,"status":{"state":"working","msg":"active"},"labels":{"herdr.space":"sp-test"}}' ;;
+  get) echo '{"address":"t42","parent":null,"status":{"state":"working","msg":"active"},"labels":{"egregore.agents-space":"sp-test"}}' ;;
   run) printf '%s\n' "$@" end-of-run >> "$dir/hc_runs" ;;
 esac
 "#;
@@ -98,6 +98,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         Ok(run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)
     }
@@ -151,7 +154,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -159,7 +162,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => (
             200,
@@ -176,7 +179,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "search": { "nodes": [{
+            serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                 "number": 11,
                 "title": "Fix bug",
                 "createdAt": "2026-12-02T00:00:00Z",

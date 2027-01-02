@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use egregore_fulltext::websearch;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -15,8 +16,6 @@ use crate::log::table_columns;
 pub const DEFAULT_ROWS: usize = 10;
 /// How long a statement may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
-/// How many SQLite virtual machine steps pass between two looks at the clock.
-const STEPS_PER_CLOCK_CHECK: i32 = 10_000;
 
 const READABLE_PRAGMAS: [&str; 5] = ["data_version", "table_info", "table_xinfo", "foreign_key_list", "index_list"];
 /// The tables an error lists for an agent that guessed a name.
@@ -66,13 +65,20 @@ fn run_query_within(conn: &mut Connection, sql: &str, time_limit: Duration) -> R
     // The schema lookup below prepares statements of its own, so both guards come off first.
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
     conn.progress_handler(0, None::<fn() -> bool>)?;
-    result.map_err(|err| explain(conn, err, time_limit))
+    result.map_err(|err| if let Error::Sqlite(err) = err { explain(conn, err, time_limit) } else { err })
 }
 
-fn read_rows(conn: &Connection, sql: &str) -> rusqlite::Result<QueryResult> {
+fn read_rows(conn: &Connection, sql: &str) -> Result<QueryResult> {
     let row_limit = if sets_a_limit(sql) { usize::MAX } else { DEFAULT_ROWS };
     let mut stmt = conn.prepare(sql)?;
     let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    if let Some(repeated) =
+        columns.iter().enumerate().find_map(|(at, name)| columns.iter().take(at).find(|n| *n == name))
+    {
+        return Err(Error::Validation(format!(
+            "two result columns are named `{repeated}`, and a row holds one value for each name. Rename one with `AS`"
+        )));
+    }
     let mut rows = stmt.query([])?;
     let mut read = Vec::new();
     while let Some(row) = rows.next()? {
@@ -181,6 +187,22 @@ mod tests {
     }
 
     #[test]
+    fn two_result_columns_with_one_name_are_refused_until_one_is_renamed() {
+        // Setup
+        let mut conn = log_with(1);
+        let join = "FROM events e JOIN sessions s ON s.id = e.session_id";
+
+        // Execute
+        let refused =
+            run_query(&mut conn, &format!("SELECT e.id, s.id {join}")).expect_err("repeated name").to_string();
+        let renamed = run_query(&mut conn, &format!("SELECT e.id, s.id AS session {join}")).expect("distinct names");
+
+        // Assert
+        assert!(refused.contains("two result columns are named `id`"), "{refused}");
+        assert_eq!(renamed.rows[0].len(), 2);
+    }
+
+    #[test]
     fn every_kind_of_write_is_refused() {
         // Setup
         let mut conn = log_with(1);
@@ -215,7 +237,7 @@ mod tests {
         let syntax = run_query(&mut conn, "SELEC 1").expect_err("syntax").to_string();
 
         // Assert
-        assert!(column.contains("events(id, session_id, seq, at, kind, tool, call_id, content)"), "{column}");
+        assert!(column.contains("events(id, session_id, seq, at, kind, tool, call_id, content, outcome)"), "{column}");
         assert!(table.contains("sessions(id, harness"), "{table}");
         assert!(!syntax.contains("Tables and columns"), "{syntax}");
     }

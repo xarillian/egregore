@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use egregore_client::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::BoardId;
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewThread, NewVerdict, SpecRecord, Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewThread, NewVerdict, ParentKind, ParentRef,
+    SpecRecord, Urgency, VerdictKind,
 };
-use egregore_divining_server::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::ports::IssueId;
 
@@ -20,7 +21,7 @@ use super::{CliRole, CommonTarget, Transport, run_with_rpc, select_transport};
 use crate::OutputFormat;
 use crate::commands::spec::ProjectLinks;
 use crate::divining_adapter::{SpecSender, spec_thread};
-use crate::wiring::now_epoch_secs;
+use crate::wiring::{manifest_defaults, now_epoch_secs};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CliUrgency {
@@ -35,6 +36,21 @@ impl From<CliUrgency> for Urgency {
             CliUrgency::Normal => Self::Normal,
             CliUrgency::Blocking => Self::Blocking,
             CliUrgency::Urgent => Self::Urgent,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliParentKind {
+    Issue,
+    PullRequest,
+}
+
+impl From<CliParentKind> for ParentKind {
+    fn from(value: CliParentKind) -> Self {
+        match value {
+            CliParentKind::Issue => Self::Issue,
+            CliParentKind::PullRequest => Self::PullRequest,
         }
     }
 }
@@ -62,6 +78,9 @@ pub(crate) struct PostArgs {
     /// Optional parent reference (for example, `owner/repo#42`).
     #[arg(long)]
     parent_ref: Option<String>,
+    /// What `--parent-ref` names. On GitLab an issue and a pull request can have the same number.
+    #[arg(long, value_enum, requires = "parent_ref", conflicts_with = "for_question")]
+    parent_kind: Option<CliParentKind>,
     /// Poll question.
     #[arg(long)]
     question: Option<String>,
@@ -112,6 +131,9 @@ pub(crate) struct RecordArgs {
     /// Optional parent reference (for example, `owner/repo#42`).
     #[arg(long)]
     parent_ref: Option<String>,
+    /// What `--parent-ref` names. On GitLab an issue and a pull request can have the same number.
+    #[arg(long, value_enum, requires = "parent_ref")]
+    parent_kind: Option<CliParentKind>,
     #[command(flatten)]
     target: CommonTarget,
 }
@@ -142,7 +164,7 @@ pub(super) fn post(request: &NewThread, target: &CommonTarget, format: OutputFor
 }
 
 fn submitted_spec(repo_path: &Path, issue: &str, target: &CommonTarget) -> Result<SpecRecord> {
-    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path)?;
+    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::parse_for_tracker(issue, config.tracker.kind)?;
     let (repo_name, issue_name) = (repo.to_string(), issue.to_string());
     let latest = match select_transport(target)? {
@@ -152,6 +174,10 @@ fn submitted_spec(repo_path: &Path, issue: &str, target: &CommonTarget) -> Resul
         Transport::Direct(db) => DiviningStore::open(&db)?.latest_spec(&repo_name, &issue_name, None)?,
     };
     latest.ok_or_else(|| Error::Validation(format!("{repo} {issue} has no submitted spec")))
+}
+
+fn parent_from(name: Option<&String>, kind: Option<CliParentKind>) -> Option<ParentRef> {
+    name.map(|name| ParentRef { name: name.clone(), kind: kind.map(Into::into) })
 }
 
 fn thread_from(args: &PostArgs, now: u64) -> Result<NewThread> {
@@ -168,7 +194,7 @@ fn thread_from(args: &PostArgs, now: u64) -> Result<NewThread> {
         title: title.trim().to_owned(),
         body: body.clone(),
         urgency: args.urgency.into(),
-        parent_ref: args.for_question.clone().or_else(|| args.parent_ref.clone()),
+        parent_ref: parent_from(args.for_question.as_ref().or(args.parent_ref.as_ref()), args.parent_kind),
         attachments: payload.map(|payload| NewAttachment { id: None, payload }).into_iter().collect(),
         created_at: now,
     })
@@ -203,7 +229,7 @@ pub(super) fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
         title: args.question.clone(),
         body: args.context.clone(),
         urgency: Urgency::Normal,
-        parent_ref: args.parent_ref.clone(),
+        parent_ref: parent_from(args.parent_ref.as_ref(), args.parent_kind),
         attachments: vec![NewAttachment {
             id: None,
             payload: AttachmentPayload::Note { text: args.answer.clone(), context: args.context.clone() },

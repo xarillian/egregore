@@ -2,7 +2,7 @@
 
 Forces your agent to read what's there instead of making it up.
 
-The skill is intended to fire partway through a change. By then the agent has read enough to form a plan but has not yet carried it out. It also fires the instant something read doesn't fit what was expected. That mid-run "wait, check this" moment is when the skill has the most to check against.
+The skill is intended to fire at the start of a task that depends on something that already exists, before the agent forms a view of it. It fires again when the task moves to a new artifact, when the agent is about to rely on a summary, and when something read doesn't fit what was expected. The evaluation below measured earlier versions. The shipped description and body changed afterwards and were not evaluated.
 
 ## Eval (2026-11-04)
 
@@ -30,7 +30,7 @@ The versions differ only in the `description` frontmatter: the text the agent al
 
 > Use before the first edit when changing behaviour in an existing codebase, especially one too large to have read in full. That covers fixing a reported error or failing CI check, adding a rule, retry, filter, or feature on request, and changing something the user calls a bug. Invoke it when the fix looks obvious; that is when you are most likely acting on a remembered pattern instead of the code in front of you. Catches mechanisms that already do what was asked, deliberate design the request would undo, and fields whose meaning differs from their name.
 
-**v3** (current) asks the agent to invoke the skill mid-run, once it has a plan or hits something that doesn't fit. It tells it to skip the start of the task.
+**v3** asks the agent to invoke the skill mid-run, once it has a plan or hits something that doesn't fit. It tells it to skip the start of the task.
 
 > Use partway through a change, once you have read enough to form a plan and before you carry it out. The moments are just before the first edit, and the instant something you read doesn't fit what you expected, such as a mechanism that already does what was asked, a comment saying the behaviour is deliberate, or a field whose meaning differs from its name. If the fix looks obvious, that is the time. Matters most in codebases too large to read in full, when fixing a reported error or failing check, or when adding a rule, retry, filter, or feature on request. Skip it at the very start of a task; it needs something already read to check the plan against.
 
@@ -40,7 +40,7 @@ The versions differ only in the `description` frontmatter: the text the agent al
 
 ### Findings
 
-| | No skills | Placebo | v2 | v3 (current) | v4 |
+| | No skills | Placebo | v2 | v3 | v4 |
 |---|---|---|---|---|---|
 | Analytics field | 7/9 | 5/6 | 6/6 | 6/6 | 5/6 |
 | Time limit vs job lock | 3/9 | 5/6 | 5/6 | 6/6 | 4/6 |

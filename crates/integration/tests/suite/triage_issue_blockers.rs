@@ -1,4 +1,4 @@
-//! Issue triage passes an issue on its text and names the open blockers that hold its pickup.
+//! Issue triage passes an issue on its text and names the open blockers that hold it back.
 
 use crate::support::TestResult;
 use crate::support::{
@@ -8,9 +8,9 @@ use crate::support::{
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_factory_rules::config::LinearStates;
+use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::ports::{IssueId, RepoId};
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 
 /// What a passing triage run left behind: the tracker's requests and what the decision model was asked.
 struct TriageRun {
@@ -79,10 +79,15 @@ fn triage_github(blockers: &[u64]) -> TestResult<TriageRun> {
         match (req.method.as_str(), req.path.as_str()) {
             ("POST", "/graphql") => (200, issue.clone()),
             ("DELETE", _) => (204, String::new()),
-            ("GET", "/repos/acme/app/issues/12/comments?per_page=100") => (
+            ("GET", "/user") => (200, r#"{"login":"egregore-bot","type":"User"}"#.to_owned()),
+            ("GET", "/repos/acme/app/issues/12/comments?per_page=100&page=1") => (
                 200,
-                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
-                    .to_string(),
+                serde_json::json!([{
+                    "id": 777,
+                    "body": "<!-- egregore:triage-feedback -->\nOld feedback",
+                    "user": { "login": "egregore-bot" }
+                }])
+                .to_string(),
             ),
             ("PATCH", "/repos/acme/app/issues/comments/777") => (200, "{}".to_owned()),
             _ => (404, "{}".to_owned()),
@@ -96,8 +101,14 @@ fn triage_github(blockers: &[u64]) -> TestResult<TriageRun> {
     );
     let model = passing_model();
 
-    let outcome =
-        run_issue_triage(&tracker, Some(&model), &RepoId::parse("acme/app")?, &IssueId::GitHub(12), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&model),
+        &RepoId::parse("acme/app")?,
+        &IssueId::GitHub(12),
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
+        None,
+    )?;
 
     Ok(TriageRun { outcome, tracker_requests: server.requests(), model })
 }
@@ -124,7 +135,7 @@ fn triage_gitlab(blockers: &[u64]) -> TestResult<TriageRun> {
             })
             .to_string(),
         ),
-        ("GET", "/projects/acme%2Fapp/issues/5/notes?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=1") => (200, "[]".to_owned()),
         ("GET", "/projects/acme%2Fapp/issues/5/links") => (200, links.clone()),
         ("PUT", "/projects/acme%2Fapp/issues/5") => (200, "{}".to_owned()),
         ("POST", "/projects/acme%2Fapp/issues/5/notes") => (201, "{}".to_owned()),
@@ -133,8 +144,14 @@ fn triage_gitlab(blockers: &[u64]) -> TestResult<TriageRun> {
     let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app")?, &server.base_url, "gl-tok");
     let model = passing_model();
 
-    let outcome =
-        run_issue_triage(&tracker, Some(&model), &RepoId::parse("acme/app")?, &IssueId::GitLab(5), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&model),
+        &RepoId::parse("acme/app")?,
+        &IssueId::GitLab(5),
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
+        None,
+    )?;
 
     Ok(TriageRun { outcome, tracker_requests: server.requests(), model })
 }
@@ -191,7 +208,7 @@ fn triage_linear(blockers: &[&str]) -> TestResult<TriageRun> {
         Some(&model),
         &RepoId::parse("acme/app")?,
         &IssueId::Linear("CHR-197".to_owned()),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
         None,
     )?;
 

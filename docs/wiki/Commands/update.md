@@ -1,24 +1,18 @@
 ---
-summary: Rebuilds the installed egregore binary, and an oneironautics or egregore-ui beside it, from the newest origin/main commit.
+summary: Installs egregore, its window, and oneironautics from the newest origin/main commit.
 tags: [egregore/commands]
 ---
 # update
 
 Usage: `egregore update`
 
-Reads the head of `main` in `xarillian/egregore` with `git ls-remote` and installs that commit over the installed binaries. The running binary must live in a `bin/` directory, whose parent is the install root.
+Reads the head of `main` in `xarillian/egregore` with `git ls-remote` and installs `egregore`, `egregore-ui` (the [[Desktop window]]), and `oneironautics` from that commit, also those that are missing. The running binary must live in a `bin/` directory, whose parent is the install root.
 
 ## Packages
 
-| Package | Updated | Installed commit read from |
-|---|---|---|
-| `egregore` | Always | The running binary |
-| `oneironautics` | When `bin/oneironautics` sits beside the running binary. `update` never installs it on a machine that lacks it | `oneironautics --version` |
-| `egregore-ui` | When `bin/egregore-ui` sits beside the running binary, on the same terms. See [[Desktop window]] | `egregore-ui --version` |
+Only a package that is missing, or whose commit differs from the head, is built. `update` reads the commit of a companion from its `--version`. A binary that names no commit, such as an `oneironautics` installed before it recorded one, is rebuilt. When every package is at the head, `update` runs no build.
 
-Only a package whose commit differs from the head is built. A binary that names no commit, such as an `oneironautics` installed before it recorded one, is rebuilt. When every package is at the head, `update` runs no build.
-
-An `egregore` from before `update` covered a companion leaves that one alone. Run `egregore update` a second time to bring it to the same commit.
+An `egregore` from before `update` installed every package leaves out the ones that are missing. Run `egregore update` a second time to install them.
 
 ## Build, then install
 

@@ -4,18 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use egregore_contracts::queue::QueueChoices;
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
-    ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
-    SentBackBy, StageStore, TrackerIssue,
+    ClosedIssue, FinishedIssues, FoundIssues, IssueDraft, IssueId, IssueReadinessState, IssueState, IssueTracker,
+    IssueTransition, RelatedIssue, SentBackBy, StageStore, TrackedIssue, TrackerIssue, TriageFeedback,
 };
+use egregore_factory_rules::queue::{AssigneeTerm, QueueFilter};
+
+use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
+use crate::offered_issue::{OfferedIssue, choices, issue_count};
+use crate::updated_issue::issue_state;
 
 /// Wraps a [`ForgejoAdapter`] with the ledger's stage store, so its issues carry the stage Forgejo cannot hold.
 pub struct StagedForgejoTracker {
@@ -54,7 +59,7 @@ impl IssueTracker for StagedForgejoTracker {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
         let number = ForgejoAdapter::require_number(id)?;
         let raw = self.inner.issue(number)?;
-        let stage = self.stage_of(&self.recorded()?, number);
+        let stage = if raw.is_closed() { Stage::Closed } else { self.stage_of(&self.recorded()?, number) };
         let readiness_state = match stage {
             Stage::Triage => IssueReadinessState::ReadyForTriage,
             Stage::UnderSpecified => outside_triage(Stage::UnderSpecified),
@@ -69,33 +74,100 @@ impl IssueTracker for StagedForgejoTracker {
             title: raw.title,
             body: raw.body,
             readiness_state,
+            // Forgejo has no issue type field, so a label holds the type.
+            issue_type: IssueType::from_labels(&labels),
             labels,
-            // Forgejo has no issue type field, and Egregore uses no label for one.
-            issue_type: None,
             comments: self.inner.issue_comments(number)?,
-            open_blockers: self.inner.blocked_by(number)?,
+            open_blockers: self.inner.open_blockers(number)?,
         })
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        self.inner.issues_updated_since(since)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let stages = self.recorded()?;
         let daemon = self.inner.current_user()?;
-        let raw = self.inner.pickup.raw();
+        let raw = self.inner.queue.raw();
         let mut issues = self.inner.open_issues(raw)?;
         issues.sort_by_key(|issue| issue.number);
         let mut queued = Vec::new();
         for issue in issues {
             let stage = self.stage_of(&stages, issue.number);
             let claimed = matches!(stage, Stage::InProgress | Stage::InReview);
-            let admitted = TrackerKind::Forgejo.pickup_stages().contains(&stage)
-                && admits(&issue, &self.inner.pickup, &daemon, &self.inner.maintainer, &self.inner.labels);
+            let admitted = TrackerKind::Forgejo.queue_stages().contains(&stage)
+                && admits(&issue, &self.inner.queue, &daemon, &self.inner.maintainer, &self.inner.labels);
             if !claimed && !admitted {
                 continue;
             }
-            let open_blockers = self.inner.blocked_by(issue.number)?;
+            let open_blockers = self.inner.open_blockers(issue.number)?;
             queued.push(queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
         }
         Ok(queued)
+    }
+
+    fn find_issues(&self, issues: &BTreeSet<IssueId>) -> Result<FoundIssues> {
+        let mut found = FoundIssues::default();
+        if issues.is_empty() {
+            return Ok(found);
+        }
+        let stages = self.recorded()?;
+        for id in issues {
+            let number = ForgejoAdapter::require_number(id)?;
+            let Some(issue) = self.inner.known_issue(number)? else {
+                continue;
+            };
+            if issue.is_closed() || issue.pull_request.is_some() {
+                continue;
+            }
+            let open_blockers = self.inner.open_blockers(number)?;
+            // An issue that the ledger knows no stage of waits for triage already.
+            let stage = self.stage_of(&stages, number);
+            found.push(Some(stage), queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
+        }
+        Ok(found)
+    }
+
+    fn issues_passing_filter(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let wanted = issues.iter().map(ForgejoAdapter::require_number).collect::<Result<BTreeSet<u64>>>()?;
+        if wanted.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let ForgejoAdapter { queue, maintainer, labels, .. } = &self.inner;
+        let daemon = self.inner.current_user()?;
+        let open = self.inner.open_issues(queue.raw())?.into_iter();
+        Ok(open
+            .filter(|issue| wanted.contains(&issue.number) && admits(issue, queue, &daemon, maintainer, labels))
+            .map(|issue| IssueId::Forgejo(issue.number))
+            .collect())
+    }
+
+    fn count_passing_filter(&self) -> Result<u32> {
+        let ForgejoAdapter { queue, maintainer, labels, .. } = &self.inner;
+        let daemon = self.inner.current_user()?;
+        let open = self.inner.open_issues(queue.raw())?;
+        issue_count(open.iter().filter(|issue| admits(issue, queue, &daemon, maintainer, labels)).count())
+    }
+
+    fn queue_choices(&self) -> Result<QueueChoices> {
+        let offered = self
+            .inner
+            .open_issues(None)?
+            .into_iter()
+            .map(|issue| OfferedIssue { labels: issue.label_names(), creator: issue.user.map(|user| user.login) });
+        choices(offered, Vec::new())
+    }
+
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
+        let mut states = BTreeMap::new();
+        for id in issues {
+            let issue = self.inner.known_issue(ForgejoAdapter::require_number(id)?)?;
+            if let Some(issue) = issue.filter(|issue| issue.pull_request.is_none()) {
+                states.insert(id.clone(), issue_state(&issue.state));
+            }
+        }
+        Ok(states)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -135,11 +207,11 @@ impl IssueTracker for StagedForgejoTracker {
         }
     }
 
-    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+    /// Records the stage instead of clearing it, because an issue with no recorded stage is offered to triage.
+    fn return_to_backlog(&self, id: &IssueId) -> Result<IssueTransition> {
         let number = ForgejoAdapter::require_number(id)?;
-        self.stages.clear_stage(&self.inner.repo, id)?;
         self.inner.assign(number, None)?;
-        self.inner.post_comment(number, note)
+        self.set(number, Stage::UnderSpecified)
     }
 
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
@@ -151,6 +223,15 @@ impl IssueTracker for StagedForgejoTracker {
         }
         let body = crate::feedback::sent_back(by, "moved this issue back for refinement", reasons);
         self.inner.upsert_feedback_note(number, &body)
+    }
+
+    fn under_specified_status(&self) -> &str {
+        Stage::UnderSpecified.as_str()
+    }
+
+    /// Returns nothing: the daemon triages Forgejo issues, so the ledger has the verdict.
+    fn triage_feedback(&self, _id: &IssueId) -> Result<Option<TriageFeedback>> {
+        Ok(None)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
@@ -192,7 +273,7 @@ impl IssueTracker for StagedForgejoTracker {
             Vec::new()
         } else {
             let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-            self.inner.label_ids(&names)?
+            self.inner.label_ids_creating(&names)?
         };
         let path = format!("{}/issues", self.inner.encoded_repo());
         let payload = serde_json::json!({
@@ -236,6 +317,7 @@ impl StagedForgejoTracker {
         if let Some(priority) = self.inner.labels.priority(draft.priority) {
             labels.push(priority.to_owned());
         }
+        labels.extend(draft.issue_type.iter().map(|issue_type| issue_type.as_str().to_owned()));
         labels
     }
 }
@@ -258,7 +340,7 @@ fn queued_issue(
         stage,
         title: issue.title,
         priority: names.from_labels(labels.iter().map(String::as_str)),
-        issue_type: None,
+        issue_type: IssueType::from_labels(&labels),
         labels,
         created_at: issue.created_at,
         branch_hint: None,
@@ -269,8 +351,8 @@ fn queued_issue(
     }
 }
 
-/// Returns whether `issue` passes the pickup filter, which Forgejo's issue list cannot express on its own.
-fn admits(issue: &ForgejoIssue, filter: &PickupFilter, daemon: &str, maintainer: &str, names: &LabelNames) -> bool {
+/// Returns whether `issue` passes the queue filter, which Forgejo's issue list cannot express on its own.
+fn admits(issue: &ForgejoIssue, filter: &QueueFilter, daemon: &str, maintainer: &str, names: &LabelNames) -> bool {
     let labels = issue.label_names();
     if filter.labels().iter().any(|label| !labels.contains(label)) {
         return false;

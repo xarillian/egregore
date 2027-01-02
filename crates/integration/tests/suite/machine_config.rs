@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::support::pickup_fakes::{self, FakeIssue};
+use crate::support::queue_fakes::{self, FakeIssue};
 use crate::support::{
     ClassifierSet, MockServer, TempRepo, TestResult, daemon_log_in, logged_messages, write_standard_classifiers,
 };
@@ -21,12 +21,12 @@ use egregore_factory_rules::daemon::world::{HARNESS_LABEL, REPO_LABEL};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming,
-    TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, KeepAwake, LaunchOutcome, NamedTab, RepoId,
+    SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_factory_workflows::daemon::{
     Applied, ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster,
-    OwnedProject, PassContext,
+    PassContext, PolledProject, WatchedKeys,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
@@ -100,6 +100,14 @@ impl HarnessLauncher for FakeHerdr {
         Ok(())
     }
 
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -118,12 +126,12 @@ struct Daemon {
 
 impl Daemon {
     fn new(config: &str) -> TestResult<Self> {
-        let server = pickup_fakes::github_serving(vec![FakeIssue::passing(54)], pickup_fakes::rest_of_github)?;
+        let server = queue_fakes::github_serving(vec![FakeIssue::passing(54)], queue_fakes::rest_of_github)?;
         let origin = TempRepo::new("machine-config-origin")?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let work = TempRepo::new("machine-config")?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         work.init_git_with_base("main")?;
         work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -153,14 +161,15 @@ impl Daemon {
         fs::write(self.config_path(), text)
     }
 
-    fn projects(&self, config: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    fn projects(&self, config: &DaemonConfig) -> Result<Vec<PolledProject>> {
         let connect = |entry: &egregore_factory_rules::daemon::ProjectEntry| {
-            pickup_fakes::connect(
+            queue_fakes::connect(
                 &self.server,
                 &RepoId::parse(&entry.repo)?,
                 &entry.path,
                 ProjectConfig::load_from_repo(&entry.path)?,
             )
+            .map(PolledProject::from)
         };
         config.projects.iter().map(connect).collect()
     }
@@ -168,13 +177,22 @@ impl Daemon {
     /// Runs the loop for `edits.len()` passes over the config on disk, making one edit during each sleep but the last.
     /// A paused daemon sleeps once before its first pass.
     fn run(&self, edits: &[&dyn Fn()]) -> TestResult {
+        self.run_holding(&mut queue_fakes::NoInhibitor, edits)
+    }
+
+    /// Runs the loop as [`Self::run`] does, holding `inhibitor` while agents work.
+    fn run_holding(&self, inhibitor: &mut dyn SleepInhibitor, edits: &[&dyn Fn()]) -> TestResult {
         let config = DaemonConfig::load(&self.config_path())?;
         let started = self.projects(&config)?;
-        let connect = |repo: &RepoId, path: &Path, manifest| pickup_fakes::connect(&self.server, repo, path, manifest);
-        let apply = |changed: &DaemonConfig, _: &[&OwnedProject]| {
+        let connect = |repo: &RepoId, path: &Path, manifest| {
+            queue_fakes::connect(&self.server, repo, path, manifest).map(PolledProject::from)
+        };
+        let apply = |changed: &DaemonConfig, _: &[&PolledProject]| {
             Ok(Applied { projects: self.projects(changed)?, warnings: Vec::new() })
         };
-        let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
+        let keys = WatchedKeys::new(&|| Ok(0), 0);
+        let projects = ManifestRoster::new(started, &connect);
+        let mut roster = MachineRoster::new(self.config_path(), config, projects, keys, &apply);
         let ledger = SqliteLedger::open_in_memory()?;
         let written = daemon_log_in(&self.work.path)?;
         let log = PassRecorder { log: &written, passes: &self.passes };
@@ -189,6 +207,9 @@ impl Daemon {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         let graph_dir = self.work.path.join("graphs");
         let context =
@@ -198,7 +219,6 @@ impl Daemon {
             interval_override: None,
             poll_step: Duration::ZERO,
             now_epoch_secs: || NOON,
-            connect_digest: || None,
             stderr: &mut stderr,
         };
         let mut factory = FactoryController::new(&mut roster, &deps, &context, options);
@@ -208,7 +228,7 @@ impl Daemon {
         run_supervision_loop(
             &mut factory,
             &self.state,
-            &mut pickup_fakes::NoInhibitor,
+            inhibitor,
             Duration::ZERO,
             |_| match remaining.borrow_mut().next() {
                 Some(edit) => edit(),
@@ -227,6 +247,34 @@ impl Daemon {
 
     fn logged(&self, prefix: &str) -> TestResult<Vec<String>> {
         Ok(logged_messages(&self.work.path)?.into_iter().filter(|line| line.starts_with(prefix)).collect())
+    }
+}
+
+/// Records what each update of the inhibitor left held, leaving out an update that changed nothing.
+#[derive(Default)]
+struct Holds(Vec<Option<KeepAwake>>);
+
+impl Holds {
+    fn record(&mut self, held: Option<KeepAwake>) {
+        if self.0.last() != Some(&held) {
+            self.0.push(held);
+        }
+    }
+}
+
+impl SleepInhibitor for Holds {
+    fn acquire(&mut self, keep_awake: KeepAwake, _: &str) -> Result<()> {
+        self.record(Some(keep_awake));
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<()> {
+        self.record(None);
+        Ok(())
+    }
+
+    fn is_active(&self) -> bool {
+        self.0.last().is_some_and(Option::is_some)
     }
 }
 
@@ -405,5 +453,46 @@ fn the_next_pass_time_follows_an_edited_poll_interval() -> TestResult {
 
     // Assert
     assert_eq!(locked(&daemon.passes)?.next_at, [Some(NOON + 60), Some(NOON + 660)]);
+    Ok(())
+}
+
+#[test]
+fn an_edited_default_reaches_a_running_project_and_a_refused_one_keeps_the_last() -> TestResult {
+    // Setup
+    let claude = harness("claude", 1, 1, "sonnet");
+    let daemon = Daemon::new(&claude)?;
+    let own_targets = format!("{claude}[defaults.worktree]\nshared_target_dir = false\n");
+    let refused = format!("{claude}[defaults.review]\nthresholds = []\n");
+
+    // Execute
+    daemon.run(&[
+        &|| daemon.write(&own_targets).expect("edit config"),
+        &|| daemon.write(&refused).expect("edit config"),
+        &|| daemon.write(&own_targets).expect("edit config"),
+    ])?;
+
+    // Assert
+    let shared = daemon.launched(|spec| spec.shared_target_dir.is_some())?;
+    assert_eq!(shared, [true, false, false, false]);
+    assert_eq!(daemon.logged("Reloaded the manifest of acme/app from ")?.len(), 1);
+    assert_eq!(daemon.logged("Kept the last valid machine config, because ")?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_edited_keep_awake_replaces_or_releases_what_is_held_while_an_agent_works() -> TestResult {
+    for (edited, expected) in [("screen", Some(KeepAwake::Screen)), ("off", None)] {
+        // Setup
+        let config = |keep_awake: &str| format!("keep_awake = \"{keep_awake}\"\n{}", harness("claude", 1, 1, "sonnet"));
+        let mut daemon = Daemon::new(&config("computer"))?;
+        daemon.herdr.terminals = vec![working_agent("t1")];
+        let mut holds = Holds::default();
+
+        // Execute
+        daemon.run_holding(&mut holds, &[&|| daemon.write(&config(edited)).expect("edit config"), &|| {}])?;
+
+        // Assert
+        assert_eq!(holds.0, [Some(KeepAwake::Computer), expected], "{edited}");
+    }
     Ok(())
 }

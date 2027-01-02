@@ -3,17 +3,19 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use egregore_client::{
+    rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
+    rpc_submit_verdict,
+};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::ids::BoardId;
 use egregore_divining_domain::{
-    AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile, ThreadFilter,
-    ThreadStatus, Urgency, VerdictKind,
+    AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ParentRef, RequestedFile,
+    ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
-use egregore_divining_server::{
-    StoreHandle, rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
-    rpc_submit_verdict, spawn_divining_uds_server,
-};
+use egregore_divining_server::{HeldAnswers, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_ipc::rpc::connect_uds;
 use tokio::task::LocalSet;
@@ -123,7 +125,8 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
     // Execute
     let (after_verdict, open_after, all_after, search_hits, ranked_before) = local
         .run_until(async {
-            let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+            let held = HeldAnswers::new(handle.clone(), || Duration::ZERO, |_| {});
+            let server = spawn_divining_uds_server(&sock, handle, held).expect("spawn server");
             let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
 
             let posted = rpc_post_thread(
@@ -137,7 +140,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
                     title: "Guardrail edit request".to_owned(),
                     body: "Need to touch Cargo.toml".to_owned(),
                     urgency: Urgency::Blocking,
-                    parent_ref: Some("acme/widgets#99".to_owned()),
+                    parent_ref: Some(ParentRef::pull_request("acme/widgets", 99)),
                     attachments: vec![NewAttachment {
                         id: None,
                         payload: AttachmentPayload::FileRequest {
@@ -146,6 +149,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
                                 reason: "add workspace crate".to_owned(),
                                 change: None,
                             }],
+                            fingerprint: None,
                         },
                     }],
                     created_at: 2_000,
@@ -204,6 +208,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
     // Assert
     assert_eq!(ranked_before.len(), 1);
     assert_eq!(after_verdict.summary.status, ThreadStatus::Resolved);
+    assert_eq!(after_verdict.summary.parent_ref, Some(ParentRef::pull_request("acme/widgets", 99)));
     assert_eq!(after_verdict.messages.len(), 1);
     assert_eq!(after_verdict.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Approve));
     assert!(open_after.is_empty());

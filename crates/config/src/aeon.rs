@@ -1,7 +1,8 @@
 //! Configuration, model fallback chain, and terminal identification for the aeon agent.
 
+use egregore_contracts::ContextLimit;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 pub use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME,
@@ -20,6 +21,7 @@ pub struct AeonModelCandidate {
     pub harness: String,
     pub model: String,
     pub mode: Option<String>,
+    pub context_limit: ContextLimit,
 }
 
 /// Machine-level configuration for `[aeon]` in `~/.config/egregore/config.toml`. The aeon's harness and
@@ -33,43 +35,15 @@ pub struct AeonConfig {
     /// Minutes between the daemon's watch prompts to the aeon.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
-}
-
-/// Terminal interface presentation settings under `[interface]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InterfaceConfig {
-    /// Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon.
+    /// Text that egregore adds to the end of the prompt that starts the aeon. A running aeon reads a change at its next
+    /// start.
     #[serde(default)]
-    pub show: ShownPane,
-    /// Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.
-    #[serde(default)]
-    pub interface_mode: InterfaceMode,
-}
-
-/// The pane bare `egregore` shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ShownPane {
-    #[default]
-    Daemon,
-    Aeon,
-}
-
-/// How the daemon's interface picks day or night.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum InterfaceMode {
-    /// Day on a light terminal background, night on a dark one, and day when the terminal does not say.
-    #[default]
-    Auto,
-    Day,
-    Night,
+    pub instructions: String,
 }
 
 impl Default for AeonConfig {
     fn default() -> Self {
-        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
+        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES, instructions: String::new() }
     }
 }
 
@@ -96,6 +70,7 @@ impl AeonConfig {
                 harness: harness.to_owned(),
                 model: model.to_owned(),
                 mode: None,
+                context_limit: ContextLimit::Default,
             })
             .collect()
     }
@@ -209,6 +184,18 @@ mod tests {
         let labels: Vec<String> = chain.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
         assert_eq!(labels, ["antigravity/gemini-pro-orchestrator-neon", "claude/fable", "claude/opus"]);
         assert!(chain.iter().all(|c| c.mode.is_none()));
+    }
+
+    #[test]
+    fn the_aeon_has_no_instructions_until_the_config_sets_them() {
+        // Setup
+        let inputs = ["", "instructions = \"Be brief.\""];
+
+        // Execute
+        let instructions = inputs.map(|input| toml::from_str::<AeonConfig>(input).expect("aeon table").instructions);
+
+        // Assert
+        assert_eq!(instructions, ["", "Be brief."]);
     }
 
     #[test]

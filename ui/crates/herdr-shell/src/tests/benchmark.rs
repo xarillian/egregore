@@ -43,6 +43,9 @@ const RELOAD_OBSERVATIONS: usize = 5;
 /// How many batches of [`ITERATIONS`] a timing takes before believing the
 /// fastest one.
 const ROUNDS: usize = 7;
+/// How many rounds a comparison of two calls takes. The two cost nearly the
+/// same, so each needs more chances at a quiet moment than a printed timing.
+const COMPARED_ROUNDS: usize = 5 * ROUNDS;
 
 /// Panel sizes the scaling test walks, from the typical panel above to one no
 /// single view should hold. The last two exist to show where the description
@@ -823,11 +826,17 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
         "stage", "ns per call", "added", "what the step adds"
     );
 
-    let mut shipped = Vec::new();
+    let mut entry_points = Vec::new();
     for (family, argument, label) in
         [("nullary", None, "items_center()"), ("parametric", Some("\"#f8f8f8\""), "bg(\"#f8f8f8\")")]
     {
         println!("{label}:");
+        let stage_call = |stage: &str| match argument {
+            None => format!("__bench.bare(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, {BENCH_PER_ELEMENT})"),
+            Some(value) => format!(
+                "__bench.valued(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, {BENCH_PER_ELEMENT}, {value})"
+            ),
+        };
         let mut previous = floor;
         for (stage, adds) in [
             ("js", "QuickJS interpreting the builder"),
@@ -837,27 +846,15 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
             ("recorded", "dispatch and the arena write"),
             ("shipped", "— what the prelude binds instead"),
         ] {
-            let call = match argument {
-                None => format!(
-                    "__bench.bare(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, \
-                     {BENCH_PER_ELEMENT})"
-                ),
-                Some(value) => format!(
-                    "__bench.valued(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, \
-                     {BENCH_PER_ELEMENT}, {value})"
-                ),
-            };
-            let elapsed = time_stage(&runtime, &call);
+            let elapsed = time_stage(&runtime, &stage_call(stage));
             println!(
                 "{stage:>11} | {:>9.0} ns | {:>9.0} ns | {adds}",
                 per_call(elapsed),
                 per_call(elapsed) - per_call(previous),
             );
-            if stage == "shipped" {
-                shipped.push((label, per_call(previous), per_call(elapsed)));
-            }
             previous = elapsed;
         }
+        entry_points.push((label, stage_call("recorded"), stage_call("shipped")));
     }
     println!();
 
@@ -866,11 +863,12 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     // prelude binds is the reason a style call is worth what it is worth, and
     // a change that undid it would leave the table saying so while every other
     // test still passed.
-    for (label, generic, shipped) in shipped {
+    for (label, generic, shipped) in entry_points {
+        let [own, through_generic] = time_side_by_side(&runtime, [&shipped, &generic]);
         assert!(
-            shipped < generic,
-            "`{label}` cost {shipped:.0} ns through its own entry point and {generic:.0} ns \
-             through the generic one; the dedicated path has stopped paying for itself"
+            own < through_generic,
+            "`{label}` took {own:?} for {calls} calls through its own entry point and {through_generic:?} through the \
+             generic one; the dedicated path has stopped paying for itself"
         );
     }
 }
@@ -878,15 +876,29 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
 fn time_stage(runtime: &std::rc::Rc<ShellRuntime>, call: &str) -> std::time::Duration {
     // The first round pays for the arena's first growth and for QuickJS's
     // inline caches, neither of which a steady-state description pays.
-    runtime.eval_for_benchmark(call).expect("stage");
-    runtime.reset_arena_for_benchmark();
+    time_once(runtime, call);
+    (0..ROUNDS).map(|_| time_once(runtime, call)).min().unwrap_or_default()
+}
 
-    let mut best = std::time::Duration::MAX;
-    for _ in 0..ROUNDS {
-        let started = Instant::now();
-        runtime.eval_for_benchmark(call).expect("stage");
-        best = best.min(started.elapsed());
-        runtime.reset_arena_for_benchmark();
+/// Returns the fastest round of each of `calls`. They take turns, so that a busy
+/// spell of the machine slows both down.
+fn time_side_by_side(runtime: &std::rc::Rc<ShellRuntime>, calls: [&str; 2]) -> [std::time::Duration; 2] {
+    for call in calls {
+        time_once(runtime, call);
+    }
+    let mut best = [std::time::Duration::MAX; 2];
+    for _ in 0..COMPARED_ROUNDS {
+        for (best, call) in best.iter_mut().zip(calls) {
+            *best = (*best).min(time_once(runtime, call));
+        }
     }
     best
+}
+
+fn time_once(runtime: &std::rc::Rc<ShellRuntime>, call: &str) -> std::time::Duration {
+    let started = Instant::now();
+    runtime.eval_for_benchmark(call).expect("stage");
+    let elapsed = started.elapsed();
+    runtime.reset_arena_for_benchmark();
+    elapsed
 }

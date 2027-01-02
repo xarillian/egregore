@@ -8,17 +8,17 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_factory_forge::github::{GitHubAdapter, RetireReport};
-use egregore_factory_rules::config::{ForgeKind, ProjectConfig, TrackerKind};
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::RepoId;
-use egregore_factory_workflows::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
+use egregore_factory_workflows::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, StatusPoster, sync_merge_rule};
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
 
-use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
+use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults};
 
 #[derive(Args)]
 struct WorkflowsOnlyFlag {
-    /// Write only the GitHub workflow stubs without calling the forge.
+    /// Write only the forge's workflow stubs without calling the forge.
     #[arg(long)]
     workflows_only: bool,
 }
@@ -61,7 +61,8 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
         (false, false) => SyncScope::All,
     };
     let mut out = io::stdout().lock();
-    let config = ProjectConfig::load_or_default(&args.repo_path)?;
+    let defaults = manifest_defaults(args.config.as_deref())?;
+    let config = ProjectConfig::load_layered_or_default(&args.repo_path, &defaults)?;
     let machine_cfg = load_optional_daemon_config(args.config.as_deref())?;
     if scope != SyncScope::WorkflowsOnly {
         let slug = args.repo.as_deref().ok_or_else(|| {
@@ -82,12 +83,13 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
             report.unchanged_labels.len()
         )?;
         if scope == SyncScope::All {
+            let poster = StatusPoster::of_machine(machine_cfg.as_ref());
             match config.forge.kind {
                 ForgeKind::GitHub => {
                     if let Some(var_name) = args.admin_token_env.as_deref() {
                         let admin_token = read_explicit_token_env(var_name)?;
                         let admin_forge = GitHubAdapter::new(repo_id.clone(), admin_token);
-                        let outcome = sync_merge_rule(&admin_forge, &config.default_branch)?;
+                        let outcome = sync_merge_rule(&admin_forge, &config, poster)?;
                         writeln!(
                             out,
                             "Merge rule on {repo_id}: {}",
@@ -102,7 +104,7 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
                     }
                 }
                 ForgeKind::Forgejo => {
-                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
+                    let outcome = sync_merge_rule(forge.as_ref(), &config, poster)?;
                     writeln!(
                         out,
                         "Merge rule on {repo_id}: {}",
@@ -114,13 +116,25 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
         }
     }
     if scope != SyncScope::LabelsOnly {
-        let files =
-            write_workflow_stubs(&args.repo_path, config.forge.kind, &args.egregore_ref, &config.triage.environment)?;
-        for path in files {
-            writeln!(out, "Wrote {}", path.display())?;
-        }
+        write_workflows(&mut out, args, &config)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the review workflow of a project whose review triage runs in CI.
+fn write_workflows(out: &mut impl io::Write, args: &SyncArgs, config: &ProjectConfig) -> Result<()> {
+    if config.review.runs == ReviewRuns::Daemon {
+        writeln!(
+            out,
+            "Review workflow: skipped, since review triage runs in the daemon ([review] runs = \"ci\" moves it to CI)."
+        )?;
+        return Ok(());
+    }
+    let environment = &config.triage.environment;
+    for path in write_workflow_stubs(&args.repo_path, config.forge.kind, &args.egregore_ref, environment)? {
+        writeln!(out, "Wrote {}", path.display())?;
+    }
+    Ok(())
 }
 
 fn describe_retirement(report: &RetireReport) -> String {
@@ -148,6 +162,10 @@ fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
         MergeRuleSync::AddedTo { ruleset } => format!(
             "ruleset `{ruleset}` now requires `{REVIEW_TRIAGE}` on `{branch}`, and the repository admin role can bypass it."
         ),
+        MergeRuleSync::Corrected { rulesets } => {
+            let named = rulesets.iter().map(|ruleset| format!("`{ruleset}`")).collect::<Vec<_>>().join(", ");
+            format!("{named} now requires `{REVIEW_TRIAGE}` on `{branch}` from the identity that posts it.")
+        }
         MergeRuleSync::Created { ruleset } => format!(
             "created ruleset `{ruleset}`, which requires `{REVIEW_TRIAGE}` on `{branch}` and lets only the repository \
              admin role bypass it."

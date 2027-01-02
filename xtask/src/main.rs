@@ -22,7 +22,7 @@ mod ui;
 use checks::Check;
 use mutants::{DiffRun, Floors, Workspace};
 use run_cap::{Machine, Turn};
-use runner::{Invocation, Result, Runner, SystemRunner, read, run};
+use runner::{Invocation, Result, Runner, SystemRunner, run};
 
 /// Development commands for the egregore workspace.
 #[derive(Debug, Parser)]
@@ -61,6 +61,12 @@ enum Command {
         #[arg(long, requires = "workspace")]
         shard: Option<String>,
     },
+    /// List the jobs that run the mutation tests of this branch's diff, for the pull request workflow
+    MutantsPlan {
+        /// Ref the branch is compared with
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
     /// Run the mutation tests of one subsystem's packages, for the weekly workflow
     MutantsSubsystem {
         /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
@@ -95,9 +101,9 @@ enum Command {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
         seconds: u32,
     },
-    /// Install `egregore` from this checkout, and `oneironautics` and `egregore-ui` when they are already installed
+    /// Install `egregore`, its window `egregore-ui`, and `oneironautics` from this checkout
     Install {
-        /// Directory whose `bin/` receives the binary [default: cargo's install root]
+        /// Directory whose `bin/` receives the binaries [default: cargo's install root]
         #[arg(long, value_parser = absolute_path())]
         root: Option<PathBuf>,
     },
@@ -132,12 +138,15 @@ fn dispatch(
         Command::Mutants { base, workspace, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
-            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            let summary = github_file(env::var_os("GITHUB_STEP_SUMMARY"));
             let workspaces = workspace.map_or_else(|| Workspace::value_variants().to_vec(), |one| vec![one]);
             workspaces.into_iter().try_for_each(|workspace| {
                 let diff = DiffRun { workspace, base: &base, shard: shard.as_deref() };
                 mutants::run_diff(runner, machine, &diff, summary.as_deref(), stdout)
             })
+        }
+        Command::MutantsPlan { base } => {
+            mutants::plan_shards(runner, &base, github_file(env::var_os("GITHUB_OUTPUT")).as_deref())
         }
         Command::MutantsSubsystem { subsystem, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
@@ -146,7 +155,7 @@ fn dispatch(
         }
         Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
         Command::MutantsScore { floors, results_dir } => {
-            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            let summary = github_file(env::var_os("GITHUB_STEP_SUMMARY"));
             mutants::score(runner, floors, &results_dir, summary.as_deref())
         }
         Command::Fuzz { target, seconds } => run(runner, &fuzz_invocation(&target, seconds)),
@@ -173,8 +182,8 @@ fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(std::path::absolute)
 }
 
-/// Returns the file that `$GITHUB_STEP_SUMMARY` names. GitHub Actions shows it as the job summary.
-fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
+/// Returns the file that a variable of GitHub Actions names, such as `$GITHUB_STEP_SUMMARY` for the job summary.
+fn github_file(variable: Option<OsString>) -> Option<PathBuf> {
     variable.filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
@@ -203,21 +212,11 @@ fn fuzz_invocation(target: &str, seconds: u32) -> Invocation {
         .arg(format!("-max_total_time={seconds}"))
 }
 
-/// The packages `install` updates but never adds, and the path of each.
-const COMPANIONS: [(&str, &str); 2] = [("oneironautics", "oneironautics"), ("egregore-ui", "ui")];
+/// The directory of each package that `install` builds.
+const INSTALLED: [&str; 3] = ["crates/egregore", "oneironautics", "ui"];
 
-/// Installs `egregore`, and each of [`COMPANIONS`] that cargo records as installed in the same root.
 fn install(runner: &dyn Runner, root: Option<&Path>) -> Result<()> {
-    // Cargo resolves its default root here the way `cargo install` does, from its environment and config.
-    let installed = read(runner, &with_root(Invocation::new("cargo", ["install", "--list"]), root))?;
-    run(runner, &install_invocation("crates/egregore", root))?;
-    // A package line starts at the margin, and the binary names under it are indented.
-    for (package, path) in COMPANIONS {
-        if installed.lines().any(|line| line.starts_with(&format!("{package} v"))) {
-            run(runner, &install_invocation(path, root))?;
-        }
-    }
-    Ok(())
+    INSTALLED.iter().try_for_each(|package| run(runner, &install_invocation(package, root)))
 }
 
 fn install_invocation(package: &str, root: Option<&Path>) -> Invocation {
@@ -236,7 +235,7 @@ mod tests {
     use clap::error::ErrorKind;
     use clap::{CommandFactory as _, Parser as _, ValueEnum as _};
 
-    use super::{Cli, dispatch, install_invocation, machine, step_summary};
+    use super::{Cli, dispatch, github_file, install_invocation, machine};
     use crate::checks::Check;
     use crate::run_cap::Machine;
     use crate::runner::Result;
@@ -282,10 +281,6 @@ mod tests {
                 "ui api",
                 "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
             ),
-            (
-                "ui api --bless",
-                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
-            ),
             ("ui notices", "bun run --cwd=ui scripts/notices.ts"),
         ];
 
@@ -297,6 +292,29 @@ mod tests {
             // Assert
             assert_eq!(runner.lines(), [command]);
         }
+    }
+
+    #[test]
+    fn ui_api_bless_records_the_declarations_only_when_the_version_check_passes() {
+        // Setup
+        let compatible = FakeRunner::default();
+        let broken = FakeRunner::default().answer("bun run --cwd=ui scripts/api-version.ts", 1, "");
+        let steps = [
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
+            "bun install --cwd=ui --frozen-lockfile",
+            "bun run --cwd=ui scripts/api-version.ts",
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
+        ];
+
+        // Execute
+        let passed = xtask(&["ui", "api", "--bless"], &compatible);
+        let failed = xtask(&["ui", "api", "--bless"], &broken);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("the check fails").contains("exited with 1"));
+        assert_eq!(compatible.lines(), steps);
+        assert_eq!(broken.lines(), steps[..3]);
     }
 
     #[test]
@@ -323,57 +341,17 @@ mod tests {
     }
 
     #[test]
-    fn install_builds_a_companion_only_when_cargo_lists_it_in_the_root() {
-        // Setup
-        let egregore_only = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\n";
-        let both = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
-                    oneironautics\n";
-        let cases = [
-            ("install", egregore_only, vec!["cargo install --list", "cargo install --locked --path crates/egregore"]),
-            (
-                "install",
-                both,
-                vec![
-                    "cargo install --list",
-                    "cargo install --locked --path crates/egregore",
-                    "cargo install --locked --path oneironautics",
-                ],
-            ),
-            (
-                "install",
-                "egregore v0.1.0:\n    egregore\negregore-ui v0.1.21 (/src/ui):\n    egregore-ui\n",
-                vec![
-                    "cargo install --list",
-                    "cargo install --locked --path crates/egregore",
-                    "cargo install --locked --path ui",
-                ],
-            ),
-            (
-                "install --root /opt/tools",
-                egregore_only,
-                vec![
-                    "cargo install --list --root /opt/tools",
-                    "cargo install --locked --path crates/egregore --root /opt/tools",
-                ],
-            ),
-            (
-                "install --root /opt/tools",
-                both,
-                vec![
-                    "cargo install --list --root /opt/tools",
-                    "cargo install --locked --path crates/egregore --root /opt/tools",
-                    "cargo install --locked --path oneironautics --root /opt/tools",
-                ],
-            ),
-        ];
-
-        for (line, listed, commands) in cases {
-            let runner = FakeRunner::default().answer("cargo install --list", 0, listed);
+    fn install_builds_egregore_its_window_and_oneironautics_into_one_root() {
+        for (line, root) in [("install", ""), ("install --root /opt/tools", " --root /opt/tools")] {
+            // Setup
+            let runner = FakeRunner::default();
 
             // Execute
             xtask(&line.split(' ').collect::<Vec<_>>(), &runner).expect("install passes");
 
             // Assert
+            let commands = ["crates/egregore", "oneironautics", "ui"]
+                .map(|package| format!("cargo install --locked --path {package}{root}"));
             assert_eq!(runner.lines(), commands);
         }
     }
@@ -381,16 +359,14 @@ mod tests {
     #[test]
     fn install_stops_when_egregore_does_not_build() {
         // Setup
-        let runner = FakeRunner::default()
-            .answer("cargo install --list", 0, "oneironautics v0.1.0:\n    oneironautics\n")
-            .answer("cargo install --locked --path crates/egregore", 101, "");
+        let runner = FakeRunner::default().answer("cargo install --locked --path crates/egregore", 101, "");
 
         // Execute
         let failed = xtask(&["install"], &runner).expect_err("build fails");
 
         // Assert
         assert!(failed.contains("crates/egregore"), "{failed}");
-        assert_eq!(runner.lines().len(), 2);
+        assert_eq!(runner.lines().len(), 1);
     }
 
     #[test]
@@ -404,7 +380,7 @@ mod tests {
 
         // Assert
         let root = here.join("tools");
-        assert_eq!(runner.lines()[1], install_invocation("crates/egregore", Some(&root)).to_string());
+        assert_eq!(runner.lines()[0], install_invocation("crates/egregore", Some(&root)).to_string());
     }
 
     #[test]
@@ -438,7 +414,8 @@ mod tests {
 
         // Assert
         assert!(outcome.expect_err("fmt fails").contains("fmt"));
-        assert_eq!(runner.lines().len(), Check::value_variants().len());
+        // Crate boundaries runs one `cargo metadata` for each Cargo workspace.
+        assert_eq!(runner.lines().len(), Check::value_variants().len() + 1);
     }
 
     #[test]
@@ -484,12 +461,12 @@ mod tests {
     }
 
     #[test]
-    fn the_step_summary_needs_a_variable_that_is_set_and_not_empty() {
+    fn a_file_of_github_actions_needs_a_variable_that_is_set_and_not_empty() {
         // Setup
         let variables = [None, Some("".into()), Some("/summary.md".into())];
 
         // Execute
-        let files = variables.map(step_summary);
+        let files = variables.map(github_file);
 
         // Assert
         assert_eq!(files, [None, None, Some("/summary.md".into())]);

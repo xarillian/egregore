@@ -29,7 +29,6 @@
         "4": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 4,
             "divider": null
           },
@@ -41,37 +40,18 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         },
         "8": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 8,
             "divider": null
           },
@@ -83,37 +63,18 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         },
         "12": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 12,
             "divider": null
           },
@@ -125,30 +86,12 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         }
@@ -185,22 +128,6 @@
           "label": "Letter"
         }
       ]
-    },
-    "helpers": {
-      "kind": "choice",
-      "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
-      "default": "show",
-      "choices": [
-        {
-          "value": "show",
-          "label": "Show"
-        },
-        {
-          "value": "folded",
-          "label": "Folded"
-        }
-      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
@@ -214,14 +141,17 @@
     6,
     18
   ],
+  "floating": [
+    { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "align": "center", "frame": "none" }
+  ],
   "children": [
     {
       "id": "sidebar",
       "type": "column",
       "size": {
-        "px": 268
+        "px": 252
       },
-      "min": 44,
+      "min": 54,
       "max": 480,
       "resizable": false,
       "children": [
@@ -229,66 +159,40 @@
           "id": "sidebar-top",
           "type": "block",
           "size": {
-            "px": 46
+            "px": 52
           },
           "window_drag": true,
           "content": {
             "mod": "sheet-side",
             "props": {
-              "part": "top"
+              "part": "top",
+              "look": "pages"
             }
           }
         },
         {
           "id": "sidebar-lists",
-          "type": "column",
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
-          },
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
-                }
-              }
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "agents"
-                }
-              }
+          "type": "block",
+          "content": {
+            "mod": "sheet-side",
+            "props": {
+              "part": "lists",
+              "look": "pages",
+              "focusable": true
             }
-          ]
+          }
         },
         {
           "id": "sidebar-footer",
           "type": "block",
           "size": {
-            "px": 32
+            "px": 45
           },
           "content": {
             "mod": "sheet-side",
             "props": {
-              "part": "foot"
+              "part": "foot",
+              "look": "pages"
             }
           }
         }
@@ -300,15 +204,50 @@
       "resizable": false,
       "children": [
         {
-          "id": "tabs",
-          "type": "block",
+          "id": "tab-row",
+          "type": "row",
           "size": {
-            "px": 46
+            "px": 42
           },
           "window_drag": true,
-          "content": {
-            "mod": "sheet-tabs"
-          }
+          "resizable": false,
+          "children": [
+            {
+              "id": "tabs",
+              "type": "block",
+              "content": {
+                "mod": "sheet-tabs",
+                "props": {
+                  "look": "pages"
+                }
+              }
+            },
+            {
+              "id": "daemon-buttons",
+              "type": "block",
+              "size": {
+                "px": 144
+              },
+              "content": {
+                "mod": "daemon-buttons"
+              }
+            },
+            {
+              "id": "window-buttons",
+              "type": "block",
+              "hidden": true,
+              "size": {
+                "px": 120
+              },
+              "content": {
+                "mod": "sheet-tabs",
+                "props": {
+                  "look": "pages",
+                  "part": "window-buttons"
+                }
+              }
+            }
+          ]
         },
         {
           "id": "work-body",
@@ -316,27 +255,9 @@
           "resizable": false,
           "children": [
             {
-              "id": "sheet-left-margin",
-              "type": "row",
-              "size": {
-                "px": 8
-              },
-              "hidden": true,
-              "children": []
-            },
-            {
               "id": "sheet",
               "type": "row",
               "background": "background",
-              "corners": {
-                "radii": [
-                  11,
-                  11,
-                  11,
-                  11
-                ],
-                "outside": "chrome"
-              },
               "children": [
                 {
                   "id": "main",
@@ -364,7 +285,22 @@
                         },
                         "program_background": true,
                         "height": 32
-                      }
+                      },
+                      "labelled_headers": [
+                        {
+                          "label": "egregore.role=aeon",
+                          "wider_than": 860,
+                          "header": {
+                            "content": {
+                              "mod": "sheet-pane",
+                              "props": {
+                                "part": "banner"
+                              }
+                            },
+                            "height": 118
+                          }
+                        }
+                      ]
                     }
                   }
                 },
@@ -416,24 +352,8 @@
                 "width": 1,
                 "color": "border"
               }
-            },
-            {
-              "id": "sheet-right-margin",
-              "type": "row",
-              "size": {
-                "px": 8
-              },
-              "children": []
             }
           ]
-        },
-        {
-          "id": "work-bottom",
-          "type": "row",
-          "size": {
-            "px": 8
-          },
-          "children": []
         }
       ]
     }

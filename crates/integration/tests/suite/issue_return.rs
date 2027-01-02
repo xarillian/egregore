@@ -1,4 +1,4 @@
-//! The daemon returns an issue to the queue when the pull request closing it closes without merging, and moves it back
+//! The daemon moves an issue to the backlog when the pull request closing it closes without merging, and moves it back
 //! to in progress when that pull request reopens. Each move happens once per event, across restarts too. On GitHub it
 //! also moves an issue to In review while its pull request is open.
 
@@ -26,13 +26,13 @@ const CLOSED_AT: &str = "2026-12-07T00:05:00Z";
 const NOW: u64 = CURSOR + 600;
 
 const IN_PROGRESS: &str = "egregore:in-progress";
-const IMPLEMENTATION: &str = "egregore:implementation";
+const UNDER_SPECIFIED: &str = "egregore:under-specified";
 const TRIAGE: &str = "egregore:triage";
 
-const GITHUB_RETURNED_LINE: &str = "#53 stage: Todo (PR 74 closed without merging) [app]";
+const GITHUB_RETURNED_LINE: &str = "#53 stage: Backlog (PR 74 closed without merging) [app]";
 const GITHUB_RECLAIMED_LINE: &str = "#53 stage: In progress (PR 74 reopened) [app]";
 const GITHUB_REVIEW_LINE: &str = "#53 stage: In review (PR 74 waits for review) [app]";
-const GITLAB_RETURNED_LINE: &str = "#53 stage: egregore:implementation (PR 74 closed without merging) [app]";
+const GITLAB_RETURNED_LINE: &str = "#53 stage: egregore:under-specified (PR 74 closed without merging) [app]";
 const GITLAB_RECLAIMED_LINE: &str = "#53 stage: egregore:in-progress (PR 74 reopened) [app]";
 
 /// GitHub's status ids for the double's repository.
@@ -165,6 +165,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&config, &projects, &deps, 14, NOW, &PassContext { reconcilers, ..PassContext::default() })?;
@@ -244,7 +247,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
         "comments": { "nodes": [] }
     });
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
@@ -253,6 +256,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "number": 74,
+                    "title": "Add the flag",
                     "head": { "ref": "feature/flag" },
                     "base": { "ref": "main" },
                     "labels": [],
@@ -274,7 +278,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
         ("POST", "/graphql") if req.body.contains("search(") => {
             // The search excludes Backlog, as `-status:Backlog` does on GitHub.
             let nodes: Vec<_> = (scene.status != "Backlog").then_some(issue).into_iter().collect();
-            (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
@@ -286,6 +290,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
                     "title": "Add the flag",
                     "body": "Adds the flag.\n\nCloses #53",
                     "headRefOid": "sha-74",
+                    "isCrossRepository": false,
                     "headRefName": "feature/flag",
                     "baseRefName": "main",
                     "labels": { "nodes": [] },
@@ -293,7 +298,10 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
                 })
             });
             let nodes: Vec<_> = open.into_iter().collect();
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } } }).to_string())
+        }
+        ("GET", "/repos/acme/app/issues/53") => {
+            (200, serde_json::json!({ "number": 53, "state": "open" }).to_string())
         }
         ("DELETE", p) if p.starts_with("/repos/acme/app/issues/53/labels/") => (404, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -311,7 +319,7 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
     match (req.method.as_str(), path) {
         ("GET", p) if p.starts_with("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
         ),
         ("GET", p) if p.starts_with("/issues?state=opened&labels=") => {
             let carries = scene.labels.iter().any(|name| p.contains(&name.replace(':', "%3A")));
@@ -327,13 +335,15 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             });
             (200, serde_json::Value::from(issue.into_iter().collect::<Vec<_>>()).to_string())
         }
-        ("GET", "/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
+        ("GET", "/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => {
             let open = (scene.pull_request == Listing::Open).then(|| {
                 serde_json::json!({
                     "iid": 74,
                     "title": "Add the flag",
                     "sha": "sha-74",
                     "source_branch": "feature/flag",
+                    "source_project_id": 1,
+                    "target_project_id": 1,
                     "target_branch": "main",
                     "labels": [],
                     "description": "Adds the flag.\n\nCloses #53"
@@ -345,8 +355,11 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "iid": 74,
+                    "title": "Add the flag",
                     "state": "closed",
                     "source_branch": "feature/flag",
+                    "source_project_id": 1,
+                    "target_project_id": 1,
                     "target_branch": "main",
                     "labels": [],
                     "merged_at": null,
@@ -394,12 +407,12 @@ fn issue_53(id: IssueId) -> TestResult<Vec<(RepoId, IssueId)>> {
 }
 
 #[test]
-fn github_returns_an_issue_to_todo_once_when_its_pull_request_closes_without_merging() -> TestResult {
+fn github_moves_an_issue_to_the_backlog_once_when_its_pull_request_closes_without_merging() -> TestResult {
     let factory = Factory::new("return-github", Forge::GitHub)?;
 
     let (summary, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![status("Todo")]);
+    assert_eq!(calls, vec![status("Backlog")]);
     assert_eq!(summary.moved_issues, issue_53(IssueId::GitHub(53))?);
     assert!(factory.log_messages()?.contains(&GITHUB_RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
@@ -412,24 +425,27 @@ fn github_returns_an_issue_to_todo_once_when_its_pull_request_closes_without_mer
 }
 
 #[test]
-fn github_returns_an_issue_in_review_to_todo_when_its_pull_request_closes_without_merging() -> TestResult {
+fn github_moves_an_issue_in_review_to_the_backlog_when_its_pull_request_closes_without_merging() -> TestResult {
     let factory = Factory::new("return-github-review", Forge::GitHub)?;
     factory.serve("In review", &[], Listing::ClosedUnmerged)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![status("Todo")]);
+    assert_eq!(calls, vec![status("Backlog")]);
     Ok(())
 }
 
 #[test]
-fn github_triages_and_dispatches_a_returned_issue_on_the_next_pass() -> TestResult {
+fn github_leaves_a_returned_issue_alone_until_the_operator_moves_it_to_todo() -> TestResult {
     let factory = Factory::new("return-github-dispatch", Forge::GitHub)?;
     factory.pass(&[&IssueReturn])?;
+    factory.serve("Backlog", &[], Listing::Absent)?;
+    let (waiting, untouched) = factory.pass(&DEFAULT_RECONCILERS)?;
     factory.serve("Todo", &[], Listing::Absent)?;
 
     let (summary, calls) = factory.pass(&DEFAULT_RECONCILERS)?;
 
+    assert!(waiting.launched.is_empty() && untouched.is_empty(), "{waiting:?} {untouched:?}");
     let launched: Vec<_> = summary.launched.iter().map(|plan| plan.issue.issue_id.clone()).collect();
     assert_eq!(launched, vec![IssueId::GitHub(53)]);
     assert_eq!(calls, vec![status("In progress")]);
@@ -445,7 +461,7 @@ fn github_triages_and_dispatches_a_returned_issue_on_the_next_pass() -> TestResu
 fn github_reclaims_a_returned_issue_once_when_its_pull_request_reopens_and_launches_no_agent() -> TestResult {
     let factory = Factory::new("return-github-reopen", Forge::GitHub)?;
     factory.pass(&[&IssueReturn])?;
-    factory.serve("Todo", &[], Listing::Open)?;
+    factory.serve("Backlog", &[], Listing::Open)?;
 
     let (summary, calls) = factory.pass(&DEFAULT_RECONCILERS)?;
 
@@ -479,7 +495,7 @@ fn gitlab_returns_an_issue_once_when_its_merge_request_closes_without_merging() 
 
     let (summary, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, IMPLEMENTATION)]);
+    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, UNDER_SPECIFIED)]);
     assert_eq!(summary.moved_issues, issue_53(IssueId::GitLab(53))?);
     assert!(factory.log_messages()?.contains(&GITLAB_RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
@@ -491,13 +507,13 @@ fn gitlab_returns_an_issue_once_when_its_merge_request_closes_without_merging() 
 }
 
 #[test]
-fn gitlab_returns_an_issue_to_triage_when_triage_holds_it() -> TestResult {
+fn gitlab_takes_every_stage_label_off_a_returned_issue() -> TestResult {
     let factory = Factory::new("return-gitlab-triage", Forge::GitLab)?;
     factory.serve("", &[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, TRIAGE)]);
+    assert_eq!(calls, vec![gitlab_moved("egregore:triage,egregore:in-progress", UNDER_SPECIFIED)]);
     Ok(())
 }
 
@@ -505,11 +521,11 @@ fn gitlab_returns_an_issue_to_triage_when_triage_holds_it() -> TestResult {
 fn gitlab_reclaims_a_returned_issue_once_when_its_merge_request_reopens() -> TestResult {
     let factory = Factory::new("return-gitlab-reopen", Forge::GitLab)?;
     factory.pass(&[&IssueReturn])?;
-    factory.serve("", &[IMPLEMENTATION], Listing::Open)?;
+    factory.serve("", &[UNDER_SPECIFIED], Listing::Open)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IMPLEMENTATION, IN_PROGRESS)]);
+    assert_eq!(calls, vec![gitlab_moved(UNDER_SPECIFIED, IN_PROGRESS)]);
     assert!(factory.log_messages()?.contains(&GITLAB_RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;

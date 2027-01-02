@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,24 +18,29 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
-    AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity,
-    TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
+    AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, LaunchRoom, NamedTab, NotResumedCause,
+    PaneManager, SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, archon_in,
+    is_aeon_terminal, is_blocked_status, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
 
+use crate::agent_slice::{Agent, Shares};
 use crate::git::main_checkout_root;
-use crate::sandbox::{AgentRoom, Sandbox};
+use crate::sandbox::{AgentRoom, ReviewerRoom, Sandbox};
 
 mod app;
-mod child;
+mod archon;
 
-pub use child::{ChildSpec, DaemonLabel};
+pub use archon::{ArchonStart, ArchonTerminal, Sent};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const SPACE_LABEL: &str = "herdr.space";
+/// The space that egregore's window gives the daemon's terminal, for its agents. Herdr shows every terminal with
+/// [`SPACE_LABEL`] in a tab, and no tab shows the daemon.
+const AGENTS_SPACE_LABEL: &str = "egregore.agents-space";
 const TAB_LABEL: &str = "herdr.tab";
 /// Bounds the walk up a terminal's parents, so a cycle in Herdr's answers cannot hang a launch.
 const MAX_PARENT_DEPTH: usize = 16;
@@ -50,7 +55,6 @@ pub struct HerdrAdapter {
     start_timeout: Duration,
     poll_interval: Duration,
     command_builder: Option<Arc<dyn HarnessCommandBuilder>>,
-    aeon_place: AeonPlace,
     board_sockets: Option<BoardSockets>,
     sandbox: Option<Sandbox>,
     /// The `PATH=...` assignment each launched agent starts with.
@@ -79,16 +83,6 @@ impl fmt::Debug for BoardSockets {
     }
 }
 
-/// Where an aeon the adapter launches appears in the Herdr window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AeonPlace {
-    /// A tab of its own in the space of the terminal the daemon runs in.
-    #[default]
-    OwnTab,
-    /// A pane beside the terminal the daemon runs in, in the same tab.
-    BesideDaemon,
-}
-
 impl Default for HerdrAdapter {
     fn default() -> Self {
         Self::with_bin("hc", DEFAULT_START_TIMEOUT, POLL_INTERVAL)
@@ -106,7 +100,6 @@ impl HerdrAdapter {
             start_timeout,
             poll_interval,
             command_builder: None,
-            aeon_place: AeonPlace::OwnTab,
             board_sockets: None,
             sandbox: None,
             agent_path: None,
@@ -118,13 +111,6 @@ impl HerdrAdapter {
     #[must_use]
     pub fn with_command_builder(mut self, builder: Arc<dyn HarnessCommandBuilder>) -> Self {
         self.command_builder = Some(builder);
-        self
-    }
-
-    /// Puts an aeon the adapter launches at `place`.
-    #[must_use]
-    pub const fn with_aeon_place(mut self, place: AeonPlace) -> Self {
-        self.aeon_place = place;
         self
     }
 
@@ -194,61 +180,103 @@ impl HerdrAdapter {
             cmd.args(["--label", &format!("{key}={value}")]);
         }
         label_model_and_place(&mut cmd, &spec.model, place.as_ref());
-        if let Some(target_dir) = &spec.cargo_target_dir {
-            cmd.env("CARGO_TARGET_DIR", target_dir);
-        }
-        let checkout = self.sandbox.as_ref().map(|_| main_checkout_root(&spec.worktree)).transpose()?;
-        let room = checkout.as_deref().map(|checkout| AgentRoom {
-            worktree: &spec.worktree,
-            checkout,
-            cargo_target: spec.cargo_target_dir.as_deref(),
-            board_socket: None,
-        });
-        self.push_agent_command(&mut cmd, &spec.name, room, agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, Some(spec), agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
 
+        let outcome = self.await_working(spec, place.as_ref())?;
+        if spec.resume.is_some() && !matches!(outcome, LaunchOutcome::Launched { .. }) {
+            // A later pass repeats the resume, and a terminal left here would pass for the agent until then.
+            self.close_unresumed(&spec.name)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Closes the terminal `name` of a resume that failed. A terminal that is already gone needs no closing.
+    fn close_unresumed(&self, name: &str) -> Result<()> {
+        let closed = self.kill_and_remove(name);
+        match (closed, self.read_terminal_detail(name)) {
+            (Ok(()), _) | (Err(_), Err(Error::TerminalGone(_))) => Ok(()),
+            (Err(failure), Ok(_) | Err(_)) => Err(failure),
+        }
+    }
+
+    /// Waits for the terminal of `spec` to start working. A reviewer that waits for a person has started too: each copy that
+    /// it reads is a new folder to its harness, which can ask whether to trust it. A resumed session that ends first, or that does not start in
+    /// time, was not resumed.
+    fn await_working(&self, spec: &AgentLaunchSpec, place: Option<&HerdrPlace>) -> Result<LaunchOutcome> {
+        let builder = self.command_builder()?;
         let start = Instant::now();
+        let mut last_seen = "unreadable".to_owned();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
                 let msg = detail.msg().unwrap_or("");
-                if state == "working" {
-                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                let awaits_person = spec.room == LaunchRoom::Reviewer && is_blocked_status(state);
+                if state == "working" || awaits_person {
+                    let tab = self.name_tab(place, &spec.name);
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" && builder.looks_rate_limited(msg) {
-                    return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                    return Ok(usage_limited(msg));
                 }
+                if spec.resume.is_some() && detail.finished_ms.is_some() {
+                    return Ok(self.not_resumed(&spec.name, NotResumedCause::SessionLost, "the harness ended at once"));
+                }
+                if state == "error" && spec.resume.is_none() {
+                    drop(self.kill_and_remove(&detail.address));
+                    return Err(Error::Config(format!("terminal {} failed to start: {msg}", spec.name)));
+                }
+                last_seen = format!("{state} {msg}").trim().to_owned();
             }
             thread::sleep(self.poll_interval);
         }
-
-        Ok(LaunchOutcome::RateLimited {
-            reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
-        })
+        let timeout = self.start_timeout;
+        if spec.resume.is_some() {
+            let why = format!("the session did not start working within {timeout:?}");
+            return Ok(self.not_resumed(&spec.name, NotResumedCause::StartTimeout, &why));
+        }
+        drop(self.kill_and_remove(&spec.name));
+        let reason =
+            format!("terminal {} did not enter `working` within {timeout:?}, and was last `{last_seen}`", spec.name);
+        Ok(LaunchOutcome::NotStarted { reason })
     }
 
-    /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. The command runs
-    /// through `env` with `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, and with `PATH` set when it
-    /// knows the daemon's own `egregore`, because `hc run` has no environment flag.
+    /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
+    fn not_resumed(&self, name: &str, cause: NotResumedCause, why: &str) -> LaunchOutcome {
+        let shown = self.last_line(name).map(|line| format!(", and its terminal shows: {line}"));
+        LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()), cause }
+    }
+
+    /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
+    /// own, and `servitor` in its room of the sandbox. The command runs through `env` with
+    /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
+    /// `egregore`, with `BASH_ENV` set when it has a sandbox host, with `CARGO_BUILD_JOBS` set when that host limits
+    /// agents, and with the [`session_env`] of `servitor`, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
         name: &str,
-        room: Option<AgentRoom<'_>>,
+        servitor: Option<&AgentLaunchSpec>,
         agent_cmd: &[String],
     ) -> Result<()> {
         cmd.arg("--");
         let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
-        if let (Some(sandbox), Some(room)) = (&self.sandbox, room) {
-            cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
+        let mut scope_env = Vec::new();
+        if let Some(sandbox) = &self.sandbox {
+            let scope = sandbox.host().agent_scope(Agent::Terminal(name), Shares::default())?;
+            scope_env.extend(scope.env.into_iter().map(|(key, value)| OsString::from(format!("{key}={value}"))));
+            cmd.args(scope.command);
+            if let Some(spec) = servitor {
+                cmd.args(wrap_in_room(sandbox, spec, socket.as_deref())?);
+            }
         }
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
         // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
         let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
-        cmd.arg("env").args(board.iter().chain(self.agent_path.iter()).chain([&not_incremental]));
+        let assignments = board.iter().chain(&self.agent_path).chain(&scope_env).chain([&not_incremental]);
+        cmd.arg("env").args(assignments).args(servitor.map(session_env).unwrap_or_default());
         cmd.args(agent_cmd);
         Ok(())
     }
@@ -281,18 +309,46 @@ impl HerdrAdapter {
         self
     }
 
-    /// Returns the usage-limit notice on a resting agent's screen. Only agents and the aeon are read, and
+    /// Returns the usage-limit notice on a resting agent's screen. Only servitors and the aeon are read, and
     /// only at rest, which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
-        let builder = self.command_builder.as_deref()?;
-        let is_agent = terminal.labels.contains_key(HARNESS_LABEL) || is_aeon_terminal(terminal);
-        if !is_agent || is_busy_status(&terminal.status_state) {
+        // The limit of an archon is read once its turn ends, with `archon_usage_limit`.
+        if !runs_an_agent(terminal) || archon_in(terminal).is_some() || is_busy_status(&terminal.status_state) {
             return None;
         }
-        let rested_at = terminal.activity.status_since_epoch_secs?;
-        let screen = self.last_screen(&terminal.address)?;
-        builder.usage_limit_on_screen(&screen, rested_at)
+        self.usage_limit_since(&terminal.address, terminal.activity.status_since_epoch_secs?)
+    }
+
+    /// Returns the usage-limit notice on the screen of terminal `address`, whose agent rests since `rested_at`.
+    fn usage_limit_since(&self, address: &str, rested_at: u64) -> Option<UsageLimit> {
+        let builder = self.command_builder.as_deref()?;
+        builder.usage_limit_on_screen(&self.last_screen(address)?, rested_at)
+    }
+
+    /// Returns the last line on the screen of terminal `id` that is not blank.
+    #[must_use]
+    pub fn last_line(&self, id: &str) -> Option<String> {
+        let screen = self.last_screen(id)?;
+        screen.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
+    }
+
+    /// Returns the terminal that egregore itself runs in, or `None` outside Herdr.
+    #[must_use]
+    pub fn own_terminal(&self) -> Option<&str> {
+        self.own_terminal.as_deref()
+    }
+
+    /// Returns the terminals that `hc ls` lists with the arguments `filter`.
+    fn list(&self, filter: &[&str]) -> Result<Vec<HcTerminalEntry>> {
+        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).args(filter).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
+        }
+        let listed: HcListResponse = serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
+        Ok(listed.terminals)
     }
 
     /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.
@@ -301,8 +357,40 @@ impl HerdrAdapter {
         self.hc_json::<HcScreen>(&["read", "--json", id]).map(|screen| screen.text)
     }
 
+    /// Puts the operator's terminal on terminal `name` and waits until they detach.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when `hc` cannot start.
+    pub fn attach(&self, name: &str) -> Result<ExitStatus> {
+        Ok(Command::new(&self.hc_bin).args(["attach", name]).status()?)
+    }
+
+    /// Returns whether terminal `address` is gone or its program has ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when `hc get` fails, or [`Error::Io`] when `hc` cannot start.
+    pub fn has_ended(&self, address: &str) -> Result<bool> {
+        match self.read_terminal_detail(address) {
+            Ok(detail) => Ok(detail.finished_ms.is_some()),
+            Err(Error::TerminalGone(_)) => Ok(true),
+            Err(failure) => Err(failure),
+        }
+    }
+
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
-        self.hc_json(&["get", "--json", id])
+        self.read_terminal_detail(id).ok()
+    }
+
+    /// Reads what `hc get` reports of terminal `id`, failing with [`Error::TerminalGone`] when `hc` does not know it.
+    fn read_terminal_detail(&self, id: &str) -> Result<HcTerminalDetail> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", id]).output()?;
+        if !output.status.success() {
+            return Err(classify_failure("get", id, output.status.code(), &output.stderr));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc get --json` output: {err}")))
     }
 
     /// Runs `hc` with `args` and reads its JSON answer, or returns `None` when `hc` fails or prints something
@@ -320,7 +408,10 @@ impl HerdrAdapter {
         let mut terminal = self.own_terminal.clone()?;
         for _ in 0..MAX_PARENT_DEPTH {
             let info = self.get_terminal_detail(&terminal)?;
-            if let Some(space) = info.labels.get(SPACE_LABEL).filter(|s| !s.is_empty()) {
+            if let Some(space) = [AGENTS_SPACE_LABEL, SPACE_LABEL]
+                .iter()
+                .find_map(|label| info.labels.get(*label).filter(|s| !s.is_empty()))
+            {
                 return Some(space.clone());
             }
             terminal = info.parent.filter(|s| !s.is_empty())?;
@@ -328,26 +419,33 @@ impl HerdrAdapter {
         None
     }
 
-    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report.
-    fn terminal_info(&self, entry: HcTerminalEntry) -> TerminalInfo {
+    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report. Returns
+    /// `None` when the terminal closed after `hc ls` listed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `hc get` fails, because an agent without its labels reads as no agent.
+    fn terminal_info(&self, entry: HcTerminalEntry) -> Result<Option<TerminalInfo>> {
+        let detail = match self.read_terminal_detail(&entry.address) {
+            Ok(detail) => detail,
+            Err(Error::TerminalGone(_)) => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
         let mut status_state = entry.state().to_owned();
         let mut labels = entry.labels;
-        let mut activity = TerminalActivity::default();
         // `hc ls --json` omits labels and timings, which only `hc get --json` reports.
-        if let Some(detail) = self.get_terminal_detail(&entry.address) {
-            if status_state.is_empty() {
-                detail.state().clone_into(&mut status_state);
-            }
-            activity = TerminalActivity {
-                started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
-                status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
-                status_message: detail.msg().map(str::to_owned),
-                foreground: detail.foreground.as_ref().and_then(HcForeground::command),
-                usage_limit: None,
-            };
-            if labels.is_empty() {
-                labels = detail.labels;
-            }
+        if status_state.is_empty() {
+            detail.state().clone_into(&mut status_state);
+        }
+        let activity = TerminalActivity {
+            started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
+            status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
+            status_message: detail.msg().map(str::to_owned),
+            foreground: detail.foreground.as_ref().and_then(HcForeground::command),
+            usage_limit: None,
+        };
+        if labels.is_empty() {
+            labels = detail.labels;
         }
         let mut terminal = TerminalInfo {
             address: entry.address,
@@ -358,7 +456,7 @@ impl HerdrAdapter {
             activity,
         };
         terminal.activity.usage_limit = self.usage_limit_shown(&terminal);
-        terminal
+        Ok(Some(terminal))
     }
 
     /// Names the agent's tab with its servitor sigil. Only a terminal placed in a Herdr space has a tab.
@@ -386,31 +484,35 @@ impl HerdrPlace {
     }
 }
 
-/// Returns the tab id and sigil of an agent or aeon terminal whose tab still has Herdr's positional name.
+/// Returns whether `terminal` runs an agent that the daemon started, an archon, or the aeon.
+fn runs_an_agent(terminal: &TerminalInfo) -> bool {
+    terminal.labels.contains_key(HARNESS_LABEL) || archon_in(terminal).is_some() || is_aeon_terminal(terminal)
+}
+
+/// Returns the tab id and name of an agent's terminal whose tab still has Herdr's positional name.
 fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<(&'a str, &'a str)> {
-    if !terminal.labels.contains_key(HARNESS_LABEL) && !is_aeon_terminal(terminal) {
+    if !runs_an_agent(terminal) {
         return None;
     }
     let tab_id = terminal.labels.get(TAB_LABEL)?;
-    let name = terminal.name.as_deref()?;
+    let name = archon_in(terminal).or(terminal.name.as_deref())?;
     tabs.iter().find(|tab| &tab.id == tab_id).filter(|tab| tab.has_positional_name()).map(|_| (tab_id.as_str(), name))
 }
 
 impl HarnessLauncher for HerdrAdapter {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).output().map_err(Error::Io)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
-        }
-        let parsed: HcListResponse = serde_json::from_slice(&output.stdout)
-            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        Ok(parsed.terminals.into_iter().map(|entry| self.terminal_info(entry)).collect())
+        self.list(&[])?.into_iter().filter_map(|entry| self.terminal_info(entry).transpose()).collect()
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
         builder.preflight()?;
+        if let Some(AgentSession { transcript, .. }) =
+            spec.resume.as_ref().filter(|session| !session.transcript.is_file())
+        {
+            let reason = format!("no transcript is at {}", transcript.display());
+            return Ok(LaunchOutcome::NotResumed { reason, cause: NotResumedCause::SessionLost });
+        }
         let agent_cmd = builder.build_agent_command(spec)?;
         self.start_agent(spec, &agent_cmd)
     }
@@ -419,11 +521,7 @@ impl HarnessLauncher for HerdrAdapter {
         let builder = self.command_builder()?;
         builder.preflight()?;
         let agent_cmd = self.in_window(builder.build_aeon_command(spec)?);
-        let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
-        let place = match beside {
-            Some(_) => None,
-            None => self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?,
-        };
+        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = self.hc_run(&spec.name, &spec.cwd);
         cmd.args([
             "--label",
@@ -438,30 +536,19 @@ impl HarnessLauncher for HerdrAdapter {
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
-        // Show it at once, so a prompt it opens with, such as a folder trust question, has a pane to answer in.
-        let shown = beside.as_ref().map(|anchor| {
-            self.get_terminal_detail(&spec.name)
-                .ok_or_else(|| Error::Config(format!("no terminal {}", spec.name)))
-                .and_then(|detail| self.show_beside(&detail.address, anchor))
-        });
-
         let start = Instant::now();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
                 let msg = detail.msg().unwrap_or("");
                 if matches!(state, "working" | "idle") {
-                    let tab = match &shown {
-                        Some(Ok(())) => TabNaming::Named,
-                        Some(Err(err)) => TabNaming::Pending { reason: format!("not shown beside the daemon: {err}") },
-                        None => self.name_tab(place.as_ref(), &spec.name),
-                    };
+                    let tab = self.name_tab(place.as_ref(), &spec.name);
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" {
                     drop(self.kill_and_remove(&detail.address));
                     if builder.looks_rate_limited(msg) {
-                        return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                        return Ok(usage_limited(msg));
                     }
                     return Err(Error::Config(format!("aeon terminal {} failed to start: {msg}", spec.name)));
                 }
@@ -476,7 +563,7 @@ impl HarnessLauncher for HerdrAdapter {
     fn send(&self, address: &str, text: &str) -> Result<()> {
         let output = Command::new(&self.hc_bin).args(["send", address, text]).output()?;
         if !output.status.success() {
-            return Err(classify_send_failure(address, output.status.code(), &output.stderr));
+            return Err(classify_failure("send", address, output.status.code(), &output.stderr));
         }
         Ok(())
     }
@@ -489,6 +576,18 @@ impl HarnessLauncher for HerdrAdapter {
             return Err(Error::Config(format!("`hc rm {address}` failed: {}", stderr.trim())));
         }
         Ok(())
+    }
+
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        match self.read_terminal_detail(address) {
+            Ok(detail) => Ok(detail.finished_ms.map(|ms| ms / 1000)),
+            Err(Error::TerminalGone(_)) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.command_builder()?.last_message(session)
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -516,6 +615,34 @@ impl PaneManager for HerdrAdapter {
     }
 }
 
+/// Returns the command that runs the agent of `spec` in its room of `sandbox`.
+fn wrap_in_room(sandbox: &Sandbox, spec: &AgentLaunchSpec, board_socket: Option<&Path>) -> Result<Vec<String>> {
+    match spec.room {
+        LaunchRoom::Servitor => sandbox.wrap(&AgentRoom {
+            worktree: &spec.worktree,
+            checkout: &main_checkout_root(&spec.worktree)?,
+            shared_target: spec.shared_target_dir.as_deref(),
+            board_socket,
+        }),
+        LaunchRoom::Reviewer => sandbox.wrap_reviewer(&ReviewerRoom { copy: &spec.worktree, board_socket }),
+    }
+}
+
+/// Returns the assignments that tell the hooks of the agent in `spec` its issue and where it shares compiled dependencies.
+fn session_env(spec: &AgentLaunchSpec) -> Vec<OsString> {
+    let issue = spec.issue.as_ref().map(|issue| assignment(ISSUE_ENV, issue));
+    let shared_target = spec.shared_target_dir.as_ref().map(|shared| assignment(SHARED_TARGET_ENV, shared));
+    issue.into_iter().chain(shared_target).collect()
+}
+
+/// Returns `key=value`, as `env` takes it.
+fn assignment(key: &str, value: impl AsRef<OsStr>) -> OsString {
+    let mut assignment = OsString::from(key);
+    assignment.push("=");
+    assignment.push(value);
+    assignment
+}
+
 /// Labels `cmd` with the agent's model, when it names one, and with the Herdr space and tab it joins.
 fn label_model_and_place(cmd: &mut Command, model: &str, place: Option<&HerdrPlace>) {
     if !model.trim().is_empty() {
@@ -536,9 +663,14 @@ fn start_terminal(cmd: &mut Command, name: &str, builder: &dyn HarnessCommandBui
     }
     let combined = combined_output(&output);
     if builder.looks_rate_limited(&combined) {
-        return Ok(Some(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() }));
+        return Ok(Some(usage_limited(combined.trim())));
     }
     Err(hc_run_failed(name, &combined))
+}
+
+/// Returns the refusal of a launch that the harness answers with its usage or rate limit.
+fn usage_limited(reason: &str) -> LaunchOutcome {
+    LaunchOutcome::RateLimited { reason: reason.to_owned() }
 }
 
 /// Returns what a command wrote to stdout and then stderr.
@@ -550,8 +682,8 @@ fn hc_run_failed(name: &str, combined: &str) -> Error {
     Error::Config(format!("`hc run` failed for {name}: {}", combined.trim()))
 }
 
-/// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
-fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
+/// Maps a failure of `hc <verb>` to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
+fn classify_failure(verb: &str, address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
     let stderr = String::from_utf8_lossy(stderr_bytes);
     let trimmed = stderr.trim();
     let json_gone = serde_json::from_slice::<HcErrorEnvelope>(stderr_bytes)
@@ -560,7 +692,7 @@ fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[
     if matches!(exit_code, Some(3 | 11)) || json_gone {
         return Error::TerminalGone(format!("terminal {address} is gone: {trimmed}"));
     }
-    Error::Config(format!("`hc send {address}` failed: {trimmed}"))
+    Error::Config(format!("`hc {verb} {address}` failed: {trimmed}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -587,11 +719,18 @@ struct HcTerminalEntry {
     cwd: String,
     #[serde(default)]
     status: Option<HcStatusField>,
+    /// `live` or `finished`.
+    #[serde(default, rename = "state")]
+    life: String,
     #[serde(default)]
     labels: BTreeMap<String, String>,
 }
 
 impl HcTerminalEntry {
+    fn is_live(&self) -> bool {
+        self.life == "live"
+    }
+
     fn state(&self) -> &str {
         self.status.as_ref().map_or("", HcStatusField::state)
     }
@@ -606,13 +745,12 @@ struct HcScreen {
 #[derive(Debug, Deserialize)]
 struct HcTerminalDetail {
     address: String,
-    #[serde(default)]
-    cols: Option<u16>,
-    #[serde(default)]
-    rows: Option<u16>,
     parent: Option<String>,
     created_ms: Option<u64>,
     status_ms: Option<u64>,
+    finished_ms: Option<u64>,
+    #[serde(default)]
+    turn: u64,
     #[serde(default)]
     status: Option<HcStatusField>,
     #[serde(default)]
@@ -676,17 +814,20 @@ struct HcStatus {
 }
 
 #[cfg(test)]
+mod launch_tests;
+#[cfg(test)]
+mod listing_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use egregore_contracts::error::Error;
-    use egregore_contracts::{TerminalActivity, TerminalInfo};
+    use egregore_contracts::{HarnessLauncher as _, TerminalActivity, TerminalInfo};
 
     use super::app::AppTab;
-    use super::{
-        HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, classify_send_failure, unnamed_agent_tab,
-    };
+    use super::{HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, classify_failure, unnamed_agent_tab};
 
     fn terminal(labels: &[(&str, &str)], name: Option<&str>) -> TerminalInfo {
         TerminalInfo {
@@ -747,6 +888,8 @@ mod tests {
         assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &tabs), Some(("tb-a", "fxbg")));
         assert_eq!(unnamed_agent_tab(&terminal(&[("herdr.tab", "tb-a")], Some("fxbg")), &tabs), None);
         assert_eq!(unnamed_agent_tab(&terminal(&agent, None), &tabs), None);
+        let archon = [("egregore.archon", "billing-herald"), ("herdr.tab", "tb-a")];
+        assert_eq!(unnamed_agent_tab(&terminal(&archon, Some("herald-1")), &tabs), Some(("tb-a", "billing-herald")));
         assert_eq!(
             unnamed_agent_tab(&terminal(&[("egregore.harness", "claude"), ("herdr.tab", "tb-b")], Some("x")), &tabs),
             None
@@ -795,18 +938,49 @@ mod tests {
     }
 
     #[test]
-    fn classify_send_failure_marks_not_found_and_finished_as_terminal_gone() {
+    fn classify_failure_marks_not_found_and_finished_as_terminal_gone() {
         // Execute / Assert
-        assert!(matches!(classify_send_failure("t11", Some(3), b"not found"), Error::TerminalGone(_)));
-        assert!(matches!(classify_send_failure("t11", Some(11), b"finished"), Error::TerminalGone(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(3), b"not found"), Error::TerminalGone(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(11), b"finished"), Error::TerminalGone(_)));
         assert!(matches!(
-            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
+            classify_failure("send", "t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
             Error::TerminalGone(_)
         ));
         assert!(matches!(
-            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
+            classify_failure("send", "t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
             Error::TerminalGone(_)
         ));
-        assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(9), b"blocked"), Error::Config(_)));
+    }
+
+    #[test]
+    fn a_terminal_has_a_finish_time_only_once_hc_reports_one() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-herdr-finished-{}", std::process::id()));
+        let hc = dir.join("hc");
+        let script = r#"#!/bin/sh
+case "$3" in
+    done) echo '{"address":"done","finished_ms":1797969600999}' ;;
+    live) echo '{"address":"live"}' ;;
+    gone) echo 'no such terminal' >&2; exit 3 ;;
+    *) echo 'daemon down' >&2; exit 1 ;;
+esac
+"#;
+        egregore_test_support::write_executable(&hc, script).expect("fake hc");
+        let adapter = super::HerdrAdapter::with_bin(
+            hc.to_string_lossy().into_owned(),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+
+        // Execute
+        let [finished, live, gone, down] = ["done", "live", "gone", "down"].map(|id| adapter.finished_at(id));
+
+        // Assert
+        assert_eq!(finished.expect("finished"), Some(1_797_969_600));
+        assert_eq!(live.expect("live"), None);
+        assert_eq!(gone.expect("gone"), None);
+        assert!(down.expect_err("down").to_string().contains("daemon down"));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

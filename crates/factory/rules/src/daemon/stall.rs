@@ -1,5 +1,6 @@
 //! Stall watch: judges each daemon-launched agent by its stage and what its session shows, nudges a stalled agent
-//! once per stall, and stops it when it is still stalled a stall window after the nudge.
+//! once per stall, and stops it when it is still stalled a stall window after the nudge. `StalledRuns` then resumes the
+//! session, starts a new agent, or asks the operator.
 
 use std::fmt;
 
@@ -11,16 +12,22 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
-use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo};
+use crate::ports::{
+    AgentObservation, AgentStage, HeadCi, IssueId, OpenPullRequest, PressureSpan, RepoId, RunWork, TerminalInfo,
+};
 
+mod follow_up;
 #[cfg(test)]
 mod tests;
 mod text;
 mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
-pub use text::{format_duration, pull_request_state, shorten};
-pub use usage_limit::{RecordedPause, UsageLimitPause};
+use egregore_contracts::is_blocked_status;
+pub(crate) use follow_up::{StallFollowUp, StalledWork, follow_up};
+pub(crate) use text::stall_question;
+pub use text::{earlier_agent_report, format_duration, pull_request_state, resume_message, send_back_comment, shorten};
+pub use usage_limit::{EndedCooldown, RecordedPause, UsageLimitPause};
 pub(crate) use usage_limit::{pause_event, running_limit};
 
 /// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
@@ -62,9 +69,14 @@ pub struct Observation {
     pub state: String,
     pub status_message: Option<String>,
     pub foreground: Option<String>,
-    /// When the agent last changed its state, status message, or foreground command (Unix epoch seconds).
+    /// When the agent last changed its state, status message, or foreground command, or last got a transcript entry,
+    /// whichever is latest (Unix epoch seconds).
     pub quiet_since: u64,
+    /// When memory pressure held the agent back. The spans may overlap, or lie outside the quiet time.
+    pub pressure: Vec<PressureSpan>,
     pub observed_at: u64,
+    /// When the agent's terminal started (Unix epoch seconds), or `None` when the harness does not say.
+    pub started_at: Option<u64>,
     /// The issue a spec or implementing agent works on and its stage, when the tracker lists it as open at a stage.
     pub issue: Option<(IssueId, Stage)>,
     /// The branch checked out where the agent works, or `None` when no checkout holds its working directory.
@@ -93,7 +105,8 @@ pub struct Assessment {
 pub enum Verdict {
     /// Working, and not stuck on one status.
     Acting,
-    /// Nothing is expected of it yet: its pull request awaits CI or review, or it asked for an approval or an answer.
+    /// Nothing is expected of it yet: its pull request awaits CI or review, it asked for an approval or an answer, or
+    /// it was asked to stop.
     Waiting,
     Stalled(Stall),
 }
@@ -107,9 +120,11 @@ pub enum Stall {
     DeniedSpec { episode: u64, revision: u32 },
     /// An implementing agent rests with no open pull request on its branch.
     NoPullRequest,
+    /// A reviewer rests with no report submitted for this review of the change.
+    NoReport { number: u32 },
     /// A CI repair agent rests while CI still fails on the head the daemon gave it.
     RedCi { pr_number: u64, head_sha: String },
-    /// A working agent keeps one status message and foreground command.
+    /// A working agent keeps one status message and foreground command, and its transcript gets no entry.
     SameStatus,
 }
 
@@ -153,9 +168,7 @@ fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) 
     let window_minutes = world.config.stall_minutes(&observation.agent.harness);
     match nudged_at(world, &observation, &stall) {
         None => Some(nudge(world, slots, terminal, StallNotice { observation, stall, window_minutes })),
-        Some(nudged_at)
-            if world.snapshot.now_epoch_secs >= nudged_at.saturating_add(window_minutes.saturating_mul(60)) =>
-        {
+        Some(nudged_at) if observation.actionable_secs_since(nudged_at) >= window_minutes.saturating_mul(60) => {
             Some(Intent::stop_agent(StallReport { observation, stall, nudged_at }))
         }
         Some(_) => None,
@@ -174,8 +187,8 @@ fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, noti
 #[must_use]
 pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessment> {
     let agent = LabelledAgent::read(terminal)?;
-    let touched = world.overlay.messaged_terminals.contains(&terminal.address)
-        || world.overlay.launched_agents.iter().any(|launched| launched.address == terminal.address);
+    let touched =
+        world.overlay.messaged_terminals.contains(&terminal.address) || world.was_launched_this_pass(&terminal.address);
     if touched {
         return None;
     }
@@ -201,17 +214,20 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         status_message: terminal.activity.status_message.clone(),
         foreground: terminal.activity.foreground.clone(),
         quiet_since: mark.since.max(terminal.activity.status_since_epoch_secs.unwrap_or(0)),
+        pressure: mark.pressure.clone(),
         observed_at: world.snapshot.now_epoch_secs,
+        started_at: terminal.activity.started_at_epoch_secs,
         issue,
         branch,
         usage_limit_resets_at: terminal.activity.usage_limit.as_ref().and_then(|limit| limit.resets_at),
     };
-    let verdict = if world.awaits_answer(terminal) { Verdict::Waiting } else { judge(world, &observation, open_prs) };
+    let waits = world.is_waiting(terminal);
+    let verdict = if waits { Verdict::Waiting } else { judge(world, &observation, open_prs) };
     Some(Assessment { observation, verdict })
 }
 
 fn judge(world: &WorldView<'_>, observation: &Observation, open_prs: &[OpenPullRequest]) -> Verdict {
-    if observation.waits_out_usage_limit() {
+    if observation.waits_out_usage_limit() || observation.is_reviewer_awaiting_person() {
         return Verdict::Waiting;
     }
     let working = is_busy_status(&observation.state);
@@ -239,7 +255,11 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             Some(Stall::NoSpec { episode: *episode })
         }
         (AgentStage::Implement, _) => {
-            observation.claimed_issue()?;
+            let issue = observation.claimed_issue()?;
+            if world.pending_review(&agent.repo, issue).is_some() {
+                // The agent ended its turn to wait for the reviewer, and hears from the daemon how the review ends.
+                return None;
+            }
             let branch = observation.branch.as_ref()?;
             branch.pull_request.is_none().then_some(Stall::NoPullRequest)
         }
@@ -252,6 +272,10 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             (handed_out && !failure.has_newer_run)
                 .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
         }
+        (AgentStage::Review, _) => {
+            let review = world.review_in(&agent.terminal)?;
+            Some(Stall::NoReport { number: review.id.number })
+        }
         (AgentStage::Repair, Work::Issue(_)) => None,
     }
 }
@@ -259,13 +283,23 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
 /// Returns when the stall watch nudged the agent for this stall, if it did.
 #[must_use]
 pub fn nudged_at(world: &WorldView<'_>, observation: &Observation, stall: &Stall) -> Option<u64> {
-    world.ledger.nudges.get(&(observation.agent.stall_subject(), stall.event(observation))).copied()
+    world.ledger.nudges.get(&(observation.agent.stall_subject(), recorded_event(observation, stall))).copied()
 }
 
 /// Returns the key recording `kind` ([`EffectKind::Nudge`] or [`EffectKind::Stop`]) for `stall` of the observed agent.
 #[must_use]
 pub fn stall_key(kind: EffectKind, observation: &Observation, stall: &Stall) -> EffectKey {
-    EffectKey { kind, subject: observation.agent.stall_subject(), event: stall.event(observation) }
+    EffectKey { kind, subject: observation.agent.stall_subject(), event: recorded_event(observation, stall) }
+}
+
+/// Returns the event of `stall` as the ledger records it. It names the start of the terminal, because the terminal of a
+/// resumed session can get the address of the old one, and what happened there says nothing about the new one.
+fn recorded_event(observation: &Observation, stall: &Stall) -> String {
+    let event = stall.event(observation);
+    match observation.started_at {
+        Some(started_at) => format!("{event}, terminal started at {started_at}"),
+        None => event,
+    }
 }
 
 impl LabelledAgent {
@@ -276,7 +310,7 @@ impl LabelledAgent {
         let label = |key: &str| terminal.labels.get(key);
         let stage = AgentStage::from_label(label(STAGE_LABEL)?)?;
         let work = match stage {
-            AgentStage::Spec | AgentStage::Implement => Work::Issue(label(ISSUE_LABEL)?.clone()),
+            AgentStage::Spec | AgentStage::Implement | AgentStage::Review => Work::Issue(label(ISSUE_LABEL)?.clone()),
             AgentStage::Repair => Work::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
         };
         Some(Self {
@@ -286,6 +320,21 @@ impl LabelledAgent {
             stage,
             work,
         })
+    }
+
+    /// Returns the agent of `run`.
+    #[must_use]
+    pub fn of_run(run: &AgentObservation) -> Self {
+        Self {
+            terminal: run.terminal.clone(),
+            repo: run.repo.clone(),
+            harness: run.harness.clone(),
+            stage: run.stage,
+            work: match &run.work {
+                RunWork::Issue(issue) => Work::Issue(issue.clone()),
+                RunWork::PullRequest(number) => Work::PullRequest(*number),
+            },
+        }
     }
 
     /// Returns the ledger subject of this agent's nudges, stops, and usage-limit pauses.
@@ -300,16 +349,43 @@ impl LabelledAgent {
 }
 
 impl Observation {
-    /// Returns how long the agent has shown the same state, status message, and foreground command.
+    /// Returns how long the agent has been quiet, without the time in which memory pressure held it back.
     #[must_use]
-    pub const fn quiet_secs(&self) -> u64 {
-        self.observed_at.saturating_sub(self.quiet_since)
+    pub fn quiet_secs(&self) -> u64 {
+        self.actionable_secs_since(self.quiet_since)
+    }
+
+    /// Returns the time since `since` (Unix epoch seconds) in which the agent could act, because memory pressure did not
+    /// hold it back.
+    #[must_use]
+    pub fn actionable_secs_since(&self, since: u64) -> u64 {
+        self.observed_at.saturating_sub(since).saturating_sub(self.held_back_secs_since(since))
+    }
+
+    /// Returns how long memory pressure held the agent back since `since` (Unix epoch seconds). Time in several spans
+    /// counts once.
+    #[must_use]
+    pub fn held_back_secs_since(&self, since: u64) -> u64 {
+        let mut spans = self.pressure.clone();
+        spans.sort_by_key(|span| span.from);
+        let (held_back, _) = spans.iter().fold((0, since), |(held_back, counted_until), span| {
+            let from = span.from.max(counted_until);
+            let until = span.until.min(self.observed_at).max(from);
+            (held_back + (until - from), until)
+        });
+        held_back
     }
 
     /// Returns whether the agent rests at its harness's usage limit and the reset time it shows is still ahead.
     #[must_use]
     pub fn waits_out_usage_limit(&self) -> bool {
         self.usage_limit_resets_at.is_some_and(|at| at > self.observed_at)
+    }
+
+    /// Returns whether the agent is a reviewer that only a person can help on, such as one whose harness asks whether to
+    /// trust the copy that it reads.
+    fn is_reviewer_awaiting_person(&self) -> bool {
+        self.agent.stage == AgentStage::Review && is_blocked_status(&self.state)
     }
 
     /// Returns the agent's issue while the tracker shows it claimed.
@@ -333,6 +409,7 @@ impl Stall {
                 format!("no spec after denied revision {revision} in episode {episode}")
             }
             Self::NoPullRequest => "no pull request".to_owned(),
+            Self::NoReport { number } => format!("no report for review {number}"),
             Self::RedCi { head_sha, .. } => format!("red CI at {head_sha}"),
             Self::SameStatus => format!("same status since {}", observation.quiet_since),
         }

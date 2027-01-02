@@ -4,7 +4,11 @@ use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{ActionStatus, ItemClosure, MailboxItem, MailboxPriority, MailboxStatus, PeerRole};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::policy::insert_action;
+use crate::{SwarmStore, db_err, next_prefixed_id, to_i64, to_u32, to_u64, write_transaction};
+
+/// The `action_kind` of a dismissal in `archon_action_ledger`.
+const DISMISSED_ACTION: &str = "mailbox_dismissed";
 
 /// Input payload for inserting a new durable mailbox item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,20 +62,16 @@ impl SwarmStore {
                 "mailbox item `agent_name`, `source`, and `dedupe_key` must not be empty".to_owned(),
             ));
         }
-        let existing: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM archon_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
-                params![item.agent_name, item.source, item.dedupe_key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| db_err(&err))?;
-        if let Some(item_id) = existing {
+        // Look before taking the write lock, because every tick offers the replies on the board again.
+        if let Some(item_id) = self.id_of_duplicate(item)? {
+            return Ok(EnqueueResult::Deduplicated { item_id });
+        }
+        let tx = write_transaction(&self.conn)?;
+        if let Some(item_id) = self.id_of_duplicate(item)? {
             return Ok(EnqueueResult::Deduplicated { item_id });
         }
 
-        let item_id = self.next_prefixed_id("archon_mailbox", "mbx")?;
+        let item_id = next_prefixed_id(&tx, "archon_mailbox", "mbx")?;
         let arrived = to_i64(item.arrived_at, "arrived_at")?;
         let eligible = to_i64(item.next_eligible_at, "next_eligible_at")?;
         let payload = if item.payload_json.trim().is_empty() { "{}" } else { item.payload_json.as_str() };
@@ -99,7 +99,19 @@ impl SwarmStore {
                 ],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         Ok(EnqueueResult::Queued { item_id })
+    }
+
+    fn id_of_duplicate(&self, item: &NewMailboxItem) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM archon_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
+                params![item.agent_name, item.source, item.dedupe_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| db_err(&err))
     }
 
     /// Reads one mailbox item by its ID.
@@ -147,6 +159,42 @@ impl SwarmStore {
             items.push(decode_mailbox_row(row.map_err(|err| db_err(&err))?)?);
         }
         Ok(items)
+    }
+
+    /// Takes the pending items from `source` out of the batch `batch_id`, whose retries ran out, so that they wake the
+    /// archon as new items do, at `next_eligible_at` or at their own later time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn requeue_items_from(&self, source: &str, batch_id: &str, next_eligible_at: u64) -> Result<()> {
+        let eligible = to_i64(next_eligible_at, "next_eligible_at")?;
+        self.conn
+            .execute(
+                "UPDATE archon_mailbox
+                 SET batch_id = NULL, next_eligible_at = MAX(next_eligible_at, ?3)
+                 WHERE source = ?1 AND batch_id = ?2 AND status = 'pending'",
+                params![source, batch_id, eligible],
+            )
+            .map(drop)
+            .map_err(|err| db_err(&err))
+    }
+
+    /// Lists the threads that the `pending` and `in_flight` items of every agent from `source` are about.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn open_threads_from(&self, source: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT thread_id FROM archon_mailbox
+                 WHERE source = ?1 AND status IN ('pending', 'in_flight') AND thread_id IS NOT NULL",
+            )
+            .map_err(|err| db_err(&err))?;
+        let rows = stmt.query_map(params![source], |row| row.get(0)).map_err(|err| db_err(&err))?;
+        rows.map(|row| row.map_err(|err| db_err(&err))).collect()
     }
 
     /// Lists mailbox items assigned to `batch_id`.
@@ -207,8 +255,7 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn claim_items_for_batch(&self, item_ids: &[String], batch_id: &str) -> Result<usize> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|err| db_err(&err))?;
+        let tx = write_transaction(&self.conn)?;
         let mut claimed = 0_usize;
         for item_id in item_ids {
             let changed = tx
@@ -240,6 +287,7 @@ impl SwarmStore {
         reason: &str,
         closed_at: u64,
     ) -> Result<MailboxItem> {
+        let tx = write_transaction(&self.conn)?;
         let item = self
             .get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Validation(format!("mailbox item `{item_id}` not found")))?;
@@ -258,17 +306,101 @@ impl SwarmStore {
                 params![item_id, closure.as_str(), reason, closed_i64],
             )
             .map_err(|err| db_err(&err))?;
-        self.record_action(&crate::NewActionEntry {
-            agent_name,
-            batch_id: item.batch_id.as_deref(),
-            action_kind: &format!("mailbox_{}", closure.as_str()),
-            target_ref: item_id,
-            status: ActionStatus::Recorded,
-            detail_json: "{}",
-            created_at: closed_at,
-        })?;
+        insert_action(
+            &tx,
+            &crate::NewActionEntry {
+                agent_name,
+                batch_id: item.batch_id.as_deref(),
+                action_kind: &format!("mailbox_{}", closure.as_str()),
+                target_ref: item_id,
+                status: ActionStatus::Recorded,
+                detail_json: "{}",
+                created_at: closed_at,
+            },
+        )?;
+        tx.commit().map_err(|err| db_err(&err))?;
         self.get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Database(format!("mailbox item `{item_id}` disappeared after close")))
+    }
+
+    /// Dismisses a `pending` item of `agent_name`, records it in `archon_action_ledger`, and returns whether the item was
+    /// pending. An item that a turn reads or that is closed stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn dismiss_pending_item(&self, agent_name: &str, item_id: &str, reason: &str, closed_at: u64) -> Result<bool> {
+        let closed = to_i64(closed_at, "closed_at")?;
+        let tx = write_transaction(&self.conn)?;
+        let changed = tx
+            .execute(
+                "UPDATE archon_mailbox
+                 SET status = 'dismissed', close_reason = ?3, closed_at = ?4
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'pending'",
+                params![item_id, agent_name, reason, closed],
+            )
+            .map_err(|err| db_err(&err))?;
+        if changed > 0 {
+            let dismissal = crate::NewActionEntry {
+                agent_name,
+                batch_id: None,
+                action_kind: DISMISSED_ACTION,
+                target_ref: item_id,
+                status: ActionStatus::Recorded,
+                detail_json: "{}",
+                created_at: closed_at,
+            };
+            drop(insert_action(&tx, &dismissal)?);
+        }
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(changed > 0)
+    }
+
+    /// Makes a dismissed item of `agent_name` pending again, removes the entry that its last dismissal wrote to
+    /// `archon_action_ledger`, and returns whether the item was dismissed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn reopen_item(&self, agent_name: &str, item_id: &str) -> Result<bool> {
+        let tx = write_transaction(&self.conn)?;
+        let changed = tx
+            .execute(
+                "UPDATE archon_mailbox
+                 SET status = 'pending', close_reason = NULL, closed_at = NULL
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'dismissed'",
+                params![item_id, agent_name],
+            )
+            .map_err(|err| db_err(&err))?;
+        if changed > 0 {
+            tx.execute(
+                "DELETE FROM archon_action_ledger
+                 WHERE rowid = (SELECT MAX(rowid) FROM archon_action_ledger
+                                WHERE agent_name = ?1 AND target_ref = ?2 AND action_kind = ?3)",
+                params![agent_name, item_id, DISMISSED_ACTION],
+            )
+            .map_err(|err| db_err(&err))?;
+        }
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(changed > 0)
+    }
+
+    /// Deletes an item of `agent_name` that no turn can get yet at `now_epoch_secs`, and returns whether there was one. The
+    /// item can be `dismissed` already.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn delete_held_item(&self, agent_name: &str, item_id: &str, now_epoch_secs: u64) -> Result<bool> {
+        let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
+        self.conn
+            .execute(
+                "DELETE FROM archon_mailbox
+                 WHERE id = ?1 AND agent_name = ?2 AND status IN ('pending', 'dismissed') AND next_eligible_at > ?3",
+                params![item_id, agent_name, now],
+            )
+            .map(|deleted| deleted > 0)
+            .map_err(|err| db_err(&err))
     }
 
     /// Returns any `in_flight` items from `batch_id` back to `pending` so retries or reoffers never drop them.

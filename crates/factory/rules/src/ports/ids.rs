@@ -2,16 +2,10 @@
 
 use std::fmt;
 
-pub use egregore_contracts::ids::RepoId;
+pub use egregore_contracts::ids::{ISSUE_BRANCH_PREFIX, ISSUE_SLUG_PREFIX, RepoId};
 
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
-
-/// Prefix of the branch the daemon opens for an issue whose tracker suggests none, as in `egregore/issue-12`.
-const ISSUE_BRANCH_PREFIX: &str = "egregore/";
-
-/// Prefix naming a numbered issue in its branch and worktree slug, as in `issue-12`.
-pub const ISSUE_SLUG_PREFIX: &str = "issue-";
 
 /// Issue identifier across supported trackers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,6 +33,17 @@ impl IssueId {
     pub fn from_issue_branch(branch: &str, tracker: TrackerKind) -> Option<Self> {
         let number = branch.strip_prefix(ISSUE_BRANCH_PREFIX)?.strip_prefix(ISSUE_SLUG_PREFIX)?.parse().ok()?;
         Self::from_number(tracker, number)
+    }
+
+    /// Returns the kind of tracker that the issue is on.
+    #[must_use]
+    pub const fn tracker(&self) -> TrackerKind {
+        match self {
+            Self::GitHub(_) => TrackerKind::GitHub,
+            Self::GitLab(_) => TrackerKind::GitLab,
+            Self::Forgejo(_) => TrackerKind::Forgejo,
+            Self::Linear(_) => TrackerKind::Linear,
+        }
     }
 
     /// Returns the bare number of a GitHub, GitLab, or Forgejo issue, or `None` for a Linear identifier.
@@ -91,6 +96,15 @@ impl IssueId {
             Self::Linear(ident) => {
                 ident.split_once('-').and_then(|(_, digits)| digits.parse::<u64>().ok()).unwrap_or(0)
             }
+        }
+    }
+
+    /// Returns the issue as the commands of egregore take it, without the `#` that a shell can read as a comment.
+    #[must_use]
+    pub fn command_arg(&self) -> String {
+        match self {
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => n.to_string(),
+            Self::Linear(ident) => ident.clone(),
         }
     }
 

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use egregore_contracts::TabNaming;
 use egregore_contracts::error::{Error, Result};
@@ -41,14 +42,11 @@ impl HerdrApp {
 
     /// Focuses the pane showing terminal `address`.
     pub(super) fn focus_terminal(&self, address: &str) -> Result<()> {
-        let args = serde_json::json!({ "terminal": address });
-        self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
+        self.command("pane.focus", &json!({ "terminal": address }))
     }
 
-    /// Gives terminal `address`, which runs without a pane, a pane `place` ("right" or "down") of the focused pane.
-    pub(super) fn keep_terminal(&self, address: &str, place: &str) -> Result<()> {
-        let args = serde_json::json!({ "terminal": address, "place": place });
-        self.run(&["do", "terminal.keep", &args.to_string()]).map(drop).map_err(Error::Config)
+    fn command(&self, name: &str, args: &Value) -> Result<()> {
+        self.run(&["do", name, &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
     fn run(&self, args: &[&str]) -> std::result::Result<Vec<u8>, String> {

@@ -131,6 +131,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
         Ok(())
@@ -176,7 +179,7 @@ esac
 fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -209,11 +212,13 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 106,
                                 "title": "Fix 106",
                                 "body": body,
                                 "headRefOid": HEAD_SHA,
+                                "isCrossRepository": false,
                                 "headRefName": HEAD_BRANCH,
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },
@@ -225,7 +230,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
             })
             .to_string(),
         ),
-        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
+        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string()),
         _ => (404, "{}".to_owned()),
     }
     })
@@ -250,7 +255,7 @@ fn a_bypass_reaches_the_waiting_agent_once_and_a_later_hold_reaches_it_again() -
             "t10p Review triage on acme/app pull request #106 at {HEAD_SHA} is now success: Bypassed by the \
              maintainer. Triage run: {TRIAGE_RUN} If the verdict is a classifier hold (such as `Requires maintainer \
              review: Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless \
-             it names a failing lint or fixed-rule failure."
+             it names a fixed-rule failure."
         )
     );
     let messages = factory.log_messages()?;

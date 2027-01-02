@@ -1,39 +1,52 @@
-//! `egregore update` replaces the installed binaries with a build of the head of `main`.
+//! `egregore update` installs `egregore`, its window, and `oneironautics` from the head of `main`.
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
+use std::fmt;
 use std::io::{self, Write as _};
 use std::iter;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 
 use egregore_factory_rules::error::{Error, Result};
 
+use super::scratch::Scratch;
+
 pub(crate) const REPOSITORY: &str = "https://github.com/xarillian/egregore";
 const MAIN: &str = "refs/heads/main";
 const EGREGORE: &str = "egregore";
-/// The binaries `update` replaces only where they are installed beside `egregore`.
+/// The binaries that belong to `egregore` and are installed beside it.
 const COMPANIONS: [&str; 2] = ["oneironautics", "egregore-ui"];
 
 /// Names the commit this binary was built from, or `unknown` when its source was not a git checkout.
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
 
-/// A package of this repository that is installed, and the commit its binary was built from, when it names one.
+/// A package of this repository, and the commit its installed binary was built from, when it names one.
 struct Package {
     name: &'static str,
-    commit: Option<String>,
+    commit: InstalledCommit,
 }
 
-impl Package {
-    /// Returns the commit as messages name it.
-    fn built_from(&self) -> &str {
-        self.commit.as_deref().unwrap_or("unknown")
+/// The commit an installed binary was built from.
+#[derive(Debug, PartialEq, Eq)]
+enum InstalledCommit {
+    Named(String),
+    /// The binary cannot run or names none, as a build from before `oneironautics` recorded its commit does.
+    Unknown,
+    NotInstalled,
+}
+
+impl fmt::Display for InstalledCommit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Named(commit) => commit,
+            Self::Unknown => "unknown",
+            Self::NotInstalled => "not installed",
+        })
     }
 }
 
-/// Builds the head of `main` and installs it over each installed binary that is not already that commit. Every build
+/// Builds the head of `main` and installs `egregore` and [`COMPANIONS`] where they are not already that commit. Every build
 /// finishes before the first install, so a failed build changes no installed binary.
 pub(crate) fn handle_update() -> Result<ExitCode> {
     let binary = env::current_exe()?;
@@ -46,7 +59,7 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let scratch = Scratch::create()?;
+    let scratch = BuildDir::create()?;
     let staging = scratch.staging();
     for Package { name, .. } in &outdated {
         if !install(name, &head, &staging, &scratch)?.success() {
@@ -55,50 +68,49 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         }
     }
     // Cargo finds each package already built in the scratch target directory, so these calls only install.
-    for package @ Package { name, .. } in &outdated {
+    for Package { name, .. } in &outdated {
         if !install(name, &head, root, &scratch)?.success() {
             writeln!(io::stderr().lock(), "Could not install {name}; run `egregore update` again to finish.")?;
             return Ok(ExitCode::FAILURE);
         }
         let path = binary.with_file_name(name);
-        writeln!(out, "Replaced {} with {head} at {}.", package.built_from(), path.display())?;
+        writeln!(out, "Installed {name} {head} at {}.", path.display())?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the installed packages whose commit is not `head`, and says on `out` where each installed package stands.
+/// Returns the packages whose commit is not `head`, and says on `out` where each package stands.
 fn outdated_packages(out: &mut impl io::Write, binary: &Path, head: &str) -> Result<Vec<Package>> {
     let mut outdated = Vec::new();
-    for package in installed_packages(binary) {
+    for package in packages(binary) {
         let name = package.name;
-        if package.commit.as_deref() == Some(head) {
+        if package.commit == InstalledCommit::Named(head.to_owned()) {
             writeln!(out, "{name} {head} is already at the head of main.")?;
         } else {
-            writeln!(out, "Updating {name} from {} to {head}.", package.built_from())?;
+            writeln!(out, "Updating {name} from {} to {head}.", package.commit)?;
             outdated.push(package);
         }
     }
     Ok(outdated)
 }
 
-/// Returns `egregore`, and each of [`COMPANIONS`] whose binary is beside `binary`.
-fn installed_packages(binary: &Path) -> Vec<Package> {
-    let mut packages = vec![Package { name: EGREGORE, commit: Some(BUILD_COMMIT.to_owned()) }];
-    packages.extend(COMPANIONS.into_iter().filter_map(|name| {
-        let companion = binary.with_file_name(name);
-        companion.is_file().then(|| Package { name, commit: installed_commit(&companion) })
-    }));
-    packages
+/// Returns `egregore`, whose binary is `binary`, and each of [`COMPANIONS`].
+fn packages(binary: &Path) -> Vec<Package> {
+    let own = Package { name: EGREGORE, commit: InstalledCommit::Named(BUILD_COMMIT.to_owned()) };
+    let companions =
+        COMPANIONS.into_iter().map(|name| Package { name, commit: installed_commit(&binary.with_file_name(name)) });
+    iter::once(own).chain(companions).collect()
 }
 
-/// Returns the commit that `binary --version` names, or `None` when it cannot run or names none, as a build from
-/// before `oneironautics` recorded its commit does.
-fn installed_commit(binary: &Path) -> Option<String> {
+/// Returns the commit that `binary --version` names.
+fn installed_commit(binary: &Path) -> InstalledCommit {
+    if !binary.is_file() {
+        return InstalledCommit::NotInstalled;
+    }
     match Command::new(binary).arg("--version").output() {
-        Ok(output) if output.status.success() => {
-            version_commit(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
-        }
-        Ok(_) | Err(_) => None,
+        Ok(output) if output.status.success() => version_commit(&String::from_utf8_lossy(&output.stdout))
+            .map_or(InstalledCommit::Unknown, |commit| InstalledCommit::Named(commit.to_owned())),
+        Ok(_) | Err(_) => InstalledCommit::Unknown,
     }
 }
 
@@ -132,7 +144,7 @@ fn head_of_main() -> Result<String> {
 }
 
 /// Installs `package` at `commit` into `root/bin`, building in `scratch`.
-fn install(package: &str, commit: &str, root: &Path, scratch: &Scratch) -> Result<ExitStatus> {
+fn install(package: &str, commit: &str, root: &Path, scratch: &BuildDir) -> Result<ExitStatus> {
     let status = Command::new("cargo")
         .args(["install", "--locked", "--force", "--git", REPOSITORY, "--rev", commit, "--root"])
         .arg(root)
@@ -145,27 +157,20 @@ fn install(package: &str, commit: &str, root: &Path, scratch: &Scratch) -> Resul
 }
 
 /// The directory one update builds in, removed on drop.
-struct Scratch(PathBuf);
+struct BuildDir(Scratch);
 
-impl Scratch {
-    /// Creates the directory, private to this user. It fails when the path exists, so that nobody else can have
-    /// prepared what the build reads.
+impl BuildDir {
     fn create() -> Result<Self> {
-        let path = env::temp_dir().join(format!("egregore-update-{}", std::process::id()));
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|err| Error::Validation(format!("cannot create {}: {err}", path.display())))?;
-        Ok(Self(path))
+        Ok(Self(Scratch::create("update")?))
     }
 
     /// Returns the install root that only proves each package builds.
     fn staging(&self) -> PathBuf {
-        self.0.join("root")
+        self.0.path().join("root")
     }
 
     fn target(&self) -> PathBuf {
-        self.0.join("target")
+        self.0.path().join("target")
     }
 
     /// Returns `PATH` led by the staging `bin`, so cargo does not tell the user to add a directory that the update
@@ -174,14 +179,7 @@ impl Scratch {
         let inherited = env::var_os("PATH");
         let rest = inherited.iter().flat_map(env::split_paths);
         env::join_paths(iter::once(self.staging().join("bin")).chain(rest))
-            .map_err(|err| Error::Validation(format!("cannot add {} to PATH: {err}", self.0.display())))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Best effort: the update's outcome is already decided, and the system clears its temp directory.
-        drop(fs::remove_dir_all(&self.0));
+            .map_err(|err| Error::Validation(format!("cannot add {} to PATH: {err}", self.0.path().display())))
     }
 }
 

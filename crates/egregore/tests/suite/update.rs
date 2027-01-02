@@ -2,6 +2,7 @@
 //! `PATH`.
 
 use crate::isolated;
+use crate::support::{stderr, stdout};
 use std::env;
 use std::fs;
 use std::io;
@@ -65,6 +66,15 @@ impl Install {
 
     fn oneironautics(&self) -> PathBuf {
         self.root.join("bin/oneironautics")
+    }
+
+    fn window(&self) -> PathBuf {
+        self.root.join("bin/egregore-ui")
+    }
+
+    /// Installs a window built from `commit`.
+    fn add_window_at(&self, commit: &str) -> io::Result<()> {
+        write_executable(&self.window(), &format!("#!/bin/sh\necho 'egregore-ui 0.1.0 ({commit})'\n"))
     }
 
     /// Installs an `oneironautics` whose `--version` prints `version`.
@@ -155,7 +165,7 @@ fn version() -> io::Result<String> {
     // `--version` reads and writes nothing under its home, so the home need not exist.
     let home = env::temp_dir().join(format!("egregore-cli-version-{}", std::process::id()));
     let output = isolated::egregore(&home).arg("--version").output()?;
-    Ok(text(&output.stdout))
+    Ok(stdout(&output))
 }
 
 /// Returns the commit the binary under test was built from, as `egregore --version` names it.
@@ -163,10 +173,6 @@ fn built_commit() -> io::Result<String> {
     let version = version()?;
     let commit = version.trim().strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")).map(|(_, commit)| commit);
     commit.map(str::to_owned).ok_or_else(|| io::Error::other(format!("no commit in `{version}`")))
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn holds(binary: &Path, commit: &str) -> bool {
@@ -189,53 +195,40 @@ fn version_names_the_commit_it_was_built_from() {
 fn update_installs_the_head_of_main_over_the_running_binary() {
     // Setup
     let install = Install::new("installs", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
-    let commit = built_commit().expect("commit");
 
     // Execute
     let output = install.update().expect("run egregore");
 
     // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert!(holds(&install.egregore(), HEAD_OF_MAIN));
     let ran = install.cargo_calls().expect("cargo log");
     let source = format!("--git https://github.com/xarillian/egregore --rev {HEAD_OF_MAIN}");
     assert!(ran.iter().all(|call| call.contains(&source)), "{ran:?}");
-    let said = text(&output.stdout);
-    assert!(said.contains(&format!("Replaced {commit} with {HEAD_OF_MAIN}")), "{said}");
+    let said = stdout(&output);
+    assert!(said.contains(&format!("Installed egregore {HEAD_OF_MAIN} at")), "{said}");
 }
 
 #[test]
-fn update_without_oneironautics_does_not_install_it() {
+fn update_installs_the_window_and_oneironautics_that_are_missing_and_builds_every_package_first() {
     // Setup
-    let install = Install::new("alone", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
+    let install = Install::new("all", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
 
     // Execute
     let output = install.update().expect("run egregore");
 
     // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let expected = calls([("egregore", Target::Scratch), ("egregore", Target::Installed)]);
-    assert_eq!(install.cargo_targets().expect("cargo log"), expected);
-    assert!(!install.oneironautics().exists());
-}
-
-#[test]
-fn update_builds_both_packages_before_it_installs_either() {
-    // Setup
-    let install = Install::new("both", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
-    install.add_oneironautics_at(OLD_COMMIT).expect("oneironautics");
-
-    // Execute
-    let output = install.update().expect("run egregore");
-
-    // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(holds(&install.egregore(), HEAD_OF_MAIN) && holds(&install.oneironautics(), HEAD_OF_MAIN));
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        [install.egregore(), install.oneironautics(), install.window()].iter().all(|path| holds(path, HEAD_OF_MAIN))
+    );
     let expected = calls([
         ("egregore", Target::Scratch),
         ("oneironautics", Target::Scratch),
+        ("egregore-ui", Target::Scratch),
         ("egregore", Target::Installed),
         ("oneironautics", Target::Installed),
+        ("egregore-ui", Target::Installed),
     ]);
     assert_eq!(install.cargo_targets().expect("cargo log"), expected);
     let ran = install.cargo_calls().expect("cargo log");
@@ -245,7 +238,7 @@ fn update_builds_both_packages_before_it_installs_either() {
     assert!(target_dirs.iter().all(|dir| *dir == target_dirs[0]), "{ran:?}");
     assert!(Path::new(target_dirs[0]).starts_with(install.temp_dir()), "{ran:?}");
     assert_eq!(fs::read_dir(install.temp_dir()).expect("temp dir").count(), 0, "scratch left behind");
-    let stderr = text(&output.stderr);
+    let stderr = stderr(&output);
     assert!(!stderr.contains(&format!("add {}", install.temp_dir().display())), "{stderr}");
 }
 
@@ -258,13 +251,14 @@ fn update_replaces_only_a_stale_oneironautics() {
         let commit = built_commit().expect("commit");
         let install = Install::new(name, &commit, CARGO_INSTALLS).expect("install root");
         install.add_oneironautics(&version).expect("oneironautics");
+        install.add_window_at(&commit).expect("window");
         let egregore = fs::read(install.egregore()).expect("binary");
 
         // Execute
         let output = install.update().expect("run egregore");
 
         // Assert
-        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(output.status.success(), "{}", stderr(&output));
         assert!(holds(&install.oneironautics(), &commit), "{name}");
         assert_eq!(fs::read(install.egregore()).expect("binary"), egregore, "{name}");
         let expected = calls([("oneironautics", Target::Scratch), ("oneironautics", Target::Installed)]);
@@ -283,7 +277,7 @@ fn update_replaces_an_oneironautics_whose_version_check_fails() {
     let output = install.update().expect("run egregore");
 
     // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     let ran = install.cargo_targets().expect("cargo log");
     assert!(ran.contains(&("oneironautics".to_owned(), Target::Installed)), "{ran:?}");
 }
@@ -293,12 +287,13 @@ fn update_leaves_an_oneironautics_at_the_head_of_main_alone() {
     // Setup
     let install = Install::new("behind", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
     install.add_oneironautics_at(HEAD_OF_MAIN).expect("oneironautics");
+    install.add_window_at(HEAD_OF_MAIN).expect("window");
 
     // Execute
     let output = install.update().expect("run egregore");
 
     // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     let expected = calls([("egregore", Target::Scratch), ("egregore", Target::Installed)]);
     assert_eq!(install.cargo_targets().expect("cargo log"), expected);
 }
@@ -309,22 +304,23 @@ fn update_at_the_head_of_main_builds_nothing() {
     let commit = built_commit().expect("commit");
     let install = Install::new("current", &commit, CARGO_INSTALLS).expect("install root");
     install.add_oneironautics_at(&commit).expect("oneironautics");
+    install.add_window_at(&commit).expect("window");
 
     // Execute
     let output = install.update().expect("run egregore");
 
     // Assert
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let said = text(&output.stdout);
-    for package in ["egregore", "oneironautics"] {
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = stdout(&output);
+    for package in ["egregore", "oneironautics", "egregore-ui"] {
         assert!(said.contains(&format!("{package} {commit} is already at")), "{said}");
     }
     assert_eq!(install.cargo_calls().expect("cargo log"), Vec::<String>::new());
 }
 
 #[test]
-fn a_failed_build_of_either_package_changes_no_binary_and_names_it() {
-    for package in ["egregore", "oneironautics"] {
+fn a_failed_build_of_any_package_changes_no_binary_and_names_it() {
+    for package in ["egregore", "oneironautics", "egregore-ui"] {
         // Setup
         let cargo = cargo_failing_on(&format!("*\" {package}\""));
         let install = Install::new(&format!("fails-{package}"), HEAD_OF_MAIN, &cargo).expect("install root");
@@ -336,7 +332,7 @@ fn a_failed_build_of_either_package_changes_no_binary_and_names_it() {
 
         // Assert
         assert!(!output.status.success());
-        let stderr = text(&output.stderr);
+        let stderr = stderr(&output);
         assert!(stderr.contains("cannot find value `queue`"), "{stderr}");
         assert!(stderr.contains(&format!("Could not build {package};")), "{stderr}");
         assert_eq!(install.binaries().expect("binaries"), before, "{package}");
@@ -357,7 +353,7 @@ fn a_failed_install_names_the_package_and_exits_non_zero() {
 
     // Assert
     assert!(!output.status.success());
-    let stderr = text(&output.stderr);
+    let stderr = stderr(&output);
     assert!(stderr.contains("Could not install oneironautics;"), "{stderr}");
     assert!(holds(&install.egregore(), HEAD_OF_MAIN));
     assert!(holds(&install.oneironautics(), OLD_COMMIT));

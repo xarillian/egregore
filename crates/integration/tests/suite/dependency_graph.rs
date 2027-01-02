@@ -1,6 +1,8 @@
 //! Each tracker hands the dependency graph its issues with their blockers, and the daemon keeps the graph's files on
 //! disk matching what the tracker holds.
 
+use std::collections::BTreeSet;
+
 use crate::support::{MockServer, RecordedRequest, TempRepo};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -64,34 +66,54 @@ fn acme_app() -> Result<RepoId> {
     RepoId::parse("acme/app")
 }
 
+/// Returns whether `tracker` lists `key` at the status that it names as under-specified.
+fn lists_as_under_specified(tracker: &dyn IssueTracker, key: &str) -> Result<bool> {
+    let related = tracker.list_blocking_relations(FinishedIssues::Blocking)?;
+    let status = tracker.under_specified_status();
+    Ok(issue(&related, key).is_some_and(|listed| listed.status.eq_ignore_ascii_case(status)))
+}
+
 // GitHub
 
-/// Serves one page of `acme/app` issues: #1 is in progress and blocked by #2 and by `acme/lib#4`, which #3 blocks.
+/// Returns issue `number` of `repository` as GitHub sends it, with the ids of the issues that block it.
+fn github_issue(repository: &str, number: u64, state: (&str, Option<&str>), blocked_by: &[(&str, u64)]) -> Value {
+    let key = if repository == "acme/app" { format!("#{number}") } else { format!("{repository}#{number}") };
+    let (state, status) = state;
+    let blockers = blocked_by.iter().map(|(repository, number)| {
+        json!({ "id": format!("{repository}#{number}"), "number": number, "repository": { "nameWithOwner": repository } })
+    });
+    json!({
+        "id": format!("{repository}#{number}"), "number": number, "title": format!("Issue {key}"), "url": format!("https://github.com/{repository}/issues/{number}"),
+        "state": state, "status": status.map(|name| json!({ "name": name })),
+        "repository": { "nameWithOwner": repository }, "blockedBy": { "nodes": blockers.collect::<Vec<_>>() }
+    })
+}
+
+/// Serves `acme/app` over two pages: #1 is in progress and blocked by #2 on the second page, by the closed #5, and by
+/// `acme/lib#4`, which #3 blocks. Serves #5 and `acme/lib#4` only by id.
 fn github_reply(request: &RecordedRequest) -> (u16, String) {
-    if !request.body.contains("blockedBy(first") {
+    let Ok(body) = serde_json::from_str::<Value>(&request.body) else {
         return (404, "{}".to_owned());
-    }
-    let two = json!({
-        "number": 2, "title": "Issue #2", "url": "https://github.com/acme/app/issues/2", "state": "OPEN",
-        "status": { "name": "Todo" }, "repository": { "nameWithOwner": "acme/app" }, "blockedBy": { "nodes": [] }
-    });
-    let lib_four = json!({
-        "number": 4, "title": "Issue acme/lib#4", "url": "https://github.com/acme/lib/issues/4", "state": "CLOSED",
-        "status": null, "repository": { "nameWithOwner": "acme/lib" },
-        "blockedBy": { "nodes": [{ "number": 3, "repository": { "nameWithOwner": "acme/app" } }] }
-    });
-    let nodes = json!([
-        {
-            "number": 1, "title": "Issue #1", "url": "https://github.com/acme/app/issues/1", "state": "OPEN",
-            "status": { "name": "In progress" }, "blockedBy": { "nodes": [two, lib_four] }
-        },
-        {
-            "number": 2, "title": "Issue #2", "url": "https://github.com/acme/app/issues/2", "state": "OPEN",
-            "status": { "name": "Todo" }, "blockedBy": { "nodes": [] }
-        }
-    ]);
-    let page = json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes });
-    (200, json!({ "data": { "repository": { "issues": page } } }).to_string())
+    };
+    let data = if let Some(ids) = body["variables"]["ids"].as_array() {
+        let closed = ("CLOSED", None);
+        let by_id = ids.iter().map(|id| match id.as_str() {
+            Some("acme/lib#4") => github_issue("acme/lib", 4, closed, &[("acme/app", 3)]),
+            Some("acme/app#5") => github_issue("acme/app", 5, closed, &[]),
+            _ => Value::Null,
+        });
+        json!({ "nodes": by_id.collect::<Vec<_>>() })
+    } else {
+        let (issue, next) = if body["variables"]["after"] == "page-2" {
+            (github_issue("acme/app", 2, ("OPEN", Some("Todo")), &[]), None)
+        } else {
+            let blockers = [("acme/app", 2), ("acme/lib", 4), ("acme/app", 5)];
+            (github_issue("acme/app", 1, ("OPEN", Some("In progress")), &blockers), Some("page-2"))
+        };
+        let page_info = json!({ "hasNextPage": next.is_some(), "endCursor": next });
+        json!({ "repository": { "issues": { "pageInfo": page_info, "nodes": [issue] } } })
+    };
+    (200, json!({ "data": data }).to_string())
 }
 
 fn github(server: &MockServer) -> Result<GitHubAdapter> {
@@ -100,7 +122,7 @@ fn github(server: &MockServer) -> Result<GitHubAdapter> {
 }
 
 #[test]
-fn github_lists_an_issue_with_its_blockers_in_the_repository_and_beyond_it() {
+fn github_lists_an_issue_with_its_open_blockers_its_closed_ones_and_those_of_other_repositories() {
     // Setup
     let server = MockServer::start(github_reply).expect("github mock");
 
@@ -109,17 +131,19 @@ fn github_lists_an_issue_with_its_blockers_in_the_repository_and_beyond_it() {
         github(&server).expect("adapter").list_blocking_relations(FinishedIssues::Blocking).expect("relations");
 
     // Assert
-    assert_eq!(keys(&related), ["#1", "#2", "acme/lib#4"]);
+    assert_eq!(keys(&related), ["#1", "#2", "#5", "acme/lib#4"]);
     let one = expected(
         "#1",
         "In progress",
         Progress::Started,
         Membership::Inside,
         "https://github.com/acme/app/issues/1",
-        &["#2", "acme/lib#4"],
+        &["#2", "acme/lib#4", "#5"],
     );
     let two =
         expected("#2", "Todo", Progress::NotStarted, Membership::Inside, "https://github.com/acme/app/issues/2", &[]);
+    let five =
+        expected("#5", "Closed", Progress::Finished, Membership::Inside, "https://github.com/acme/app/issues/5", &[]);
     let lib_four = expected(
         "acme/lib#4",
         "Closed",
@@ -130,7 +154,62 @@ fn github_lists_an_issue_with_its_blockers_in_the_repository_and_beyond_it() {
     );
     assert_eq!(issue(&related, "#1"), Some(&one));
     assert_eq!(issue(&related, "#2"), Some(&two));
+    assert_eq!(issue(&related, "#5"), Some(&five));
     assert_eq!(issue(&related, "acme/lib#4"), Some(&lib_four));
+}
+
+#[test]
+fn github_counts_its_listed_issues_as_inside_when_it_spells_the_repository_in_another_case() {
+    // Setup
+    let server = MockServer::start(|_| {
+        let nodes = [
+            github_issue("Acme/App", 1, ("OPEN", None), &[("Acme/App", 2)]),
+            github_issue("Acme/App", 2, ("OPEN", None), &[]),
+        ];
+        let page = json!({ "pageInfo": { "hasNextPage": false }, "nodes": nodes });
+        (200, json!({ "data": { "repository": { "issues": page } } }).to_string())
+    })
+    .expect("github mock");
+
+    // Execute
+    let related =
+        github(&server).expect("adapter").list_blocking_relations(FinishedIssues::Blocking).expect("relations");
+
+    // Assert
+    assert_eq!(keys(&related), ["#1", "#2"]);
+    assert_eq!(related[0].blocked_by, ["#2"]);
+    assert!(related.iter().all(|issue| issue.membership == Membership::Inside), "{related:#?}");
+}
+
+#[test]
+fn github_reads_by_id_only_the_blockers_it_did_not_list_and_at_most_a_hundred_at_once() {
+    // Setup
+    let blockers: Vec<(&str, u64)> = (1..=101).map(|number| ("acme/lib", number)).collect();
+    let listed = [
+        github_issue("acme/app", 1, ("OPEN", None), &[("acme/app", 2)]),
+        github_issue("acme/app", 2, ("OPEN", None), &blockers[..50]),
+        github_issue("acme/app", 3, ("OPEN", None), &blockers[50..100]),
+        github_issue("acme/app", 4, ("OPEN", None), &blockers[99..]),
+    ];
+    let server = MockServer::start(move |request| {
+        let data = if request.body.contains("\"ids\"") {
+            json!({ "nodes": [] })
+        } else {
+            json!({ "repository": { "issues": { "pageInfo": { "hasNextPage": false }, "nodes": listed } } })
+        };
+        (200, json!({ "data": data }).to_string())
+    })
+    .expect("github mock");
+
+    // Execute
+    github(&server).expect("adapter").list_blocking_relations(FinishedIssues::Blocking).expect("relations");
+
+    // Assert
+    let asked: Vec<Vec<Value>> =
+        sent_variable(&server, "ids").iter().filter_map(|ids| ids.as_array().cloned()).collect();
+    assert_eq!(asked.iter().map(Vec::len).collect::<Vec<_>>(), [100, 1]);
+    let asked: BTreeSet<String> = asked.iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+    assert_eq!(asked, blockers.iter().map(|(repository, number)| format!("{repository}#{number}")).collect());
 }
 
 #[test]
@@ -144,12 +223,36 @@ fn github_asks_for_closed_issues_only_when_the_graph_lists_every_finished_issue(
     tracker.list_blocking_relations(FinishedIssues::All).expect("all");
 
     // Assert
-    assert_eq!(sent_variable(&server, "states"), [json!(["OPEN"]), json!(["OPEN", "CLOSED"])]);
+    let mut states = sent_variable(&server, "states");
+    states.retain(|states| !states.is_null());
+    states.dedup();
+    assert_eq!(states, [json!(["OPEN"]), json!(["OPEN", "CLOSED"])]);
 }
 
 // GitLab
 
 const GITLAB_LISTING: &str = "/projects/acme%2Fapp/issues?";
+
+#[test]
+fn github_lists_an_issue_in_backlog_at_its_under_specified_status() {
+    // Setup
+    let server = MockServer::start(|_: &RecordedRequest| {
+        let nodes = [
+            github_issue("acme/app", 1, ("OPEN", Some("Backlog")), &[]),
+            github_issue("acme/app", 2, ("OPEN", Some("Todo")), &[]),
+        ];
+        let issues = json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes });
+        (200, json!({ "data": { "repository": { "issues": issues } } }).to_string())
+    })
+    .expect("github mock");
+    let tracker = github(&server).expect("adapter");
+
+    // Execute
+    let listed = ["#1", "#2"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
+}
 
 /// Returns a link from an issue to issue `iid` of `project`.
 fn gitlab_link(project: &str, iid: u64, state: &str, link_type: &str) -> Value {
@@ -252,6 +355,28 @@ fn gitlab_asks_for_closed_issues_only_when_the_graph_lists_every_finished_issue(
     );
 }
 
+#[test]
+fn gitlab_lists_an_issue_with_the_under_specified_label_at_its_under_specified_status() {
+    // Setup
+    let server = MockServer::start(|request: &RecordedRequest| {
+        if !request.path.starts_with(GITLAB_LISTING) {
+            return (200, "[]".to_owned());
+        }
+        let listed = [(1, json!(["egregore:under-specified"])), (2, json!([]))].map(|(iid, labels)| {
+            json!({ "iid": iid, "title": "Issue", "state": "opened", "labels": labels, "web_url": "https://gitlab.com" })
+        });
+        (200, json!(listed).to_string())
+    })
+    .expect("gitlab mock");
+    let tracker = gitlab(&server).expect("adapter");
+
+    // Execute
+    let listed = ["#1", "#2"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
+}
+
 // Linear
 
 const ENG_TEAM: &str = "[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\n";
@@ -300,20 +425,20 @@ fn linear_reply(request: &RecordedRequest) -> (u16, String) {
     (200, json!({ "data": data }).to_string())
 }
 
-/// Builds the adapter the way the CLI does, from the `[tracker]` and `[pickup]` tables of `manifest`.
+/// Builds the adapter the way the CLI does, from the `[tracker]` and `[queue]` tables of `manifest`.
 fn linear(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
     let config = ProjectConfig::parse(manifest)?;
     let auth = LinearAuth::ApiKey("lin_key".to_owned());
     Ok(LinearAdapter::with_graphql_url(auth, &server.base_url, config.tracker.states.clone())
         .with_tracker(&config.tracker)
-        .with_pickup(config.pickup_filter()))
+        .with_queue(config.queue_filter()))
 }
 
 #[test]
 fn linear_lists_an_issue_with_its_blockers_in_the_project_and_beyond_it() {
     // Setup
     let server = MockServer::start(linear_reply).expect("linear mock");
-    let tracker = linear(&format!("{ENG_TEAM}[pickup]\nproject = \"Graph\"\n"), &server).expect("adapter");
+    let tracker = linear(&format!("{ENG_TEAM}[queue]\nproject = \"Graph\"\n"), &server).expect("adapter");
 
     // Execute
     let related = tracker.list_blocking_relations(FinishedIssues::Blocking).expect("relations");
@@ -361,6 +486,20 @@ fn linear_asks_for_finished_issues_only_when_the_graph_lists_every_finished_issu
             json!({ "team": { "key": { "eq": "ENG" } } })
         ]
     );
+}
+
+#[test]
+fn linear_lists_an_issue_in_the_configured_state_at_its_under_specified_status() {
+    // Setup: ENG-2 is in `Todo`, and ENG-1 is in `In Progress`.
+    let server = MockServer::start(linear_reply).expect("linear mock");
+    let manifest = format!("{ENG_TEAM}not_ready_state = \"Todo\"\n");
+    let tracker = linear(&manifest, &server).expect("adapter");
+
+    // Execute
+    let listed = ["ENG-2", "ENG-1"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
 }
 
 // Publishing

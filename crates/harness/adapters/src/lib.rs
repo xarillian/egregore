@@ -1,11 +1,14 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! Coding-agent harness adapters (`claude`, `antigravity`, `pi`): launch command builders, hook
-//! payload extraction and response formatting, and transcript normalization.
+//! payload extraction and response formatting, transcript normalization, and decoders of usage limits,
+//! of prompt boxes, and of the hooks that `agy` lists.
 
+pub mod allowance;
 pub mod hooks;
 pub mod launch;
-pub mod stdio;
+pub mod loaded_hooks;
+pub mod prompt_box;
 pub mod transcript;
 
 #[cfg(test)]

@@ -839,6 +839,7 @@ impl TaskState {
         ContextBinding::Task(Rc::new(TaskBinding {
             owner: self.owner.clone(),
             application: self.application.as_ref().map(Rc::downgrade),
+            policy: self.policy(),
         }))
     }
 

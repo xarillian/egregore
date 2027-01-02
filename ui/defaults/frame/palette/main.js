@@ -1,5 +1,5 @@
-// The frame's command palette: everything you can do, by name, with its key.
-// Places (spaces, tabs) stay in the picker. Fuzzy: your letters in
+// The frame's command palette: every page, issue, space and running agent, and
+// everything you can do, by name, with its key. Fuzzy: your letters in
 // order, word starts and runs rank higher. Empty: recent first, then every
 // group. Choices are entries of their own ("Layout: Zen"); commands that need
 // a name ask for it. Mods add entries of their own with `palette` in their
@@ -9,17 +9,18 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { pages, work } from "egregore";
+import { agents, appHome, commands, layout, layouts, keys, panes, run, spaces, terminals, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
-// 10 rows: with the search line it fits the popup (at most 85% of the
-// window) down to ~580 px windows at zoom 1.3.
-const SHOWN = 10;
-const ROW_H = 32;
+// With the title and the search field, 9 rows fit on screen in windows down to
+// about 640 px tall at zoom 1.3.
+const SHOWN = 9;
+const ROW_H = 36;
 const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
-const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
+const GROUPS = ["Recent", "Page", "Issue", "Space", "Agent", "Tab", "Pane", "Layout", "Terminal", "Window", "Mod", "App"];
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -67,7 +68,7 @@ const NAMED = [
 const HIDDEN = new Set([
   "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
   "terminal.park", "terminal.kill", "terminal.show", "agent.focus", "layout.set", "layout.toggle",
-  "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
+  "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "page.open", "overlay.close",
   "tab.settle", "tab.unsettle",
   "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
 ]);
@@ -144,16 +145,147 @@ function entryId(name, args) {
     isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value)}`;
 }
 
+// The next functions repeat mods/sheet-side/work.js, so that search names each
+// agent as the sidebar does: a screen cannot import a mod's file.
+const STAGE_NAMES = { implement: "impl" };
+const AEON = "aeon";
+const ARCHON = "egregore.archon";
+
+// Keep the same title rules as the shipped Agents list.
+const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+function labelsFor(list, panes, spaces) {
+  const leads = new Map();
+  for (const pane of panes) {
+    if (!pane.terminal) continue;
+    const lead = leads.get(pane.tab);
+    if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) leads.set(pane.tab, pane);
+  }
+  const tabs = new Map(spaces.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+  const counts = new Map();
+  for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
+  const labels = new Map();
+  for (const a of list) {
+    const tab = tabs.get(a.tab);
+    const many = counts.get(a.tab) > 1;
+    const lead = many ? a : leads.get(a.tab);
+    const program = lead?.program?.name;
+    const live = clean(lead?.title);
+    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
+    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
+    labels.set(a.address, label);
+  }
+  return labels;
+}
+
+// An archon of a project is called `<owner>__<repo>__<name>`. `___<code point>-` in a part stands for a character that the
+// name of an archon cannot have there.
+function shortArchonName(name) {
+  const parts = name.split(/(?<!_)__(?=[^_]|___)/);
+  if (parts.length < 3) return name;
+  return parts.at(-1).replace(/___([0-9a-f]+)-/g, (_, code) => String.fromCodePoint(parseInt(code, 16)));
+}
+
+// The name egregore's labels give a terminal, or null without one.
+function workName(labels) {
+  if (labels?.["egregore.role"] === AEON) return AEON;
+  if (labels?.[ARCHON]) return shortArchonName(labels[ARCHON]);
+  const stage = labels?.["egregore.stage"];
+  if (!stage) return null;
+  const number = (labels["egregore.issue"] ?? labels["egregore.pull_request"] ?? "").replace(/^#/, "");
+  return [STAGE_NAMES[stage] ?? stage, number].filter(Boolean).join("-");
+}
+
+// A helper's work shows under the agent that started it, which already has a row,
+// until the helper needs the person.
+function helps(address, byAddress, listed) {
+  const seen = new Set([address]);
+  for (let parent = byAddress.get(address)?.parent; parent && !seen.has(parent); parent = byAddress.get(parent)?.parent) {
+    if (listed.has(parent)) return true;
+    seen.add(parent);
+  }
+  return false;
+}
+
+// One row per running agent: { address, name, title, mark: "aeon" | "agent" | "blocked" }.
+function workRows(terminals, agents, panes, spaces) {
+  const titles = labelsFor(agents, panes, spaces);
+  // An agent egregore did not label goes by its tab's title, not its number.
+  const nameOf = agent => {
+    const label = titles.get(agent.address) ?? "";
+    return label && !/^\d+$/.test(label) ? label : agent.program?.name || label;
+  };
+  const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
+  const statuses = new Map(agents.map(agent => [agent.address, agent.status]));
+  const daemon = address => byAddress.get(address)?.labels?.["egregore.role"] === "daemon";
+  const waits = address => ["blocked", "error"].includes(statuses.get(address) ?? byAddress.get(address)?.status);
+  // The aeon and the archons are above the other agents.
+  const rank = address => {
+    const labels = byAddress.get(address)?.labels;
+    return labels?.["egregore.role"] === AEON ? 0 : labels?.[ARCHON] ? 1 : 2;
+  };
+  const mark = address => waits(address) ? "blocked" : rank(address) < 2 ? AEON : "agent";
+  const labelled = terminals
+    .filter(terminal => terminal.state === "live" && !daemon(terminal.address))
+    .map(terminal => ({ address: terminal.address, name: workName(terminal.labels), title: terminal.labels?.["egregore.title"] }))
+    .filter(row => row.name);
+  const known = new Set(labelled.map(row => row.address));
+  const others = agents
+    .filter(agent => !known.has(agent.address) && !daemon(agent.address))
+    .map(agent => ({ address: agent.address, name: nameOf(agent), title: agent.title }));
+  const rows = [...labelled.sort((a, b) => rank(a.address) - rank(b.address)), ...others];
+  const listed = new Set(rows.map(row => row.address));
+  return rows.filter(row => waits(row.address) || !helps(row.address, byAddress, listed)).map(row => ({ ...row, mark: mark(row.address) }));
+}
+
+// The page of an issue that egregore lists.
+function issuePage({ id, issue, title }) {
+  const args = { name: "Issue", title: issue, props: { item: id } };
+  return { name: "page.open", args, group: "Issue", title: title ? `${issue} ${title}` : issue, words: "issue" };
+}
+
+// The issues of `work()`, unless no mod shows them.
+const knownIssues = () => (pages().some((p) => p.name === "Issue") ? work().issues : []);
+
+// The places to go: every listed page, issue, space and running agent.
+function places() {
+  const listedPanes = panes();
+  const listedSpaces = spaces();
+  const shown = new Set(listedPanes.map((p) => p.terminal));
+  const open = (terminal) => shown.has(terminal)
+    ? { name: "pane.focus", args: { terminal } }
+    : { name: "terminal.keep", args: { terminal, place: "tab" } };
+  return [
+    ...pages().filter((p) => p.listed).map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
+    ...knownIssues().map(issuePage),
+    ...listedSpaces.map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
+    ...workRows(terminals(), agents(), listedPanes, listedSpaces)
+      .map((a) => ({ ...open(a.address), group: "Agent", title: a.name, words: `agent ${a.title ?? ""}` })),
+  ];
+}
+
+const shows = (node, mod) => Boolean(node) && (node.content?.mod === mod || (node.children ?? []).some((child) => shows(child, mod)));
+
 // Every entry for the state we're in now.
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
-  const list = NAMED.filter(([n]) => known.has(n))
+  const list = [...places(), ...NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
-    .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+    .map(([name, args, group, title, words]) => ({ name, args, group, title, words }))];
+  // The tab row folds the sidebar, and stays shown while the sidebar is hidden.
+  if (shows(layout(), "sheet-tabs"))
+    list.push({ name: "sheet-tabs.fold", args: {}, group: "Window", title: "Fold or unfold the sidebar", words: "sidebar" });
+  if (shows(layout(), "daemon-buttons"))
+    list.push(
+      { name: "daemon-buttons.stop", args: {}, group: "Daemon", title: "Stop the daemon and ask all agents to stop", words: "" },
+      { name: "daemon-buttons.play", args: {}, group: "Daemon", title: "Start the daemon", words: "play resume" },
+      { name: "daemon-buttons.pause", args: {}, group: "Daemon", title: "Pause the daemon", words: "" },
+    );
   const shown = layouts();
   for (const l of shown) {
-    const t = { main: "egregore", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
+    const t = { main: "egregore", "egregore-classic": "Classic", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
     list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
   }
   // `app.theme` sets the half of its theme's lightness, so only the themes
@@ -277,7 +409,7 @@ function fuzzy(q, text) {
 export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
-    this.input = InputState.new({ placeholder: "Type a command…" });
+    this.input = InputState.new({ placeholder: "A page, space, agent, or command" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
     this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
     this.input.focus();
@@ -337,8 +469,8 @@ export default class Palette extends View {
       .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)));
   }
 
-  title(t, text, hits, on) {
-    if (!hits?.length) return div().text_color(on ? t.foreground : t.muted).child(text);
+  title(t, text, hits) {
+    if (!hits?.length) return div().truncate().child(text);
     const parts = [];
     let cur = "";
     let lit = false;
@@ -352,7 +484,7 @@ export default class Palette extends View {
       cur += ch;
     });
     if (cur) parts.push([cur, lit]);
-    return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : on ? t.foreground : t.muted).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
+    return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : t.foreground).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
   }
 
   render() {
@@ -393,26 +525,24 @@ export default class Palette extends View {
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(r.head));
+      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(14).font_medium().text_color(t.dim).child(r.head));
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
       list.push(
         place(h_flex(), row, row + ROW_H)
           .id(`pl-${i}`)
-          .mx(6)
-          .px(10)
+          .px(14)
           .gap(10)
           .items_center()
-          .rounded(7)
           .cursor_pointer()
-          .text_size(12.8)
-          .when(on, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .text_size(15)
+          .when(on, (el) => el.bg(t.chrome))
+          .hover((s) => s.bg(t.chrome))
           .on_click(() => this.go(r.e))
-          .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
-          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),
+          .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits)))
+          .when(Boolean(this.query), (el) => el.child(div().text_size(13).text_color(t.dim).child(r.e.group)))
+          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child(formatShortcut(k, mac)))),
       );
     });
     return v_flex()
@@ -420,36 +550,25 @@ export default class Palette extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
       .bg(t.popover)
+      .text_color(t.foreground)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
-        // Stops at the ends: wrapping jumps out of sight.
-        if (k === "down") this.at = Math.min(this.at + 1, rows.length - 1);
-        else if (k === "up") this.at = Math.max(this.at - 1, 0);
+        // Arrows wrap; pages stop at the ends.
+        if (k === "down") this.at = (this.at + 1) % Math.max(1, rows.length);
+        else if (k === "up") this.at = (this.at + rows.length - 1) % Math.max(1, rows.length);
         else if (k === "pagedown") this.at = Math.min(this.at + SHOWN, rows.length - 1);
         else if (k === "pageup") this.at = Math.max(this.at - SHOWN, 0);
         else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .child(
-        h_flex()
-          .h(36)
-          .flex_none()
-          .px(10)
-          .gap(10)
-          .items_center()
-          .rounded(9)
-          .border_1()
-          .border_color(t.accent)
-          .bg(t.background)
-          .child(svg(win()?.platform === "macos" ? "frame/palette/command.svg" : "mods/workspace-chrome/search.svg").size(16).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
-          .child(div().text_size(11).text_color(t.dim).child("Esc")),
-      )
+      .child(div().flex_none().px(14).pt(14).text_size(18).font_semibold().child("Search or run"))
+      .child(div().flex_none().p(14).child(
+        h_flex().h(36).px(8).items_center().bg(t.chrome).border_2().border_color(t.ring)
+          .child(Input.new(this.input).flex_1().h_full().text_size(15).text_color(t.foreground)),
+      ))
       .child(
         rows.length
           ? div()
@@ -467,7 +586,7 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : div().px(14).pt(8).pb(22).text_size(15).text_color(t.dim).child("No match."),
       );
   }
 }

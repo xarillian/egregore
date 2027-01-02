@@ -8,7 +8,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{CodeForge, Stage};
 
-use super::{GitHubAdapter, NamedNode, Nodes};
+use super::{GitHubAdapter, NamedNode, Nodes, Page};
 
 /// Label that marked a pending decision before the ledger alone held them.
 const AWAITING_DECISION: &str = "egregore:awaiting-decision";
@@ -61,18 +61,11 @@ impl GitHubAdapter {
             }
         ";
         let labels: Vec<&str> = EgregoreLabel::RETIRED_ON_GITHUB.iter().map(|label| label.name()).collect();
-        let mut issues = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "labels": labels, "after": after });
-            let data: RetiringData = self.graphql(query, &variables)?;
-            let page = data.repository.ok_or_else(|| Error::Tracker(format!("{} was not found", self.repo)))?.issues;
-            issues.extend(page.nodes);
-            match page.page_info.end_cursor.filter(|_| page.page_info.has_next_page) {
-                Some(cursor) => after = Some(cursor),
-                None => return Ok(issues),
-            }
-        }
+        let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "labels": labels });
+        self.graphql_pages(query, variables, |data: RetiringData| {
+            let repository = data.repository.ok_or_else(|| Error::Tracker(format!("{} was not found", self.repo)))?;
+            Ok(repository.issues)
+        })
     }
 }
 
@@ -99,22 +92,7 @@ struct RetiringData {
 
 #[derive(Debug, Deserialize)]
 struct RetiringRepository {
-    issues: RetiringPage,
-}
-
-#[derive(Debug, Deserialize)]
-struct RetiringPage {
-    #[serde(rename = "pageInfo")]
-    page_info: PageInfo,
-    nodes: Vec<RetiringIssue>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    has_next_page: bool,
-    #[serde(rename = "endCursor")]
-    end_cursor: Option<String>,
+    issues: Page<RetiringIssue>,
 }
 
 #[derive(Debug, Deserialize)]

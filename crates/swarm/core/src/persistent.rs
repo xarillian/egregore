@@ -1,10 +1,10 @@
-//! Domain specifications for persistent agents: lifecycle, sandbox profile,
+//! Domain specifications for persistent agents: lifecycle, network,
 //! capability grants, schedules, wake policies, budgets, and prompt composition.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
-use egregore_contracts::{Error, PromptSection, Result};
+use egregore_contracts::{Error, MAX_ARCHON_NAME, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -15,7 +15,7 @@ const RESERVED_AGENT_NAMES: [&str; 6] = ["spec", "implementation", "daemon", "op
 pub enum AgentLifecycle {
     /// Long-lived interactive pane kept alive by the daemon.
     Resident,
-    /// Daemon-owned stdio worker started on demand, held warm, and hibernated when idle.
+    /// Gets a terminal at its first wake.
     OnDemand,
 }
 
@@ -55,8 +55,6 @@ pub enum ArchonState {
     Sleeping,
     Starting,
     Working,
-    WarmIdle,
-    Attached,
     Error,
 }
 
@@ -68,8 +66,6 @@ impl ArchonState {
             Self::Sleeping => "sleeping",
             Self::Starting => "starting",
             Self::Working => "working",
-            Self::WarmIdle => "warm_idle",
-            Self::Attached => "attached",
             Self::Error => "error",
         }
     }
@@ -84,67 +80,22 @@ impl ArchonState {
             "sleeping" => Ok(Self::Sleeping),
             "starting" => Ok(Self::Starting),
             "working" => Ok(Self::Working),
-            "warm_idle" => Ok(Self::WarmIdle),
-            "attached" => Ok(Self::Attached),
             "error" => Ok(Self::Error),
             other => Err(Error::Validation(format!("unknown persistent agent state `{other}`"))),
         }
     }
 
-    /// Returns whether the agent currently owns an active turn or interactive attachment.
+    /// Returns whether the agent has a wake whose turn has not ended.
     #[must_use]
     pub const fn is_busy(self) -> bool {
         match self {
-            Self::Starting | Self::Working | Self::Attached => true,
-            Self::Sleeping | Self::WarmIdle | Self::Error => false,
+            Self::Starting | Self::Working => true,
+            Self::Sleeping | Self::Error => false,
         }
     }
 }
 
 impl fmt::Display for ArchonState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Isolation profile applied when launching an agent process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SandboxProfile {
-    Worktree,
-    Workspace,
-    ReadOnly,
-    Unsandboxed,
-}
-
-impl SandboxProfile {
-    /// Returns the canonical string identifier.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Worktree => "worktree",
-            Self::Workspace => "workspace",
-            Self::ReadOnly => "read_only",
-            Self::Unsandboxed => "unsandboxed",
-        }
-    }
-
-    /// Parses a sandbox profile name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` is not a recognized profile.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "worktree" => Ok(Self::Worktree),
-            "workspace" => Ok(Self::Workspace),
-            "read_only" => Ok(Self::ReadOnly),
-            "unsandboxed" => Ok(Self::Unsandboxed),
-            other => Err(Error::Validation(format!("unknown sandbox profile `{other}`"))),
-        }
-    }
-}
-
-impl fmt::Display for SandboxProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -291,11 +242,13 @@ impl SwarmGrants {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `name` is empty, longer than 32 bytes, contains disallowed
+/// Returns [`Error::Validation`] if `name` is empty, longer than 64 bytes, contains disallowed
 /// characters, does not start with an ASCII lowercase letter or digit, or collides with a reserved name.
 pub fn validate_archon_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        return Err(Error::Validation(format!("persistent agent name `{name}` must be 1 to 32 characters long")));
+    if name.is_empty() || name.len() > MAX_ARCHON_NAME {
+        return Err(Error::Validation(format!(
+            "persistent agent name `{name}` must be 1 to {MAX_ARCHON_NAME} characters long"
+        )));
     }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -467,64 +420,24 @@ impl WakePolicy {
     }
 }
 
-/// Per-agent wake, write, turn duration, and spend caps.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentBudget {
-    pub max_wakes_per_day: u32,
-    pub max_writes_per_hour: u32,
-    pub max_turn_secs: u64,
-    pub max_budget_usd: Option<f64>,
-}
-
-impl Default for AgentBudget {
-    fn default() -> Self {
-        Self { max_wakes_per_day: 48, max_writes_per_hour: 16, max_turn_secs: 600, max_budget_usd: None }
-    }
-}
-
-impl AgentBudget {
-    /// Validates budget limits.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `max_turn_secs` is 0 or `max_budget_usd` is non-positive or non-finite.
-    pub fn validate(&self) -> Result<()> {
-        if self.max_turn_secs == 0 {
-            return Err(Error::Validation("budget `max_turn_secs` must be at least 1".to_owned()));
-        }
-        if let Some(usd) = self.max_budget_usd
-            && (!usd.is_finite() || usd <= 0.0)
-        {
-            return Err(Error::Validation("budget `max_budget_usd` must be a finite positive number".to_owned()));
-        }
-        Ok(())
-    }
-}
-
-/// Observed rolling budget consumption supplied to [`crate::wake::WakeEvaluator`].
+/// Observed rolling wake and reoffer consumption supplied to [`crate::wake::WakeEvaluator`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BudgetUsage {
-    pub wakes_today: u32,
-    pub writes_this_hour: u32,
+pub struct WakeUsage {
+    pub agent_wakes_today: u32,
     pub reoffers_today: u32,
-    pub refused_wakes_today: u32,
 }
 
 /// Full runtime specification of one persistent agent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchonSpec {
     pub name: String,
     pub lifecycle: AgentLifecycle,
-    pub sandbox: SandboxProfile,
     pub network: NetworkPolicy,
     pub slot_mode: SlotMode,
-    pub idle_ttl_secs: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
     pub grants: SwarmGrants,
     pub schedule: Option<ScheduleSpec>,
     pub wake: WakePolicy,
-    pub budget: AgentBudget,
+    pub agent_wakes_per_day: u32,
 }
 
 impl ArchonSpec {
@@ -534,12 +447,8 @@ impl ArchonSpec {
         Self {
             name: "aeon".to_owned(),
             lifecycle: AgentLifecycle::Resident,
-            sandbox: SandboxProfile::Unsandboxed,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::Slotless,
-            idle_ttl_secs: 0,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
             grants: SwarmGrants::aeon(),
             schedule: if watch_minutes > 0 {
                 Some(ScheduleSpec { every_minutes: Some(watch_minutes), daily_hours: Vec::new() })
@@ -547,7 +456,22 @@ impl ArchonSpec {
                 None
             },
             wake: WakePolicy { settle_secs: 0, max_wait_secs: 0, ..WakePolicy::default() },
-            budget: AgentBudget { max_wakes_per_day: 240, max_writes_per_hour: 0, ..AgentBudget::default() },
+            agent_wakes_per_day: 0,
+        }
+    }
+
+    /// Constructs the specification of an archon that left the config, for the wake that it still has.
+    #[must_use]
+    pub fn retired(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            lifecycle: AgentLifecycle::OnDemand,
+            network: NetworkPolicy::None,
+            slot_mode: SlotMode::HoldsSlot,
+            grants: SwarmGrants::empty(),
+            schedule: None,
+            wake: WakePolicy::default(),
+            agent_wakes_per_day: 0,
         }
     }
 
@@ -555,27 +479,26 @@ impl ArchonSpec {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] on invalid names, token thresholds, schedules, wake windows, or budgets.
+    /// Returns [`Error::Validation`] on invalid names, schedules, or wake windows.
     pub fn validate(&self) -> Result<()> {
         validate_archon_name(&self.name)?;
-        if self.handoff_warn_tokens >= self.handoff_max_tokens {
-            return Err(Error::Validation(format!(
-                "agent `{}` `handoff_warn_tokens` ({}) must be strictly less than `handoff_max_tokens` ({})",
-                self.name, self.handoff_warn_tokens, self.handoff_max_tokens
-            )));
-        }
         if let Some(schedule) = &self.schedule {
             schedule.validate()?;
         }
         self.wake.validate()?;
-        self.budget.validate()?;
         Ok(())
     }
 }
 
-/// Composes a standing prompt from a base template, sorted domain sections, and optional CLI help text.
+/// Composes a standing prompt from a base template, sorted domain sections, optional CLI help text, and `closing`. Leaves
+/// out each part that is blank.
 #[must_use]
-pub fn compose_standing_prompt(base: &str, sections: &[PromptSection], cli_reference: Option<&str>) -> String {
+pub fn compose_standing_prompt(
+    base: &str,
+    sections: &[PromptSection],
+    cli_reference: Option<&str>,
+    closing: &str,
+) -> String {
     let mut ordered: Vec<&PromptSection> = sections.iter().filter(|s| !s.body.trim().is_empty()).collect();
     ordered.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
 
@@ -590,6 +513,10 @@ pub fn compose_standing_prompt(base: &str, sections: &[PromptSection], cli_refer
     if let Some(cli) = cli_reference.map(str::trim).filter(|text| !text.is_empty()) {
         parts.push(format!("## CLI reference\n\n```\n{cli}\n```"));
     }
+    let closing = closing.trim();
+    if !closing.is_empty() {
+        parts.push(closing.to_owned());
+    }
     parts.join("\n\n")
 }
 
@@ -598,15 +525,14 @@ mod tests {
     use jiff::tz::TimeZone;
 
     use super::{
-        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, SandboxProfile,
-        ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
-        validate_archon_name,
+        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, ScheduleSpec, SlotMode, SwarmCapability,
+        SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
     };
 
     #[test]
     fn validates_agent_names_and_rejects_reserved_or_malformed_ones() {
         // Setup
-        let valid = ["aeon", "delvetown", "repo_gardener-1", "a", "x0123456789012345678901234567890"];
+        let valid = ["aeon", "delvetown", "repo_gardener-1", "a", &"x".repeat(64)];
         let invalid = [
             "",
             "-leading",
@@ -614,7 +540,7 @@ mod tests {
             "UpperCase",
             "has space",
             "dot.name",
-            "a01234567890123456789012345678901",
+            &"a".repeat(65),
             "spec",
             "implementation",
             "daemon",
@@ -641,32 +567,15 @@ mod tests {
         }
         assert!(AgentLifecycle::parse("ephemeral").is_err());
 
-        for state in [
-            ArchonState::Sleeping,
-            ArchonState::Starting,
-            ArchonState::Working,
-            ArchonState::WarmIdle,
-            ArchonState::Attached,
-            ArchonState::Error,
-        ] {
+        for state in [ArchonState::Sleeping, ArchonState::Starting, ArchonState::Working, ArchonState::Error] {
             assert_eq!(ArchonState::parse(state.as_str()).expect("parse"), state);
             assert_eq!(state.to_string(), state.as_str());
         }
         assert!(ArchonState::Starting.is_busy());
         assert!(ArchonState::Working.is_busy());
-        assert!(ArchonState::Attached.is_busy());
         assert!(!ArchonState::Sleeping.is_busy());
-        assert!(!ArchonState::WarmIdle.is_busy());
         assert!(!ArchonState::Error.is_busy());
         assert!(ArchonState::parse("paused").is_err());
-
-        for profile in
-            [SandboxProfile::Worktree, SandboxProfile::Workspace, SandboxProfile::ReadOnly, SandboxProfile::Unsandboxed]
-        {
-            assert_eq!(SandboxProfile::parse(profile.as_str()).expect("parse"), profile);
-            assert_eq!(profile.to_string(), profile.as_str());
-        }
-        assert!(SandboxProfile::parse("container").is_err());
 
         for network in [NetworkPolicy::None, NetworkPolicy::Host] {
             assert_eq!(NetworkPolicy::parse(network.as_str()).expect("parse"), network);
@@ -743,17 +652,12 @@ mod tests {
     }
 
     #[test]
-    fn spec_validation_enforces_token_schedule_wake_and_budget_invariants() {
+    fn spec_validation_enforces_schedule_and_wake_invariants() {
         // Setup
         let base = ArchonSpec::builtin_aeon(15);
 
         // Execute / Assert
         assert!(base.validate().is_ok());
-
-        let mut bad_tokens = base.clone();
-        bad_tokens.handoff_warn_tokens = 300_000;
-        bad_tokens.handoff_max_tokens = 300_000;
-        assert!(bad_tokens.validate().is_err());
 
         let mut bad_wake = base.clone();
         bad_wake.wake = WakePolicy { settle_secs: 900, max_wait_secs: 600, ..WakePolicy::default() };
@@ -780,27 +684,10 @@ mod tests {
         bad_schedule_hour.schedule = Some(ScheduleSpec { every_minutes: None, daily_hours: vec![24] });
         assert!(bad_schedule_hour.validate().is_err());
 
-        let mut bad_budget_turn = base.clone();
-        bad_budget_turn.budget = AgentBudget { max_turn_secs: 0, ..AgentBudget::default() };
-        assert!(bad_budget_turn.validate().is_err());
-
-        let mut valid_budget_usd = base.clone();
-        valid_budget_usd.budget = AgentBudget { max_budget_usd: Some(2.5), ..AgentBudget::default() };
-        assert!(valid_budget_usd.validate().is_ok());
-
-        let mut bad_budget_nan = base.clone();
-        bad_budget_nan.budget = AgentBudget { max_budget_usd: Some(f64::NAN), ..AgentBudget::default() };
-        assert!(bad_budget_nan.validate().is_err());
-
-        let mut bad_budget_usd = base.clone();
-        bad_budget_usd.budget = AgentBudget { max_budget_usd: Some(-1.0), ..AgentBudget::default() };
-        assert!(bad_budget_usd.validate().is_err());
-
         let zero_watch_aeon = ArchonSpec::builtin_aeon(0);
         assert!(zero_watch_aeon.schedule.is_none());
         assert_eq!(zero_watch_aeon.slot_mode, SlotMode::Slotless);
-        assert_eq!(zero_watch_aeon.budget.max_wakes_per_day, 240);
-        assert_eq!(zero_watch_aeon.budget.max_writes_per_hour, 0);
+        assert_eq!(zero_watch_aeon.agent_wakes_per_day, 0);
     }
 
     #[test]
@@ -813,12 +700,24 @@ mod tests {
         ];
 
         // Execute
-        let prompt = compose_standing_prompt("# Base\nCore", &sections, Some("egregore [COMMAND]"));
+        let prompt = compose_standing_prompt("# Base\nCore", &sections, Some("egregore [COMMAND]"), " \n");
 
         // Assert
         assert_eq!(
             prompt,
             "# Base\nCore\n\n## Factory\nDuties\n\n## Extra\nDetails\n\n## CLI reference\n\n```\negregore [COMMAND]\n```"
         );
+    }
+
+    #[test]
+    fn the_instructions_of_the_aeon_come_after_the_cli_reference() {
+        // Setup
+        let instructions = "\nBe brief.\n";
+
+        // Execute
+        let prompt = compose_standing_prompt("# Base", &[], Some("egregore [COMMAND]"), instructions);
+
+        // Assert
+        assert_eq!(prompt, "# Base\n\n## CLI reference\n\n```\negregore [COMMAND]\n```\n\nBe brief.");
     }
 }

@@ -154,6 +154,9 @@ impl Factory {
             board: specs,
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         Ok(act(&config, &projects, &deps)?)
     }
@@ -239,7 +242,7 @@ esac
 fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -261,11 +264,13 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 22,
                                 "title": "Fix #22",
                                 "body": body,
                                 "headRefOid": HEAD_SHA,
+                                "isCrossRepository": false,
                                 "headRefName": REPAIR_BRANCH,
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },
@@ -293,7 +298,7 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
             .to_string(),
         ),
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": issues } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": issues } } }).to_string())
         }
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -400,7 +405,7 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     );
     assert!(
         messages.iter().any(|m| m
-                        == "spec hand-over for #6 wait: no free implementation slot: claude/claude-sonnet (no free claude slot (1 of \
+            == "#6 wait: no free implementation slot: claude/claude-sonnet (no free claude slot (1 of \
                 1 held)) [app]"),
         "{messages:?}"
     );
@@ -452,7 +457,7 @@ fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_st
     let full = "no free implementation slot: claude/claude-sonnet (1 of 1 held)";
     let messages = factory.log_messages()?;
     assert!(messages.contains(&format!("#8 wait: {full} [app]")), "{messages:?}");
-    assert!(messages.contains(&format!("CI repair for pull request #22 wait: {full} [app]")), "{messages:?}");
+    assert!(messages.contains(&format!("#22 wait: {full} [app]")), "{messages:?}");
     let lines = status.lines();
     let role_block: Vec<&str> =
         lines.iter().skip_while(|line| *line != "Role slots").take(3).map(String::as_str).collect();

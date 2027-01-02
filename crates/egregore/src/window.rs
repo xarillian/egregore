@@ -1,4 +1,4 @@
-//! egregore's window: opens it for a bare `egregore`, and ties a daemon that runs inside it to its lifetime.
+//! egregore's window: opens it, starts the daemon in it, and ties the daemon to its lifetime.
 
 use std::io::{self, BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use egregore_contracts::window::{WINDOW_ENV, window_program, window_socket};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
+use serde::Deserialize;
 
 /// How long a window may take to open and answer. A first start on macOS also copies the app bundle.
 const OPENING: Duration = Duration::from_secs(60);
@@ -21,18 +22,23 @@ const ACCEPTING: Duration = Duration::from_secs(5);
 /// What Herdr and egregore's window set in a terminal, which a window started from that terminal must not inherit.
 const TERMINAL_ENV: [&str; 4] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", WINDOW_ENV];
 
-/// A connection to the window this terminal runs in, which stays open as long as that window.
-pub(crate) struct WindowLink(BufReader<UnixStream>);
+/// The daemon's connection to the window that started it, which stays open as long as that window.
+pub(crate) struct WindowLink {
+    stream: BufReader<UnixStream>,
+}
 
 impl WindowLink {
-    /// Connects to the window that started this terminal. Returns `None` outside egregore's window, and in a terminal
-    /// that outlived it.
+    /// Connects to the window that started this process.
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when the window is open but does not accept the connection.
-    pub(crate) fn open() -> Result<Option<Self>> {
-        window_socket().map_or(Ok(None), |socket| Self::connect(&socket))
+    /// Returns [`Error::Config`] outside egregore's window and when that window has closed, because the daemon never
+    /// runs without one, and an I/O error when the window does not accept the connection.
+    pub(crate) fn open() -> Result<Self> {
+        let link = window_socket().map_or(Ok(None), |socket| Self::connect(&socket))?;
+        link.ok_or_else(|| {
+            Error::Config("the daemon runs only with egregore's window. Run `egregore` to open it".to_owned())
+        })
     }
 
     fn connect(socket: &Path) -> Result<Option<Self>> {
@@ -44,12 +50,11 @@ impl WindowLink {
         stream.write_all(b"{\"daemon\":true}\n")?;
         stream.set_read_timeout(Some(ACCEPTING))?;
         let mut reader = BufReader::new(stream);
-        let mut answer = String::new();
-        if reader.read_line(&mut answer)? == 0 {
+        if reader.read_line(&mut String::new())? == 0 {
             return Ok(None);
         }
         reader.get_ref().set_read_timeout(None)?;
-        Ok(Some(Self(reader)))
+        Ok(Some(Self { stream: reader }))
     }
 
     /// Requests a stop through `shutdown` when the window closes, however it ends.
@@ -59,7 +64,7 @@ impl WindowLink {
     /// Returns an I/O error when the watching thread cannot start.
     pub(crate) fn stop_with_window(mut self, shutdown: ShutdownSignal) -> io::Result<()> {
         thread::Builder::new().name("egregore-window".to_owned()).spawn(move || {
-            while self.0.read(&mut [0]).is_ok_and(|read| read > 0) {}
+            while self.stream.read(&mut [0]).is_ok_and(|read| read > 0) {}
             shutdown.request();
         })?;
         Ok(())
@@ -89,7 +94,7 @@ impl Window {
     /// # Errors
     ///
     /// Returns an I/O error when `egregore-ui` cannot start.
-    pub(crate) fn raise(&self) -> Result<Child> {
+    fn raise(&self) -> Result<Child> {
         let mut command = Command::new(&self.program);
         for name in TERMINAL_ENV {
             command.env_remove(name);
@@ -97,29 +102,46 @@ impl Window {
         Ok(command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?)
     }
 
-    /// Opens or raises the window and runs `argv`, the daemon's interface, beside the running `aeon`, or in the
-    /// window's space for `folder` when no pane shows one.
+    /// Opens the window on its Home page, or raises the open one, and waits until it answers.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] when the window does not open, or refuses the interface until [`OPENING`] passes.
-    pub(crate) fn run_interface(&self, argv: &[String], folder: &Path, aeon: Option<&str>) -> Result<()> {
+    /// Returns [`Error::Config`] when the window does not open within [`OPENING`].
+    pub(crate) fn open(&self) -> Result<()> {
         let mut opening = self.raise()?;
-        let args = serde_json::json!({ "argv": argv, "folder": folder, "beside": aeon }).to_string();
-        let deadline = Instant::now() + OPENING;
-        self.wait_for(&["status"], &mut opening, deadline)?;
-        // The window refuses terminals until herdr-core has sent it the spaces.
-        self.wait_for(&["do", "interface.start", &args], &mut opening, deadline)
+        self.wait_for(&["status"], Some(&mut opening)).map(drop)
     }
 
-    /// Repeats a window command until the window carries it out, `deadline` passes, or `opening` fails.
-    fn wait_for(&self, args: &[&str], opening: &mut Child, deadline: Instant) -> Result<()> {
+    /// Has the open window run `argv`, the daemon, in a terminal in `folder` that no pane shows. Returns the address
+    /// of that terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the window refuses until [`OPENING`] passes.
+    pub(crate) fn start_daemon(&self, argv: &[String], folder: &Path) -> Result<String> {
+        let args = serde_json::json!({ "argv": argv, "folder": folder }).to_string();
+        // The window refuses terminals until herdr-core has sent it the spaces.
+        let output = self.wait_for(&["do", "daemon.start", &args], None)?;
+        let started: Started = serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("egregore's window did not name the daemon's terminal: {err}")))?;
+        Ok(started.terminal)
+    }
+
+    /// Runs a window command against the window that is open now.
+    fn run(&self, args: &[&str]) -> io::Result<Output> {
+        Command::new(&self.program).args(args).env_remove(WINDOW_ENV).output()
+    }
+
+    /// Repeats a window command until the window carries it out, [`OPENING`] passes, or `opening` fails.
+    fn wait_for(&self, args: &[&str], mut opening: Option<&mut Child>) -> Result<Output> {
+        let deadline = Instant::now() + OPENING;
         loop {
-            let output = Command::new(&self.program).args(args).env_remove(WINDOW_ENV).output()?;
+            let output = self.run(args)?;
             if output.status.success() {
-                return Ok(());
+                return Ok(output);
             }
-            if let Some(status) = opening.try_wait()?.filter(|status| !status.success()) {
+            let ended = opening.as_mut().map_or(Ok(None), |opening| opening.try_wait())?;
+            if let Some(status) = ended.filter(|status| !status.success()) {
                 return Err(Error::Config(format!("{} exited with {status}", self.program.display())));
             }
             if Instant::now() >= deadline {
@@ -128,6 +150,12 @@ impl Window {
             thread::sleep(OPENING_STEP);
         }
     }
+}
+
+/// How the window answers `daemon.start`.
+#[derive(Deserialize)]
+struct Started {
+    terminal: String,
 }
 
 fn said(output: &Output) -> String {
@@ -163,9 +191,10 @@ mod tests {
         let window = thread::spawn(move || accept(&listener));
         let shutdown = ShutdownSignal::install().expect("signals");
         let link = WindowLink::connect(&path).expect("connect").expect("the window is open");
-        let held = window.join().expect("the window accepts");
+        let mut held = window.join().expect("the window accepts");
 
         // Execute
+        held.write_all(b"\n").expect("the window can write");
         link.stop_with_window(shutdown.clone()).expect("watch");
         shutdown.sleep(Duration::from_millis(100));
         let while_open = shutdown.requested();

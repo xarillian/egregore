@@ -1,7 +1,7 @@
 //! Multi-project daemon pass: central resource mirrors read once into an immutable snapshot and diff, pure
 //! reconcilers emit idempotent intents, and an executor applies primitive effects with per-project fault isolation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,8 +9,10 @@ use std::time::Duration;
 use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 
 use egregore_factory_rules::aeon_pause::aeon_harness;
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
+use egregore_factory_rules::daemon::effect::EffectKey;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
+use egregore_factory_rules::daemon::work_state::{WorkState, WorkStates, blocking_requests};
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
@@ -18,14 +20,17 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
-    MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
+    ArchonMailbox, BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, GitInspector, HarnessLauncher,
+    HeldMessage, IssueId, IssueTracker, KeepAwake, LedgerStore, MirrorStore, RepoId, RuleRunner, SleepInhibitor,
+    SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
 use crate::dependency_graph;
-use crate::digest::{DigestDelivery, send_due_digest};
+use crate::operator_work::VerdictSource;
 use crate::status::ProjectOutlook;
+use crate::time::regina_hour;
+use crate::work_registry::WorkRegistry;
 
 mod controller;
 mod executor;
@@ -35,13 +40,16 @@ pub(crate) mod fakes;
 mod launch_stop;
 pub mod mirror;
 mod observations;
+pub(crate) use observations::is_read_in_full;
 mod roster;
+mod waiting_repairs;
 
 pub use controller::{ControllerOptions, FactoryController};
 pub use launch_stop::launch_stop;
 pub use mirror::{InMemoryMirrorStore, ObservedPass, ReadPolicy, observe_world};
 pub use roster::{
-    Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
+    Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, PolledProject,
+    ProjectRoster, RereadKeys, WaitingProject, WatchedKeys,
 };
 
 /// Managed repository handle passed into [`run_pass`].
@@ -63,6 +71,21 @@ impl fmt::Debug for ProjectHandle<'_> {
 /// Builds the decision model a project's manifest names, or `None` for rule-only triage.
 pub type DecisionModel<'a> = &'a dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>>;
 
+/// What the daemon judges pull requests with on this machine.
+#[derive(Clone, Copy)]
+pub struct ReviewTools<'a> {
+    /// Folder of the private clones, one for each project, that hold the default branch's rules. No agent can write it.
+    pub clones: &'a Path,
+    pub git: &'a dyn Fn(ForgeKind) -> Box<dyn GitInspector>,
+    pub rules: &'a dyn RuleRunner,
+}
+
+impl fmt::Debug for ReviewTools<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReviewTools").field("clones", &self.clones).finish_non_exhaustive()
+    }
+}
+
 /// Runtime port implementations injected into [`run_pass`].
 pub struct DaemonDeps<'a> {
     pub worktrees: &'a dyn WorktreeManager,
@@ -74,8 +97,14 @@ pub struct DaemonDeps<'a> {
     /// What agents and the operator say to each other.
     pub board: &'a dyn BoardStore,
     pub log: &'a dyn DaemonLog,
-    /// Judges the issues the daemon triages at pickup.
+    /// Judges the issues the daemon triages in the queue, and the pull requests it reviews.
     pub decision_model: DecisionModel<'a>,
+    /// `None` for a caller that applies no effects, such as `egregore status`.
+    pub review: Option<ReviewTools<'a>>,
+    /// The archons that work on pull requests. `None` for a caller that runs none, which leaves that work for the daemon.
+    pub archons: Option<&'a dyn ArchonMailbox>,
+    /// The directory of this machine's templates. `None` for a caller that writes no prompt, such as `egregore status`.
+    pub machine_templates: Option<&'a Path>,
 }
 
 impl fmt::Debug for DaemonDeps<'_> {
@@ -87,21 +116,51 @@ impl fmt::Debug for DaemonDeps<'_> {
 impl DaemonDeps<'_> {
     /// Hands back `result`, first logging a failure of `call` for `repo`.
     pub(crate) fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
-        result.or_else(|error| {
-            self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
-            Err(error)
-        })
+        logged(self.log, repo, call, result)
+    }
+
+    /// Logs `event` for `repo` and records `key`, unless an earlier pass recorded it.
+    pub(crate) fn record_once(
+        &self,
+        repo: &RepoId,
+        key: &EffectKey,
+        event: &DaemonEvent<'_>,
+        now_epoch_secs: u64,
+    ) -> Result<()> {
+        if self.check(Some(repo), "read applied effects", self.ledger.is_effect_applied(key))? {
+            return Ok(());
+        }
+        self.log.record(event)?;
+        self.check(Some(repo), "record logged event", self.ledger.record_effect(key, now_epoch_secs))
     }
 
     /// Hands back what `result` holds, or `None` after logging a failure of `call` for `repo`, for a read the pass
     /// can go on without.
     pub(crate) fn tolerate<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<Option<T>> {
-        match result {
-            Ok(value) => Ok(Some(value)),
-            Err(error) => {
-                self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
-                Ok(None)
-            }
+        tolerated(self.log, repo, call, result)
+    }
+}
+
+/// Hands back `result`, first writing a failure of `call` for `repo` to `log`.
+pub(crate) fn logged<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
+    result.or_else(|error| {
+        log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+        Err(error)
+    })
+}
+
+/// Hands back what `result` holds, or `None` after writing a failure of `call` for `repo` to `log`.
+pub(crate) fn tolerated<T>(
+    log: &dyn DaemonLog,
+    repo: Option<&RepoId>,
+    call: &str,
+    result: Result<T>,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+            Ok(None)
         }
     }
 }
@@ -203,6 +262,8 @@ pub struct PassContext<'a> {
     pub graph_dir: Option<&'a Path>,
     /// Optional in-memory graph registry served by `GraphViewer` RPC.
     pub graph_registry: Option<&'a egregore_factory_graph::GraphRegistry>,
+    /// Optional in-memory work registry served by `WorkViewer` RPC.
+    pub work_registry: Option<&'a WorkRegistry>,
 }
 
 impl Default for PassContext<'_> {
@@ -214,6 +275,7 @@ impl Default for PassContext<'_> {
             cli_help: None,
             graph_dir: None,
             graph_registry: None,
+            work_registry: None,
         }
     }
 }
@@ -256,16 +318,7 @@ fn run_recorded_pass(
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let observed = mirror::observe_world(
-        config,
-        projects,
-        deps,
-        ResourceSet::DAEMON_PASS,
-        context.policy,
-        current_hour,
-        now_epoch_secs,
-    )?;
-    observations::record_observations(deps, &observed)?;
+    let observed = observe_projects(config, projects, deps, context.policy, current_hour, now_epoch_secs)?;
     failed_runs::log_failed_triage_runs(deps, projects, &observed.snapshot)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
@@ -278,14 +331,8 @@ fn run_recorded_pass(
     let aeon = active_aeon(config, &observed, &initial_overlay);
     cool_down_limited_aeon(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
-    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
-        context.reconcilers,
-        &observed.snapshot,
-        &observed.diff,
-        &observed.ledger,
-        initial_overlay,
-        &mut summary,
-    )?;
+    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, observed: &observed, now_epoch_secs }
+        .run(context.reconcilers, initial_overlay, &mut summary)?;
     keep_held_messages(deps, &observed.snapshot.projects, &summary.held_messages, now_epoch_secs)?;
     let view = WorldView {
         config,
@@ -298,22 +345,107 @@ fn run_recorded_pass(
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
+    waiting_repairs::log_waiting_repairs(deps, &view)?;
     let forecast = forecast_dispatch(&view);
+    let work = WorkStates::read(&view, &forecast);
+    let states = &work.chosen;
     summary.outlook = observed
         .snapshot
         .projects
         .iter()
-        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), &view, &forecast).summary())
+        .flat_map(|project| {
+            ProjectOutlook::new(
+                project,
+                view.active_terminals(),
+                &view,
+                (&forecast, states, DaemonPollingState::Polling),
+            )
+            .summary()
+        })
         .collect();
-    summary.waiting = forecast.waiting;
-    observations::record_waits(deps, &observed.snapshot, &summary)?;
+    observations::record_waits(deps, &observed.snapshot, states, &summary)?;
+    observations::record_steps(deps, &observed.snapshot, states)?;
+    record_blocking_requests(deps, &view, states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    if let Some(dir) = context.graph_dir {
-        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
-    }
+    publish_graphs_and_work(projects, (&view, &work), context, deps)?;
+    observations::record_issues(deps, projects)?;
+    observations::drop_changes_of_closed_pull_requests(deps, &observed.snapshot)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
+}
+
+/// Reads what a pass reads of `projects`, and records the agents and pull requests it saw.
+fn observe_projects(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    policy: ReadPolicy,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<ObservedPass> {
+    let resources = ResourceSet::DAEMON_PASS;
+    let observed = mirror::observe_world(config, projects, deps, resources, policy, current_hour, now_epoch_secs)?;
+    let ObservedPass { snapshot, diff, ledger, .. } = &observed;
+    let overlay = PassOverlay::default();
+    observations::record_observations(deps, &WorldView { config, snapshot, diff, ledger, overlay: &overlay })?;
+    Ok(observed)
+}
+
+/// Observes `projects` and publishes the graphs and work `context` keeps. Of what it reads, it acts only on the aeon's
+/// mail. `deps.log` already records in the ledger.
+fn run_observation(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+    context: &PassContext<'_>,
+) -> Result<()> {
+    let policy = ReadPolicy::BestEffort;
+    let observed = observe_projects(config, projects, deps, policy, current_hour, now_epoch_secs)?;
+    mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)?;
+    let mut overlay = PassOverlay::default();
+    deliver_aeon_mail(config, deps, &observed, &mut overlay)?;
+    let ObservedPass { snapshot, diff, ledger, .. } = &observed;
+    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
+    let work = WorkStates::read(&view, &forecast_dispatch(&view));
+    record_blocking_requests(deps, &view, &work.chosen)?;
+    publish_graphs_and_work(projects, (&view, &work), context, deps)?;
+    observations::record_issues(deps, projects)
+}
+
+/// Tells the board which requests to the operator hold work, so that a reminder can end once its thread starts to. A pass
+/// that could not read a project in full tells it nothing, because a request it missed would look like one that starts
+/// to hold work at the next full read.
+fn record_blocking_requests(
+    deps: &DaemonDeps<'_>,
+    view: &WorldView<'_>,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> Result<()> {
+    if !view.snapshot.projects.iter().all(is_read_in_full) {
+        return Ok(());
+    }
+    let blocking = blocking_requests(view, states);
+    let recorded = deps.board.record_blocking_requests(&blocking, view.snapshot.now_epoch_secs);
+    deps.check(None, "record blocking requests", recorded)
+}
+
+/// Rebuilds the dependency graphs, and then publishes `work` and what waits for the operator, which read them.
+fn publish_graphs_and_work(
+    projects: &[ProjectHandle<'_>],
+    (view, work): (&WorldView<'_>, &WorkStates),
+    context: &PassContext<'_>,
+    deps: &DaemonDeps<'_>,
+) -> Result<()> {
+    if let Some(dir) = context.graph_dir {
+        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
+    }
+    if let Some(registry) = context.work_registry {
+        let verdicts = VerdictSource { ledger: deps.ledger, log: deps.log };
+        registry.publish((view, work), projects, context.graph_registry, verdicts)?;
+    }
+    Ok(())
 }
 
 /// Returns the live aeon terminal, counting one this pass launched.
@@ -366,7 +498,7 @@ fn log_untrusted_ready_markers(log: &dyn DaemonLog, view: &WorldView<'_>) -> Res
 
 /// Names the Herdr tabs that earlier launches left unnamed.
 fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
-    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
+    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass.
     deps.tolerate(None, "name Herdr tabs", deps.launcher.name_pending_tabs(terminals)).map(drop)
 }
 
@@ -383,26 +515,21 @@ pub(crate) fn pass_closing(
     }
 }
 
-pub use crate::time::regina_hour;
-
-/// Executes a single daemon pass with `context`, updates the sleep inhibitor, sends a due digest, and writes the line
-/// that closes the pass.
+/// Executes a single daemon pass with `context`, updates the sleep inhibitor, and writes the line that closes the pass.
 ///
 /// # Errors
 ///
-/// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
-pub fn run_once<N, D>(
+/// Returns an error on any pass, sleep inhibitor, or daemon log failure after logging `PassFailed`.
+pub fn run_once<N>(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
     mut now_epoch_secs: N,
-    connect_digest: D,
     context: &PassContext<'_>,
 ) -> Result<PassSummary>
 where
     N: FnMut() -> u64,
-    D: FnOnce() -> Option<DigestDelivery>,
 {
     let started_at = now_epoch_secs();
     let hour = regina_hour(started_at);
@@ -413,8 +540,11 @@ where
         for unknown in &summary.unknown_states {
             deps.log.record(&unknown.event())?;
         }
-        deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
-        deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
+        deps.check(
+            None,
+            "hold sleep inhibitor",
+            update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs),
+        )?;
         observations::clear_faults(deps, started_at, started_at)?;
         Ok(summary)
     })();
@@ -511,7 +641,7 @@ where
         }
         remaining = remaining.saturating_sub(step);
 
-        let polled = poll_terminals(launcher, inhibitor, &mut options.on_step_failure);
+        let polled = poll_terminals(launcher, inhibitor, config.keep_awake, &mut options.on_step_failure);
         match polled.map(|terminals| count_active_runs(&terminals)) {
             Some(current_active) if current_active < tracked_active => return WakeReason::SlotFreed,
             Some(current_active) => tracked_active = current_active,
@@ -574,20 +704,30 @@ fn is_cooling_down(
 fn poll_terminals(
     launcher: &dyn HarnessLauncher,
     inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
     on_step_failure: &mut dyn FnMut(&'static str, &Error),
 ) -> Option<Vec<TerminalInfo>> {
     let terminals = launcher.list_terminals().map_err(|err| on_step_failure(LIST_TERMINALS_STEP, &err)).ok()?;
-    if let Err(err) = update_sleep_inhibitor(inhibitor, count_active_runs(&terminals)) {
+    if let Err(err) = update_sleep_inhibitor(inhibitor, keep_awake, count_active_runs(&terminals)) {
         on_step_failure(HOLD_INHIBITOR_STEP, &err);
     }
     Some(terminals)
 }
 
-/// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.
+/// Holds the sleep inhibitor for `keep_awake` while `active_runs > 0`, and releases it once no run remains active or
+/// `keep_awake` is [`KeepAwake::Off`].
 ///
 /// # Errors
 ///
 /// Returns an error if acquiring or releasing the OS sleep inhibitor fails.
-pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
-    if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
+pub fn update_sleep_inhibitor(
+    inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
+    active_runs: usize,
+) -> Result<()> {
+    if active_runs > 0 && keep_awake != KeepAwake::Off {
+        inhibitor.acquire(keep_awake, "Active egregore agent runs in progress")
+    } else {
+        inhibitor.release()
+    }
 }

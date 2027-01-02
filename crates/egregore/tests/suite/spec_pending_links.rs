@@ -2,17 +2,18 @@
 //! `egregore.db` and leave `issue_url` null.
 
 use crate::isolated;
+use crate::support::git;
 use std::env;
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{RepoId, StateStore as _, WaitObservation};
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ impl Project {
         fs::create_dir_all(checkout.join(".agents"))?;
         fs::write(checkout.join(".agents/egregore.toml"), "[spec]\nenabled = true\n")?;
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
-            assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+            git(&checkout, args)?;
         }
         fs::write(root.join("config.toml"), format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"))?;
         let db_path = root.join("egregore.db");
@@ -45,8 +46,11 @@ impl Project {
             created_at: now()?,
         })?;
         let waiting = WaitObservation {
-            work: "spec hand-over for #7".to_owned(),
+            work: "#7".to_owned(),
+            condition: "spec_with_aeon".to_owned(),
+            waits_on: WaitsOn::Aeon,
             reason: "its spec waits for the aeon's review".to_owned(),
+            until: None,
         };
         SqliteLedger::open(&db_path)?.observe_waits(&RepoId::parse("acme/app")?, &[waiting], now()?)?;
         Ok(Self(root, saved.id))
@@ -90,5 +94,19 @@ fn pending_spec_reports_spec_id_and_revision_from_egregore_db_and_not_the_issue(
     assert_eq!(row["revision"].as_u64(), Some(1), "{row}");
     assert_eq!(row["reviewer"].as_str(), Some("aeon"), "{row}");
     assert!(row["seconds_waited"].is_u64() && row["submitted_at"].is_string(), "{row}");
+    Ok(())
+}
+
+#[test]
+fn a_pending_spec_names_the_operator_before_it_is_on_the_board_when_only_they_approve_specs() -> TestResult {
+    // Setup
+    let project = Project::new("operator")?;
+    fs::write(project.0.join("app/.agents/egregore.toml"), "[spec]\nenabled = true\napproval = \"operator\"\n")?;
+
+    // Execute
+    let row = project.pending_row()?;
+
+    // Assert
+    assert_eq!(row["reviewer"].as_str(), Some("operator"), "{row}");
     Ok(())
 }

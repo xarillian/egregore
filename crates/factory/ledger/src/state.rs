@@ -1,43 +1,114 @@
 //! The factory's observed state and the `changes` rows committed with every write to it.
 
 use egregore_contracts::time::rfc3339_utc;
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transaction, params};
 
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId,
-    RunWork, StateStore, WaitObservation,
+    AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
+    ObservedModels, PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StallOutcome,
+    StallRecord, StalledRun, StateStore, StepObservation, TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 
-use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch};
+use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
 
 /// Outcome of a run whose terminal closed without the daemon closing it.
 const GONE: &str = "gone";
 
 impl StateStore for SqliteLedger {
-    fn observe_agents(&self, agents: &[AgentObservation], at: u64) -> Result<Vec<Change>> {
+    fn observe_agents(
+        &self,
+        agents: &[AgentObservation],
+        finished: &[FinishedTerminal],
+        models: &ObservedModels,
+        at: u64,
+    ) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
+            let mut open = Vec::new();
             for run in writer.open_runs()? {
                 match agents.iter().find(|agent| agent.terminal == run.terminal) {
-                    Some(agent) => writer.update_run(&run, agent)?,
-                    None => writer.end_run(&run, GONE)?,
+                    Some(agent) => {
+                        writer.identify_run(run.id, agent)?;
+                        writer.update_run(&run, agent)?;
+                        writer.record_models_for_run(run.id, &run.agent, &run.started_at, None, models)?;
+                        open.push(run.terminal);
+                    }
+                    None => writer.end_gone_run(&run, finished, models)?,
                 }
             }
-            let open: Vec<String> = writer.open_runs()?.into_iter().map(|run| run.terminal).collect();
-            agents.iter().filter(|agent| !open.contains(&agent.terminal)).try_for_each(|agent| writer.start_run(agent))
+            for agent in agents.iter().filter(|agent| !open.contains(&agent.terminal)) {
+                let id = writer.start_run(agent)?;
+                let started_at = writer.at_text.clone();
+                writer.record_models_for_run(id, &agent.agent, &started_at, None, models)?;
+            }
+            Ok(())
         })
     }
 
     fn record_run_start(&self, agent: &AgentObservation, at: u64) -> Result<Change> {
-        only(self.in_transaction(at, |writer| writer.start_run(agent))?)
+        only(self.in_transaction(at, |writer| writer.start_run(agent).map(drop))?)
     }
 
     fn end_run(&self, terminal: &str, outcome: &str, at: u64) -> Result<Option<Change>> {
         let changes = self.in_transaction(at, |writer| {
             let ended = writer.open_runs()?.into_iter().find(|run| run.terminal == terminal);
-            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome))
+            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome, None))
         })?;
         Ok(changes.into_iter().next())
+    }
+
+    fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>> {
+        super::stalls::run_session(&self.conn, terminal)
+    }
+
+    fn record_stall(&self, terminal: &str, stall: &StallRecord, at: u64) -> Result<()> {
+        super::stalls::record_stall(&self.conn, terminal, stall, at)
+    }
+
+    fn open_stalls(&self) -> Result<Vec<StalledRun>> {
+        super::stalls::open_stalls(&self.conn)
+    }
+
+    fn record_resume_timeout(&self, id: u64) -> Result<()> {
+        super::stalls::record_resume_timeout(&self.conn, id)
+    }
+
+    fn record_resume_failure(&self, id: u64, reason: &str) -> Result<()> {
+        super::stalls::record_resume_failure(&self.conn, id, reason)
+    }
+
+    fn record_stall_question(&self, id: u64, thread: &str) -> Result<()> {
+        super::stalls::record_stall_question(&self.conn, id, thread)
+    }
+
+    fn record_sent_back(&self, id: u64) -> Result<()> {
+        super::stalls::record_sent_back(&self.conn, id)
+    }
+
+    fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()> {
+        super::stalls::end_stall(&self.conn, id, outcome, at)
+    }
+
+    fn open_run_terminals(&self) -> Result<Vec<String>> {
+        Ok(open_runs(&self.conn)?.into_iter().map(|run| run.terminal).collect())
+    }
+
+    fn observe_steps(&self, repo: &RepoId, steps: &[StepObservation], at: u64) -> Result<()> {
+        self.in_transaction(at, |writer| steps.iter().try_for_each(|step| writer.observe_step(repo, step)))?;
+        Ok(())
+    }
+
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, at: u64) -> Result<()> {
+        let resets_at = limit.resets_at.map(rfc3339_utc).transpose()?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO usage_limits (at, harness, resets_at) VALUES (?1, ?2, ?3)",
+                params![rfc3339_utc(at)?, limit.harness, resets_at],
+            )
+            .db()?;
+        Ok(())
     }
 
     fn observe_pull_requests(
@@ -49,18 +120,62 @@ impl StateStore for SqliteLedger {
     ) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
             open.iter().try_for_each(|pr| writer.observe_open(repo, pr))?;
-            closed.iter().try_for_each(|pr| writer.close_pull_request(repo, *pr))
+            closed.iter().try_for_each(|pr| writer.close_pull_request(repo, pr))
         })
+    }
+
+    fn observe_issues(&self, repo: &RepoId, source: &str, issues: &[TrackedIssue]) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        issues.iter().try_for_each(|issue| record_issue(&tx, repo, issue))?;
+        tx.execute("INSERT OR REPLACE INTO issue_sources (repo, source) VALUES (?1, ?2)", [&repo.to_string(), source])
+            .db()?;
+        tx.commit().db()
+    }
+
+    fn issues_read_until(&self, repo: &RepoId, source: &str) -> Result<Option<u64>> {
+        let newest: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%s', MAX(updated_at)) AS INTEGER) FROM issues JOIN issue_sources USING (repo)
+                 WHERE repo = ?1 AND source = ?2",
+                [&repo.to_string(), source],
+                |row| row.get(0),
+            )
+            .db()?;
+        newest.map(sql_to_epoch).transpose()
+    }
+
+    fn recorded_open_pull_requests(&self, repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT number, CAST(strftime('%s', updated_at) AS INTEGER) FROM pull_requests
+                 WHERE repo = ?1 AND state = ?2 ORDER BY number",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![repo.to_string(), OPEN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter()
+            .map(|(number, at)| {
+                Ok(RecordedPullRequest { number: pr_number_from_sql(number)?, recorded_at: sql_to_epoch(at)? })
+            })
+            .collect()
     }
 
     fn observe_waits(&self, repo: &RepoId, waits: &[WaitObservation], at: u64) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
             let stored = stored_waits(writer.tx, repo)?;
-            for wait in stored.iter().filter(|wait| !waits.iter().any(|now| now.work == wait.work)) {
+            let same = |one: &WaitObservation, other: &WaitObservation| {
+                one.work == other.work && one.condition == other.condition
+            };
+            for wait in stored.iter().filter(|wait| !waits.iter().any(|now| same(wait, now))) {
                 writer.end_wait(repo, wait)?;
             }
             for wait in waits {
-                let before = stored.iter().find(|stored| stored.work == wait.work);
+                let before = stored.iter().find(|stored| same(stored, wait));
                 writer.keep_wait(repo, before, wait)?;
             }
             Ok(())
@@ -112,7 +227,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -141,7 +256,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes_from_tail(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -168,7 +283,7 @@ impl SqliteLedger {
 
     /// Runs `write` in one transaction and returns the changes it committed.
     fn in_transaction(&self, at: u64, write: impl FnOnce(&mut Writer<'_>) -> Result<()>) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let mut writer = Writer { tx: &tx, at, at_text: rfc3339_utc(at)?, changes: Vec::new() };
         write(&mut writer)?;
         let changes = writer.changes;
@@ -189,10 +304,18 @@ struct Writer<'t> {
 struct OpenRun {
     id: i64,
     repo: RepoId,
+    agent: String,
     subject: String,
     terminal: String,
     state: Option<String>,
     status_message: Option<String>,
+    started_at: String,
+}
+
+/// An issue's row in `issue_steps`.
+struct StoredStep {
+    step: String,
+    waits_on: Option<String>,
 }
 
 struct OpenFault {
@@ -228,7 +351,7 @@ impl Writer<'_> {
         open_runs(self.tx)
     }
 
-    fn start_run(&mut self, agent: &AgentObservation) -> Result<()> {
+    fn start_run(&mut self, agent: &AgentObservation) -> Result<i64> {
         let (issue, pull_request) = match &agent.work {
             RunWork::Issue(issue) => (Some(issue.as_str()), None),
             RunWork::PullRequest(number) => (None, Some(pr_number_param(*number)?)),
@@ -236,8 +359,9 @@ impl Writer<'_> {
         self.tx
             .execute(
                 "INSERT INTO runs (repo, issue, pull_request, stage, agent, terminal, harness, model, effort,
-                                   worktree, branch, state, status_message, started_at, state_since)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+                                   worktree, branch, state, status_message, started_at, state_since,
+                                   fingerprint, session_id, transcript)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
                 params![
                     agent.repo.to_string(),
                     issue,
@@ -252,10 +376,14 @@ impl Writer<'_> {
                     agent.branch,
                     agent.state,
                     agent.status_message,
-                    self.at_text
+                    self.at_text,
+                    agent.fingerprint.as_ref().map(Fingerprint::as_str),
+                    agent.session.as_ref().map(|session| &session.session_id),
+                    agent.session.as_ref().map(|session| session.transcript.display().to_string()),
                 ],
             )
             .db()?;
+        let id = self.tx.last_insert_rowid();
         let work = match &agent.work {
             RunWork::Issue(issue) => issue.clone(),
             RunWork::PullRequest(number) => pull_request_subject(*number),
@@ -270,7 +398,49 @@ impl Writer<'_> {
                 let effort = agent.effort.as_deref().unwrap_or_default();
                 format!("{} {model} {effort}", agent.harness).trim_end().to_owned()
             }),
-        })
+        })?;
+        Ok(id)
+    }
+
+    /// Records every model in `models` that answered `agent` within the run window `[started_at, ended_at]`.
+    fn record_models_for_run(
+        &self,
+        run_id: i64,
+        agent: &str,
+        started_at: &str,
+        ended_at: Option<&str>,
+        models: &ObservedModels,
+    ) -> Result<()> {
+        let Some(answered) = models.get(agent) else {
+            return Ok(());
+        };
+        for (model, at) in answered {
+            let at_text = rfc3339_utc(*at)?;
+            if at_text.as_str() < started_at || ended_at.is_some_and(|end| at_text.as_str() > end) {
+                continue;
+            }
+            self.tx
+                .execute("INSERT OR IGNORE INTO run_models (run, model) VALUES (?1, ?2)", params![run_id, model])
+                .db()?;
+        }
+        Ok(())
+    }
+
+    /// Fills in the fingerprint and the session of run `id` where the run has none, so that a session started later in
+    /// the terminal never takes the place of the agent's own.
+    fn identify_run(&self, id: i64, agent: &AgentObservation) -> Result<()> {
+        if let Some(fingerprint) = &agent.fingerprint {
+            let sql = "UPDATE runs SET fingerprint = ?2 WHERE id = ?1 AND fingerprint IS NULL";
+            self.tx.execute(sql, params![id, fingerprint.as_str()]).db()?;
+        }
+        let Some(session) = &agent.session else { return Ok(()) };
+        self.tx
+            .execute(
+                "UPDATE runs SET session_id = ?2, transcript = ?3 WHERE id = ?1 AND session_id IS NULL",
+                params![id, session.session_id, session.transcript.display().to_string()],
+            )
+            .db()?;
+        Ok(())
     }
 
     fn update_run(&mut self, run: &OpenRun, agent: &AgentObservation) -> Result<()> {
@@ -300,12 +470,26 @@ impl Writer<'_> {
         })
     }
 
-    fn end_run(&mut self, run: &OpenRun, outcome: &str) -> Result<()> {
+    /// Ends a run whose terminal is gone at the time `finished` gives it, or now when that time is missing or outside
+    /// the run, as it is for a terminal address that another process took over. Records any models that answered before
+    /// the run ended so brief runs that exit between passes are not lost.
+    fn end_gone_run(&mut self, run: &OpenRun, finished: &[FinishedTerminal], models: &ObservedModels) -> Result<()> {
+        let finished = finished.iter().find(|finished| finished.terminal == run.terminal);
+        let finished = finished.filter(|finished| finished.finished_at <= self.at);
+        let ended_at = finished.map(|finished| rfc3339_utc(finished.finished_at)).transpose()?;
+        let ended_at = ended_at.filter(|ended_at| *ended_at >= run.started_at);
+        let effective_end = ended_at.as_deref().unwrap_or(&self.at_text);
+        self.record_models_for_run(run.id, &run.agent, &run.started_at, Some(effective_end), models)?;
+        self.end_run(run, GONE, ended_at.as_deref())
+    }
+
+    /// Ends `run` at `ended_at`, or now without one.
+    fn end_run(&mut self, run: &OpenRun, outcome: &str, ended_at: Option<&str>) -> Result<()> {
         self.tx
             .execute(
                 "UPDATE runs SET outcome = ?2, ended_at = ?3
                  WHERE id = ?1",
-                params![run.id, outcome, self.at_text],
+                params![run.id, outcome, ended_at.unwrap_or(&self.at_text)],
             )
             .db()?;
         self.change(ChangeEntry {
@@ -318,15 +502,61 @@ impl Writer<'_> {
         })
     }
 
-    fn observe_open(&mut self, repo: &RepoId, pr: &PullRequestObservation) -> Result<()> {
-        let number = pr_number_param(pr.number)?;
-        let issue = pr.issue.map(pr_number_param).transpose()?;
+    fn observe_step(&mut self, repo: &RepoId, seen: &StepObservation) -> Result<()> {
+        let repo = repo.to_string();
         let before = self
             .tx
             .query_row(
-                "SELECT state, head_sha, ci, review FROM pull_requests WHERE repo = ?1 AND number = ?2",
+                "SELECT step, waits_on FROM issue_steps WHERE repo = ?1 AND issue = ?2",
+                params![repo, seen.issue],
+                |r| Ok(StoredStep { step: r.get(0)?, waits_on: r.get(1)? }),
+            )
+            .optional()
+            .db()?;
+        let (step, waits_on) = (seen.step.as_str(), seen.waits_on.map(WaitsOn::as_str));
+        if before.as_ref().is_some_and(|before| before.step == step && before.waits_on.as_deref() == waits_on) {
+            return Ok(());
+        }
+        if before.as_ref().is_none_or(|before| before.step != step) {
+            let (old, waited_on) = before.map(|before| (before.step, before.waits_on)).unzip();
+            self.tx
+                .execute(
+                    "INSERT INTO step_changes (at, repo, issue, old, new, waited_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![self.at_text, repo, seen.issue, old, step, waited_on.flatten()],
+                )
+                .db()?;
+        }
+        self.tx
+            .execute(
+                "INSERT INTO issue_steps (repo, issue, step, waits_on, since) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, issue) DO UPDATE SET waits_on = excluded.waits_on,
+                     since = CASE WHEN step = excluded.step THEN since ELSE excluded.since END,
+                     step = excluded.step",
+                params![repo, seen.issue, step, waits_on, self.at_text],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    fn observe_open(&mut self, repo: &RepoId, pr: &PullRequestObservation) -> Result<()> {
+        let number = pr_number_param(pr.number)?;
+        let issue = pr.issue.as_ref().map(stored_issue);
+        let before = self
+            .tx
+            .query_row(
+                "SELECT state, head_sha, ci, review, title, opened_at FROM pull_requests
+                 WHERE repo = ?1 AND number = ?2",
                 params![repo.to_string(), number],
-                |r| Ok(StoredPullRequest { state: r.get(0)?, head_sha: r.get(1)?, ci: r.get(2)?, review: r.get(3)? }),
+                |r| {
+                    Ok(StoredPullRequest {
+                        state: r.get(0)?,
+                        head_sha: r.get(1)?,
+                        ci: r.get(2)?,
+                        review: r.get(3)?,
+                        title: r.get(4)?,
+                        opened_at: r.get(5)?,
+                    })
+                },
             )
             .optional()
             .db()?;
@@ -335,24 +565,38 @@ impl Writer<'_> {
             head_sha: pr.head_sha.clone(),
             ci: pr.ci.clone(),
             review: pr.review.clone(),
+            title: Some(pr.title.clone()),
+            opened_at: pr.opened_at.map(rfc3339_utc).transpose()?,
         };
         if before.as_ref() == Some(&now) {
             return Ok(());
         }
         self.tx
             .execute(
-                "INSERT INTO pull_requests (repo, number, issue, head_sha, ci, review, state, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO pull_requests (repo, number, issue, head_sha, ci, review, state, updated_at, title,
+                                            opened_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(repo, number) DO UPDATE SET issue = excluded.issue, head_sha = excluded.head_sha,
                      ci = excluded.ci, review = excluded.review, state = excluded.state,
-                     updated_at = excluded.updated_at",
-                params![repo.to_string(), number, issue, now.head_sha, now.ci, now.review, now.state, self.at_text],
+                     updated_at = excluded.updated_at, title = excluded.title, opened_at = excluded.opened_at",
+                params![
+                    repo.to_string(),
+                    number,
+                    issue,
+                    now.head_sha,
+                    now.ci,
+                    now.review,
+                    now.state,
+                    self.at_text,
+                    now.title,
+                    now.opened_at
+                ],
             )
             .db()?;
         let subject = pull_request_subject(pr.number);
         for (field, old, new) in now.differences(before.as_ref()) {
             let reason = match field {
-                "state" => pr.issue.map(|issue| format!("for #{issue}")),
+                "state" => pr.issue.as_ref().map(|issue| format!("for {issue}")),
                 "CI" => pr.ci_run.clone(),
                 _ => None,
             };
@@ -362,17 +606,25 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn close_pull_request(&mut self, repo: &RepoId, closed: ClosedObservation) -> Result<()> {
-        let state = match closed.ending {
-            PullRequestEnding::Merged => "merged",
-            PullRequestEnding::Closed => "closed",
+    fn close_pull_request(&mut self, repo: &RepoId, closed: &ClosedObservation) -> Result<()> {
+        let (state, merged_at) = match closed.ending {
+            PullRequestEnding::Merged => ("merged", Some(rfc3339_utc(closed.ended_at)?)),
+            PullRequestEnding::Closed => ("closed", None),
         };
         let ended = self
             .tx
             .execute(
-                "UPDATE pull_requests SET state = ?3, updated_at = ?4
+                "UPDATE pull_requests SET state = ?3, updated_at = ?4, title = ?5, url = ?6, merged_at = ?7
                  WHERE repo = ?1 AND number = ?2 AND state = 'open'",
-                params![repo.to_string(), pr_number_param(closed.number)?, state, self.at_text],
+                params![
+                    repo.to_string(),
+                    pr_number_param(closed.number)?,
+                    state,
+                    self.at_text,
+                    closed.title,
+                    closed.url,
+                    merged_at
+                ],
             )
             .db()?;
         if ended == 0 {
@@ -392,14 +644,27 @@ impl Writer<'_> {
         if before == Some(wait) {
             return Ok(());
         }
+        let until = wait.until.map(rfc3339_utc).transpose()?;
         self.tx
             .execute(
-                "INSERT INTO waits (repo, work, reason, since)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(repo, work) DO UPDATE SET reason = excluded.reason",
-                params![repo.to_string(), wait.work, wait.reason, self.at_text],
+                "INSERT INTO waits (repo, work, condition, reason, waits_on, until, since)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(repo, work, condition) DO UPDATE
+                 SET reason = excluded.reason, waits_on = excluded.waits_on, until = excluded.until",
+                params![
+                    repo.to_string(),
+                    wait.work,
+                    wait.condition,
+                    wait.reason,
+                    wait.waits_on.as_str(),
+                    until,
+                    self.at_text
+                ],
             )
             .db()?;
+        if before.is_some_and(|before| before.reason == wait.reason) {
+            return Ok(());
+        }
         self.change(ChangeEntry {
             repo: Some(repo.clone()),
             subject: wait.work.clone(),
@@ -412,7 +677,10 @@ impl Writer<'_> {
 
     fn end_wait(&mut self, repo: &RepoId, wait: &WaitObservation) -> Result<()> {
         self.tx
-            .execute("DELETE FROM waits WHERE repo = ?1 AND work = ?2", params![repo.to_string(), wait.work])
+            .execute(
+                "DELETE FROM waits WHERE repo = ?1 AND work = ?2 AND condition = ?3",
+                params![repo.to_string(), wait.work, wait.condition],
+            )
             .db()?;
         self.change(ChangeEntry {
             repo: Some(repo.clone()),
@@ -506,12 +774,15 @@ struct StoredPullRequest {
     head_sha: String,
     ci: String,
     review: Option<String>,
+    title: Option<String>,
+    opened_at: Option<String>,
 }
 
 type FieldChange = (&'static str, Option<String>, Option<String>);
 
 impl StoredPullRequest {
-    /// Lists the fields that differ from `before`. A pull request seen for the first time only opened.
+    /// Lists the fields that differ from `before`, but not the title or the opening time, which are no change of the
+    /// pull request's state. A pull request seen for the first time only opened.
     fn differences(&self, before: Option<&Self>) -> Vec<FieldChange> {
         let Some(before) = before else {
             return vec![("state", None, Some(self.state.clone()))];
@@ -529,15 +800,51 @@ impl StoredPullRequest {
     }
 }
 
+fn record_issue(tx: &Transaction<'_>, repo: &RepoId, issue: &TrackedIssue) -> Result<()> {
+    let state = match issue.state {
+        IssueState::Open => OPEN,
+        IssueState::Closed => "closed",
+    };
+    tx.execute(
+        "INSERT INTO issues (repo, issue, title, state, opened_at, closed_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(repo, issue) DO UPDATE SET title = excluded.title, state = excluded.state,
+             opened_at = excluded.opened_at, closed_at = excluded.closed_at, updated_at = excluded.updated_at",
+        params![
+            repo.to_string(),
+            issue.id.to_string(),
+            issue.title,
+            state,
+            rfc3339_utc(issue.opened_at)?,
+            issue.closed_at.map(rfc3339_utc).transpose()?,
+            rfc3339_utc(issue.updated_at)?
+        ],
+    )
+    .db()?;
+    Ok(())
+}
+
 fn only(changes: Vec<Change>) -> Result<Change> {
     changes.into_iter().next().ok_or_else(|| Error::Database("the change was not recorded".to_owned()))
 }
 
+/// What the subject of a change to a pull request holds before its number.
+pub(crate) const PULL_REQUEST_SUBJECT_PREFIX: &str = "PR ";
+
 fn pull_request_subject(number: u64) -> String {
-    format!("PR {number}")
+    format!("{PULL_REQUEST_SUBJECT_PREFIX}{number}")
 }
 
-fn sql_to_id(id: i64) -> Result<u64> {
+/// Returns `issue` as `pull_requests.issue` holds it: its number, or a Linear identifier such as `OPS-7`.
+pub(crate) fn stored_issue(issue: &IssueId) -> String {
+    issue.number().map_or_else(|| issue.to_string(), |number| number.to_string())
+}
+
+pub(crate) fn id_to_sql(id: u64) -> Result<i64> {
+    i64::try_from(id).map_err(|err| Error::Database(format!("row id out of range: {err}")))
+}
+
+pub(crate) fn sql_to_id(id: i64) -> Result<u64> {
     u64::try_from(id).map_err(|err| Error::Database(format!("row id out of range: {err}")))
 }
 
@@ -549,8 +856,14 @@ fn changes_after(conn: &Connection, id: u64) -> Result<Vec<Change>> {
              WHERE id > ?1 ORDER BY id",
         )
         .db()?;
+    read_changes(&mut stmt, [id])
+}
+
+/// Reads each change `stmt` selects with `params`. It must select the columns of `changes` in table order, with `at`
+/// as epoch seconds.
+pub(crate) fn read_changes(stmt: &mut Statement<'_>, params: impl Params) -> Result<Vec<Change>> {
     let rows = stmt
-        .query_map([id], |r| {
+        .query_map(params, |r| {
             Ok((
                 (r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?),
                 (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
@@ -569,7 +882,7 @@ fn changes_after(conn: &Connection, id: u64) -> Result<Vec<Change>> {
 fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, repo, issue, pull_request, agent, terminal, state, status_message FROM runs
+            "SELECT id, repo, issue, pull_request, agent, terminal, state, status_message, started_at FROM runs
                  WHERE ended_at IS NULL ORDER BY id",
         )
         .db()?;
@@ -579,26 +892,38 @@ fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
                 (r.get::<_, i64>(0)?, r.get::<_, String>(1)?),
                 (r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?),
                 (r.get::<_, String>(4)?, r.get::<_, String>(5)?),
-                (r.get(6)?, r.get(7)?),
+                (r.get(6)?, r.get(7)?, r.get(8)?),
             ))
         })
         .db()?;
     rows.map(|row| {
-        let ((id, repo), (issue, pull_request), (agent, terminal), (state, status_message)) = row.db()?;
+        let ((id, repo), (issue, pull_request), (agent, terminal), (state, status_message, started_at)) = row.db()?;
         let work = match (issue, pull_request) {
             (Some(issue), _) => issue,
             (None, Some(number)) => pull_request_subject(pr_number_from_sql(number)?),
             (None, None) => return Err(Error::Database(format!("run {id} names no issue or pull request"))),
         };
         let subject = format!("{work}/{agent}");
-        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, subject, terminal, state, status_message })
+        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, agent, subject, terminal, state, status_message, started_at })
     })
     .collect()
 }
 
 fn stored_waits(conn: &Connection, repo: &RepoId) -> Result<Vec<WaitObservation>> {
-    let mut stmt = conn.prepare("SELECT work, reason FROM waits WHERE repo = ?1 ORDER BY work").db()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT work, condition, reason, waits_on, CAST(strftime('%s', until) AS INTEGER)
+             FROM waits WHERE repo = ?1 ORDER BY work, condition",
+        )
+        .db()?;
     let rows =
-        stmt.query_map([repo.to_string()], |r| Ok(WaitObservation { work: r.get(0)?, reason: r.get(1)? })).db()?;
-    rows.map(|row| row.db()).collect()
+        stmt.query_map([repo.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).db()?;
+    rows.map(|row| stored_wait(row.db()?)).collect()
+}
+
+fn stored_wait(row: (String, String, String, String, Option<i64>)) -> Result<WaitObservation> {
+    let (work, condition, reason, waits_on, until) = row;
+    let waits_on = WaitsOn::parse(&waits_on)
+        .ok_or_else(|| Error::Database(format!("{work} waits on nobody egregore knows: {waits_on}")))?;
+    Ok(WaitObservation { work, condition, waits_on, reason, until: until.map(sql_to_epoch).transpose()? })
 }

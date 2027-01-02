@@ -14,8 +14,7 @@ tags: [egregore/reference]
 | [[Chorus]] (`chorus-llm`, `chorus-rust`) | Local inference runtime behind local decision models | Maintainer's own projects |
 | [[Herdr]] | Terminals the agents run in | `hc` |
 | Cap'n Proto | Inter-subsystem and cross-process RPC with object capabilities | See [[Capabilities and IPC]] |
-| Resend | Sends the [[Morning digest]] | `RESEND_API_KEY` |
-| SQLite | `egregore.db` (`divining` and durable factory ledger) and `memory.db` (`oneironautics`) | Local WAL files; `swarm` owns zero SQLite tables |
+| SQLite | `egregore.db` (`divining`, the factory ledger, and the archon tables of `swarm`) and `memory.db` (`oneironautics`) | Local WAL files. See [[SQLite ledger]] |
 | GitHub Actions and Forgejo Actions | Runs review triage in CI through reusable workflows | See [[Workspace and distribution]] |
 
 ## See also

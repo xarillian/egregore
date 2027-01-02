@@ -5,19 +5,14 @@
 
 use std::fmt;
 
+use egregore_contracts::error::{Error, Result};
+
 pub mod antigravity;
 pub mod environment;
 pub mod launch;
-pub mod stdio;
 pub mod transcript;
 
 pub use egregore_contracts::{CiCheck, HookKind, HookVerdict, UsageLimit};
-
-/// Sets the context token limit at which every launched agent session compacts.
-///
-/// The maintainer chose 400,000 tokens on 2026-12-17. The pi extension in
-/// `crates/harness/env/src/environment/pi_egregore_hooks.ts` defines the same constant.
-pub const COMPACT_AT_TOKENS: u32 = 400_000;
 
 /// Quotes `text` as one POSIX shell word, so nothing in it runs as shell code.
 #[must_use]
@@ -41,6 +36,15 @@ impl HarnessKind {
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|harness| harness.as_str() == name)
+    }
+
+    /// Returns the harness named `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when no supported harness has that name.
+    pub fn require_named(name: &str) -> Result<Self> {
+        Self::named(name).ok_or_else(|| Error::Validation(format!("`{name}` is no harness that Egregore knows")))
     }
 
     /// Returns the canonical identifier string for this harness.
@@ -121,7 +125,7 @@ impl HookEvent {
             Self::Start => HookSummary {
                 kind: HookKind::Support,
                 when: "A session starts",
-                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists",
+                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists, copies shared compiled dependencies into the worktree, and reports the session's transcript to the daemon",
             },
             Self::Guard => HookSummary {
                 kind: HookKind::Quality(CiCheck::Guardrails),
@@ -141,12 +145,12 @@ impl HookEvent {
             Self::Stop => HookSummary {
                 kind: HookKind::Quality(CiCheck::Verify),
                 when: "The agent finishes",
-                purpose: "Runs the manifest's `verify_cmd` when the worktree changed since the last passing run",
+                purpose: "Runs the manifest's `verify_cmd` when the worktree changed since the last passing run, and shares newly compiled dependencies",
             },
             Self::Secrets => HookSummary {
                 kind: HookKind::Safety,
                 when: "Before a tool call",
-                purpose: "Refuses a call that would send a secret to a forge or tracker or print a credential",
+                purpose: "Refuses a call that would send a secret to a forge or tracker or print a credential, and reports the session's transcript to the daemon",
             },
             Self::Filter => HookSummary {
                 kind: HookKind::Support,

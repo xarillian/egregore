@@ -8,7 +8,7 @@
 //! out on hover. Nothing inside moves; only the cut does.
 
 use super::*;
-use crate::layout::{Align, Edge, Float, snap};
+use crate::layout::{Align, Edge, Float, Frame, snap};
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
 const MARGIN: f32 = 12.0;
@@ -60,12 +60,23 @@ pub struct FloatDrag {
     moving: bool,
     /// Where it lands if dropped now (it already takes that shape).
     target: (Edge, Align),
+    /// Without a frame the block stays where it is, and a press is only a click.
+    frame: Frame,
 }
 
 pub struct FloatAnim {
     /// Offset from its place when the spring started; it eases to zero.
     from: Point<Pixels>,
     start: Instant,
+}
+
+/// Where a pane with a clearance leaves room for the frameless floats on the bottom edge.
+struct ClearPart {
+    pane: String,
+    /// The pane's bounds in the last frame.
+    drawn: Option<Bounds<Pixels>>,
+    /// From the edges of the floats' owner.
+    insets: Edges<Pixels>,
 }
 
 /// Ease out with a small overshoot, so the snap feels like a spring.
@@ -139,7 +150,6 @@ impl AppWindow {
             (Content::Terminal { .. }, _, Some(t)) => div()
                 .w(settings::z(560.0))
                 .h(settings::z(320.0))
-                .rounded(settings::z(10.0))
                 .overflow_hidden()
                 .child(super::shown_terminal(&t.view, cx))
                 .into_any_element(),
@@ -149,7 +159,6 @@ impl AppWindow {
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
                 .max_w(settings::z(360.0))
                 .p_2()
-                .rounded(settings::z(8.0))
                 .bg(c("popover"))
                 .text_xs()
                 .text_color(c("blocked"))
@@ -200,51 +209,54 @@ impl AppWindow {
         };
         // egregore draws the frame (like a dialog's), so a closed drawer is a whole
         // slim panel; the mod draws only what's inside, edge to edge.
-        let pad = settings::z(FRAME_PAD);
-        let border = px(1.0);
+        let (pad, border) = match f.frame {
+            Frame::Drawn => (settings::z(FRAME_PAD), px(1.0)),
+            Frame::Omitted => (px(0.0), px(0.0)),
+        };
         let empty = natural.is_some_and(|n| n.width < px(1.0) || n.height < px(1.0));
-        let mut inner = div().child(content_measure).child(content);
+        // Without a frame the content is never wider than the node, so a long line in it can be cut short.
+        let fits = f.frame == Frame::Omitted;
+        let mut inner = div().when(fits, |d| d.max_w_full()).child(content_measure).child(content);
         if let (Some(c), Some(n)) = (cut, natural) {
             // Held to the edge: the side away from it is what the cut hides.
             let x = if edge == Edge::Right { c.width - n.width } else { px(0.0) };
             inner = inner.absolute().left(x).top(pad);
         }
         let (id, owner_id, hover_id) = (f.id.clone(), owner.id.clone(), f.id.clone());
-        let mut body =
-            div()
-                .id(SharedString::from(slot.clone()))
-                .relative()
-                .when(!empty, |b| {
-                    b.py(pad)
-                        .bg(c("popover"))
-                        .border_1()
-                        .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                        .rounded(settings::z(12.0))
-                        .shadow_lg()
-                })
-                .when_some(cut.zip(natural), |b, (c, n)| {
-                    b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
-                })
-                .occlude()
-                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+        let mut body = div()
+            .id(SharedString::from(slot.clone()))
+            .relative()
+            .when(fits, |b| b.max_w_full())
+            .when(!empty && f.frame == Frame::Drawn, |b| {
+                b.py(pad).bg(c("popover")).border_1().border_color(c(if drag.is_some() { "accent" } else { "border" }))
+            })
+            .when_some(cut.zip(natural), |b, (c, n)| {
+                b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
+            })
+            .occlude()
+            .on_hover(
+                cx.listener(move |this, hovered: &bool, window, cx| {
                     this.float_hovered(&hover_id, *hovered, window, cx)
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)),
-                )
-                .child(inner);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)),
+            )
+            .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);
             body = body.left(a.from.x * left).top(a.from.y * left);
         }
         // The outer box is what's measured and placed: the spring offset doesn't move it.
-        let mut outer = div().relative().flex_none().child(measure(slot.clone())).child(body);
+        let mut outer =
+            div().relative().flex_none().when(fits, |d| d.max_w_full()).child(measure(slot.clone())).child(body);
         if natural.is_none() {
             // Measured once before it shows, so it never flashes open.
             outer = outer.opacity(0.0);
         }
 
+        let clear = (f.frame == Frame::Omitted && f.edge == Edge::Bottom).then(|| self.clear_part(&owner.id)).flatten();
         let bounds = self.bounds.borrow();
         if let (Some(d), Some(ob)) = (drag, bounds.get(&owner.id)) {
             let size = bounds.get(&slot).map(|b| b.size).unwrap_or_default();
@@ -253,6 +265,11 @@ impl AppWindow {
             return div().absolute().inset_0().child(outer.absolute().left(x).top(y).opacity(0.92)).into_any_element();
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
+        if let Some(clear) = clear {
+            let insets = clear.insets;
+            layer =
+                layer.left(insets.left).right(insets.right).bottom(insets.bottom).child(self.redraw_after_move(clear));
+        }
         layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
         layer = match f.edge {
             Edge::Left | Edge::Top => layer.justify_start(),
@@ -266,6 +283,41 @@ impl AppWindow {
         layer.child(outer).into_any_element()
     }
 
+    /// Returns the part of the shown pane with a clearance that the clearance leaves to the floats of `owner`.
+    fn clear_part(&self, owner: &str) -> Option<ClearPart> {
+        let tab = self.model.active_tab().filter(|_| self.shows_tab())?;
+        let (pane, clearance) = tab.shown().visible_blocks().into_iter().find_map(|block| {
+            let copy = self.copies.get(&block.id)?;
+            Some((block.id.clone(), mods::float_clearance(copy.id)?))
+        })?;
+        let bounds = self.bounds.borrow();
+        let owner = *bounds.get(owner)?;
+        let drawn = bounds.get(&pane).copied();
+        let insets = drawn.map_or_else(Edges::default, |drawn| Edges {
+            top: px(0.0),
+            left: drawn.left() - owner.left(),
+            right: owner.right() - drawn.right() + settings::z(clearance.right),
+            bottom: owner.bottom() - drawn.bottom() + settings::z(clearance.bottom),
+        });
+        Some(ClearPart { pane, drawn, insets })
+    }
+
+    /// Draws again when the pane is not where the last frame left it, as after a resize or in the pane's first frame.
+    fn redraw_after_move(&self, ClearPart { pane, drawn, .. }: ClearPart) -> impl IntoElement {
+        let bounds = self.bounds.clone();
+        canvas(
+            move |_, window, _| {
+                // The pane is laid out before the floats above it.
+                if bounds.borrow().get(&pane) != drawn.as_ref() {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+
     pub(super) fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {
         let b = self.bounds.borrow().get(&slot(id)).copied();
         let share = |v: Pixels, start: Pixels, len: Pixels| {
@@ -273,13 +325,13 @@ impl AppWindow {
         };
         let grab =
             b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
-        let target = self
+        let (target, frame) = self
             .chrome
             .walk()
             .iter()
             .flat_map(|n| &n.floating)
             .find(|f| f.id == id)
-            .map(|f| (f.edge, f.align))
+            .map(|f| ((f.edge, f.align), f.frame))
             .unwrap_or_default();
         self.float_drag = Some(FloatDrag {
             id: id.to_owned(),
@@ -289,6 +341,7 @@ impl AppWindow {
             grab,
             moving: false,
             target,
+            frame,
         });
     }
 
@@ -301,7 +354,7 @@ impl AppWindow {
         }
         d.pointer = at;
         let dist = f32::from((at.x - d.down.x).abs()).max(f32::from((at.y - d.down.y).abs()));
-        if !d.moving && dist < DRAG_START {
+        if d.frame == Frame::Omitted || (!d.moving && dist < DRAG_START) {
             return;
         }
         d.moving = true;
@@ -353,7 +406,7 @@ impl AppWindow {
 
     /// Gives the keyboard back to what the layout shows (a press on a mod takes it).
     fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if self.modal_holds_keys(cx) {
             return;
         }
         let term = match self.agent_block() {

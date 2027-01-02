@@ -35,14 +35,14 @@ pub const COMMANDS: &[Command] = &[
         "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).",
     ),
     cmd(
-        "interface.start",
-        &[req("argv"), req("folder"), opt("beside")],
-        "Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. Its pane closes when it ends. A bare `egregore` calls this.",
+        "daemon.start",
+        &[req("argv"), req("folder")],
+        "Run egregore's daemon (argv) in folder, in a terminal that no pane shows. Returns that terminal, or the one of the daemon that runs already. The agents it starts appear in the space made for folder on this computer, else in the shown space or the first one. A bare `egregore` calls this.",
     ),
     cmd(
         "space.close",
         &[opt("id"), opt("confirmed")],
-        "Close a space and end its terminals (asks first unless confirmed).",
+        "Close a space and end its terminals (asks first unless confirmed, or when it has no tab).",
     ),
     cmd(
         "space.rename",
@@ -51,11 +51,20 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
     cmd(
+        "page.open",
+        &[req("name"), opt("mod"), opt("props"), opt("title")],
+        "Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: it takes the place of the shown tab until a space, tab, agent or another page is selected. A page is in no space, and it neither closes nor splits. `props` go to the mod, and `title` names the page (default: its `name`). A page that was open before takes both when its props differ, and keeps what it shows without `props`. Answers {tab, pane}.",
+    ),
+    cmd(
         "tab.new",
         &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
         "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",
     ),
-    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
+    cmd(
+        "tab.close",
+        &[opt("id"), opt("confirmed")],
+        "Close a tab and end its terminals, without asking. Its space stays, also without a tab. `confirmed` changes nothing, and is accepted for scripts that passed it.",
+    ),
     cmd(
         "tab.rename",
         &[opt("id"), opt("name")],
@@ -79,8 +88,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "terminal.keep",
-        &[req("terminal"), opt("place")],
-        "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\".",
+        &[req("terminal"), opt("place"), opt("beside")],
+        "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\" of the focused pane. With the terminal beside, the pane goes \"right\" (default) or \"down\" of the pane showing that terminal, and the shown space and tab stay.",
     ),
     cmd(
         "terminal.park",
@@ -121,7 +130,11 @@ pub const COMMANDS: &[Command] = &[
         &[opt("pane"), opt("name")],
         "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again).",
     ),
-    cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),
+    cmd(
+        "pane.focus",
+        &[opt("pane"), opt("terminal"), opt("select")],
+        "Focus a pane (or the pane showing a terminal). select false makes it the focused pane of its tab and keeps the shown space and tab.",
+    ),
     cmd(
         "pane.go",
         &[req("direction")],
@@ -237,7 +250,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "app.config",
         &[opt("space")],
-        "Show egregore's config for a space at the pointer, its project's manifest and this computer's config, and change it there (again: close it). Without a space: this computer's config.",
+        "Open the Config page at the project of a space, to read and change its settings. Without a space, or when egregore does not know its project: this computer's settings.",
     ),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),

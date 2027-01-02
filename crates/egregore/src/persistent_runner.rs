@@ -1,76 +1,90 @@
-//! Daemon-side runtime runner for configured `[archons.<name>]`: ingests `divining` replies
-//! and verdicts into `archon_mailbox`, routes wakes through [`WakeRouter`], reconciles board replies
-//! against in-flight mailbox items, and runs `on_demand` workers asynchronously via [`WarmWorkerPool`].
+//! Wakes the configured archons, each in a Herdr terminal of its own: ingests `divining` replies and verdicts and factory
+//! events into `archon_mailbox`, routes wakes through [`WakeRouter`], sends each one to the archon's terminal, and settles it
+//! once its turn there is over.
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use egregore_contracts::ids::{Cursor, ThreadId};
-use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
-use egregore_contracts::{
-    Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
-};
-use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
+use egregore_contracts::ids::{Cursor, Seq, ThreadId};
+use egregore_contracts::{Cooldown, Error, HarnessLauncher as _, Result, SwarmRuntimeState, archon_in};
+use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody, mentions};
+use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::environment::AgentEnvironment;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
-use egregore_factory_rules::ports::Change;
+use egregore_factory_rules::ports::{
+    ArchonActivity, ArchonWorktree, Change, DaemonPollingState, LedgerStore as _, Letter, StateStore as _,
+    UsageLimitObservation,
+};
 use egregore_factory_rules::roles::ArchonModelCandidate;
-use egregore_factory_rules::strata::{StrataModel, strata_model_for};
+use egregore_factory_rules::strata::strata_model_for;
 use egregore_factory_workflows::time::regina_hour;
-use egregore_harness_adapters::stdio::build_stdio_command;
-use egregore_harness_core::HarnessKind;
-use egregore_harness_core::stdio::{StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage};
-use egregore_harness_env::environment::Machine;
-use egregore_harness_env::identity::AgentIdentityConfig;
-use egregore_swarm_core::launch::to_environment_spec;
+use egregore_harness_adapters::transcript::activity::requests_since;
+use egregore_harness_env::environment::Machine as HarnessMachine;
 use egregore_swarm_core::{
-    ArchonSpec, ArchonState, CooldownState, ItemClosure, MailboxPriority, MailboxStatus, ManualWakeRequest,
-    NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability,
+    ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
+    MailboxStatus, ManualWakeRequest, PeerRole, ReportedSession, SlotAvailability, TriggerKind, TurnOutcome, TurnUsage,
+    WakeBatchRecord, WakeSource, WakeStart,
 };
 use egregore_swarm_daemon::{
-    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
+    PrepareOutcome, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, spec_from_config, sync_archon_registry,
 };
-use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::herdr::{ArchonTerminal, HerdrAdapter, Sent};
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_runtime::strata::StrataServer;
-use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
-use egregore_swarm_server::{CompleteAttachHook, PrepareAttachHook, WakeTriggerHook};
-use egregore_swarm_store::{NewMailboxItem, SwarmStore};
+use egregore_swarm_server::{NextWakeHook, WakeTriggerHook};
+use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
 use jiff::tz::TimeZone;
-use tokio::runtime::Handle as RuntimeHandle;
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
+use crate::archon_mailbox::close_pull_request_items;
+use crate::archon_session::{
+    LaunchSite, SessionLaunch, TurnProgress, WakeClaims, WatchedTurn, close_terminal_at_rest, draft_in, takes_a_wake,
+    wake_text,
+};
+use crate::archon_watch::{ArchonRequest, ask};
 use crate::divining_adapter::DiviningSpecStore;
+use crate::live_machine::{Live, Machine};
+use crate::local_models::LocalModels;
+use crate::repeated_failure::record_new_failure;
+
+/// How long a wake waits for the operator to finish a draft before the archon's thread turns to the other archons.
+const SEND_PATIENCE: Duration = Duration::from_secs(20);
+
+/// How often an archon whose terminal takes no wake is looked at again.
+const TERMINAL_RETRY_SECS: u64 = 60;
 
 /// Pending manual wake requests queued via `PersistentAgentControl::triggerWake`.
 #[derive(Clone, Default)]
 pub(crate) struct ManualWakeQueue {
-    pending: Arc<Mutex<BTreeMap<String, String>>>,
+    pending: Arc<Mutex<BTreeMap<String, (String, WakeSource)>>>,
 }
 
 impl ManualWakeQueue {
-    /// Returns a [`WakeTriggerHook`] that enqueues manual wakes and wakes the daemon loop immediately.
-    pub(crate) fn hook(&self, shutdown: ShutdownSignal) -> WakeTriggerHook {
+    /// Returns a [`WakeTriggerHook`] that enqueues manual wakes and has the archons' thread look at them at once.
+    pub(crate) fn hook(&self, requests: Sender<ArchonRequest>) -> WakeTriggerHook {
         let pending = Arc::clone(&self.pending);
-        Arc::new(move |agent: &str, reason: &str| {
+        Arc::new(move |agent: &str, reason: &str, source: WakeSource| {
             let mut map = pending.lock().map_err(|err| Error::Ipc(format!("manual wake queue poisoned: {err}")))?;
-            map.insert(agent.to_owned(), reason.to_owned());
-            shutdown.wake();
-            Ok(())
+            // Never let a wake from another agent overwrite a pending exempt (operator) wake.
+            if source == WakeSource::OtherAgent
+                && map.get(agent).is_some_and(|(_, existing)| *existing == WakeSource::Exempt)
+            {
+                return Ok(());
+            }
+            map.insert(agent.to_owned(), (reason.to_owned(), source));
+            ask(&requests, ArchonRequest::Wake)
         })
     }
 
     fn peek(&self, agent: &str) -> Result<Option<ManualWakeRequest>> {
         let map = self.pending.lock().map_err(|err| Error::Ipc(format!("manual wake queue poisoned: {err}")))?;
-        Ok(map.get(agent).map(|reason| ManualWakeRequest { reason: reason.clone() }))
+        Ok(map.get(agent).map(|(reason, source)| ManualWakeRequest { reason: reason.clone(), source: *source }))
     }
 
     fn remove(&self, agent: &str) -> Result<()> {
@@ -80,560 +94,690 @@ impl ManualWakeQueue {
     }
 }
 
-/// Shared handle to the background persistent-agent tokio runtime and [`WarmWorkerPool`], used by
-/// RPC attach hooks, `StrataKeeper` active-user tracking, and [`PersistentRunner`].
-#[derive(Clone)]
-pub(crate) struct PersistentPoolHandle {
-    runtime: RuntimeHandle,
-    pool: Arc<AsyncMutex<WarmWorkerPool>>,
-    stop_runtime: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+/// When each archon wakes next, as the runner last evaluated it, for `ArchonControl::archonActivity`.
+#[derive(Clone, Default)]
+pub(crate) struct NextWakes {
+    at: Arc<Mutex<BTreeMap<String, u64>>>,
 }
 
-impl PersistentPoolHandle {
-    /// Starts a dedicated background OS thread running a tokio runtime for persistent-agent stdio
-    /// workers so turns execute concurrently without blocking the daemon loop.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if spawning the background thread or building its tokio runtime fails.
-    pub(crate) fn new() -> Result<Self> {
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(RuntimeHandle, oneshot::Sender<()>)>>();
-        let _thread = thread::Builder::new()
-            .name("egregore-persistent".to_owned())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        drop(
-                            ready_tx
-                                .send(Err(Error::Config(format!("failed to start persistent worker runtime: {err}")))),
-                        );
-                        return;
-                    }
-                };
-                let (stop_tx, stop_rx) = oneshot::channel::<()>();
-                let handle = runtime.handle().clone();
-                if ready_tx.send(Ok((handle, stop_tx))).is_err() {
-                    return;
-                }
-                runtime.block_on(async move {
-                    drop(stop_rx.await);
-                });
-            })
-            .map_err(|err| Error::Config(format!("failed to spawn persistent worker thread: {err}")))?;
-        let (runtime, stop_tx) = ready_rx
-            .recv()
-            .map_err(|err| Error::Config(format!("persistent worker runtime exited during startup: {err}")))??;
-        Ok(Self {
-            runtime,
-            pool: Arc::new(AsyncMutex::new(WarmWorkerPool::new())),
-            stop_runtime: Arc::new(Mutex::new(Some(stop_tx))),
-        })
+impl NextWakes {
+    pub(crate) fn hook(&self) -> NextWakeHook {
+        let next = self.clone();
+        Arc::new(move |archon| Ok(next.lock()?.get(archon).copied()))
     }
 
-    /// Returns `(on_prepare_attach, on_complete_attach)` hooks for [`egregore_swarm_server::SwarmStoreBackend`].
-    pub(crate) fn attach_hooks(&self) -> (PrepareAttachHook, CompleteAttachHook) {
-        let rt_prep = self.runtime.clone();
-        let pool_prep = Arc::clone(&self.pool);
-        let on_prepare: PrepareAttachHook = Arc::new(move |agent: &str, caller_pid: Option<i32>| {
-            let name = agent.to_owned();
-            let pool = Arc::clone(&pool_prep);
-            rt_prep.block_on(async move {
-                let mut guard = pool.lock().await;
-                let _session: Option<String> = guard.prepare_attach(&name, caller_pid).await?;
-                Ok(())
-            })
-        });
-
-        let rt_done = self.runtime.clone();
-        let pool_done = Arc::clone(&self.pool);
-        let on_complete: CompleteAttachHook = Arc::new(move |agent: &str| {
-            let name = agent.to_owned();
-            let pool = Arc::clone(&pool_done);
-            rt_done.block_on(async move {
-                pool.lock().await.complete_attach(&name);
-            });
-            Ok(())
-        });
-
-        (on_prepare, on_complete)
+    /// Keeps the time at which `outcome` lets `archon` wake, or forgets the last one when `outcome` has none.
+    fn record(&self, archon: &str, outcome: Option<&RouteOutcome>) -> Result<()> {
+        let at = match outcome {
+            Some(RouteOutcome::Slept { next_check_at }) => *next_check_at,
+            Some(RouteOutcome::Held { reason, retry_at }) => reason.ends_with_a_wake().then_some(*retry_at),
+            Some(RouteOutcome::Dispatched { .. }) | None => None,
+        };
+        let mut next = self.lock()?;
+        match at {
+            Some(at) => next.insert(archon.to_owned(), at),
+            None => next.remove(archon),
+        };
+        drop(next);
+        Ok(())
     }
 
-    /// Shuts down all warm workers and stops the background tokio runtime thread.
-    pub(crate) fn shutdown(&self) {
-        self.runtime.block_on(async {
-            self.pool.lock().await.shutdown_all().await;
-        });
-        if let Ok(mut guard) = self.stop_runtime.lock()
-            && let Some(stop_tx) = guard.take()
-        {
-            let _sent: std::result::Result<(), ()> = stop_tx.send(());
-        }
-    }
-
-    /// Returns synthetic terminal rows for warm and in-flight persistent workers so `StrataKeeper`
-    /// keeps Strata servers alive while persistent agents use them.
-    pub(crate) fn active_worker_terminals(&self) -> Vec<TerminalInfo> {
-        let models = self.runtime.block_on(async { self.pool.lock().await.active_models() });
-        models
-            .into_iter()
-            .map(|(name, harness, model)| TerminalInfo {
-                address: format!("persistent:{name}"),
-                name: Some(name),
-                cwd: PathBuf::new(),
-                status_state: "working".to_owned(),
-                labels: BTreeMap::from([
-                    (HARNESS_LABEL.to_owned(), harness.as_str().to_owned()),
-                    (MODEL_LABEL.to_owned(), model),
-                ]),
-                activity: TerminalActivity::default(),
-            })
-            .collect()
+    fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<String, u64>>> {
+        self.at.lock().map_err(|err| Error::Ipc(format!("next wakes poisoned: {err}")))
     }
 }
 
-struct InFlightTurn {
-    spec: ArchonSpec,
-    prepared: PreparedWake,
-    rx: mpsc::Receiver<WakeTurnDelivery>,
+/// A claimed wake that has not reached the archon's terminal, because the operator types there or the server of its model
+/// starts.
+#[derive(Debug)]
+struct UnsentWake {
+    batch: WakeBatchRecord,
+    candidate: ArchonModelCandidate,
+    envelope: String,
 }
 
-/// Supervises all configured `[archons.<name>]` alongside the factory controller without
-/// blocking the daemon loop while turns execute.
+/// Where the runner starts archons.
+pub(crate) struct ArchonSite {
+    /// Holds the Herdr adapter of the machine config in force.
+    pub(crate) machine: Live<Machine>,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) sandbox_host: SandboxHost,
+    pub(crate) machine_env: HarnessMachine,
+    pub(crate) local_models: LocalModels,
+    pub(crate) claims: WakeClaims,
+}
+
+/// Supervises all configured archons without waiting for their turns.
 pub(crate) struct PersistentRunner {
     router: WakeRouter,
-    pool_handle: PersistentPoolHandle,
-    sandbox_host: SandboxHost,
-    machine_env: Machine,
+    site: ArchonSite,
     manual_wakes: ManualWakeQueue,
-    strata_server: StrataServer,
+    next_wakes: NextWakes,
     shutdown: ShutdownSignal,
-    in_flight: BTreeMap<String, InFlightTurn>,
     tz: TimeZone,
+    /// The configured archons, and those that left the config while a wake ran.
+    specs: Vec<ArchonSpec>,
+    /// By archon.
+    unsent: BTreeMap<String, UnsentWake>,
+    /// When the runner first looked at the archons.
+    watched_since: Option<u64>,
+    /// The configured archons when no other archon had a terminal any more.
+    tidied_for: Option<BTreeSet<String>>,
+    /// The newest event of the board, and the configured archons, when the board was last read for their mail.
+    board_read: Option<(Seq, BTreeSet<String>)>,
+    /// The last hold of each archon that its caller learned of.
+    held: BTreeMap<String, (HoldReason, u64)>,
+    /// The last failure logged for each call.
+    failing: BTreeMap<String, Option<String>>,
 }
 
 impl PersistentRunner {
-    /// Initializes a runner backed by `pool_handle` for non-blocking background stdio workers.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if host environment paths cannot be read.
     pub(crate) fn new(
-        pool_handle: PersistentPoolHandle,
-        sandbox_host: SandboxHost,
+        site: ArchonSite,
         manual_wakes: ManualWakeQueue,
-        strata_server: StrataServer,
+        next_wakes: NextWakes,
         shutdown: ShutdownSignal,
-    ) -> Result<Self> {
-        let machine_env = Machine::from_env()?;
-        let tz = TimeZone::get("America/Regina").unwrap_or(TimeZone::UTC);
-        Ok(Self {
-            router: WakeRouter::new("America/Regina"),
-            pool_handle,
-            sandbox_host,
-            machine_env,
+    ) -> Self {
+        let tz = TimeZone::system();
+        Self {
+            router: WakeRouter::new(tz.clone()),
+            site,
             manual_wakes,
-            strata_server,
+            next_wakes,
             shutdown,
-            in_flight: BTreeMap::new(),
             tz,
-        })
+            specs: Vec::new(),
+            unsent: BTreeMap::new(),
+            watched_since: None,
+            tidied_for: None,
+            board_read: None,
+            held: BTreeMap::new(),
+            failing: BTreeMap::new(),
+        }
     }
 
-    /// Runs one non-blocking supervision pass across every configured `[archons.<name>]`:
-    /// reaps dead attaches and completed turns, hibernates idle workers, ingests board and factory
-    /// events, and spawns newly eligible turns onto background tasks.
+    /// Settles the wakes whose turns are over and, unless the daemon is stopped, wakes the archons that are due. A paused
+    /// daemon goes on waking them.
     ///
     /// # Errors
     ///
     /// Returns an error if shared SQLite persistence or board ingestion fails.
-    pub(crate) fn tick(
-        &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        ledger: &SqliteLedger,
-        runtime_state: &dyn SwarmRuntimeState,
-        now_secs: u64,
-    ) -> Result<Vec<(String, RouteOutcome)>> {
-        self.reap_dead_attaches(store, now_secs)?;
-        let mut outcomes = self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?;
-        let _expired: usize = self.router.expire_stale(store, now_secs)?;
-        self.hibernate_idle_workers(store, now_secs)?;
-
-        if config.archons.is_empty() {
-            return Ok(outcomes);
-        }
-        let specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
-        ingest_board_events(store, divining, config)?;
-        let _factory_queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
-
-        let current_hour = regina_hour(now_secs);
-        for (cfg, spec) in config.archons.iter().zip(&specs) {
-            if self.in_flight.contains_key(&spec.name) {
-                continue;
-            }
-            let eval = EvalContext { config, agent_cfg: cfg, spec, store, runtime_state, current_hour, now_secs };
-            match self.evaluate_and_spawn(eval) {
-                Ok(Some(outcome)) => outcomes.push((spec.name.clone(), outcome)),
-                Ok(None) => {}
-                Err(err) => {
-                    outcomes.push((
-                        spec.name.clone(),
-                        RouteOutcome::Dispatched {
-                            batch_id: format!("error: {err}"),
-                            trigger: egregore_swarm_core::TriggerKind::Mailbox,
-                            outcome: egregore_swarm_core::BatchOutcome::Failed,
-                        },
-                    ));
-                }
-            }
+    pub(crate) fn tick(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<Vec<(String, RouteOutcome)>> {
+        let mut outcomes = self.settle_wakes(services, now_secs)?;
+        if services.ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
+            outcomes.extend(self.wake_archons(services, now_secs)?);
         }
         Ok(outcomes)
     }
 
-    /// Waits for all currently in-flight background turns to complete and settles them (used by
-    /// `egregore daemon run --once`).
+    /// Settles every wake whose turn is over. It wakes no archon.
+    ///
+    /// Logs a wake that cannot be settled and leaves it out of the outcomes.
     ///
     /// # Errors
     ///
-    /// Returns an error if settling any completed turn fails.
-    pub(crate) fn drain_in_flight(
+    /// Returns an error if the registry of archons cannot be updated.
+    pub(crate) fn settle_wakes(
         &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        runtime_state: &dyn SwarmRuntimeState,
-        now_fn: impl Fn() -> u64,
-    ) -> Result<Vec<(String, RouteOutcome)>> {
-        let mut outcomes = Vec::new();
-        let pending = std::mem::take(&mut self.in_flight);
-        let services = SettleServices { config, store, divining, runtime_state };
-        for (name, turn) in pending {
-            let now_secs = now_fn();
-            let delivery = turn.rx.recv().unwrap_or_else(|_| interrupted_delivery(&turn.prepared));
-            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
-            outcomes.push((name, outcome));
-        }
-        Ok(outcomes)
-    }
-
-    /// Cleanly hibernates every warm `on_demand` worker on daemon exit.
-    pub(crate) fn shutdown(&mut self) {
-        self.pool_handle.shutdown();
-    }
-
-    fn reap_dead_attaches(&self, store: &SwarmStore, now_secs: u64) -> Result<()> {
-        let reaped =
-            self.pool_handle.runtime.block_on(async { self.pool_handle.pool.lock().await.reap_dead_attaches() });
-        reset_matching_agent_state(store, &reaped, ArchonState::Attached, now_secs)
-    }
-
-    fn hibernate_idle_workers(&self, store: &SwarmStore, now_secs: u64) -> Result<()> {
-        let hibernated = self
-            .pool_handle
-            .runtime
-            .block_on(async { self.pool_handle.pool.lock().await.hibernate_idle(now_secs).await });
-        reset_matching_agent_state(store, &hibernated, ArchonState::WarmIdle, now_secs)
-    }
-
-    fn reap_completed_turns(
-        &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        runtime_state: &dyn SwarmRuntimeState,
+        services: ArchonServices<'_>,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
-        let mut finished = Vec::new();
-        for (name, turn) in &self.in_flight {
-            match turn.rx.try_recv() {
-                Ok(delivery) => finished.push((name.clone(), delivery)),
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    finished.push((name.clone(), interrupted_delivery(&turn.prepared)));
-                }
-            }
+        self.watched_since.get_or_insert(now_secs);
+        if self.specs.is_empty() {
+            self.sync_specs(services, now_secs)?;
         }
-        let services = SettleServices { config, store, divining, runtime_state };
-        let mut outcomes = Vec::with_capacity(finished.len());
-        for (name, delivery) in finished {
-            let Some(turn) = self.in_flight.remove(&name) else {
-                continue;
-            };
-            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
-            outcomes.push((name, outcome));
+        let mut outcomes = Vec::new();
+        for spec in self.specs.clone() {
+            let settled = self.settle_wake_of(services, &spec, now_secs);
+            let settled = self.logged(services, &format!("settle a wake of archon `{}`", spec.name), settled);
+            outcomes.extend(settled.flatten().map(|outcome| (spec.name, outcome)));
         }
         Ok(outcomes)
     }
 
-    fn settle_completed_turn(
+    /// Wakes each configured archon that is due. An archon's failure is logged once, and does not hold up the others.
+    fn wake_archons(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<Vec<(String, RouteOutcome)>> {
+        let ArchonServices { config, store, ledger, .. } = services;
+        let _expired: usize = self.router.expire_stale(store, now_secs)?;
+        self.sync_specs(services, now_secs)?;
+        let closed = self.close_retired_terminals(services);
+        let _closed: Option<()> = self.logged(services, "close the terminals of archons that left the config", closed);
+        if config.archons.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.collect_board_mail(services)?;
+        let _queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
+
+        let mut outcomes = Vec::new();
+        for archon in &config.archons {
+            // Claim no wake that this daemon can no longer send. The next daemon would find it failed.
+            if self.shutdown.requested() {
+                break;
+            }
+            let routed = self.wake_archon(services, archon, now_secs);
+            let routed = self.logged(services, &format!("wake archon `{}`", archon.name), routed).flatten();
+            self.next_wakes.record(&archon.name, routed.as_ref())?;
+            outcomes.extend(
+                routed.filter(|outcome| self.is_news(&archon.name, outcome)).map(|it| (archon.name.clone(), it)),
+            );
+        }
+        Ok(outcomes)
+    }
+
+    /// Returns whether a claimed wake waits for the server of its model.
+    pub(crate) fn waits_for_a_model(&self) -> bool {
+        !self.unsent.is_empty() && self.site.local_models.is_starting()
+    }
+
+    /// Brings the registry in line with the config. An archon that left it is among `specs` until its wake is settled.
+    fn sync_specs(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<()> {
+        let ArchonServices { config, store, .. } = services;
+        let mut specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
+        self.unsent.retain(|archon, _| specs.iter().any(|spec| spec.name == *archon));
+        let configured = archon_names(config);
+        specs.extend(store.archons_in_a_wake()?.difference(&configured).map(|left| ArchonSpec::retired(left)));
+        self.specs = specs;
+        Ok(())
+    }
+
+    /// Queues what the board holds for the configured archons, when either changed since the last time.
+    fn collect_board_mail(&mut self, services: ArchonServices<'_>) -> Result<()> {
+        let ArchonServices { config, store, divining, .. } = services;
+        let read = Some((divining.with_store(DiviningStore::latest_event_seq)?, archon_names(config)));
+        if self.board_read != read {
+            let _queued: usize = ingest_board_events(store, divining, config)?;
+            self.board_read = read;
+        }
+        Ok(())
+    }
+
+    /// Closes the terminal of each archon that left the config, once its wake is settled and nobody uses the terminal.
+    fn close_retired_terminals(&mut self, services: ArchonServices<'_>) -> Result<()> {
+        let configured = archon_names(services.config);
+        if self.tidied_for.as_ref() == Some(&configured) {
+            return Ok(());
+        }
+        let machine = self.site.machine.current();
+        let herdr = &machine.herdr;
+        let mut all_closed = true;
+        for terminal in herdr.list_terminals()? {
+            let Some(archon) = archon_in(&terminal).filter(|archon| !configured.contains(*archon)) else {
+                continue;
+            };
+            all_closed &= close_terminal_at_rest(services.store, herdr, archon)? == ArchonActivity::Resting;
+        }
+        self.tidied_for = all_closed.then_some(configured);
+        Ok(())
+    }
+
+    /// Wakes `archon` if it is due and its terminal can take the wake. Returns `None` when a wake is on its way.
+    fn wake_archon(
         &mut self,
-        services: SettleServices<'_>,
-        name: &str,
-        turn: &InFlightTurn,
+        services: ArchonServices<'_>,
+        archon: &ArchonConfig,
+        now_secs: u64,
+    ) -> Result<Option<RouteOutcome>> {
+        let ArchonServices { config, store, runtime_state, .. } = services;
+        let name = &archon.name;
+        let spec = spec_from_config(archon);
+        // The operator can start another session in the terminal, and the archon goes on with that one.
+        store_newest_session(store, runtime_state, name, now_secs)?;
+        if let Some(unsent) = self.unsent.remove(name) {
+            return self.deliver(services, archon, unsent, now_secs);
+        }
+        let hour = regina_hour(now_secs);
+        let (availability, chosen) = match select_persistent_candidate(config, name, hour, runtime_state, now_secs)? {
+            CandidateSelection::Ready(candidate) => (self.terminal_availability(name, now_secs)?, Some(candidate)),
+            CandidateSelection::Blocked(availability) => (availability, None),
+        };
+        let manual = self.manual_wakes.peek(name)?;
+        let claiming = self.site.claims.hold()?;
+        let prepared =
+            self.router.prepare_agent(store, &spec, availability, chosen.as_ref(), manual.as_ref(), now_secs)?;
+        drop(claiming);
+        let prepared = match prepared {
+            PrepareOutcome::Slept { next_check_at } => {
+                if manual.is_some() {
+                    self.manual_wakes.remove(name)?;
+                }
+                return Ok(Some(RouteOutcome::Slept { next_check_at }));
+            }
+            PrepareOutcome::Held { reason, retry_at } => {
+                // Keep manual wake requests queued while held so they fire once the hold clears.
+                return Ok(Some(RouteOutcome::Held { reason, retry_at }));
+            }
+            PrepareOutcome::Ready(prepared) => prepared,
+        };
+        if manual.is_some() && prepared.batch.trigger_kind == TriggerKind::Manual {
+            self.manual_wakes.remove(name)?;
+        }
+        let Some(candidate) = chosen else {
+            let why = format!("no [[role_slots]] candidate available for `{name}`");
+            return self.settle_unsent(services, &spec, &prepared.batch, why, now_secs).map(Some);
+        };
+        let wake = UnsentWake { batch: prepared.batch, candidate, envelope: prepared.envelope };
+        self.deliver(services, archon, wake, now_secs)
+    }
+
+    fn terminal_availability(&self, archon: &str, now_secs: u64) -> Result<(SlotAvailability, CooldownState)> {
+        let machine = self.site.machine.current();
+        let live = machine.herdr.live_archon_terminal(archon)?;
+        let availability = if live.is_none_or(|terminal| takes_a_wake(&machine.herdr, &terminal)) {
+            SlotAvailability::Open
+        } else {
+            SlotAvailability::TerminalInUse { retry_at: now_secs.saturating_add(TERMINAL_RETRY_SECS) }
+        };
+        Ok((availability, CooldownState::Ready))
+    }
+
+    /// Sends `wake` to the archon's terminal, or keeps it for the next time when the operator types there.
+    fn deliver(
+        &mut self,
+        services: ArchonServices<'_>,
+        archon: &ArchonConfig,
+        wake: UnsentWake,
+        now_secs: u64,
+    ) -> Result<Option<RouteOutcome>> {
+        match self.send(services, archon, &wake, now_secs) {
+            Ok(Sent::Delivered) => Ok(None),
+            Ok(Sent::StillWaiting) => {
+                self.unsent.insert(archon.name.clone(), wake);
+                Ok(None)
+            }
+            Err(err) => {
+                let spec = spec_from_config(archon);
+                self.settle_unsent(services, &spec, &wake.batch, err.to_string(), now_secs).map(Some)
+            }
+        }
+    }
+
+    /// Types `wake` into the archon's terminal, or starts the terminal with it when none is live or the live one was started
+    /// with other settings. Records the start of the wake first, so that a daemon that dies here leaves none that the next
+    /// one sends again.
+    fn send(
+        &mut self,
+        services: ArchonServices<'_>,
+        archon: &ArchonConfig,
+        wake: &UnsentWake,
+        now_secs: u64,
+    ) -> Result<Sent> {
+        let ArchonServices { store, runtime_state, .. } = services;
+        let UnsentWake { batch, candidate, envelope } = wake;
+        let machine = self.site.machine.current();
+        let herdr = &machine.herdr;
+        let live = herdr.live_archon_terminal(&archon.name)?;
+        if live.as_ref().is_some_and(|terminal| !takes_a_wake(herdr, terminal))
+            || !self.serves_model_of(candidate, services.config)?
+        {
+            return Ok(Sent::StillWaiting);
+        }
+        // The daemon records each worktree before the alarm that wakes for it, and the wake is claimed by now.
+        let worktrees = services.ledger.archon_worktrees()?;
+        let launch = SessionLaunch::new(self.launch_site(services.config, &worktrees), archon, candidate)?;
+        let text = wake_text(launch.folder(), envelope)?;
+        if let Some(terminal) = live.filter(|terminal| terminal.was_started_as(&launch.hash)) {
+            let cost_microusd = counted_cost(store, runtime_state, &archon.name)?;
+            store.record_wake_start(&batch.batch_id, Some(WakeStart { turns: terminal.turns, cost_microusd }))?;
+            let started = Instant::now();
+            let keep_waiting = || started.elapsed() < SEND_PATIENCE && !self.shutdown.requested();
+            match herdr.send_while(&terminal.address, &text, keep_waiting) {
+                Ok(Sent::StillWaiting) => {
+                    store.record_wake_start(&batch.batch_id, None)?;
+                    return Ok(Sent::StillWaiting);
+                }
+                // The operator closed the terminal in between.
+                Err(Error::TerminalGone(_)) => {}
+                delivered_or_failed => return delivered_or_failed,
+            }
+        }
+        store.record_wake_start(&batch.batch_id, Some(WakeStart::default()))?;
+        let stored = store.get_agent(&archon.name)?;
+        let resumed = stored.as_ref().and_then(|stored| stored.session_on(&candidate.harness));
+        self.start(services, archon, &launch, Some(&text), resumed, now_secs)?;
+        Ok(Sent::Delivered)
+    }
+
+    /// Starts the archon's terminal in place of an earlier one, and returns its address.
+    fn start(
+        &self,
+        services: ArchonServices<'_>,
+        archon: &ArchonConfig,
+        launch: &SessionLaunch<'_>,
+        wake: Option<&str>,
+        resumed: Option<&str>,
+        now_secs: u64,
+    ) -> Result<String> {
+        let machine = self.site.machine.current();
+        if let Some(earlier) = machine.herdr.archon_terminal(&archon.name)? {
+            machine.herdr.kill_and_remove(&earlier.address)?;
+        }
+        // Clear the dead terminal's reported session and process cost so the new terminal never inherits them.
+        services.runtime_state.forget_sessions(&archon.name)?;
+        let address = launch.start(&machine.herdr, wake, resumed)?;
+        let binding = SessionBinding {
+            terminal_address: Some(address.clone()),
+            session_id: resumed.map(str::to_owned),
+            harness: Some(launch.candidate().harness.clone()),
+            model: Some(launch.candidate().model.clone()),
+            updated_at: now_secs,
+        };
+        services.store.update_session(&archon.name, &binding)?;
+        Ok(address)
+    }
+
+    /// Returns the address of the terminal of `archon`. Without a live one, it starts one that resumes the archon's session
+    /// and waits. Returns `None` while the server of the archon's model starts, or while the wake of a closed terminal is
+    /// not settled. The caller asks again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the config has no such archon or no model for it, or its terminal does not start.
+    pub(crate) fn open_terminal(
+        &mut self,
+        services: ArchonServices<'_>,
+        archon: &str,
+        now_secs: u64,
+    ) -> Result<Option<String>> {
+        let ArchonServices { config, store, runtime_state, .. } = services;
+        let configured = config.archons.iter().find(|configured| configured.name == archon);
+        let configured = configured.ok_or_else(|| Error::Validation(format!("the config has no archon `{archon}`")))?;
+        if let Some(live) = self.site.machine.current().herdr.live_archon_terminal(archon)? {
+            return Ok(Some(live.address));
+        }
+        // A new terminal would hide that the one of this wake closed.
+        if running_wake(store, archon)?.is_some_and(|batch| batch.start.is_some()) {
+            return Ok(None);
+        }
+        let hour = regina_hour(now_secs);
+        let candidate = match select_persistent_candidate(config, archon, hour, runtime_state, now_secs)? {
+            CandidateSelection::Ready(candidate) => Some(candidate),
+            // The operator can read an archon whose harness cools down.
+            CandidateSelection::Blocked(_) => config.archon_candidates(archon, hour).into_iter().next(),
+        };
+        let candidate =
+            candidate.ok_or_else(|| Error::Config(format!("no [[role_slots]] candidate available for `{archon}`")))?;
+        if !self.serves_model_of(&candidate, config)? {
+            return Ok(None);
+        }
+        let stored = store.ensure_agent(archon, spec_from_config(configured).lifecycle, now_secs)?;
+        let worktrees = services.ledger.archon_worktrees()?;
+        let launch = SessionLaunch::new(self.launch_site(config, &worktrees), configured, &candidate)?;
+        self.start(services, configured, &launch, None, stored.session_on(&candidate.harness), now_secs).map(Some)
+    }
+
+    fn launch_site<'a>(&'a self, config: &'a DaemonConfig, worktrees: &'a [ArchonWorktree]) -> LaunchSite<'a> {
+        let ArchonSite { config_path, sandbox_host, machine_env, .. } = &self.site;
+        LaunchSite { config, config_path: config_path.as_deref(), host: sandbox_host, machine_env, worktrees }
+    }
+
+    /// Returns whether the model of `candidate` can answer. Only one on a local server may have to start first.
+    fn serves_model_of(&mut self, candidate: &ArchonModelCandidate, config: &DaemonConfig) -> Result<bool> {
+        let entry = strata_model_for(&config.strata, &candidate.harness, &candidate.model);
+        entry.map_or(Ok(true), |entry| self.site.local_models.is_ready(entry))
+    }
+
+    /// Settles the running wake of `spec` if its turn is over.
+    fn settle_wake_of(
+        &self,
+        services: ArchonServices<'_>,
+        spec: &ArchonSpec,
+        now_secs: u64,
+    ) -> Result<Option<RouteOutcome>> {
+        let ArchonServices { store, .. } = services;
+        let Some(batch) = running_wake(store, &spec.name)? else {
+            if store.get_agent(&spec.name)?.is_some_and(|agent| agent.state.is_busy()) {
+                store.set_agent_state(&spec.name, ArchonState::Sleeping, None, now_secs)?;
+            }
+            return Ok(None);
+        };
+        if self.unsent.contains_key(&spec.name) {
+            return Ok(None);
+        }
+        let Some(start) = batch.start else {
+            let why = "the wake did not reach the archon's terminal".to_owned();
+            return self.settle_unsent(services, spec, &batch, why, now_secs).map(Some);
+        };
+        let delivery = self.finished_turn(services, &batch, start, now_secs)?;
+        delivery.map(|delivery| self.settle(services, spec, &batch, &delivery, now_secs)).transpose()
+    }
+
+    /// Returns how the turn of `batch` went, or `None` while it runs. Closes the terminal when the archon cannot go on in it.
+    fn finished_turn(
+        &self,
+        services: ArchonServices<'_>,
+        batch: &WakeBatchRecord,
+        start: WakeStart,
+        now_secs: u64,
+    ) -> Result<Option<WakeTurnDelivery>> {
+        let ArchonServices { config, store, runtime_state, .. } = services;
+        let archon = &batch.agent_name;
+        let machine = self.site.machine.current();
+        let herdr = &machine.herdr;
+        let terminal = herdr.archon_terminal(archon)?;
+        let stored = store.get_agent(archon)?;
+        let harness = terminal.as_ref().and_then(ArchonTerminal::harness).map(str::to_owned);
+        let harness = harness.or_else(|| stored.as_ref()?.session_harness.clone());
+        // Twice the stall time of the harness: the time before a nudge and the time after it.
+        let stall_minutes = harness.as_deref().map_or(0, |name| config.stall_minutes(name)).saturating_mul(2);
+        let turn = WatchedTurn {
+            terminal: terminal.as_ref(),
+            fired_at: batch.fired_at,
+            start,
+            last_entry: runtime_state.agent_readings()?.last_entries.get(archon).copied(),
+            watched_since: self.watched_since.unwrap_or(now_secs),
+            stall_secs: stall_minutes.saturating_mul(60),
+        };
+        let progress = turn.progress(now_secs);
+        let live = terminal.as_ref().filter(|terminal| terminal.is_live());
+        let (mut outcome, mut error_text) = match &progress {
+            TurnProgress::Running => return Ok(None),
+            TurnProgress::Ended => (TurnOutcome::Success, None),
+            // Closing the terminal would lose what the operator types there.
+            TurnProgress::Stalled { .. }
+                if live.and_then(|terminal| draft_in(herdr, terminal)).is_some_and(|draft| !draft.is_empty()) =>
+            {
+                return Ok(None);
+            }
+            TurnProgress::Failed { why } | TurnProgress::Stalled { why } => {
+                (TurnOutcome::Error, Some(with_last_line(why, herdr, terminal.as_ref())))
+            }
+        };
+        let limit = live.and_then(|terminal| herdr.archon_usage_limit(terminal));
+        if let Some(limit) = &limit {
+            (outcome, error_text) = (TurnOutcome::RateLimited, Some(limit.notice.clone()));
+        }
+        let session = runtime_state.newest_own_session(archon)?;
+        let (usage, context_tokens) =
+            session.as_ref().map(|session| turn_usage(services, session, batch)).unwrap_or_default();
+        let session_works = turn.session_works();
+        let stored_session = stored.as_ref().and_then(|agent| agent.active_session_id.clone());
+        let session_id = session.map(|session| session.session_id).or(stored_session);
+        let counted = runtime_state.session_cost(archon)?;
+        let delivery = WakeTurnDelivery {
+            session_id: session_id.filter(|_| session_works),
+            terminal_address: live.map(|terminal| terminal.address.clone()),
+            harness,
+            model: terminal.as_ref().and_then(ArchonTerminal::model).map(str::to_owned),
+            usage,
+            context_tokens: context_tokens.unwrap_or_else(|| stored.map_or(0, |agent| agent.last_context_tokens)),
+            cost_microusd: counted.map_or(0, |counted| start.cost_until(counted)),
+            outcome,
+            error_text,
+            rate_limit_resets_at: limit.and_then(|limit| limit.resets_at),
+        };
+        // Leave no terminal that would take the retry and do nothing with it.
+        let is_stuck = matches!(progress, TurnProgress::Stalled { .. }) || !session_works;
+        if delivery.outcome == TurnOutcome::Error
+            && is_stuck
+            && let Some(terminal) = live
+        {
+            herdr.kill_and_remove(&terminal.address)?;
+        }
+        Ok(Some(delivery))
+    }
+
+    /// Settles a wake that never reached the archon as failed. The archon keeps its session.
+    fn settle_unsent(
+        &self,
+        services: ArchonServices<'_>,
+        spec: &ArchonSpec,
+        batch: &WakeBatchRecord,
+        why: String,
+        now_secs: u64,
+    ) -> Result<RouteOutcome> {
+        let stored = services.store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?;
+        let delivery = WakeTurnDelivery {
+            session_id: stored.active_session_id,
+            terminal_address: stored.terminal_address,
+            harness: stored.session_harness,
+            model: stored.session_model,
+            usage: TurnUsage::default(),
+            context_tokens: stored.last_context_tokens,
+            cost_microusd: 0,
+            outcome: TurnOutcome::Error,
+            error_text: Some(why),
+            rate_limit_resets_at: None,
+        };
+        self.settle(services, spec, batch, &delivery, now_secs)
+    }
+
+    fn settle(
+        &self,
+        services: ArchonServices<'_>,
+        spec: &ArchonSpec,
+        batch: &WakeBatchRecord,
         delivery: &WakeTurnDelivery,
         now_secs: u64,
     ) -> Result<RouteOutcome> {
-        reconcile_board_replies(
-            services.store,
-            services.divining,
-            name,
-            &turn.prepared.batch_id,
-            turn.prepared.fired_at,
-            now_secs,
-        )?;
-        self.router.settle_prepared(
-            services.store,
-            &turn.spec,
-            &turn.prepared,
-            delivery,
-            services.runtime_state,
-            SettleTiming { now_secs, default_cooldown_end: services.config.default_cooldown_end(now_secs) },
-        )
-    }
-
-    fn evaluate_and_spawn(&mut self, eval: EvalContext<'_>) -> Result<Option<RouteOutcome>> {
-        let EvalContext { config, agent_cfg, spec, store, runtime_state, current_hour, now_secs } = eval;
-        let selection = select_persistent_candidate(config, &spec.name, current_hour, runtime_state, now_secs)?;
-        let (availability, chosen) = match selection {
-            CandidateSelection::Ready(candidate) => ((SlotAvailability::Open, CooldownState::Ready), Some(candidate)),
-            CandidateSelection::Blocked(avail) => (avail, None),
-        };
-        let manual = self.manual_wakes.peek(&spec.name)?;
-        let chosen_harness = chosen.as_ref().map(|c| c.harness.as_str());
-        let prepared =
-            match self.router.prepare_agent(store, spec, availability, chosen_harness, manual.as_ref(), now_secs)? {
-                PrepareOutcome::Slept { next_check_at } => {
-                    if manual.is_some() {
-                        self.manual_wakes.remove(&spec.name)?;
-                    }
-                    return Ok(Some(RouteOutcome::Slept { next_check_at }));
-                }
-                PrepareOutcome::Held { reason, retry_at } => {
-                    // Keep manual wake requests queued while held so they fire once the hold clears.
-                    return Ok(Some(RouteOutcome::Held { reason, retry_at }));
-                }
-                PrepareOutcome::Ready(prepared) => prepared,
-            };
-
-        if manual.is_some() {
-            self.manual_wakes.remove(&spec.name)?;
+        let ArchonServices { config, store, divining, ledger, runtime_state, .. } = services;
+        reconcile_board_replies(store, divining, &spec.name, &batch.batch_id, batch.fired_at, now_secs)?;
+        // A turn that failed keeps its items, which go back to the queue.
+        if delivery.outcome == TurnOutcome::Success {
+            close_pull_request_items(store, &spec.name, &batch.batch_id, now_secs)?;
         }
-        let Some(candidate) = chosen else {
-            let reason = format!("no [[role_slots]] candidate available for `{}`", spec.name);
-            return self.settle_prepare_error(&eval, &prepared, reason).map(Some);
-        };
-        let spawn = match build_worker_spawn_config(
-            config,
-            agent_cfg,
-            spec,
-            &candidate,
-            prepared.resumed_session_id.as_deref(),
-            &self.sandbox_host,
-            &self.machine_env,
-        ) {
-            Ok(spawn) => spawn,
-            Err(err) => return self.settle_prepare_error(&eval, &prepared, err.to_string()).map(Some),
-        };
-        self.spawn_prepared_turn(config, spec, &candidate, spawn, *prepared, now_secs);
-        Ok(None)
-    }
-
-    fn settle_prepare_error(
-        &mut self,
-        eval: &EvalContext<'_>,
-        prepared: &PreparedWake,
-        reason: String,
-    ) -> Result<RouteOutcome> {
-        let delivery = error_delivery(prepared, reason);
-        self.router.settle_prepared(
-            eval.store,
-            eval.spec,
-            prepared,
-            &delivery,
-            eval.runtime_state,
-            SettleTiming {
-                now_secs: eval.now_secs,
-                default_cooldown_end: eval.config.default_cooldown_end(eval.now_secs),
-            },
-        )
-    }
-
-    fn spawn_prepared_turn(
-        &mut self,
-        config: &DaemonConfig,
-        spec: &ArchonSpec,
-        candidate: &ArchonModelCandidate,
-        spawn: WorkerSpawnConfig,
-        prepared: PreparedWake,
-        now_secs: u64,
-    ) {
-        let strata_entry = strata_model_for(&config.strata, &candidate.harness, &candidate.model).cloned();
-        let (tx, rx) = mpsc::channel();
-        let shutdown = self.shutdown.clone();
-        let task_input = BackgroundTurnTask {
-            pool: Arc::clone(&self.pool_handle.pool),
-            strata_server: self.strata_server.clone(),
-            strata_entry,
-            spawn,
-            envelope: prepared.envelope.clone(),
-            harness_name: candidate.harness.clone(),
-            model_name: candidate.model.clone(),
-            fallback: interrupted_delivery(&prepared),
-            now_secs,
-        };
-
-        drop(self.pool_handle.runtime.spawn(async move {
-            let delivery = execute_background_turn(task_input).await;
-            drop(tx.send(delivery));
-            shutdown.wake();
-        }));
-
-        self.in_flight.insert(spec.name.clone(), InFlightTurn { spec: spec.clone(), prepared, rx });
-    }
-}
-
-fn reset_matching_agent_state(
-    store: &SwarmStore,
-    agent_names: &[String],
-    expected_state: ArchonState,
-    now_secs: u64,
-) -> Result<()> {
-    for agent_name in agent_names {
-        if store.get_agent(agent_name)?.is_some_and(|row| row.state == expected_state) {
-            store.set_agent_state(agent_name, ArchonState::Sleeping, None, now_secs)?;
+        let timing = SettleTiming { now_secs, default_cooldown_end: config.default_cooldown_end(now_secs) };
+        let outcome = self.router.settle_wake(store, spec, batch, delivery, runtime_state, timing)?;
+        if delivery.outcome == TurnOutcome::RateLimited
+            && let Some(harness) = &delivery.harness
+        {
+            // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here, once
+            // the batch is settled. A failed write then strands no items, and the turn keeps its outcome.
+            let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
+            if let Err(err) = ledger.record_usage_limit(&limit, now_secs) {
+                services.log_failure("record a usage limit", &err);
+            }
         }
+        Ok(outcome)
     }
-    Ok(())
-}
 
-#[derive(Clone, Copy)]
-struct SettleServices<'a> {
-    config: &'a DaemonConfig,
-    store: &'a SwarmStore,
-    divining: &'a DiviningSpecStore,
-    runtime_state: &'a dyn SwarmRuntimeState,
-}
-
-#[derive(Clone, Copy)]
-struct EvalContext<'a> {
-    config: &'a DaemonConfig,
-    agent_cfg: &'a ArchonConfig,
-    spec: &'a ArchonSpec,
-    store: &'a SwarmStore,
-    runtime_state: &'a dyn SwarmRuntimeState,
-    current_hour: u8,
-    now_secs: u64,
-}
-
-struct BackgroundTurnTask {
-    pool: Arc<AsyncMutex<WarmWorkerPool>>,
-    strata_server: StrataServer,
-    strata_entry: Option<StrataModel>,
-    spawn: WorkerSpawnConfig,
-    envelope: String,
-    harness_name: String,
-    model_name: String,
-    fallback: WakeTurnDelivery,
-    now_secs: u64,
-}
-
-async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
-    let BackgroundTurnTask {
-        pool,
-        strata_server,
-        strata_entry,
-        spawn,
-        envelope,
-        harness_name,
-        model_name,
-        fallback,
-        now_secs,
-    } = task;
-    if let Some(entry) = strata_entry {
-        let ready = tokio::task::spawn_blocking(move || strata_server.ensure_ready(&entry)).await;
-        match ready {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => return failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
-            Err(err) => {
-                return failed_turn_delivery(
-                    harness_name,
-                    model_name,
-                    fallback,
-                    format!("strata readiness task failed: {err}"),
-                );
+    /// Returns whether `outcome` says something new about `archon`. The same hold comes back every time the runner looks.
+    fn is_news(&mut self, archon: &str, outcome: &RouteOutcome) -> bool {
+        match outcome {
+            RouteOutcome::Held { reason, retry_at } => {
+                self.held.insert(archon.to_owned(), (*reason, *retry_at)) != Some((*reason, *retry_at))
+            }
+            RouteOutcome::Slept { .. } | RouteOutcome::Dispatched { .. } => {
+                self.held.remove(archon);
+                true
             }
         }
     }
 
-    let checked_out = {
-        let mut guard = pool.lock().await;
-        guard.checkout_worker(&spawn)
-    };
-    let checked_out = match checked_out {
-        Ok(worker) => worker,
-        Err(err) => return failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
-    };
+    /// Returns the value of `outcome`, or logs why `call` failed unless the last failure of the same call was the same.
+    fn logged<T>(&mut self, services: ArchonServices<'_>, call: &str, outcome: Result<T>) -> Option<T> {
+        record_new_failure(services.log, call, &outcome, self.failing.entry(call.to_owned()).or_default());
+        outcome.ok()
+    }
+}
 
-    let completed = checked_out.run_turn(&spawn, &envelope, now_secs).await;
-    let turn_result = {
-        let mut guard = pool.lock().await;
-        guard.checkin_worker(&spawn.agent_name, completed).await
-    };
+/// Returns the wake of `archon` whose turn is not settled yet. An archon has at most one.
+fn running_wake(store: &SwarmStore, archon: &str) -> Result<Option<WakeBatchRecord>> {
+    Ok(store.recent_batches(archon, 1)?.pop().filter(|batch| batch.outcome == BatchOutcome::Running))
+}
 
-    match turn_result {
-        Ok(turn) => WakeTurnDelivery {
-            session_id: turn.session_id,
-            terminal_address: None,
-            harness: Some(harness_name),
-            model: Some(model_name),
-            usage: turn.usage,
-            context_tokens: turn.context_tokens,
-            cost_microusd: turn.cost_microusd,
-            outcome: turn.outcome,
-            error_text: turn.error_text,
-            rate_limit_resets_at: turn.rate_limit_resets_at,
-            handoff_captured: turn.handoff_captured,
+fn archon_names(config: &DaemonConfig) -> BTreeSet<String> {
+    config.archons.iter().map(|archon| archon.name.clone()).collect()
+}
+
+/// Stores the session that `archon` last reported as the one that its next terminal resumes.
+fn store_newest_session(store: &SwarmStore, state: &InMemorySwarmState, archon: &str, now_secs: u64) -> Result<()> {
+    let (Some(session), Some(stored)) = (state.newest_own_session(archon)?, store.get_agent(archon)?) else {
+        return Ok(());
+    };
+    if stored.active_session_id.as_ref() == Some(&session.session_id) {
+        return Ok(());
+    }
+    store.update_session(
+        archon,
+        &SessionBinding {
+            terminal_address: stored.terminal_address,
+            session_id: Some(session.session_id),
+            harness: Some(session.harness.as_str().to_owned()),
+            model: stored.session_model,
+            updated_at: now_secs,
         },
-        Err(err) => failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
+    )
+}
+
+/// Returns what the session of `archon` has cost by now. A daemon that just started has heard no count yet, so it takes the
+/// one at the end of the last wake.
+fn counted_cost(store: &SwarmStore, state: &InMemorySwarmState, archon: &str) -> Result<u64> {
+    if let Some(counted) = state.session_cost(archon)? {
+        return Ok(counted);
+    }
+    let last = store.recent_batches(archon, 2)?.into_iter().find_map(|batch| Some((batch.start?, batch.cost_microusd)));
+    Ok(last.map_or(0, |(start, cost)| start.cost_microusd.saturating_add(cost)))
+}
+
+/// Returns the tokens of the turn of `batch` in `session`, and how many are in its context after the turn. The second is
+/// `None` when the turn asked the model for nothing.
+fn turn_usage(
+    services: ArchonServices<'_>,
+    session: &ReportedSession,
+    batch: &WakeBatchRecord,
+) -> (TurnUsage, Option<u64>) {
+    let requests = requests_since(session.harness, &session.transcript, batch.fired_at).unwrap_or_else(|err| {
+        services.log_failure(&format!("read the transcript of archon `{}`", batch.agent_name), &Error::Io(err));
+        Vec::new()
+    });
+    let usage = requests.iter().fold(TurnUsage::default(), |sum, request| TurnUsage {
+        input_tokens: sum.input_tokens + request.input_tokens + request.cache_write_tokens,
+        cache_read_tokens: sum.cache_read_tokens + request.cache_read_tokens,
+        output_tokens: sum.output_tokens + request.output_tokens,
+    });
+    let context =
+        requests.first().map(|it| it.input_tokens + it.cache_write_tokens + it.cache_read_tokens + it.output_tokens);
+    (usage, context)
+}
+
+/// Returns `why` with the last line that `terminal` shows, which often holds the harness's own reason.
+fn with_last_line(why: &str, herdr: &HerdrAdapter, terminal: Option<&ArchonTerminal>) -> String {
+    match terminal.and_then(|terminal| herdr.last_line(&terminal.address)) {
+        Some(line) => format!("{why}. Its screen ends with: {line}"),
+        None => why.to_owned(),
     }
 }
 
-fn failed_turn_delivery(
-    harness_name: String,
-    model_name: String,
-    fallback: WakeTurnDelivery,
-    error_text: String,
-) -> WakeTurnDelivery {
-    WakeTurnDelivery {
-        harness: Some(harness_name),
-        model: Some(model_name),
-        outcome: TurnOutcome::Error,
-        error_text: Some(error_text),
-        ..fallback
+/// What supervising archons reads and writes.
+#[derive(Clone, Copy)]
+pub(crate) struct ArchonServices<'a> {
+    pub(crate) config: &'a DaemonConfig,
+    pub(crate) store: &'a SwarmStore,
+    pub(crate) divining: &'a DiviningSpecStore,
+    pub(crate) ledger: &'a SqliteLedger,
+    pub(crate) runtime_state: &'a InMemorySwarmState,
+    pub(crate) log: &'a dyn DaemonLog,
+}
+
+impl ArchonServices<'_> {
+    fn log_failure(&self, call: &str, error: &Error) {
+        // A log that cannot record has nowhere left to report to.
+        drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
     }
 }
 
-fn interrupted_delivery(prepared: &PreparedWake) -> WakeTurnDelivery {
-    error_delivery(prepared, "background worker task exited before reporting a result".to_owned())
-}
-
-fn error_delivery(prepared: &PreparedWake, error_text: String) -> WakeTurnDelivery {
-    WakeTurnDelivery {
-        session_id: prepared.agent.active_session_id.clone(),
-        terminal_address: prepared.agent.terminal_address.clone(),
-        harness: prepared.agent.session_harness.clone(),
-        model: prepared.agent.session_model.clone(),
-        usage: TurnUsage::default(),
-        context_tokens: prepared.agent.last_context_tokens,
-        cost_microusd: 0,
-        outcome: TurnOutcome::Error,
-        error_text: Some(error_text),
-        rate_limit_resets_at: None,
-        handoff_captured: None,
-    }
-}
+/// How long an archon that no candidate can wake waits before it asks again.
+const BLOCKED_RETRY_SECS: u64 = 300;
 
 enum CandidateSelection {
     Ready(ArchonModelCandidate),
@@ -641,7 +785,8 @@ enum CandidateSelection {
 }
 
 /// Selects the first non-cooling launch candidate for `agent_name` at `current_hour`, ensuring
-/// availability checks and actual launches always pick the exact same fallback candidate.
+/// availability checks and actual launches always pick the exact same fallback candidate. No candidate is available
+/// while agents are at their shared memory limit.
 fn select_persistent_candidate(
     config: &DaemonConfig,
     agent_name: &str,
@@ -649,115 +794,39 @@ fn select_persistent_candidate(
     runtime_state: &dyn SwarmRuntimeState,
     now_secs: u64,
 ) -> Result<CandidateSelection> {
+    if let Some(since) = runtime_state.memory_limit_since()? {
+        let retry_at = next_check(since, now_secs);
+        return Ok(CandidateSelection::Blocked((SlotAvailability::AtMemoryLimit { retry_at }, CooldownState::Ready)));
+    }
+    let retry_at = next_check(0, now_secs);
     let candidates = config.archon_candidates(agent_name, current_hour);
     if candidates.is_empty() {
-        return Ok(CandidateSelection::Blocked((
-            SlotAvailability::Full { retry_at: now_secs.saturating_add(300) },
-            CooldownState::Ready,
-        )));
+        return Ok(CandidateSelection::Blocked((SlotAvailability::Full { retry_at }, CooldownState::Ready)));
     }
+    let cooldowns = runtime_state.cooldowns(now_secs)?;
     let mut first_cooling = None;
     for candidate in candidates {
-        if runtime_state.is_harness_in_cooldown(&candidate.harness, now_secs)? {
-            first_cooling.get_or_insert(CooldownState::HarnessCooling { until: config.default_cooldown_end(now_secs) });
-            continue;
-        }
-        if runtime_state.is_model_in_cooldown(&candidate.harness, &candidate.model, now_secs)? {
-            first_cooling.get_or_insert(CooldownState::ModelCooling { until: config.default_cooldown_end(now_secs) });
-            continue;
-        }
-        return Ok(CandidateSelection::Ready(candidate));
+        // A cooldown of the whole harness comes first in the list.
+        let cooling = cooldowns.iter().find(|cooldown| {
+            cooldown.harness == candidate.harness
+                && cooldown.model.as_ref().is_none_or(|model| *model == candidate.model)
+        });
+        let Some(&Cooldown { until, ref model, .. }) = cooling else {
+            return Ok(CandidateSelection::Ready(candidate));
+        };
+        first_cooling.get_or_insert(match model {
+            None => CooldownState::HarnessCooling { until },
+            Some(_) => CooldownState::ModelCooling { until },
+        });
     }
     Ok(CandidateSelection::Blocked((SlotAvailability::Open, first_cooling.unwrap_or(CooldownState::Ready))))
 }
 
-fn build_worker_spawn_config(
-    config: &DaemonConfig,
-    agent_cfg: &ArchonConfig,
-    spec: &ArchonSpec,
-    candidate: &ArchonModelCandidate,
-    active_session_id: Option<&str>,
-    sandbox_host: &SandboxHost,
-    machine_env: &Machine,
-) -> Result<WorkerSpawnConfig> {
-    let harness = HarnessKind::named(&candidate.harness)
-        .ok_or_else(|| Error::Config(format!("unsupported harness `{}`", candidate.harness)))?;
-    let cwd = persistent_cwd(sandbox_host, &spec.name, spec.sandbox)?;
-    let system_prompt = agent_cfg
-        .prompt_file
-        .as_ref()
-        .map(|path| fs::read_to_string(expand_tilde_path(path, &sandbox_host.home)))
-        .transpose()?;
-    let read_only_paths: Vec<PathBuf> =
-        agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
-    let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
-    let confinement = match (spec.sandbox, spec.network) {
-        (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
-        (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,
-        (_, NetworkPolicy::None) => StdioConfinement::Offline,
-        (_, NetworkPolicy::Host) => StdioConfinement::Standard,
-    };
-    let session_dir = (spec.sandbox == SandboxProfile::Workspace)
-        .then(|| sandbox_host.state_dir.join("archons").join(&spec.name).join("sessions"));
-    if let Some(dir) = &session_dir {
-        fs::create_dir_all(dir)?;
-    }
-    let stdio_spec = StdioLaunchSpec {
-        harness,
-        model: candidate.model.clone(),
-        effort: candidate.effort.clone(),
-        mode: candidate.mode.clone(),
-        cwd: cwd.clone(),
-        system_prompt,
-        environment: env_spec,
-        resume_session_id: active_session_id.map(str::to_owned),
-        session_dir,
-        max_budget_usd: spec.budget.max_budget_usd,
-        max_turn_secs: Some(spec.budget.max_turn_secs),
-        confinement,
-    };
-    let identity = AgentIdentityConfig::operator(Vec::<String>::new());
-    let harness_argv = build_stdio_command(&stdio_spec, &identity, machine_env)?;
-    let board_socket = agent_socket_path(&spec.name)?;
-    // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
-    // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
-    let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let room = ArchonRoom {
-        agent_name: &spec.name,
-        profile: spec.sandbox,
-        network: spec.network,
-        cwd: &cwd,
-        overlay_source: None,
-        read_only_paths: &read_only_paths,
-        board_socket: Some(&board_socket),
-        swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::new(),
-        limits: ResourceLimits {
-            memory_max: agent_cfg.memory_max.clone(),
-            tasks_max: agent_cfg.tasks_max,
-            cpu_quota: agent_cfg.cpu_quota.clone(),
-        },
-    };
-    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
-    argv.extend(harness_argv);
-
-    let mut env = BTreeMap::new();
-    if spec.sandbox == SandboxProfile::Unsandboxed {
-        env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
-        env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-    }
-    Ok(WorkerSpawnConfig {
-        agent_name: spec.name.clone(),
-        harness,
-        model: candidate.model.clone(),
-        argv,
-        cwd,
-        env,
-        idle_ttl_secs: spec.idle_ttl_secs,
-        max_turn_secs: spec.budget.max_turn_secs,
-        handoff_max_tokens: spec.handoff_max_tokens,
-    })
+/// Returns when a blocked archon asks again, in steps of [`BLOCKED_RETRY_SECS`] from `since`. Every check in one step
+/// names the same time, because the router counts a refused wake again whenever the time changes.
+const fn next_check(since: u64, now_secs: u64) -> u64 {
+    let elapsed = now_secs.saturating_sub(since);
+    now_secs.saturating_add(BLOCKED_RETRY_SECS - elapsed % BLOCKED_RETRY_SECS)
 }
 
 /// Closes in-flight `divining` mailbox items as `Answered` when the agent posted a reply on the
@@ -795,17 +864,20 @@ pub(crate) fn reconcile_board_replies(
     Ok(closed)
 }
 
-/// Converts unread `divining` replies and verdicts on threads authored by configured persistent agents
-/// into deduplicated `archon_mailbox` items.
+/// Converts unread `divining` replies and verdicts on threads authored by configured persistent agents, and the
+/// operator's replies that name one with `@`, into deduplicated `archon_mailbox` items.
 pub(crate) fn ingest_board_events(
     store: &SwarmStore,
     divining: &DiviningSpecStore,
     config: &DaemonConfig,
 ) -> Result<usize> {
     let mut queued = 0_usize;
+    let replies = divining.with_store(DiviningStore::operator_replies_naming_agents)?;
+    let naming: Vec<_> = replies.into_iter().map(|event| (names_in(&event), event)).collect();
     for agent in &config.archons {
-        let events = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
-        for event in events {
+        let answers = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
+        let mentions = naming.iter().filter(|(names, _)| names.contains(&agent.name)).map(|(_, event)| event.clone());
+        for event in answers.into_iter().chain(mentions) {
             let Some(item) = mailbox_item_from_board_event(&agent.name, &event) else {
                 continue;
             };
@@ -817,9 +889,41 @@ pub(crate) fn ingest_board_events(
     Ok(queued)
 }
 
+fn names_in(event: &ThreadEvent) -> BTreeSet<String> {
+    match &event.body {
+        ThreadEventBody::ReplyPosted(reply) => mentions(&reply.body),
+        ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => BTreeSet::new(),
+    }
+}
+
+/// Returns the mailbox item that brings `letter`, a reply of the operator, to `archon`. The item has the dedupe key of
+/// [`mailbox_item_from_board_event`], so an archon that the reply also reaches another way gets it once.
+pub(crate) fn item_of_letter(archon: &str, letter: &Letter, now_secs: u64) -> NewMailboxItem {
+    let thread = &letter.subject;
+    NewMailboxItem {
+        agent_name: archon.to_owned(),
+        source: "divining".to_owned(),
+        dedupe_key: letter.id.replace(' ', "-"),
+        priority: MailboxPriority::Waking,
+        peer_id: None,
+        peer_role: Some(PeerRole::Operator),
+        thread_id: Some(thread.clone()),
+        reply_channel: Some(reply_command(thread)),
+        title: format!("Reply on thread {thread}"),
+        body: letter.text.clone(),
+        payload_json: "{}".to_owned(),
+        arrived_at: now_secs,
+        next_eligible_at: now_secs,
+    }
+}
+
+fn reply_command(thread: &str) -> String {
+    format!("egregore divine reply {thread} \"<text>\"")
+}
+
 fn mailbox_item_from_board_event(agent_name: &str, event: &ThreadEvent) -> Option<NewMailboxItem> {
     let thread_id = event.thread_id.to_string();
-    let reply_channel = Some(format!("egregore divine reply {thread_id} \"<text>\""));
+    let reply_channel = Some(reply_command(&thread_id));
     let (peer_id, peer_role, title, body) = match &event.body {
         ThreadEventBody::ThreadPosted(_) => return None,
         ThreadEventBody::ReplyPosted(reply) => (
@@ -969,638 +1073,5 @@ fn classify_factory_change(change: &Change) -> Option<FactoryWatchEventConfig> {
     None
 }
 
-/// Expands a leading `~/` against `home`, leaving absolute and other paths unchanged.
-pub(crate) fn expand_tilde_path(path: &std::path::Path, home: &std::path::Path) -> PathBuf {
-    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix("~/")) { home.join(rest) } else { path.to_path_buf() }
-}
-
-/// Returns the working directory for persistent agent `name` under `host.state_dir`, creating it if absent.
-pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxProfile) -> Result<PathBuf> {
-    let dir = match sandbox {
-        SandboxProfile::Workspace => host.state_dir.join("archons").join(name).join("workspace"),
-        SandboxProfile::ReadOnly | SandboxProfile::Unsandboxed | SandboxProfile::Worktree => {
-            host.state_dir.join("archons").join(name)
-        }
-    };
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 #[cfg(test)]
-mod tests {
-    use egregore_contracts::SwarmRuntimeState as _;
-    use egregore_contracts::ids::BoardId;
-    use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
-    use egregore_factory_ledger::SqliteLedger;
-    use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_factory_rules::ports::{
-        ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
-    };
-    use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
-    use egregore_swarm_store::{NewWakeBatch, SwarmStore};
-
-    use super::{
-        CandidateSelection, ingest_board_events, ingest_factory_events, reconcile_board_replies,
-        select_persistent_candidate,
-    };
-    use crate::divining_adapter::DiviningSpecStore;
-
-    #[test]
-    fn ingest_board_events_enqueues_new_replies_and_reconciles_when_agent_replies() {
-        // Setup
-        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
-        let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
-        drop(swarm_store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("ensure"));
-        let divining = DiviningSpecStore::in_memory();
-
-        // Execute: nothing on board yet -> 0 queued
-        let empty = ingest_board_events(&swarm_store, &divining, &cfg).expect("empty");
-        let thread = divining
-            .with_store(|board| {
-                board.post_thread(&NewThread {
-                    id: None,
-                    board_id: BoardId::parse("general").expect("board"),
-                    author_id: "herald".to_owned(),
-                    author_role: AuthorRole::Archon,
-                    title: "Status".to_owned(),
-                    body: "Opening thread".to_owned(),
-                    urgency: Urgency::Normal,
-                    tags: Vec::new(),
-                    parent_ref: None,
-                    attachments: Vec::new(),
-                    created_at: 100,
-                })
-            })
-            .expect("post");
-        drop(
-            divining
-                .with_store(|board| {
-                    board.add_reply(&NewReply::by_operator(thread.summary.id.clone(), "Looks good".to_owned(), 200))
-                })
-                .expect("reply"),
-        );
-        let first = ingest_board_events(&swarm_store, &divining, &cfg).expect("first");
-        let second = ingest_board_events(&swarm_store, &divining, &cfg).expect("second");
-        let item = swarm_store.list_pending_items("herald").expect("pending").pop().expect("item");
-        let batch = swarm_store
-            .start_batch(&NewWakeBatch {
-                agent_name: "herald".to_owned(),
-                trigger_kind: TriggerKind::Mailbox,
-                fired_at: 250,
-                attempt: 1,
-            })
-            .expect("batch");
-        let _claimed: usize =
-            swarm_store.claim_items_for_batch(std::slice::from_ref(&item.id), &batch.batch_id).expect("claim");
-        let before_reply =
-            reconcile_board_replies(&swarm_store, &divining, "herald", &batch.batch_id, 250, 260).expect("before");
-        drop(
-            divining
-                .with_store(|board| {
-                    board.add_reply(&NewReply {
-                        id: None,
-                        thread_id: thread.summary.id.clone(),
-                        parent_message_id: None,
-                        author_id: "herald".to_owned(),
-                        author_role: AuthorRole::Archon,
-                        body: "Acknowledged.".to_owned(),
-                        created_at: 265,
-                    })
-                })
-                .expect("agent reply"),
-        );
-        let after_reply =
-            reconcile_board_replies(&swarm_store, &divining, "herald", &batch.batch_id, 250, 270).expect("after");
-        let closed_item = swarm_store.get_mailbox_item(&item.id).expect("get").expect("item");
-
-        // Assert
-        assert_eq!(empty, 0);
-        assert_eq!(first, 1);
-        assert_eq!(second, 0);
-        assert_eq!(before_reply, 0);
-        assert_eq!(after_reply, 1);
-        assert_eq!(closed_item.status, MailboxStatus::Answered);
-    }
-
-    #[test]
-    fn select_persistent_candidate_falls_back_past_cooling_harness_to_ready_slot() {
-        // Setup
-        let cfg = DaemonConfig::parse(
-            r#"
-[harnesses.claude]
-daytime_slots = 1
-nighttime_slots = 1
-
-[harnesses.antigravity]
-daytime_slots = 1
-nighttime_slots = 1
-default_effort = "high"
-
-[archons.herald]
-
-[[role_slots]]
-role = "herald"
-harness = "claude"
-model = "opus"
-daytime_slots = 1
-nighttime_slots = 1
-
-[[role_slots]]
-role = "herald"
-harness = "antigravity"
-model = "gemini"
-effort = "medium"
-daytime_slots = 1
-nighttime_slots = 1
-"#,
-        )
-        .expect("cfg");
-        let state = InMemorySwarmState::new();
-        state.set_harness_cooldown("claude", 500).expect("cooldown");
-
-        // Execute
-        let selected = select_persistent_candidate(&cfg, "herald", 12, &state, 100).expect("select");
-
-        // Assert
-        match selected {
-            CandidateSelection::Ready(cand) => {
-                assert_eq!(cand.harness, "antigravity");
-                assert_eq!(cand.model, "gemini");
-                assert_eq!(cand.effort, "medium");
-            }
-            CandidateSelection::Blocked(_) => panic!("expected fallback candidate to be selected"),
-        }
-    }
-
-    #[test]
-    fn ingest_factory_events_anchors_at_tail_and_filters_by_repo_and_event_kind() {
-        // Setup
-        let cfg = DaemonConfig::parse(
-            r#"
-[archons.watcher]
-[archons.watcher.watch.factory]
-repos = ["owner/app"]
-events = ["pr_merged", "pr_closed"]
-priority = "waking"
-"#,
-        )
-        .expect("cfg");
-        let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
-        drop(swarm_store.ensure_agent("watcher", AgentLifecycle::OnDemand, 100).expect("ensure"));
-        let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        let app = RepoId::parse("owner/app").expect("app");
-        let other = RepoId::parse("owner/other").expect("other");
-
-        // Record historical PR open+merge before the watcher ever runs.
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[PullRequestObservation {
-                        number: 1,
-                        issue: Some(10),
-                        head_sha: "aaa".to_owned(),
-                        ci: "passed".to_owned(),
-                        ci_run: None,
-                        review: None,
-                    }],
-                    &[],
-                    100,
-                )
-                .expect("historical open"),
-        );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[],
-                    &[ClosedObservation { number: 1, ending: PullRequestEnding::Merged }],
-                    110,
-                )
-                .expect("historical merge"),
-        );
-
-        // Execute: first call anchors at tail and replays nothing.
-        let initial = ingest_factory_events(&swarm_store, &ledger, &cfg, 120).expect("initial");
-
-        // Now open PR 2 in owner/app (unsubscribed event) and PR 3 in owner/other (unsubscribed repo), then merge both.
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[PullRequestObservation {
-                        number: 2,
-                        issue: Some(20),
-                        head_sha: "bbb".to_owned(),
-                        ci: "passed".to_owned(),
-                        ci_run: None,
-                        review: None,
-                    }],
-                    &[],
-                    200,
-                )
-                .expect("open 2"),
-        );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &other,
-                    &[PullRequestObservation {
-                        number: 3,
-                        issue: Some(30),
-                        head_sha: "ccc".to_owned(),
-                        ci: "passed".to_owned(),
-                        ci_run: None,
-                        review: None,
-                    }],
-                    &[],
-                    205,
-                )
-                .expect("open 3"),
-        );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[],
-                    &[ClosedObservation { number: 2, ending: PullRequestEnding::Merged }],
-                    210,
-                )
-                .expect("merge 2"),
-        );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &other,
-                    &[],
-                    &[ClosedObservation { number: 3, ending: PullRequestEnding::Merged }],
-                    215,
-                )
-                .expect("merge 3"),
-        );
-
-        let after_merge = ingest_factory_events(&swarm_store, &ledger, &cfg, 220).expect("after merge");
-        let after_noop = ingest_factory_events(&swarm_store, &ledger, &cfg, 230).expect("after noop");
-        let pending = swarm_store.list_pending_items("watcher").expect("pending");
-
-        // Assert
-        assert_eq!(initial, 0, "first ingest anchors at tail without replaying history");
-        assert_eq!(after_merge, 1, "only owner/app pr_merged matches subscription");
-        assert_eq!(after_noop, 0);
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].source, "factory");
-        assert_eq!(pending[0].priority, MailboxPriority::Waking);
-        assert!(pending[0].title.contains("pr_merged: owner/app PR 2"), "{}", pending[0].title);
-        assert!(pending[0].body.contains("new: merged"), "{}", pending[0].body);
-    }
-
-    #[test]
-    fn classify_factory_change_and_build_worker_spawn_config_follow_sandbox_and_event_rules() {
-        // Setup
-        use egregore_factory_rules::persistent::FactoryWatchEventConfig;
-        use egregore_factory_rules::ports::{Change, ChangeEntry};
-        use egregore_factory_rules::roles::ArchonModelCandidate;
-        use egregore_harness_env::environment::Machine;
-        use egregore_swarm_runtime::sandbox::SandboxHost;
-
-        let dir = std::env::temp_dir().join(format!("egregore-runner-spawn-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let make_change = |subject: &str, field: &str, old: Option<&str>, new: Option<&str>| Change {
-            id: 1,
-            at: 100,
-            entry: ChangeEntry {
-                repo: Some(RepoId::parse("owner/app").expect("repo")),
-                subject: subject.to_owned(),
-                field: field.to_owned(),
-                old: old.map(str::to_owned),
-                new: new.map(str::to_owned),
-                reason: None,
-            },
-        };
-        let cfg = DaemonConfig::parse(
-            r#"
-[harnesses.pi]
-daytime_slots = 1
-nighttime_slots = 1
-[archons.ws]
-sandbox = "workspace"
-[archons.ro]
-sandbox = "read_only"
-"#,
-        )
-        .expect("cfg");
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
-            systemd_run: None,
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
-        let candidate = ArchonModelCandidate {
-            harness: "pi".to_owned(),
-            model: "local-qwen".to_owned(),
-            effort: String::new(),
-            mode: None,
-        };
-        let machine = Machine::new(&dir.join("home"), &dir.join("state"));
-
-        // Execute
-        let merged = super::classify_factory_change(&make_change("PR 7", "state", Some("open"), Some("merged")));
-        let closed = super::classify_factory_change(&make_change("PR 7", "state", Some("open"), Some("closed")));
-        let opened = super::classify_factory_change(&make_change("PR 7", "state", None, Some("open")));
-        let run_ended = super::classify_factory_change(&make_change("run 3", "outcome", None, Some("passed")));
-        let ignored_field = super::classify_factory_change(&make_change("PR 7", "title", None, Some("x")));
-        let ignored_subject = super::classify_factory_change(&make_change("Issue 7", "state", None, Some("open")));
-
-        let ws_cfg = cfg.archons.iter().find(|a| a.name == "ws").expect("ws");
-        let ro_cfg = cfg.archons.iter().find(|a| a.name == "ro").expect("ro");
-        let ws_spec = egregore_swarm_daemon::spec_from_config(ws_cfg);
-        let ro_spec = egregore_swarm_daemon::spec_from_config(ro_cfg);
-        let ws_spawn =
-            super::build_worker_spawn_config(&cfg, ws_cfg, &ws_spec, &candidate, None, &host, &machine).expect("ws");
-        let ro_spawn =
-            super::build_worker_spawn_config(&cfg, ro_cfg, &ro_spec, &candidate, None, &host, &machine).expect("ro");
-
-        // Assert
-        assert_eq!(merged, Some(FactoryWatchEventConfig::PrMerged));
-        assert_eq!(closed, Some(FactoryWatchEventConfig::PrClosed));
-        assert_eq!(opened, Some(FactoryWatchEventConfig::PrOpened));
-        assert_eq!(run_ended, Some(FactoryWatchEventConfig::RunEnded));
-        assert_eq!(ignored_field, None);
-        assert_eq!(ignored_subject, None);
-        assert!(
-            ws_spawn.argv.iter().any(|arg| arg == "--session-dir"),
-            "workspace archon configures a persistent session directory"
-        );
-        assert!(
-            !ro_spawn.argv.iter().any(|arg| arg == "--session-dir"),
-            "read_only archon does not configure a persistent session directory"
-        );
-        drop(std::fs::remove_dir_all(&dir));
-    }
-
-    #[test]
-    fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
-        // Setup
-        use std::collections::BTreeMap;
-        use std::sync::{Arc, mpsc};
-        use std::time::Duration;
-
-        use egregore_factory_rules::strata::StrataModel;
-        use egregore_harness_core::HarnessKind;
-        use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
-        use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
-        use egregore_swarm_daemon::{PrepareOutcome, RouteOutcome, WakeRouter, WakeTurnDelivery, sync_archon_registry};
-        use egregore_swarm_runtime::sandbox::SandboxHost;
-        use egregore_swarm_runtime::shutdown::ShutdownSignal;
-        use egregore_swarm_runtime::strata::StrataServer;
-        use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
-        use egregore_test_support::write_executable;
-        use jiff::tz::TimeZone;
-
-        let dir = std::env::temp_dir().join(format!("egregore-runner-exec-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let script = dir.join("fake-claude.sh");
-        write_executable(
-            &script,
-            r#"#!/bin/sh
-while IFS= read -r _line; do
-  printf '{"type":"system","subtype":"init","session_id":"sess-bg"}\n'
-  printf '{"type":"result","subtype":"success","session_id":"sess-bg","result":"ok","usage":{"input_tokens":50,"output_tokens":5}}\n'
-done
-"#,
-        )
-        .expect("write script");
-
-        let strata_server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
-        let pool = Arc::new(tokio::sync::Mutex::new(WarmWorkerPool::new()));
-        let spawn_ok = WorkerSpawnConfig {
-            agent_name: "herald".to_owned(),
-            harness: HarnessKind::Claude,
-            model: "sonnet".to_owned(),
-            argv: vec![script.display().to_string()],
-            cwd: dir.clone(),
-            env: BTreeMap::new(),
-            idle_ttl_secs: 600,
-            max_turn_secs: 30,
-            handoff_max_tokens: 300_000,
-        };
-        let fallback = WakeTurnDelivery {
-            session_id: None,
-            terminal_address: None,
-            harness: Some("fallback-h".to_owned()),
-            model: Some("fallback-m".to_owned()),
-            usage: TurnUsage::default(),
-            context_tokens: 0,
-            cost_microusd: 0,
-            outcome: TurnOutcome::Success,
-            error_text: None,
-            rate_limit_resets_at: None,
-            handoff_captured: None,
-        };
-
-        // Execute: cover all four paths of execute_background_turn on a single tokio runtime.
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-        let (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery) = rt.block_on(async {
-            let ok_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                pool: Arc::clone(&pool),
-                strata_server: strata_server.clone(),
-                strata_entry: None,
-                spawn: spawn_ok.clone(),
-                envelope: "hello".to_owned(),
-                harness_name: "claude".to_owned(),
-                model_name: "sonnet".to_owned(),
-                fallback: fallback.clone(),
-                now_secs: 100,
-            })
-            .await;
-
-            let spawn_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                pool: Arc::clone(&pool),
-                strata_server: strata_server.clone(),
-                strata_entry: None,
-                spawn: WorkerSpawnConfig {
-                    agent_name: "broken".to_owned(),
-                    argv: vec!["/nonexistent/egregore-missing-worker".to_owned()],
-                    ..spawn_ok.clone()
-                },
-                envelope: "hello".to_owned(),
-                harness_name: "claude".to_owned(),
-                model_name: "sonnet".to_owned(),
-                fallback: fallback.clone(),
-                now_secs: 110,
-            })
-            .await;
-
-            let bad_strata = StrataModel {
-                model: "local-fail".to_owned(),
-                serve: vec!["/nonexistent/egregore-missing-strata".to_owned()],
-                base_url: "http://127.0.0.1:1".to_owned(),
-                ready_timeout_secs: 1,
-                min_free_ram_gib: 0,
-                stop: None,
-                idle_stop_minutes: 0,
-            };
-            let strata_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                pool: Arc::clone(&pool),
-                strata_server: strata_server.clone(),
-                strata_entry: Some(bad_strata),
-                spawn: spawn_ok.clone(),
-                envelope: "hello".to_owned(),
-                harness_name: "pi".to_owned(),
-                model_name: "local-fail".to_owned(),
-                fallback: fallback.clone(),
-                now_secs: 120,
-            })
-            .await;
-
-            drop(pool.lock().await.prepare_attach("herald", Some(1)).await.expect("attach"));
-            let attached_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                pool: Arc::clone(&pool),
-                strata_server: strata_server.clone(),
-                strata_entry: None,
-                spawn: spawn_ok.clone(),
-                envelope: "hello".to_owned(),
-                harness_name: "claude".to_owned(),
-                model_name: "sonnet".to_owned(),
-                fallback: fallback.clone(),
-                now_secs: 130,
-            })
-            .await;
-            pool.lock().await.shutdown_all().await;
-            (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery)
-        });
-
-        // Execute: drain_in_flight settles an active turn and shutdown stops the pool runtime cleanly.
-        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
-        let swarm_store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_archon_registry(&swarm_store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
-        let mut router = WakeRouter::new("UTC");
-        let manual = ManualWakeRequest { reason: "manual".to_owned() };
-        let PrepareOutcome::Ready(prepared) = router
-            .prepare_agent(
-                &swarm_store,
-                &specs[0],
-                (SlotAvailability::Open, CooldownState::Ready),
-                Some("claude"),
-                Some(&manual),
-                1_100,
-            )
-            .expect("prepare")
-        else {
-            panic!("expected prepared wake");
-        };
-        let pool_handle = super::PersistentPoolHandle::new().expect("pool handle");
-        pool_handle.runtime.block_on(async {
-            let mut guard = pool_handle.pool.lock().await;
-            let _turn = guard.run_turn(&spawn_ok, "warm", 1_100).await.expect("warm turn");
-        });
-        let active_before_shutdown = pool_handle.active_worker_terminals().len();
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: None,
-            systemd_run: None,
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
-        let mut runner = super::PersistentRunner::new(
-            pool_handle.clone(),
-            host,
-            super::ManualWakeQueue::default(),
-            strata_server,
-            ShutdownSignal::detached(),
-        )
-        .expect("runner");
-        let (tx, rx) = mpsc::channel();
-        tx.send(ok_delivery.clone()).expect("send");
-        runner
-            .in_flight
-            .insert("herald".to_owned(), super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx });
-        let divining = DiviningSpecStore::in_memory();
-        let runtime_state = InMemorySwarmState::new();
-        let drained = runner.drain_in_flight(&cfg, &swarm_store, &divining, &runtime_state, || 1_200).expect("drain");
-        runner.shutdown();
-        let active_after_shutdown = pool_handle.pool.blocking_lock().active_models().len();
-
-        // Execute: hibernate_idle_workers transitions expired WarmIdle archons to Sleeping without touching Attached.
-        let hib_store = SwarmStore::open_in_memory().expect("hib store");
-        drop(hib_store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("herald"));
-        drop(hib_store.ensure_agent("attached", AgentLifecycle::OnDemand, 100).expect("attached"));
-        hib_store.set_agent_state("herald", egregore_swarm_core::ArchonState::WarmIdle, Some(100), 100).expect("warm");
-        hib_store
-            .set_agent_state("attached", egregore_swarm_core::ArchonState::Attached, Some(100), 100)
-            .expect("attached");
-        let hib_pool = super::PersistentPoolHandle::new().expect("hib pool");
-        hib_pool.runtime.block_on(async {
-            let mut guard = hib_pool.pool.lock().await;
-            let _turn = guard.run_turn(&spawn_ok, "warm", 100).await.expect("hib warm turn");
-        });
-        let hib_host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: None,
-            systemd_run: None,
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
-        let hib_strata = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
-        let mut hib_runner = super::PersistentRunner::new(
-            hib_pool,
-            hib_host,
-            super::ManualWakeQueue::default(),
-            hib_strata,
-            ShutdownSignal::detached(),
-        )
-        .expect("hib runner");
-        hib_runner.hibernate_idle_workers(&hib_store, 1_000).expect("hibernate");
-        super::reset_matching_agent_state(
-            &hib_store,
-            &["attached".to_owned()],
-            egregore_swarm_core::ArchonState::WarmIdle,
-            1_000,
-        )
-        .expect("skip mismatched state");
-        let herald_after_hib = hib_store.get_agent("herald").expect("herald").expect("present");
-        let attached_after_hib = hib_store.get_agent("attached").expect("attached").expect("present");
-        hib_runner.shutdown();
-
-        // Assert
-        assert_eq!(ok_delivery.outcome, TurnOutcome::Success);
-        assert_eq!(ok_delivery.harness.as_deref(), Some("claude"));
-        assert_eq!(ok_delivery.model.as_deref(), Some("sonnet"));
-        assert_eq!(spawn_err_delivery.outcome, TurnOutcome::Error);
-        assert!(spawn_err_delivery.error_text.is_some());
-        assert_eq!(strata_err_delivery.outcome, TurnOutcome::Error);
-        assert_eq!(strata_err_delivery.model.as_deref(), Some("local-fail"));
-        assert!(strata_err_delivery.error_text.is_some());
-        assert_eq!(attached_err_delivery.outcome, TurnOutcome::Error);
-        assert_eq!(attached_err_delivery.harness.as_deref(), Some("claude"));
-        assert!(attached_err_delivery.error_text.is_some());
-        assert_eq!(drained.len(), 1);
-        assert!(matches!(drained[0].1, RouteOutcome::Dispatched { .. }));
-        assert_eq!(active_before_shutdown, 1);
-        assert_eq!(active_after_shutdown, 0, "runner.shutdown() must terminate all warm workers");
-        assert_eq!(herald_after_hib.state, egregore_swarm_core::ArchonState::Sleeping);
-        assert_eq!(attached_after_hib.state, egregore_swarm_core::ArchonState::Attached);
-        drop(std::fs::remove_dir_all(&dir));
-    }
-}
+mod tests;

@@ -6,10 +6,11 @@ mod app_bundle;
 mod badge;
 mod bench;
 mod commands;
-mod config_panel;
+mod config_keys;
 mod configs;
 mod control;
 mod core_bin;
+mod daemon;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod files;
@@ -23,12 +24,12 @@ mod links;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
+mod messages;
 mod mirror;
 mod mirror_sync;
 mod mod_files;
 mod model;
 mod mods;
-mod panels;
 mod persist;
 mod place;
 mod process_cwd;
@@ -159,7 +160,9 @@ fn main() {
             && let Some(path) = link_check_path(&args[2..])
         {
             let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-            match mods::check_link_mod(dir) {
+            // The parent of a bare file name is empty, and an empty path names no folder.
+            let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+            match mods::check_folder(dir) {
                 Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
                     println!("check passed: {}", dir.display());
                     return;
@@ -171,7 +174,7 @@ fn main() {
                 }
             }
         }
-        herdr_shell::host::main_with_components(herdr_shell::FrozenComponentRegistry::default());
+        herdr_shell::host::main_with_components(config_keys::components());
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "shot")) {
@@ -240,8 +243,7 @@ fn main() {
         .run(move |cx| {
             // macOS keeps an app running without windows by default.
             cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
-            let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
-            if let Err(e) = cx.text_system().add_fonts(fonts) {
+            if let Err(e) = cx.text_system().add_fonts(settings::bundled_fonts()) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
             }
             settings::note_fonts(cx.text_system().all_font_names());

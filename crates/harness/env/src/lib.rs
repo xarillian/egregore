@@ -8,11 +8,12 @@ pub mod guardrails;
 pub mod identity;
 pub mod output_filter;
 pub mod secret_guard;
+pub mod shared_units;
 pub mod tool_wrappers;
 pub mod usage_limit;
 
 pub(crate) use egregore_contracts::xdg_path;
-pub(crate) use egregore_harness_core::{COMPACT_AT_TOKENS, shell_quote};
+pub(crate) use egregore_harness_core::shell_quote;
 
 #[cfg(test)]
 pub(crate) fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str> {

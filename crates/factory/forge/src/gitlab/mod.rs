@@ -1,7 +1,7 @@
 //! GitLab REST adapter implementing [`egregore_factory_rules::ports::CodeForge`] and [`egregore_factory_rules::ports::IssueTracker`].
 
 mod forge;
-mod pickup;
+mod queue;
 mod relations;
 mod tracker;
 mod types;
@@ -12,6 +12,7 @@ mod tests;
 use types::*;
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,10 +22,11 @@ use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::labels::LabelNames;
-use egregore_factory_rules::pickup::PickupFilter;
+use egregore_factory_rules::queue::QueueFilter;
 
 use egregore_factory_rules::ports::{
-    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusVerdict,
+    CiFailure, CodeForge as _, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome,
+    StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -40,9 +42,12 @@ pub struct GitLabAdapter {
     api_base_url: String,
     token: String,
     agent: ureq::Agent,
-    pickup: PickupFilter,
+    queue: QueueFilter,
     maintainer: String,
     labels: LabelNames,
+    /// The label of issues that are not ready.
+    backlog: String,
+    own_username: OnceLock<String>,
 }
 
 impl fmt::Debug for GitLabAdapter {
@@ -51,7 +56,7 @@ impl fmt::Debug for GitLabAdapter {
             .field("repo", &self.repo)
             .field("api_base_url", &self.api_base_url)
             .field("token", &"[REDACTED]")
-            .field("pickup", &self.pickup)
+            .field("queue", &self.queue)
             .field("maintainer", &self.maintainer)
             .finish()
     }
@@ -75,15 +80,17 @@ impl GitLabAdapter {
             api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
             agent: crate::http::agent(),
-            pickup: PickupFilter::default(),
+            queue: QueueFilter::default(),
             labels: LabelNames::default(),
+            backlog: EgregoreLabel::UnderSpecified.name().to_owned(),
+            own_username: OnceLock::new(),
         }
     }
 
-    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` username.
+    /// Lists unclaimed issues only when they pass `queue`, resolving `@maintainer` to the `maintainer` username.
     #[must_use]
-    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
-        self.pickup = pickup;
+    pub fn with_queue(mut self, queue: QueueFilter, maintainer: impl Into<String>) -> Self {
+        self.queue = queue;
         self.maintainer = maintainer.into();
         self
     }
@@ -95,13 +102,38 @@ impl GitLabAdapter {
         self
     }
 
-    /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
+    /// Marks issues that are not ready with the label `backlog`.
+    #[must_use]
+    pub fn with_backlog(mut self, backlog: impl Into<String>) -> Self {
+        self.backlog = backlog.into();
+        self
+    }
+
+    /// Returns the name of `label` in this project, whose maintainer may name another label as the backlog.
+    fn label_name(&self, label: EgregoreLabel) -> &str {
+        if label == EgregoreLabel::UnderSpecified { &self.backlog } else { label.name() }
+    }
+
+    /// Returns the latest open stage that `labels` hold.
+    fn stage_in(&self, labels: &[String]) -> Option<Stage> {
+        let holds = |stage: &Stage| {
+            let name = stage.label().map(|label| self.label_name(label));
+            labels.iter().any(|label| Some(label.as_str()) == name)
+        };
+        Stage::OPEN.into_iter().filter(holds).max()
+    }
+
+    /// Returns the queries that list the open issues at `stage`: claimed issues skip the queue filter.
     fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
         if stage.is_claimed() {
             vec![label_query(label.name())]
         } else {
-            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name(), &self.labels)
+            self.passing_queries(Some(self.label_name(label)))
         }
+    }
+
+    fn passing_queries(&self, stage_label: Option<&str>) -> Vec<String> {
+        queue::passing_queries(&self.queue, Some(&self.maintainer), stage_label, &self.labels)
     }
 
     fn encoded_project(&self) -> String {
@@ -147,21 +179,43 @@ impl GitLabAdapter {
         self.issues_matching(state, &label_query(label))
     }
 
-    /// Lists issues in `state` that match `query`, a query string without `state` or paging.
+    /// Lists every page of issues in `state` that match `query`, a query string without `state` or paging.
     fn issues_matching<T: DeserializeOwned>(&self, state: &str, query: &str) -> Result<Vec<T>> {
         let project = self.encoded_project();
-        self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
+        self.rest_pages(&format!("/projects/{project}/issues?state={state}&{query}"))
+    }
+
+    /// Returns the path that lists the open issues matching `query`, or every open one, without paging.
+    fn open_issues_path(&self, query: Option<&str>) -> String {
+        let narrowing = query.map(|query| format!("&{query}")).unwrap_or_default();
+        format!("/projects/{}/issues?state=opened{narrowing}", self.encoded_project())
+    }
+
+    /// Returns the note of egregore's own account that holds the triage feedback on issue `iid`.
+    fn feedback_note(&self, iid: u64) -> Result<Option<GitLabNote>> {
+        let notes_path = format!("/projects/{}/issues/{iid}/notes?sort=asc", self.encoded_project());
+        let mut marked: Vec<GitLabNote> = self.rest_pages(&notes_path)?;
+        marked.retain(|note| note.body.contains(crate::feedback::MARKER));
+        if marked.is_empty() {
+            return Ok(None);
+        }
+        let own_username = self.own_username()?;
+        Ok(marked.into_iter().rev().find(|note| note.author.username == own_username))
+    }
+
+    fn own_username(&self) -> Result<&str> {
+        if let Some(username) = self.own_username.get() {
+            return Ok(username);
+        }
+        let username = self.authenticated_actor()?.login;
+        Ok(self.own_username.get_or_init(|| username))
     }
 
     fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
-        let project = self.encoded_project();
-        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
-        let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
-        let found_id = existing.into_iter().rev().find(|n| n.body.contains(crate::feedback::MARKER)).map(|n| n.id);
-        let Some(note_id) = found_id else {
+        let Some(note) = self.feedback_note(iid)? else {
             return self.post_note(iid, body);
         };
-        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let patch_path = format!("/projects/{}/issues/{iid}/notes/{}", self.encoded_project(), note.id);
         let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
         Ok(())
     }
@@ -257,35 +311,59 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
+        let mut newest_first = pipelines.into_iter();
+        let mut has_newer_run = false;
+        // Pass over an active pipeline older than the ended one: a pending `Lints` status keeps its pipeline active after
+        // the maintainer's approval starts a new one.
+        let latest = newest_first.find(|pipeline| {
+            has_newer_run |= pipeline.is_active();
+            pipeline.has_ended()
+        });
+        let Some(latest) = latest else {
             return Ok(HeadCi::Unfinished);
         };
-        match latest.status.as_str() {
-            "success" => Ok(HeadCi::Passed),
-            "failed" | "canceled" => {
-                let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
-                let failed_at_epoch_secs =
-                    crate::http::forge_epoch_secs(&format_args!("pipeline {}", latest.web_url), ts)?;
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: "CI".to_owned(),
-                    run_url: latest.web_url,
-                    run_id: None,
-                    failed_at_epoch_secs,
-                    has_newer_run,
-                }))
-            }
-            other => Ok(HeadCi::Other(other.to_owned())),
+        let jobs = if latest.outcome().is_some() { self.pipeline_jobs(sha, latest.id)? } else { Vec::new() };
+        if latest.outcome_without_hold(&jobs) != Some(RunOutcome::Passed) {
+            let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: latest.web_url,
+                run_id: None,
+                failed_at_epoch_secs,
+                has_newer_run,
+            }));
         }
+        if has_newer_run {
+            return Ok(HeadCi::Unfinished);
+        }
+        // GitLab passes a pipeline whose cancelled job has `allow_failure`.
+        if jobs.iter().any(|job| job.status == "canceled") {
+            return Ok(HeadCi::Other("cancelled".to_owned()));
+        }
+        Ok(HeadCi::Passed)
+    }
+
+    /// Returns whether `pipeline` on commit `sha` passed or failed, and `None` when it ended another way or still runs.
+    /// A pipeline that only a `Review triage` hold failed counts as passed.
+    fn pipeline_outcome(&self, sha: &str, pipeline: &GitLabPipeline) -> Result<Option<RunOutcome>> {
+        let failed = pipeline.outcome() == Some(RunOutcome::Failed);
+        let jobs = if failed { self.pipeline_jobs(sha, pipeline.id)? } else { Vec::new() };
+        Ok(pipeline.outcome_without_hold(&jobs))
+    }
+
+    /// Lists the newest attempt of each job of pipeline `id` on commit `sha`, and the statuses posted on the pipeline.
+    fn pipeline_jobs(&self, sha: &str, id: u64) -> Result<Vec<GitLabCommitStatus>> {
+        self.rest_pages(&format!(
+            "/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}",
+            self.encoded_project()
+        ))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
         Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
             state: status.status,
             description: status.description.unwrap_or_default(),
-            creator: None,
+            source: StatusSource::Forge(None),
         }))
     }
 
@@ -302,7 +380,7 @@ impl GitLabAdapter {
     }
 
     /// Returns whether a resolvable thread on merge request `iid` is unresolved.
-    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, iid: u64) -> Result<bool> {
         let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
         let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
         Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))

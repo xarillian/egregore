@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use egregore_harness_core::shell_quote;
+
 /// Every simple command of a script, with subshells and groups flattened in, since the rules ask what runs anywhere.
 #[derive(Debug, Default)]
 pub(super) struct Script {
@@ -82,32 +84,142 @@ pub(super) fn parse(source: &str) -> Result<Script, ParseError> {
 }
 
 /// Words that open or close a compound command; the program is the word after them.
-const RESERVED: [&str; 13] =
-    ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time"];
+const RESERVED: [&str; 12] = ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"];
 /// A program that runs the command named in its arguments, after its own options and `operands` leading operands.
 struct Wrapper {
     name: &'static str,
-    /// Options whose value is the next word.
+    /// Options that take a value. One that ends in `=` takes it only from its own word, as `-i{}` of xargs does.
     valued: &'static [&'static str],
     operands: usize,
 }
 
+const ENV: Wrapper = Wrapper {
+    name: "env",
+    valued: &["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"],
+    operands: 0,
+};
 const WRAPPERS: [Wrapper; 13] = [
-    Wrapper { name: "env", valued: &["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], operands: 0 },
+    ENV,
     Wrapper { name: "command", valued: &[], operands: 0 },
     Wrapper { name: "builtin", valued: &[], operands: 0 },
     Wrapper { name: "exec", valued: &["-a"], operands: 0 },
     Wrapper { name: "nohup", valued: &[], operands: 0 },
-    Wrapper { name: "sudo", valued: &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"], operands: 0 },
+    Wrapper {
+        name: "sudo",
+        valued: &[
+            "-u",
+            "--user",
+            "-g",
+            "--group",
+            "-C",
+            "--close-from",
+            "-D",
+            "--chdir",
+            "-h",
+            "--host",
+            "-p",
+            "--prompt",
+            "-r",
+            "--role",
+            "-t",
+            "--type",
+            "-U",
+            "--other-user",
+            "-T",
+            "--command-timeout",
+            "-R",
+            "--chroot",
+        ],
+        operands: 0,
+    },
     Wrapper { name: "doas", valued: &["-u", "-C"], operands: 0 },
     Wrapper { name: "timeout", valued: &["-s", "--signal", "-k", "--kill-after"], operands: 1 },
     Wrapper { name: "nice", valued: &["-n", "--adjustment"], operands: 0 },
-    Wrapper { name: "stdbuf", valued: &["-i", "-o", "-e"], operands: 0 },
+    Wrapper { name: "stdbuf", valued: &["-i", "--input", "-o", "--output", "-e", "--error"], operands: 0 },
     Wrapper { name: "caffeinate", valued: &["-t", "-w"], operands: 0 },
-    Wrapper { name: "xargs", valued: &["-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a"], operands: 0 },
-    Wrapper { name: "time", valued: &["-f", "-o"], operands: 0 },
+    Wrapper {
+        name: "xargs",
+        valued: &[
+            "-I",
+            "-n",
+            "--max-args",
+            "-L",
+            "-P",
+            "--max-procs",
+            "-d",
+            "--delimiter",
+            "-E",
+            "-s",
+            "--max-chars",
+            "-a",
+            "--arg-file",
+            "--process-slot-var",
+            "-i=",
+            "-e=",
+            "-l=",
+        ],
+        operands: 0,
+    },
+    Wrapper { name: "time", valued: &["-f", "--format", "-o", "--output"], operands: 0 },
+];
+/// The options of `cargo` and of `cargo run` that take a value.
+const CARGO_OPTIONS: [&str; 18] = [
+    "-C",
+    "-Z",
+    "-p",
+    "--package",
+    "--bin",
+    "--example",
+    "-F",
+    "--features",
+    "-j",
+    "--jobs",
+    "--profile",
+    "--target",
+    "--target-dir",
+    "-m",
+    "--manifest-path",
+    "--message-format",
+    "--color",
+    "--config",
 ];
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
+/// Bash's long options, which it also takes with one hyphen.
+const LONG_SHELL_OPTIONS: [&str; 16] = [
+    "debug",
+    "debugger",
+    "dump-po-strings",
+    "dump-strings",
+    "help",
+    "init-file",
+    "login",
+    "noediting",
+    "noprofile",
+    "norc",
+    "posix",
+    "pretty-print",
+    "rcfile",
+    "restricted",
+    "verbose",
+    "version",
+];
+/// The long shell options whose value is the next word.
+const VALUED_SHELL_OPTIONS: [&str; 2] = ["rcfile", "init-file"];
+
+/// Programs with options before the subcommand, and those of the options whose value is the next word.
+const GLOBAL_OPTIONS: [(&str, &[&str]); 5] = [
+    ("egregore", &["--config", "--ledger"]),
+    ("git", &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"]),
+    ("op", &["--account", "--config", "--encoding", "--format", "--session"]),
+    ("bw", &["--session"]),
+    ("security", &["-p"]),
+];
+
+/// Where a shell command takes its script from, when it is not a file.
+enum ScriptSource<'a> {
+    Argument(&'a Word),
+    Stdin,
+}
 
 impl Script {
     /// Returns every command in this script and in every script nested inside it.
@@ -147,8 +259,11 @@ impl Command {
     pub(super) fn argv(&self) -> &[Word] {
         let mut rest = self.words.as_slice();
         while let Some((first, tail)) = rest.split_first() {
-            if RESERVED.contains(&first.text.as_str()) {
+            // The parser keeps an assignment apart only before the first word, and not after a reserved word.
+            if RESERVED.contains(&first.text.as_str()) || first.assignment {
                 rest = tail;
+            } else if first.text == "function" && tail.get(1).is_some_and(|word| word.text == "{") {
+                rest = tail.get(2..).unwrap_or(&[]);
             } else if let Some(wrapper) = WRAPPERS.iter().find(|wrapper| wrapper.name == basename(&first.text)) {
                 rest = wrapper.skip_to_command(tail);
             } else {
@@ -158,9 +273,40 @@ impl Command {
         rest
     }
 
-    /// Returns the program's file name, such as `gh` for `/opt/homebrew/bin/gh`.
-    pub(super) fn program(&self) -> Option<&str> {
+    /// Returns the file name of the program that the shell starts, such as `gh` for `/opt/homebrew/bin/gh`.
+    pub(super) fn executable(&self) -> Option<&str> {
         self.argv().first().map(|word| basename(&word.text))
+    }
+
+    /// Returns the executable, or `egregore` when the executable is cargo and runs egregore.
+    pub(super) fn program(&self) -> Option<&str> {
+        self.invocation().map(|(program, _)| program)
+    }
+
+    fn invocation(&self) -> Option<(&str, &[Word])> {
+        let executable = self.executable()?;
+        let arguments = self.argv().get(1..).unwrap_or(&[]);
+        let egregore = if executable == "cargo" { egregore_arguments(arguments) } else { None };
+        Some(egregore.map_or((executable, arguments), |arguments| ("egregore", arguments)))
+    }
+
+    /// Returns the program's arguments without its options and their values. The first ones name the subcommand.
+    pub(super) fn operands(&self) -> Vec<&str> {
+        let Some((program, arguments)) = self.invocation() else {
+            return Vec::new();
+        };
+        let valued = GLOBAL_OPTIONS.iter().find(|(name, _)| *name == program).map_or(&[][..], |(_, valued)| valued);
+        let is_cobra = ["gh", "glab"].contains(&program);
+        let mut operands = Vec::new();
+        let mut words = arguments.iter().map(|word| word.text.as_str());
+        while let Some(word) = words.next() {
+            if !word.starts_with('-') {
+                operands.push(word);
+            } else if (is_cobra && cobra_takes_next_word(word)) || takes_next_word(valued, word) {
+                words.next();
+            }
+        }
+        operands
     }
 
     /// Returns the substitutions in the command's words, input redirects, and other redirects.
@@ -175,29 +321,76 @@ impl Command {
 
     /// Returns whether the command is a shell that reads its script from stdin, as in `bash <<'EOF'` or `sh -s`.
     fn is_shell_reading_stdin(&self) -> bool {
-        let argv = self.argv();
-        self.program().is_some_and(|program| SHELLS.contains(&program))
-            && self.handed_script().is_none()
-            && argv.iter().skip(1).all(|word| word.text.starts_with('-'))
+        matches!(self.shell_script(), Some(ScriptSource::Stdin))
+    }
+
+    /// Returns where a shell takes its script from, or `None` for a script file and for any other program.
+    fn shell_script(&self) -> Option<ScriptSource<'_>> {
+        let shell = self.program().filter(|program| SHELLS.contains(program))?;
+        let mut rest = self.argv().get(1..).unwrap_or(&[]);
+        let mut reads_argument = false;
+        let mut reads_stdin = false;
+        while let Some((option, tail)) = rest.split_first().filter(|(first, _)| first.text.starts_with(['-', '+'])) {
+            let text = option.text.as_str();
+            if text == "-" || text == "--" {
+                rest = tail;
+                break;
+            }
+            let name = text.trim_start_matches('-');
+            let values = if text.starts_with("--") || LONG_SHELL_OPTIONS.contains(&name) {
+                usize::from(VALUED_SHELL_OPTIONS.contains(&name))
+            } else {
+                reads_argument |= is_short_cluster_with(text, 'c');
+                reads_stdin |= is_short_cluster_with(text, 's');
+                named_shell_options(shell, text)
+            };
+            rest = tail.get(values..).unwrap_or(&[]);
+        }
+        match rest.first() {
+            Some(script) if reads_argument => Some(ScriptSource::Argument(script)),
+            Some(_) if !reads_stdin => None,
+            _ => Some(ScriptSource::Stdin),
+        }
+    }
+
+    /// Returns the command line `env -S` splits and runs, with the arguments that follow it, each of which stays one word.
+    fn env_split_string(&self) -> Option<String> {
+        let wrappers = self.words.len() - self.argv().len();
+        let mut words = self.words.iter().take(wrappers).map(|word| word.text.as_str());
+        words.find(|word| basename(word) == "env")?;
+        while let Some(word) = words.next() {
+            let split = match valued_in_cluster(word, |letter| is_valued(ENV.valued, letter)) {
+                Some(('S', "")) => words.next(),
+                Some(('S', split)) => Some(split),
+                _ if word == "--split-string" => words.next(),
+                _ => word.strip_prefix("--split-string="),
+            };
+            if let Some(split) = split {
+                let arguments = self.argv().iter().map(|word| shell_quote(&word.text));
+                // The string may start with options of env, so it stays a command line of env.
+                return Some(std::iter::once(format!("env {split}")).chain(arguments).collect::<Vec<_>>().join(" "));
+            }
+        }
+        None
     }
 
     fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.all_words().next().is_none()
     }
 
-    /// Returns the script a shell or `eval` would run from this command's arguments.
+    /// Returns the script a shell, `eval`, or `env -S` would run from this command's arguments.
     fn handed_script(&self) -> Option<String> {
-        let argv = self.argv();
-        let program = self.program()?;
-        if program == "eval" {
-            let words: Vec<&str> = argv.iter().skip(1).map(|word| word.text.as_str()).collect();
+        if let Some(split) = self.env_split_string() {
+            return Some(split);
+        }
+        if self.program()? == "eval" {
+            let words: Vec<&str> = self.argv().iter().skip(1).map(|word| word.text.as_str()).collect();
             return Some(words.join(" "));
         }
-        if !SHELLS.contains(&program) {
-            return None;
+        match self.shell_script()? {
+            ScriptSource::Argument(script) => Some(script.text.clone()),
+            ScriptSource::Stdin => None,
         }
-        let flag = argv.iter().skip(1).position(|word| is_short_cluster_with(&word.text, 'c'))?;
-        argv.get(flag + 2).map(|word| word.text.clone())
     }
 }
 
@@ -222,23 +415,81 @@ fn basename(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
+/// Returns the first option in a short cluster that takes a value, and what follows it in the cluster.
+pub(super) fn valued_in_cluster(word: &str, is_valued: impl Fn(char) -> bool) -> Option<(char, &str)> {
+    let letters = word.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
+    let (at, letter) = letters.char_indices().find(|(_, letter)| is_valued(*letter))?;
+    Some((letter, letters.get(at + letter.len_utf8()..).unwrap_or("")))
+}
+
+/// Returns whether `letter` is an option in `valued`, which marks an option with `=` as [`Wrapper::valued`] does.
+fn is_valued(valued: &[&str], letter: char) -> bool {
+    valued.iter().any(|option| option.trim_end_matches('=').chars().eq(['-', letter]))
+}
+
+/// Returns whether the next word is the value of `word`, a long option or a short cluster.
+fn takes_next_word(valued: &[&str], word: &str) -> bool {
+    if word.starts_with("--") {
+        return valued.contains(&word);
+    }
+    valued_in_cluster(word, |letter| is_valued(valued, letter))
+        .is_some_and(|(letter, value)| value.is_empty() && valued.iter().any(|option| option.chars().eq(['-', letter])))
+}
+
+/// Returns whether Cobra, which `gh` and `glab` use, takes the word after `option` for its value while it looks for the
+/// subcommand. It does so for every option that it does not know as a switch at that point.
+fn cobra_takes_next_word(option: &str) -> bool {
+    let is_switch = ["--", "--help", "--version"].contains(&option);
+    !is_switch && !option.contains('=') && (option.starts_with("--") || option.len() == 2)
+}
+
+/// Returns how many of the next words name shell options for a short `cluster`, one for each `o` or `O`, as
+/// `pipefail` does after `-euo`. In zsh, the rest of the cluster is the name.
+fn named_shell_options(shell: &str, cluster: &str) -> usize {
+    if shell == "zsh" { usize::from(cluster.ends_with(['o', 'O'])) } else { cluster.matches(['o', 'O']).count() }
+}
+
+/// Returns the arguments that `cargo run --package egregore -- ...` gives to egregore, or `None` when `arguments` make
+/// cargo do anything else.
+fn egregore_arguments(arguments: &[Word]) -> Option<&[Word]> {
+    let arguments = match arguments {
+        [toolchain, rest @ ..] if toolchain.text.starts_with('+') => rest,
+        _ => arguments,
+    };
+    let (run, options) = skip_options(&CARGO_OPTIONS, arguments).split_first()?;
+    let given = skip_options(&CARGO_OPTIONS, options);
+    let mut options = options.iter().take(options.len() - given.len());
+    (["run", "r"].contains(&run.text.as_str()) && options.any(|word| names_egregore(&word.text))).then_some(given)
+}
+
+/// Returns whether a word among the options of `cargo run` names the package egregore, alone or behind its option, as a
+/// package ID, or by its manifest. A longer name that ends in `egregore` counts too, so the guard then checks more.
+fn names_egregore(word: &str) -> bool {
+    word.ends_with("crates/egregore/Cargo.toml")
+        || word.split(['@', '#']).next().is_some_and(|package| package.ends_with("egregore"))
+}
+
+/// Returns `words` past the options and assignments that they start with.
+fn skip_options<'a>(valued: &[&str], words: &'a [Word]) -> &'a [Word] {
+    let mut rest = words;
+    while let Some((first, tail)) = rest.split_first() {
+        if first.text == "--" {
+            return tail;
+        } else if takes_next_word(valued, &first.text) {
+            rest = tail.get(1..).unwrap_or(&[]);
+        } else if first.text.starts_with('-') || first.assignment {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
 impl Wrapper {
     /// Returns `words`, the wrapper's arguments, from the command it runs.
     fn skip_to_command<'a>(&self, words: &'a [Word]) -> &'a [Word] {
-        let mut rest = words;
-        while let Some((first, tail)) = rest.split_first() {
-            if first.text == "--" {
-                rest = tail;
-                break;
-            } else if self.valued.contains(&first.text.as_str()) {
-                rest = tail.get(1..).unwrap_or(&[]);
-            } else if first.text.starts_with('-') || first.assignment {
-                rest = tail;
-            } else {
-                break;
-            }
-        }
-        rest.get(self.operands..).unwrap_or(&[])
+        skip_options(self.valued, words).get(self.operands..).unwrap_or(&[])
     }
 }
 
@@ -594,14 +845,53 @@ impl Parser {
             match self.next() {
                 None => return Err(ParseError::UnclosedQuote),
                 Some('\'') => return Ok(()),
-                Some('\\') => {
-                    if let Some(escaped) = self.next() {
-                        word.text.push(escaped);
-                    }
-                }
+                Some('\\') => self.ansi_escape(&mut word.text),
                 Some(ch) => word.text.push(ch),
             }
         }
+    }
+
+    /// Reads an escape inside `$'...'` with the cursor just past its backslash.
+    fn ansi_escape(&mut self, text: &mut String) {
+        let Some(escape) = self.next() else {
+            return;
+        };
+        let character = match escape {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' => '\x07',
+            'b' => '\x08',
+            'e' | 'E' => '\x1b',
+            'f' => '\x0c',
+            'v' => '\x0b',
+            'x' => self.character_code(16, 2),
+            'u' => self.character_code(16, 4),
+            'U' => self.character_code(16, 8),
+            '0'..='7' => {
+                self.pos -= 1;
+                self.character_code(8, 3)
+            }
+            '\\' | '\'' | '"' | '?' => escape,
+            unknown => {
+                text.push('\\');
+                unknown
+            }
+        };
+        text.push(character);
+    }
+
+    /// Reads the character whose code follows in at most `longest` digits of `radix`.
+    fn character_code(&mut self, radix: u32, longest: usize) -> char {
+        let mut code = 0;
+        for _ in 0..longest {
+            let Some(digit) = self.peek().and_then(|ch| ch.to_digit(radix)) else {
+                break;
+            };
+            self.pos += 1;
+            code = code * radix + digit;
+        }
+        char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
     }
 
     fn double_quoted(&mut self, word: &mut Word) -> Result<(), ParseError> {
@@ -744,6 +1034,19 @@ mod tests {
         assert!(command.assignments[1].is_assigned_one_substitution());
         assert_eq!(command.program(), Some("prog"));
         assert_eq!(command.words.len(), 3);
+    }
+
+    #[test]
+    fn an_ansi_quoted_word_holds_the_characters_its_escapes_stand_for() {
+        // Setup
+        let source = r#"echo $'a\nb\tc\rd\x41\102\u0043\U00000044\\\'\"\?\q\a\b\e\f\v'"#;
+
+        // Execute
+        let script = parse(source).expect("parse");
+
+        // Assert
+        let expected = "a\nb\tc\rdABCD\\'\"?\\q\x07\x08\x1b\x0c\x0b";
+        assert_eq!(script.commands[0].words[1].text, expected);
     }
 
     #[test]

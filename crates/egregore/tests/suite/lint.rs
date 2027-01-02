@@ -1,6 +1,7 @@
 //! Runs the `egregore lint` binary against a temporary checkout judged by a fake local decision model.
 
 use crate::isolated;
+use crate::support::{self, stderr, stdout, text};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -86,22 +87,8 @@ impl Checkout {
         fs::write(path, content)
     }
 
-    fn git(&self, args: &[&str]) -> io::Result<()> {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .current_dir(self.root.join("repo"))
-            .status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {} failed", args.join(" ")))) }
+    fn git(&self, args: &[&str]) -> io::Result<String> {
+        support::git(&self.root.join("repo"), args)
     }
 
     /// Sets the machine's default model to run with a context of `tokens`.
@@ -233,21 +220,13 @@ fn answering(clean: f64) -> String {
     )
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
 #[test]
 fn passing_lints_exit_zero_judged_by_the_local_model() {
     let checkout = Checkout::new("pass", &answering(0.9)).expect("checkout");
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(stdout(&output).contains("[PASS] comments             clean; passing choices 0.90"), "{}", stdout(&output));
     assert!(stdout(&output).contains("judged by chorus:fake"), "{}", stdout(&output));
 }
@@ -258,7 +237,7 @@ fn failing_lint_exits_one() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(
         stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
         "{}",
@@ -272,7 +251,7 @@ fn model_failure_exits_two_rather_than_failing_a_lint() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).starts_with("Error: "), "{}", stderr(&output));
     assert!(stderr(&output).contains(CI_JUDGES), "{}", stderr(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
@@ -284,7 +263,7 @@ fn local_project_refuses_jev_with_an_error_exit() {
 
     let output = checkout.lint(&["--decision-model", "jev"]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("--decision-model jev is refused"), "{}", stderr(&output));
 }
 
@@ -295,14 +274,13 @@ fn checkout_without_lints_exits_zero_saying_so() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
-    assert!(stdout(&output).contains("no .agents/lints/ directory"), "{}", stdout(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(stdout(&output).contains("no lint in .agents/lints/"), "{}", stdout(&output));
 }
 
-const CI_JUDGES: &str = "Review triage in CI will judge the lints, so the pull request need not wait";
+const CI_JUDGES: &str = "The lints run in the `Lints` job, so the pull request need not wait";
 
-const VALID_PR: &str =
-    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert the merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
 
 #[test]
 fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
@@ -310,10 +288,10 @@ fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(
         stdout(&output).contains(
-            "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the project's decision model \
+            "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the lints' decision model \
              failed: Configuration error: TYPESAFE_API_KEY is not set"
         ),
         "{}",
@@ -328,7 +306,7 @@ fn project_model_failing_mid_call_falls_back_to_the_machine_default() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20"), "{}", stdout(&output));
     assert!(stdout(&output).contains("judged by chorus:fake as the [lint] fallback"), "{}", stdout(&output));
     assert!(stdout(&output).contains("rate limited"), "{}", stdout(&output));
@@ -341,7 +319,7 @@ fn failing_lint_from_the_project_model_never_falls_back() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(stdout(&output).contains("0 of 1 lints pass, judged by harness:claude\n"), "{}", stdout(&output));
 }
 
@@ -351,7 +329,7 @@ fn project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
@@ -363,7 +341,7 @@ fn machine_without_a_default_model_leaves_nothing_to_fall_back_to() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
 }
 
@@ -373,7 +351,7 @@ fn explicit_decision_model_never_falls_back() {
 
     let output = checkout.lint(&["--decision-model", "jev"]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
 }
 
@@ -385,7 +363,7 @@ fn local_project_whose_model_fails_never_reaches_jev() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("model would not load"), "{}", stderr(&output));
     assert!(!stderr(&output).contains("TYPESAFE_API_KEY"), "{}", stderr(&output));
     assert!(!stderr(&output).contains("fallback"), "{}", stderr(&output));
@@ -397,7 +375,7 @@ fn preflight_hook_allows_a_pull_request_whose_lint_fails_showing_the_advisory() 
 
     let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(stdout(&output).starts_with("Lints failed. Lints are advisory here"), "{}", stdout(&output));
     assert!(
         stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
@@ -412,7 +390,7 @@ fn preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why() {
 
     let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(stdout(&output).starts_with("Lints could not run: "), "{}", stdout(&output));
     assert!(stdout(&output).contains("model would not load"), "{}", stdout(&output));
     assert!(stdout(&output).contains(CI_JUDGES), "{}", stdout(&output));
@@ -427,7 +405,7 @@ fn open_files_the_pull_request_when_its_lints_cannot_run_saying_ci_will_judge_th
 
     let output = checkout.open(VALID_PR).expect("run egregore open");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(stdout(&output).starts_with("Lints could not run: "), "{}", stdout(&output));
     assert!(stdout(&output).contains(CI_JUDGES), "{}", stdout(&output));
     assert!(
@@ -448,7 +426,7 @@ fn preflight_hook_still_refuses_a_bad_pull_request_body() {
 
     let output = checkout.preflight_hook(&VALID_PR.replace("# Reversion", "# Rollback")).expect("run preflight hook");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(stderr(&output).contains("PR validation failed"), "{}", stderr(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
@@ -459,7 +437,7 @@ fn preflight_hook_allows_a_pull_request_whose_lints_pass() {
 
     let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
 
-    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(stdout(&output).starts_with("Lints passed."), "{}", stdout(&output));
 }
 
@@ -486,7 +464,7 @@ fn two_lints_at_once_run_the_local_model_one_at_a_time() {
 
     for run in runs {
         let output = run.wait_with_output().expect("lint finishes");
-        assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     }
     assert!(!overlapped.exists(), "two model processes ran at once");
 }
@@ -501,7 +479,7 @@ fn diff_too_large_for_the_context_exits_two_without_starting_the_model() {
 
     let output = checkout.lint(&[]).expect("run egregore lint");
 
-    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
     assert!(
         stderr(&output)
             .contains("tokens, more than the model's 1024-token context, so egregore did not start the model"),

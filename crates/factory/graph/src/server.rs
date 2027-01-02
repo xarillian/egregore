@@ -1,15 +1,18 @@
-//! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server.
+//! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server. `FactoryService` also hands
+//! out the `WorkViewer`, the `UsageViewer`, the `MetricsViewer`, the `QueueViewer`, the `IssueControl`, and the `PullRequestControl` its caller
+//! builds.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use capnp::capability::Rc;
 use egregore_contracts::error::Result;
 use egregore_contracts::factory_capnp as fc;
-use egregore_contracts::graph::{
-    EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
-};
+use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::wire::graph::write_snapshot;
+use egregore_contracts::wire::{list_len, write_list};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
@@ -61,6 +64,24 @@ impl GraphRegistry {
 
 struct FactoryServiceServer {
     registry: GraphRegistry,
+    viewers: CallerViewers,
+}
+
+/// The capabilities that `FactoryService` hands out and its caller builds.
+#[derive(Clone)]
+pub struct CallerViewers {
+    pub work: fc::work_viewer::Client,
+    pub usage: fc::usage_viewer::Client,
+    pub metrics: fc::metrics_viewer::Client,
+    pub issues: fc::issue_control::Client,
+    pub pull_requests: fc::pull_request_control::Client,
+    pub queue: fc::queue_viewer::Client,
+}
+
+impl fmt::Debug for CallerViewers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallerViewers")
+    }
 }
 
 impl fc::factory_service::Server for FactoryServiceServer {
@@ -70,6 +91,60 @@ impl fc::factory_service::Server for FactoryServiceServer {
         mut results: fc::factory_service::GraphViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(graph_viewer_client(self.registry.clone()));
+        Ok(())
+    }
+
+    async fn work_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::WorkViewerParams,
+        mut results: fc::factory_service::WorkViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.work.clone());
+        Ok(())
+    }
+
+    async fn usage_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::UsageViewerParams,
+        mut results: fc::factory_service::UsageViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.usage.clone());
+        Ok(())
+    }
+
+    async fn metrics_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::MetricsViewerParams,
+        mut results: fc::factory_service::MetricsViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.metrics.clone());
+        Ok(())
+    }
+
+    async fn queue_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::QueueViewerParams,
+        mut results: fc::factory_service::QueueViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.queue.clone());
+        Ok(())
+    }
+
+    async fn issue_control(
+        self: Rc<Self>,
+        _params: fc::factory_service::IssueControlParams,
+        mut results: fc::factory_service::IssueControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.viewers.issues.clone());
+        Ok(())
+    }
+
+    async fn pull_request_control(
+        self: Rc<Self>,
+        _params: fc::factory_service::PullRequestControlParams,
+        mut results: fc::factory_service::PullRequestControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.viewers.pull_requests.clone());
         Ok(())
     }
 }
@@ -97,7 +172,7 @@ impl fc::graph_viewer::Server for GraphViewerServer {
             Some(snap) => {
                 let mut res = results.get();
                 res.set_found(true);
-                write_snapshot(res.init_snapshot(), &snap)?;
+                write_snapshot(res.init_snapshot(), &snap);
             }
             None => results.get().set_found(false),
         }
@@ -110,18 +185,15 @@ impl fc::graph_viewer::Server for GraphViewerServer {
         mut results: fc::graph_viewer::AllSnapshotsResults,
     ) -> capnp::Result<()> {
         let snaps = self.registry.all();
-        let mut out = results.get().init_snapshots(list_len(&snaps));
-        for (i, snap) in (0..out.len()).zip(&snaps) {
-            write_snapshot(out.reborrow().get(i), snap)?;
-        }
+        write_list(results.get().init_snapshots(list_len(snaps.len())), &snaps, write_snapshot);
         Ok(())
     }
 }
 
-/// Returns a [`fc::factory_service::Client`] backed by `registry`.
+/// Returns a [`fc::factory_service::Client`] that serves the graphs of `registry` and hands out `viewers`.
 #[must_use]
-pub fn service_client(registry: GraphRegistry) -> fc::factory_service::Client {
-    capnp_rpc::new_client(FactoryServiceServer { registry })
+pub fn service_client(registry: GraphRegistry, viewers: CallerViewers) -> fc::factory_service::Client {
+    capnp_rpc::new_client(FactoryServiceServer { registry, viewers })
 }
 
 /// Returns a [`fc::graph_viewer::Client`] backed by `registry`.
@@ -136,151 +208,13 @@ pub fn graph_viewer_client(registry: GraphRegistry) -> fc::graph_viewer::Client 
 ///
 /// Returns [`Error::Io`](egregore_contracts::error::Error::Io) or [`Error::Ipc`](egregore_contracts::error::Error::Ipc)
 /// if binding fails.
-pub fn spawn_factory_uds_server(socket_path: &Path, registry: GraphRegistry) -> Result<UdsServerHandle> {
+pub fn spawn_factory_uds_server(
+    socket_path: &Path,
+    registry: GraphRegistry,
+    viewers: CallerViewers,
+) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(registry.clone()).client))
-}
-
-/// Lists project keys available from `GraphViewer`.
-///
-/// # Errors
-///
-/// Returns [`Error::Ipc`](egregore_contracts::error::Error::Ipc) on RPC failure.
-pub async fn rpc_list_graph_projects(service: &fc::factory_service::Client) -> Result<Vec<String>> {
-    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
-    let resp = viewer.list_projects_request().send().promise.await?;
-    Ok(read_texts(resp.get()?.get_projects()?)?)
-}
-
-/// Fetches a single project's [`GraphSnapshot`] from `GraphViewer`.
-///
-/// # Errors
-///
-/// Returns [`Error::Ipc`](egregore_contracts::error::Error::Ipc) on RPC or decode failure.
-pub async fn rpc_graph_snapshot(service: &fc::factory_service::Client, project: &str) -> Result<Option<GraphSnapshot>> {
-    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
-    let mut req = viewer.snapshot_request();
-    req.get().set_project(project);
-    let resp = req.send().promise.await?;
-    let body = resp.get()?;
-    if !body.get_found() {
-        return Ok(None);
-    }
-    Ok(Some(read_snapshot(body.get_snapshot()?)?))
-}
-
-/// Fetches all stored [`GraphSnapshot`]s from `GraphViewer`.
-///
-/// # Errors
-///
-/// Returns [`Error::Ipc`](egregore_contracts::error::Error::Ipc) on RPC or decode failure.
-pub async fn rpc_all_graph_snapshots(service: &fc::factory_service::Client) -> Result<Vec<GraphSnapshot>> {
-    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
-    let resp = viewer.all_snapshots_request().send().promise.await?;
-    Ok(resp.get()?.get_snapshots()?.iter().map(read_snapshot).collect::<capnp::Result<_>>()?)
-}
-
-/// Returns the length of a Cap'n Proto list holding `items`, which caps lists at `u32::MAX` entries.
-fn list_len<T>(items: &[T]) -> u32 {
-    u32::try_from(items.len()).unwrap_or(u32::MAX)
-}
-
-fn read_texts(list: capnp::text_list::Reader<'_>) -> capnp::Result<Vec<String>> {
-    list.iter().map(|text| Ok(text?.to_string()?)).collect()
-}
-
-fn write_snapshot(mut builder: fc::graph_snapshot::Builder<'_>, snap: &GraphSnapshot) -> capnp::Result<()> {
-    builder.set_project(&snap.project);
-    builder.set_finished_note(&snap.finished_note);
-    let mut nodes = builder.reborrow().init_nodes(list_len(&snap.nodes));
-    for (i, node) in (0..nodes.len()).zip(&snap.nodes) {
-        write_node(nodes.reborrow().get(i), node)?;
-    }
-    let mut edges = builder.reborrow().init_edges(list_len(&snap.edges));
-    for (i, edge) in (0..edges.len()).zip(&snap.edges) {
-        let mut e = edges.reborrow().get(i);
-        e.set_from_index(u32::try_from(edge.from_index).unwrap_or(u32::MAX));
-        e.set_to_index(u32::try_from(edge.to_index).unwrap_or(u32::MAX));
-        e.set_cycle(edge.course == EdgeCourse::Cycle);
-    }
-    Ok(())
-}
-
-fn write_node(mut builder: fc::graph_node::Builder<'_>, node: &GraphNode) -> capnp::Result<()> {
-    builder.set_key(&node.key);
-    builder.set_label(&node.label);
-    builder.set_title(&node.title);
-    builder.set_status(&node.status);
-    builder.set_progress(match node.progress {
-        GraphProgress::NotStarted => fc::GraphProgress::NotStarted,
-        GraphProgress::Started => fc::GraphProgress::Started,
-        GraphProgress::Finished => fc::GraphProgress::Finished,
-    });
-    builder.set_outside(node.membership == NodeMembership::Outside);
-    builder.set_column(u32::try_from(node.column).unwrap_or(u32::MAX));
-    builder.set_row(u32::try_from(node.row).unwrap_or(u32::MAX));
-    builder.set_loose(node.placement == NodePlacement::Loose);
-    let (kind, keys): (fc::GraphHoldKind, &[String]) = match &node.hold {
-        GraphHold::Finished => (fc::GraphHoldKind::Finished, &[]),
-        GraphHold::Free => (fc::GraphHoldKind::Free, &[]),
-        GraphHold::WaitsOn(k) => (fc::GraphHoldKind::WaitsOn, k.as_slice()),
-        GraphHold::HeldOutside(k) => (fc::GraphHoldKind::HeldOutside, k.as_slice()),
-        GraphHold::InCycle(k) => (fc::GraphHoldKind::InCycle, k.as_slice()),
-    };
-    builder.set_hold_kind(kind);
-    builder.set_hold_keys(keys)?;
-    builder.set_holds_up(node.holds_up.as_slice())?;
-    if let Some(url) = &node.url {
-        builder.set_has_url(true);
-        builder.set_url(url);
-    }
-    Ok(())
-}
-
-fn read_snapshot(reader: fc::graph_snapshot::Reader<'_>) -> capnp::Result<GraphSnapshot> {
-    let project = reader.get_project()?.to_string()?;
-    let finished_note = reader.get_finished_note()?.to_string()?;
-    let nodes = reader.get_nodes()?.iter().map(read_node).collect::<capnp::Result<_>>()?;
-    let edges = reader
-        .get_edges()?
-        .iter()
-        .map(|e| GraphEdge {
-            from_index: usize::try_from(e.get_from_index()).unwrap_or(usize::MAX),
-            to_index: usize::try_from(e.get_to_index()).unwrap_or(usize::MAX),
-            course: if e.get_cycle() { EdgeCourse::Cycle } else { EdgeCourse::Forward },
-        })
-        .collect();
-    Ok(GraphSnapshot { project, nodes, edges, finished_note })
-}
-
-fn read_node(reader: fc::graph_node::Reader<'_>) -> capnp::Result<GraphNode> {
-    let progress = match reader.get_progress()? {
-        fc::GraphProgress::NotStarted => GraphProgress::NotStarted,
-        fc::GraphProgress::Started => GraphProgress::Started,
-        fc::GraphProgress::Finished => GraphProgress::Finished,
-    };
-    let hold_keys = read_texts(reader.get_hold_keys()?)?;
-    let hold = match reader.get_hold_kind()? {
-        fc::GraphHoldKind::Finished => GraphHold::Finished,
-        fc::GraphHoldKind::Free => GraphHold::Free,
-        fc::GraphHoldKind::WaitsOn => GraphHold::WaitsOn(hold_keys),
-        fc::GraphHoldKind::HeldOutside => GraphHold::HeldOutside(hold_keys),
-        fc::GraphHoldKind::InCycle => GraphHold::InCycle(hold_keys),
-    };
-    Ok(GraphNode {
-        key: reader.get_key()?.to_string()?,
-        label: reader.get_label()?.to_string()?,
-        title: reader.get_title()?.to_string()?,
-        status: reader.get_status()?.to_string()?,
-        progress,
-        membership: if reader.get_outside() { NodeMembership::Outside } else { NodeMembership::Inside },
-        column: usize::try_from(reader.get_column()).unwrap_or(usize::MAX),
-        row: usize::try_from(reader.get_row()).unwrap_or(usize::MAX),
-        placement: if reader.get_loose() { NodePlacement::Loose } else { NodePlacement::Graph },
-        hold,
-        holds_up: read_texts(reader.get_holds_up()?)?,
-        url: if reader.get_has_url() { Some(reader.get_url()?.to_string()?) } else { None },
-    })
+    Ok(spawn_uds_server(listener, move || service_client(registry.clone(), viewers.clone()).client))
 }
 
 #[cfg(test)]

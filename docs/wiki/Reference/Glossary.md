@@ -14,7 +14,7 @@ The operator-facing orchestrator and head of the swarm, working alongside any co
 
 ## Archon
 
-A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Configured under `[archons.<name>]` in [[Machine config]] and managed with `egregore archon`. See [[Capabilities and IPC]] and [[Servitor sandbox]].
+A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Defined under `[archons.<name>]` in [[Machine config]], in `~/.config/egregore/archons/`, or in the `.agents/archons/` of a project, and managed with `egregore archon`. It wakes for an answer on a thread it started, for a [[Divining bridges#Mentions|mention]] by the operator, for work on its pull requests, and for its watches and alarms. It can open pull requests in the projects that `implement_in` lists. See [[Archons]], [[Usage optimization#Agent wake limit]], [[Capabilities and IPC]], and [[Servitor sandbox]].
 
 ## Board
 
@@ -66,7 +66,7 @@ The branch pull requests target. Triage reads rules, classifiers, lints, and gua
 
 ## Factory pull request
 
-A pull request whose head branch has a managed worktree, so an agent of the factory owns it. See [[Merge queue]].
+A pull request whose head branch has a managed worktree or one that an [[#Archon|archon]] owns, so an agent of the factory owns it. Dispatch also counts one with a stored fingerprint, and one that needs a repair an agent may take. See [[Merge queue]] and [[Work state#Steps]].
 
 ## Fingerprint
 
@@ -74,7 +74,7 @@ The name of one issue's work, such as `dmstplch-3f9a2c`, minted at its first lau
 
 ## Floor
 
-The least probability that the passing choices of a classifier or lint must sum to. `[review] min_probability` and `[lint] min_probability` set it, and a classifier file may set its own. See [[Project manifest]].
+The least probability that the passing choices of a rule must sum to for the rule to pass. It is the lowest `at_least` with the result `pass` in the rule's `thresholds`, which give each summed probability a result. `[triage] thresholds`, `[review] thresholds`, and `[lint] thresholds` set them, and a rule file may have its own list. See [[Project manifest]].
 
 ## Guardrails
 
@@ -94,7 +94,7 @@ The services Egregore talks to. See [[External systems]].
 
 ## Hold
 
-A reason review triage keeps a pull request from merging on its own. See [[triage review]].
+What keeps a pull request from merging: a reason that review triage gives, or the operator's own hold on its issue. See [[triage review]] and [[Issue control]].
 
 ## Jev
 
@@ -106,11 +106,11 @@ The factory tables stored in `$XDG_DATA_HOME/egregore/egregore.db` alongside `di
 
 ## Lint
 
-A rubric a decision model judges against an agent's diff. Lints advise and never hold a pull request. See [[Decision-model lints]].
+A rubric a decision model judges against a change's diff. Lints advise before a pull request opens and post the `Lints` status in CI. See [[Decision-model lints]].
 
 ## Maintainer
 
-The repository owner. Only the maintainer skips issue triage or signs off a pull request.
+The person that `[tracker] maintainer` names. Only the maintainer skips issue triage or signs off a pull request.
 
 ## Manifest
 
@@ -132,6 +132,10 @@ The person running egregore. The operator answers board threads, approves file r
 
 The `## Open` section of an issue, which lists open questions. Issue triage requires it to be empty. See [[triage issue]].
 
+## Play, Pause, and Stop
+
+The daemon's three states. In Play it works. In Pause it changes nothing. Stop does everything Pause does and asks each working servitor to end its turn. See [[run#Play, Pause, and Stop]].
+
 ## Reconciler
 
 A pure function in a daemon pass that returns the effects to apply. See [[Daemon pass]].
@@ -150,11 +154,11 @@ A recorded tool failure, stale document, or workflow friction. See [[Self-repair
 
 ## Stage
 
-What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent terminals and Herdr]].
+What an agent does for an issue: `spec`, `implement`, `review`, or `repair`. See [[Agent terminals and Herdr]].
 
 ## Subsystem
 
-One of the eight groups of crates whose dependencies `cargo xtask crate-boundaries` checks. See [[Workspace and distribution]].
+One of the nine groups of crates whose dependencies `cargo xtask crate-boundaries` checks. See [[Workspace and distribution]].
 
 ## Swarm
 
@@ -178,4 +182,4 @@ The `egregore_fulltext::websearch` function (and SQL function in `oneironautics 
 
 ## Worktree
 
-A git worktree the daemon creates for one issue or pull request. See [[Daemon pass]].
+A git worktree the daemon creates for one issue or pull request, or for an archon that asks for one. See [[Daemon pass]] and [[Archons]].

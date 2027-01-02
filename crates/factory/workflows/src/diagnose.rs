@@ -1,35 +1,45 @@
 //! Repository configuration and guardrail health diagnostics (`egregore diagnose`).
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
+use egregore_factory_rules::adversarial_review::reviewers_of;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
-    TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ReviewConfig, ReviewRuns, SpecConfig, TrackerConfig, TrackerKind,
 };
+use egregore_factory_rules::daemon::comment_handover::AGENT_TAG;
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::{DaemonConfig, Identity};
+use egregore_factory_rules::daemon::{ArchonConfig, DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
+use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, layered_table, missing_table_notice};
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
-use egregore_factory_rules::pickup::MISSING_PICKUP;
 use egregore_factory_rules::ports::{CodeForge, ScanFailure};
+use egregore_factory_rules::project_archons::{PROJECT_ARCHONS_DIR, names_archon_of};
+use egregore_factory_rules::queue::MISSING_QUEUE;
 use egregore_factory_rules::secrets::SecretsFile;
+use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
+use egregore_factory_rules::template::name_placeholders;
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, FoundTemplate, TEMPLATES, Template, TemplateScope};
 use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
 
-use crate::lint::LINTS_NEED_A_MODEL;
-use crate::merge_rule::check_merge_rule;
+use crate::lint::{has_lints_job, lints_need_a_model};
+use crate::merge_rule::{StatusPoster, check_merge_rule};
 
 /// Result of one diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,11 +73,16 @@ pub struct DoctorFinding {
     pub detail: String,
 }
 
+/// Returns a line such as `[PASS] check                detail`.
+pub(crate) fn badged_line(badge: &str, check: &str, detail: &str) -> String {
+    format!("[{badge}] {check:<20} {detail}")
+}
+
 /// Writes the doctor line `[PASS] check                detail` that `egregore diagnose`, lints, and review triage
 /// all print, with the check name padded so the details line up.
 impl fmt::Display for DoctorFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}] {:<20} {}", self.status.badge(), self.check, self.detail)
+        f.write_str(&badged_line(self.status.badge(), &self.check, &self.detail))
     }
 }
 
@@ -93,32 +108,43 @@ impl DoctorFinding {
 /// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
-/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's,
+/// and `defaults` its `[defaults]`, which the manifest runs over. `poster` is who posts the daemon's statuses. Where
+/// review triage runs in CI, the review size limit and the triage secrets come from the manifest alone, since the
+/// workflow reads nothing else.
 #[must_use]
 pub fn run_doctor(
     repo_path: &Path,
     forge: std::result::Result<&dyn CodeForge, &str>,
     machine_agents: &AgentsConfig,
+    defaults: &ManifestDefaults,
+    poster: StatusPoster,
 ) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
-    let config = ProjectConfig::load_from_repo(repo_path);
-
-    match &config {
-        Ok(cfg) => {
+    let config = ProjectConfig::load_layered(repo_path, defaults);
+    let in_repository = ProjectConfig::load_from_repo(repo_path);
+    match (&config, &in_repository) {
+        (Ok(cfg), Ok(in_repository)) => {
             findings.push(DoctorFinding::pass(
                 "manifest",
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
-            findings.push(check_size_limit(&cfg.review));
-            findings.push(check_triage_secrets(cfg, forge));
-            findings.push(check_merge_rule(forge, &cfg.default_branch));
-            findings.push(check_pickup(cfg));
+            findings.push(check_review_runs(cfg));
+            let judged_by = match cfg.review.runs {
+                ReviewRuns::Daemon => cfg,
+                ReviewRuns::Ci => in_repository,
+            };
+            findings.push(check_size_limit(&judged_by.review));
+            findings.extend(check_forge(&cfg.forge, &in_repository.forge));
+            findings.push(check_triage_secrets(cfg, in_repository, forge));
+            findings.push(check_merge_rule(forge, cfg, poster));
+            findings.push(check_queue(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
-            findings.extend(check_tracker_maintainer(&cfg.tracker));
+            findings.push(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
-        Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+        (Err(err), _) | (_, Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
 
     let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);
@@ -126,7 +152,7 @@ pub fn run_doctor(
     findings.push(check_protected(repo_path));
 
     let backend = config.as_ref().ok().map(|cfg| cfg.classifier.backend);
-    findings.push(check_lints(repo_path, backend));
+    findings.push(check_lints(repo_path, config.as_ref().ok().zip(in_repository.as_ref().ok())));
     findings.extend(check_classifiers(repo_path, backend));
 
     findings
@@ -140,11 +166,10 @@ fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: 
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
         return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
     };
-    let layered = |role: &Role| {
-        let table = |agents: &AgentsConfig| agents.get(role).cloned().unwrap_or_default();
-        RoleEnvironment::layered(&table(machine), &table(manifest))
-    };
-    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, &role, &layered(&role))).collect()
+    Role::ALL
+        .into_iter()
+        .map(|role| check_agent_environment(repo_path, &home, &role, &layered_table(&role, machine, manifest)))
+        .collect()
 }
 
 fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared: &RoleEnvironment) -> DoctorFinding {
@@ -172,6 +197,18 @@ fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared:
     }
 }
 
+/// Fails when `[defaults.forge]` gives the project a forge that review triage, which reads the manifest alone, would not
+/// use.
+fn check_forge(layered: &ForgeConfig, in_repository: &ForgeConfig) -> Option<DoctorFinding> {
+    (layered != in_repository).then(|| {
+        DoctorFinding::fail(
+            "forge",
+            "[defaults.forge] sets this project's forge, but review triage reads the manifest alone: set [forge] in \
+             .agents/egregore.toml",
+        )
+    })
+}
+
 /// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
 /// passes, `off` included.
 fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
@@ -181,12 +218,21 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
     DoctorFinding::pass("size-limit", detail)
 }
 
-/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// Reports where review triage runs.
+fn check_review_runs(config: &ProjectConfig) -> DoctorFinding {
+    let detail = match config.review.runs {
+        ReviewRuns::Daemon => "review triage runs in the daemon on this machine",
+        ReviewRuns::Ci => "review triage runs in the project's CI",
+    };
+    DoctorFinding::pass("review-runs", detail)
+}
+
+/// Reports the `[queue]` filter in force, failing when the section is missing, since `egregore daemon run` then refuses the
 /// project.
-fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
-    match &config.pickup {
-        Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
-        None => DoctorFinding::fail("pickup", MISSING_PICKUP),
+fn check_queue(config: &ProjectConfig) -> DoctorFinding {
+    match &config.queue {
+        Some(filter) => DoctorFinding::pass("queue", filter.to_string()),
+        None => DoctorFinding::fail("queue", MISSING_QUEUE),
     }
 }
 
@@ -196,15 +242,12 @@ fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     DoctorFinding::pass("spec", format!("{stage}, with specs stored in egregore.db"))
 }
 
-/// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
-fn check_tracker_maintainer(tracker: &TrackerConfig) -> Option<DoctorFinding> {
-    if tracker.kind != TrackerKind::Linear || tracker.team_key.is_none() {
-        return None;
-    }
-    Some(match tracker.maintainer.as_deref() {
+/// Checks that the tracker names its maintainer.
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
+    match tracker.maintainer.as_deref() {
         Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
-        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
-    })
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_MAINTAINER),
+    }
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {
@@ -255,31 +298,76 @@ fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -
 }
 
 /// Validates the lints in `.agents/lints/`. A repository without lints passes because lints are optional and the check
-/// ran, while a project without a decision model fails because `egregore lint` cannot judge its lints.
-fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
+/// ran. `config` is `None` when the manifest failed to load.
+fn check_lints(repo_path: &Path, config: Option<(&ProjectConfig, &ProjectConfig)>) -> DoctorFinding {
     match load_lints(repo_path) {
-        Ok(None) => {
-            DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        Ok(lints) if lints.is_empty() => {
+            DoctorFinding::pass("lints", format!("no lint in {LINTS_DIR}/, so `egregore lint` has nothing to judge"))
         }
-        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => DoctorFinding::fail("lints", LINTS_NEED_A_MODEL),
-        Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        Ok(lints) => match config.and_then(|(config, in_repository)| {
+            unposted_lints(repo_path, config, in_repository).or_else(|| unjudgeable_lints(config, in_repository))
+        }) {
+            Some(problem) => DoctorFinding::fail("lints", problem),
+            None => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        },
         Err(err) => DoctorFinding::fail("lints", err.to_string()),
     }
+}
+
+/// Returns why nothing judges the project's lints, or `None` when something does. The `Lints` job is part of the review
+/// workflow, which a project that leaves review triage to the daemon may not have.
+fn unposted_lints(repo_path: &Path, config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
+    if in_repository.lint.run != LintRun::Ci {
+        return None;
+    }
+    match has_lints_job(config, repo_path) {
+        Ok(true) => None,
+        Ok(false) => Some(
+            "[lint] run = \"ci\", but review triage runs in the daemon and nothing starts a review workflow to run \
+             lints in: set [lint] run = \"before\", or [review] runs = \"ci\""
+                .to_owned(),
+        ),
+        Err(err) => Some(err.to_string()),
+    }
+}
+
+/// Returns why a model cannot judge the project's lints where they run, or `None` when each can. `config` judges them on
+/// this machine, and `in_repository`, the manifest without `[defaults]`, judges them in CI.
+fn unjudgeable_lints(config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
+    let in_ci = in_repository.lint.run.runs_in_ci().then_some(in_repository);
+    let ci_judge = in_ci.map(|manifest| manifest.lint.judge(&manifest.classifier));
+    if let Some(judge) = ci_judge.filter(|judge| judge.backend == ClassifierBackendKind::Local) {
+        return Some(format!(
+            "lints run in CI, but [{}].backend = \"local\" runs only on this machine: name another in [lint] backend, or \
+             set [lint] run = \"before\"",
+            judge.table()
+        ));
+    }
+    iter::once(config)
+        .chain(in_ci)
+        .find(|judged| judged.lint.judge(&judged.classifier).backend == ClassifierBackendKind::None)
+        .map(|judged| lints_need_a_model(judged).to_string())
 }
 
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
 ///
 /// `forge` is `None` when the manifest failed to load, so the manifest check reports that and the CI path is skipped
-/// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
-/// against a lint must not be able to weaken it.
+/// rather than guessed. A repository at `repo_path` with `.agents/lints/` or `.agents/archons/` must cover it too, since
+/// an agent must not be able to weaken the lints that judge it or change what an archon is told and may do.
 fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
     let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
-    let lints_probe = format!("{LINTS_DIR}/rubric.yml");
+    let optional =
+        [(LINTS_DIR, "rubric.yml"), (PROJECT_ARCHONS_DIR, "archon.toml"), (PROJECT_ARCHONS_DIR, "archon.md")];
+    let present: Vec<String> = optional
+        .into_iter()
+        .filter(|(dir, _)| repo_path.join(dir).is_dir())
+        .map(|(dir, file)| format!("{dir}/{file}"))
+        .collect();
     let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
     let uncovered: Vec<&str> = required
         .into_iter()
         .chain(ci_entry_point)
-        .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
+        .chain(present.iter().map(String::as_str))
         .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
         .collect();
     if !uncovered.is_empty() {
@@ -290,6 +378,36 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_pa
         None => "guardrails cover protected list, classifiers, and manifest; CI entry point unknown".to_owned(),
     };
     DoctorFinding::pass("guardrail-coverage", detail)
+}
+
+/// Reports the template in use in `scope` for each kind of text.
+#[must_use]
+pub fn check_templates(scope: &TemplateScope) -> Vec<DoctorFinding> {
+    TEMPLATES.iter().map(|template| check_template(template, template.find(scope))).collect()
+}
+
+fn check_template(template: &Template, found: std::result::Result<FoundTemplate, Error>) -> DoctorFinding {
+    let check = format!("template:{}", template.name());
+    let found = match found {
+        Ok(found) => found,
+        Err(err) => return DoctorFinding::fail(check, err.to_string()),
+    };
+    let source = found.source();
+    if *template == COMMENT_SIGNATURE && found.text().contains(AGENT_TAG) {
+        return DoctorFinding::warn(
+            check,
+            format!("{source} holds an `{AGENT_TAG}` tag, so the agent it names skips every signed comment. Remove it"),
+        );
+    }
+    if *template != COMMENT_SIGNATURE && found.text().trim().is_empty() {
+        return DoctorFinding::warn(check, format!("{source} is empty, and egregore uses it. Fill it in or remove it"));
+    }
+    let unfilled = found.unfilled_placeholders();
+    if unfilled.is_empty() {
+        DoctorFinding::pass(check, source.to_string())
+    } else {
+        DoctorFinding::warn(check, format!("egregore does not fill in {} of {source}", name_placeholders(&unfilled)))
+    }
 }
 
 /// Reports where the GitHub token came from, never the token itself, or why there is none.
@@ -339,6 +457,128 @@ pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> Doct
         Err(ScanFailure::Failed(reason)) => {
             DoctorFinding::fail("secret-scanner", format!("betterleaks fails: {reason}"))
         }
+    }
+}
+
+/// The first git release, as major and minor, that runs configured hooks, such as the one that refuses model
+/// attribution in an agent's commits.
+const CONFIGURED_HOOKS_GIT: (u32, u32) = (2, 54);
+
+/// Checks that git runs configured hooks, from what `git --version` printed or why it could not run. An older git
+/// only warns, since `diagnose` also runs on machines that launch no agents.
+#[must_use]
+pub fn check_git_version(version: std::result::Result<&str, &str>) -> DoctorFinding {
+    const CHECK: &str = "git-version";
+    let printed = match version {
+        Ok(printed) => printed.trim(),
+        Err(reason) => return DoctorFinding::skip(CHECK, format!("cannot read git's version: {reason}")),
+    };
+    match major_minor(printed) {
+        Some(found) if found >= CONFIGURED_HOOKS_GIT => DoctorFinding::pass(CHECK, printed),
+        Some(_) => DoctorFinding::warn(
+            CHECK,
+            format!(
+                "{printed} ignores configured hooks, which git 2.54 added, so agents' commits are not checked for \
+                 model attribution and only review triage holds them"
+            ),
+        ),
+        None => DoctorFinding::skip(CHECK, format!("cannot read a version from `{printed}`")),
+    }
+}
+
+/// Reads the major and minor numbers from a line such as `git version 2.54.0.windows.1`.
+fn major_minor(printed: &str) -> Option<(u32, u32)> {
+    let mut parts = printed.strip_prefix("git version ")?.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Whether this machine limits the CPU and memory of agents, for [`check_agent_limits`].
+#[derive(Debug, Clone, Copy)]
+pub enum AgentLimits<'a> {
+    /// All agents together have these parts of the machine.
+    Shared {
+        cpu: CpuShare,
+        memory: MemoryShare,
+    },
+    /// Linux whose systemd user session cannot limit agents, and why.
+    Unavailable(&'a str),
+    /// This process already runs in the slice of this name, where a sandbox hides the session bus.
+    Inside(&'a str),
+    MacOs,
+}
+
+/// Checks that agents run under CPU and memory limits, failing on Linux when they cannot and warning on macOS.
+#[must_use]
+pub fn check_agent_limits(limits: AgentLimits<'_>) -> DoctorFinding {
+    const CHECK: &str = "agent-limits";
+    match limits {
+        AgentLimits::Shared { cpu, memory } => DoctorFinding::pass(
+            CHECK,
+            format!(
+                "all agents together may use {:.0}% of all cores and {:.0}% of the memory",
+                cpu.get() * 100.0,
+                memory.get() * 100.0
+            ),
+        ),
+        AgentLimits::Unavailable(reason) => {
+            DoctorFinding::fail(CHECK, format!("agents run without CPU and memory limits, because {reason}"))
+        }
+        AgentLimits::Inside(slice) => DoctorFinding::skip(
+            CHECK,
+            format!("cannot check from inside {slice}, where a sandbox hides the session bus"),
+        ),
+        AgentLimits::MacOs => DoctorFinding::warn(CHECK, "agents have no CPU or memory limit on macOS"),
+    }
+}
+
+/// Whether the installed `agy` loads egregore's hooks, for [`check_agy_hooks`].
+#[derive(Debug, Clone, Copy)]
+pub enum AgyHooks<'a> {
+    NotInstalled,
+    Loaded,
+    /// Why they are not loaded.
+    NotLoaded(&'a str),
+    /// Why nothing says which hooks are loaded, such as the error that `agy` answered instead.
+    Refused(&'a str),
+}
+
+/// Checks that agents on Antigravity run egregore's hooks. `version` is what `agy --version` printed, or `None` when it
+/// failed.
+#[must_use]
+pub fn check_agy_hooks(version: Option<&str>, hooks: AgyHooks<'_>) -> DoctorFinding {
+    const CHECK: &str = "agy-hooks";
+    let agy = version.map_or_else(|| "agy (version unknown)".to_owned(), |version| format!("agy {version}"));
+    match hooks {
+        AgyHooks::NotInstalled => DoctorFinding::skip(CHECK, "agy is not on PATH"),
+        AgyHooks::Loaded => DoctorFinding::pass(CHECK, format!("{agy} loads egregore's hooks")),
+        AgyHooks::NotLoaded(reason) => DoctorFinding::fail(
+            CHECK,
+            format!("{agy} does not load egregore's hooks, so do not run agents on Antigravity: {reason}"),
+        ),
+        AgyHooks::Refused(error) => DoctorFinding::skip(CHECK, format!("cannot read which hooks {agy} loads: {error}")),
+    }
+}
+
+/// Whether an `agy` session would accept a hooks file, for [`check_antigravity_hooks_file`].
+#[derive(Debug, Clone, Copy)]
+pub enum AntigravityHooksFile<'a> {
+    Accepted(&'a Path),
+    /// Why a launch fails on the file.
+    Refused(&'a str),
+    /// Why there is no file to check.
+    Missing(&'a str),
+}
+
+/// Reports, as `check`, whether agents on Antigravity can start with a hooks file.
+///
+/// A missing file only skips, since another machine that runs diagnose, such as CI, does not have the factory machine's
+/// files. For a built-in role, `agents.<role>` also warns about it.
+#[must_use]
+pub fn check_antigravity_hooks_file(check: &str, file: AntigravityHooksFile<'_>) -> DoctorFinding {
+    match file {
+        AntigravityHooksFile::Accepted(path) => DoctorFinding::pass(check, format!("agy accepts {}", path.display())),
+        AntigravityHooksFile::Refused(reason) => DoctorFinding::fail(check, reason),
+        AntigravityHooksFile::Missing(reason) => DoctorFinding::skip(check, reason),
     }
 }
 
@@ -426,17 +666,18 @@ fn describe_stack(project: &ComposeProject) -> String {
 
 /// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
 ///
-/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read.
+/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read. `backlog` is
+/// the status of issues that are not ready.
 #[must_use]
-pub fn check_issue_statuses(found: std::result::Result<&[String], &str>) -> DoctorFinding {
+pub fn check_issue_statuses(found: std::result::Result<&[String], &str>, backlog: &str) -> DoctorFinding {
     let names = match found {
         Ok(names) => names,
         Err(reason) => return DoctorFinding::skip("issue-statuses", format!("cannot read issue statuses: {reason}")),
     };
     let missing: Vec<&str> = IssueStatus::ALL
-        .iter()
-        .filter(|status| !names.iter().any(|name| IssueStatus::from_name(name) == Some(**status)))
-        .map(|status| status.name())
+        .into_iter()
+        .map(|status| if status == IssueStatus::Backlog { backlog } else { status.name() })
+        .filter(|status| !names.iter().any(|name| name.eq_ignore_ascii_case(status)))
         .collect();
     if missing.is_empty() {
         DoctorFinding::pass("issue-statuses", format!("issues can take {}", names.join(", ")))
@@ -763,10 +1004,89 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
     findings
 }
 
-/// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
-fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
+/// Warns when `[adversarial_review]` of `project` is on and `machine` has no slots for the reviewer of a harness that
+/// implements issues. The change then waits for the operator.
+#[must_use]
+pub fn check_adversarial_review(project: &ProjectConfig, machine: &DaemonConfig) -> DoctorFinding {
+    const CHECK: &str = "adversarial-review";
+    let settings = &project.adversarial_review;
+    if !settings.enabled {
+        return DoctorFinding::pass(CHECK, "off");
+    }
+    let implements = |author: &&str| machine.roles_on(author).contains(&Role::Implementation);
+    let authors = machine.harnesses.iter().map(|harness| harness.name.as_str()).filter(implements);
+    let unreviewed: Vec<&str> = authors.filter(|author| reviewers_of(settings, machine, author).is_empty()).collect();
+    if unreviewed.is_empty() {
+        return DoctorFinding::pass(CHECK, format!("on, with at most {} review(s) of each change", settings.reviews));
+    }
+    DoctorFinding::warn(
+        CHECK,
+        format!(
+            "changes by {} will wait for you, because their reviewer runs on a harness without slots. Set `by` in \
+             [adversarial_review.<harness>] to a harness with slots",
+            unreviewed.join(" and ")
+        ),
+    )
+}
+
+/// Checks each archon of the machine and its projects, and that no `[[role_slots]]` entry or `[agents.<name>]` table is
+/// for a project's archon that does not exist.
+#[must_use]
+pub fn check_archons(checked: &CheckedArchons) -> Vec<DoctorFinding> {
+    let refused = checked.files.iter().filter_map(|file| {
+        let err = file.archon.as_ref().err()?;
+        let name = file.path.file_stem().unwrap_or_default().display();
+        Some(DoctorFinding::fail(format!("archon:{name}"), err.to_string()))
+    });
+    let mut findings: Vec<DoctorFinding> = refused.collect();
+    if let Ok(config) = &checked.config {
+        findings.extend(config.archons.iter().map(|archon| check_archon(config, archon)));
+        findings.extend(absent_project_archons(config).into_iter().map(|name| {
+            let detail = "the machine config has settings for this archon, and no archon file that loads defines it";
+            DoctorFinding::warn(format!("archon:{name}"), detail)
+        }));
+    }
+    findings
+}
+
+fn check_archon(config: &DaemonConfig, archon: &ArchonConfig) -> DoctorFinding {
+    let check = format!("archon:{}", archon.name);
+    let place = archon.place("");
+    match config.archon_chain(&archon.name).first() {
+        Some(first) => DoctorFinding::pass(check, format!("{place}, first model {}/{}", first.harness, first.model)),
+        None => DoctorFinding::warn(check, format!("{place}: no [harnesses.<name>] table is there to run it")),
+    }
+}
+
+/// Returns each archon that the machine config names as one of a listed project and that has no file.
+fn absent_project_archons(config: &DaemonConfig) -> BTreeSet<&str> {
+    let named = config.role_slots.iter().map(|entry| &entry.role).chain(config.agents.keys());
+    let is_absent = |name: &&str| {
+        config.projects.iter().any(|project| names_archon_of(project, name))
+            && config.archons.iter().all(|archon| archon.name != *name)
+    };
+    named.map(Role::as_str).filter(is_absent).collect()
+}
+
+/// Checks that the triage environment named in the manifest holds every secret the classifier backend needs, and the
+/// lints' backend when lints run in CI. The daemon judges with this machine's own secrets, so it needs none there.
+fn check_triage_secrets(
+    config: &ProjectConfig,
+    in_repository: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+) -> DoctorFinding {
+    if config.review.runs == ReviewRuns::Daemon {
+        return DoctorFinding::pass(
+            "triage-secrets",
+            "review triage runs in the daemon, which needs no secret in the forge",
+        );
+    }
     let environment = &config.triage.environment;
-    let required = config.classifier.backend.required_triage_secrets();
+    let lint = &in_repository.lint;
+    let lint_judge = lint.run.runs_in_ci().then(|| lint.judge(&in_repository.classifier));
+    let backends = iter::once(&in_repository.classifier).chain(lint_judge).map(|judge| judge.backend);
+    let required: BTreeSet<&str> =
+        backends.flat_map(|backend| backend.required_triage_secrets().iter().copied()).collect();
     if required.is_empty() {
         return DoctorFinding::pass("triage-secrets", "classifier backend needs no triage secrets");
     }
@@ -781,6 +1101,7 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
             DoctorFinding::fail("triage-secrets", format!("environment `{environment}` does not exist in {repo}"))
         }
         Ok(Some(names)) => {
+            let required: Vec<&str> = required.into_iter().collect();
             let missing: Vec<&str> = required.iter().copied().filter(|name| !names.iter().any(|n| n == name)).collect();
             if missing.is_empty() {
                 DoctorFinding::pass(
@@ -800,19 +1121,151 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs;
 
     use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
+    use egregore_factory_rules::archon_checks::CheckedArchons;
+    use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::environment::AgentsConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
+
+    use crate::merge_rule::StatusPoster;
 
     use egregore_factory_rules::BETTERLEAKS_MISSING;
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_issue_statuses,
-        check_secret_scanner, check_strata, check_worktree_stacks,
+        AgyHooks, CheckStatus, check_adversarial_review, check_aeon_config, check_agy_hooks, check_app_permissions,
+        check_archons, check_compose_networks, check_git_version, check_issue_statuses, check_secret_scanner,
+        check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
+    use egregore_test_support::temp_socket_dir;
+
+    #[test]
+    fn a_reviewer_without_slots_is_a_warning_while_the_adversarial_review_is_on() {
+        // Setup
+        let claude = "[harnesses.claude]\ndefault_model = \"opus\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let antigravity =
+            "[harnesses.antigravity]\ndefault_model = \"gemini-pro\"\ndaytime_slots = 1\nnighttime_slots = 0\n";
+        let (one, both) = (claude.to_owned(), format!("{claude}{antigravity}"));
+        let on = "[adversarial_review]\nenabled = true\n";
+        let cases = [
+            ("", &one, CheckStatus::Pass, "off"),
+            (on, &one, CheckStatus::Warn, "changes by claude will wait"),
+            (on, &both, CheckStatus::Pass, "at most 1 review"),
+            (
+                &format!("{on}[adversarial_review.claude]\nby = \"claude\"\n"),
+                &one,
+                CheckStatus::Pass,
+                "at most 1 review",
+            ),
+            (
+                &format!("{on}[adversarial_review.claude]\nby = \"random\"\n"),
+                &one,
+                CheckStatus::Pass,
+                "at most 1 review",
+            ),
+        ];
+
+        for (manifest, machine, status, said) in cases {
+            let project = ProjectConfig::parse(manifest).expect("manifest");
+            let machine = DaemonConfig::parse(machine).expect("machine config");
+
+            // Execute
+            let finding = check_adversarial_review(&project, &machine);
+
+            // Assert
+            assert_eq!(finding.status, status, "{manifest}: {finding}");
+            assert!(finding.detail.contains(said), "{manifest}: {finding}");
+        }
+    }
+
+    #[test]
+    fn each_archon_gets_a_finding_and_so_does_a_setting_for_a_project_archon_without_a_file() {
+        // Setup
+        let dir = temp_socket_dir("doctor-archons");
+        let archons = dir.join(".agents/archons");
+        fs::create_dir_all(&archons).expect("archon folder");
+        fs::write(archons.join("docs.toml"), "").expect("docs");
+        fs::write(archons.join("broken.toml"), "moddel = \"opus\"\n").expect("broken");
+        let text = format!(
+            "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"opus\"\n\
+             [archons.herald]\n[projects.\"acme/app\"]\npath = {dir:?}\n[agents.spec]\nno_context = true\n\
+             [agents.acme__app__docs]\nno_context = true\n[agents.acme__app__gone]\nno_context = true\n"
+        );
+
+        // Execute
+        let findings = check_archons(&CheckedArchons::read(&dir.join("config.toml"), &text));
+
+        // Assert
+        let found: Vec<_> = findings.iter().map(|finding| (finding.check.as_str(), finding.status)).collect();
+        assert_eq!(
+            found,
+            [
+                ("archon:broken", CheckStatus::Fail),
+                ("archon:herald", CheckStatus::Pass),
+                ("archon:acme__app__docs", CheckStatus::Pass),
+                ("archon:acme__app__gone", CheckStatus::Warn),
+            ]
+        );
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn git_older_than_configured_hooks_warns_and_an_unreadable_version_is_skipped() {
+        // Setup
+        let versions = [
+            Ok("git version 2.53.9\n"),
+            Ok("git version 2.54.0\n"),
+            Ok("git version 3.0.1"),
+            Ok("git version 2.54.0.windows.1"),
+            Ok("something else"),
+            Err("No such file or directory"),
+        ];
+
+        // Execute
+        let findings = versions.map(check_git_version);
+
+        // Assert
+        assert_eq!(
+            findings.clone().map(|finding| finding.status),
+            [
+                CheckStatus::Warn,
+                CheckStatus::Pass,
+                CheckStatus::Pass,
+                CheckStatus::Pass,
+                CheckStatus::Skip,
+                CheckStatus::Skip
+            ]
+        );
+        assert!(findings[0].detail.contains("model attribution"), "{}", findings[0]);
+        assert!(findings[5].detail.contains("No such file or directory"), "{}", findings[5]);
+    }
+
+    #[test]
+    fn agy_fails_only_when_it_runs_without_egregores_hooks_and_the_finding_names_its_version() {
+        // Setup
+        let cases = [
+            (None, AgyHooks::NotInstalled, CheckStatus::Skip, "not on PATH"),
+            (Some("1.6.6"), AgyHooks::Loaded, CheckStatus::Pass, "agy 1.6.6"),
+            (Some("1.6.5"), AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "agy 1.6.5"),
+            (Some("1.6.5"), AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "it lists no hook"),
+            (None, AgyHooks::NotLoaded("it lists no hook"), CheckStatus::Fail, "version unknown"),
+            (Some("1.6.6"), AgyHooks::Refused("signed out"), CheckStatus::Skip, "agy 1.6.6"),
+            (Some("1.6.6"), AgyHooks::Refused("signed out"), CheckStatus::Skip, "signed out"),
+        ];
+
+        for (version, hooks, status, detail) in cases {
+            // Execute
+            let finding = check_agy_hooks(version, hooks);
+
+            // Assert
+            assert_eq!(finding.status, status, "{finding}");
+            assert!(finding.detail.contains(detail), "{finding}");
+        }
+    }
 
     fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {
         ComposeProject {
@@ -926,14 +1379,14 @@ mod tests {
         let without_review: Vec<String> = ["Backlog", "Todo", "In Progress", "Done"].map(str::to_owned).to_vec();
 
         // Execute
-        let passing = check_issue_statuses(Ok(&complete));
-        let failing = check_issue_statuses(Ok(&without_review));
-        let unread = check_issue_statuses(Err("no GitHub token"));
+        let passing = check_issue_statuses(Ok(&complete), "Backlog");
+        let failing = check_issue_statuses(Ok(&without_review), "Icebox");
+        let unread = check_issue_statuses(Err("no GitHub token"), "Backlog");
 
         // Assert
         assert_eq!(passing.status, CheckStatus::Pass, "{}", passing.detail);
         assert_eq!(failing.status, CheckStatus::Fail);
-        assert_eq!(failing.detail, "issues cannot take In review");
+        assert_eq!(failing.detail, "issues cannot take Icebox, In review");
         assert_eq!(unread.status, CheckStatus::Skip);
     }
 
@@ -1070,5 +1523,25 @@ mod tests {
         assert_eq!(checks, [("aeon", CheckStatus::Pass), ("notify:herdr", CheckStatus::Pass)]);
         assert!(findings[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"), "{}", findings[0].detail);
         assert_eq!(findings[1].detail, "action: agent.focus");
+    }
+
+    #[test]
+    fn a_forge_that_only_the_defaults_name_fails_since_review_triage_would_use_another() {
+        // Setup
+        let repo = std::env::temp_dir().join(format!("egregore-doctor-default-forge-{}", std::process::id()));
+        fs::create_dir_all(repo.join(".agents")).expect("manifest directory");
+        fs::write(repo.join(".agents/egregore.toml"), "default_branch = \"main\"\n").expect("manifest");
+        let machine = DaemonConfig::parse("[defaults.forge]\nkind = \"gitlab\"\n").expect("machine config");
+        let forge_finding = |defaults: &ManifestDefaults| {
+            let findings = run_doctor(&repo, Err("offline"), &AgentsConfig::new(), defaults, StatusPoster::Unknown);
+            findings.into_iter().find(|finding| finding.check == "forge").map(|finding| finding.status)
+        };
+
+        // Execute
+        let found = [forge_finding(&machine.defaults), forge_finding(&ManifestDefaults::default())];
+
+        // Assert
+        drop(fs::remove_dir_all(&repo));
+        assert_eq!(found, [Some(CheckStatus::Fail), None]);
     }
 }

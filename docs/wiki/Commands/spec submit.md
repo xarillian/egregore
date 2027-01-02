@@ -12,7 +12,7 @@ Usage:
 
 A spec agent runs `egregore spec submit` in its worktree. See [[Spec stage]]. `--file` saves the Markdown body as a new versioned row in the `divining` `specs` table inside `egregore.db` (keyed by repository, issue, claim episode, and revision) with the commit that `origin/<default_branch>` points to. It leaves the issue description and worktree untouched. A spec agent whose spec was denied runs the same command for the next revision.
 
-`--blocked` stores no spec. On GitHub, it adds `egregore:under-specified`, moves the issue to Backlog, and comments. On GitLab it moves the issue to `egregore:under-specified`, and on Linear to `not_ready_state`, and comments the reason, signed with the agent's marker so comment hand-over skips it. Either way the command writes a line to `daemon.log`. It refuses an issue the daemon never claimed.
+`--blocked` stores no spec. It moves the issue to the backlog that `[tracker] not_ready_state` names, adds `egregore:under-specified` on GitHub, and comments the reason, signed with the agent's marker so comment hand-over skips it. Either way the command writes a line to `daemon.log`. It refuses an issue the daemon never claimed.
 
 ## From a servitor's sandbox
 
@@ -26,7 +26,7 @@ The [[Servitor sandbox]] hides `egregore.db`, so with `EGREGORE_BOARD_SOCKET` se
 
 The aeon's session has the variable set too, but the daemon launched the aeon for no issue, so its socket refuses the command. Run it there without the variable: `env -u EGREGORE_BOARD_SOCKET egregore spec submit ...`. The other `egregore spec` commands still open the database directly, and `egregore spec review` reads the variable only to record the verdict as the aeon's.
 
-`egregore spec review` approves the stored revision (`--approve`), saves a new revision and approves it (`--revise <file>`), or sends the spec back to its agent (`--deny <reason>`). It refuses a revision that already has a verdict, that a newer revision replaced, or that waits for the operator on the board. `egregore spec show` prints the latest stored spec body for an issue (or for a specific `--episode`). `egregore spec pending` lists the specs that wait for a verdict, their reviewers, and how long each has waited.
+`egregore spec review` approves the stored revision (`--approve`), saves a new revision and approves it (`--revise <file>`), or sends the spec back to its agent (`--deny <reason>`). It refuses a revision that already has a verdict, that a newer revision replaced, or that waits for the operator on the board. With `[spec] approval = "both"`, `--approve` and `--revise` put the revision on the board for the operator's approval instead of settling it, and the command says so. With `"operator"`, the command refuses every review. `egregore spec show` prints the latest stored spec body for an issue (or for a specific `--episode`). `egregore spec pending` lists the specs that wait for a verdict, their reviewers, and how long each has waited.
 
 ## See also
 

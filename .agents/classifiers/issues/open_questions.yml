@@ -7,4 +7,6 @@ criteria:
   "no": >-
     Settles every choice the work needs. A note that records a choice already made, or names a later issue, does not count.
 starts_on: ["no"]
-min_probability: 0.7
+thresholds:
+  - {at_least: 0.7, result: pass}
+  - {at_least: 0, result: fail}

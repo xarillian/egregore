@@ -1,30 +1,38 @@
 //! Runs a servitor's issue commands in the daemon. A servitor's sandbox hides `egregore.db`, so `spec submit` and `issue
 //! resolve` go through its board socket to an `IssueDesk`, which takes them only for the issue the daemon launched the
-//! servitor for.
+//! servitor for. The sandbox hides the database from the `stop` hook too, so the hook asks the desk whether the daemon
+//! asked its servitor to stop. `reviews` runs the commands on the reviews of a change.
+
+mod reviews;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use capnp::capability::Rc;
-use egregore_contracts::xdg::BOARD_SOCKET_ENV;
-use egregore_contracts::{TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
+use egregore_contracts::{MODEL_LABEL, TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
+use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::adversarial_review::{FindingAnswer, FindingId};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{IssueId, RepoId, WorktreeManager as _};
-use egregore_swarm_runtime::git::origin_url;
+use egregore_factory_rules::ports::{AgentStage, IssueId, LedgerStore as _, RepoId, WorktreeManager as _};
+use egregore_factory_workflows::change_review::PullRequestReviews;
+use egregore_swarm_runtime::git::{current_branch, origin_url};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::TerminalLister;
 
 use crate::board_follow::{list_terminals, terminal_of};
-use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
+use crate::issue_command::{IssueCheckout, IssueRequest};
 use crate::live_machine::Live;
-use crate::rpc::call_if_live;
+use crate::off_thread::off_thread;
+use crate::rpc::{ANSWER_WITHIN, ask_desk, call_if_live_within, refused_flag};
 
-/// How long a command waits for the daemon, which calls git and the tracker before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+pub(crate) use reviews::{ReviewCall, ask_reviews_for_pull_request};
+
+/// How long the `stop` hook waits to hear whether its servitor was asked to stop.
+const STOP_ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 /// What every servitor's desk works with: the daemon's database, config, terminals, and log.
 pub(crate) struct IssueDesks {
@@ -49,33 +57,45 @@ impl IssueDesks {
         capnp_rpc::new_client(IssueDeskServer { agent: agent.to_owned(), desks: Arc::clone(self) })
     }
 
+    /// Returns whether the servitor in terminal `agent` has an open stop request.
+    fn stop_asked(&self, agent: &str) -> Result<bool> {
+        let requests = SqliteLedger::open(&self.db_path)?.stop_requests()?;
+        Ok(requests.iter().any(|request| request.is_open() && request.names(agent)))
+    }
+
     /// Runs `request` on `asked` for the servitor `assignment` describes, and returns the issue as its tracker writes
     /// it.
     fn run(&self, assignment: &Assignment, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {
-        let checkout = IssueCheckout::read(&assignment.worktree)?;
+        if assignment.agent.stage == AgentStage::Review {
+            return Err(Error::Validation("a reviewer can only submit its report".to_owned()));
+        }
+        let machine = self.machine.current();
+        let checkout = IssueCheckout::read(&assignment.worktree, &machine.defaults)?;
         let issue = assignment.authorize(&checkout, asked)?;
-        let command = checkout.connect(issue, Some(&self.machine.current()), &self.db_path)?;
+        let command = checkout.connect(issue, Some(&machine), &self.db_path)?;
         match request {
-            IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
-            IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,
+            IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => {
+                request.run(&command, &*self.log, assignment.model.as_deref())?;
+            }
+            IssueRequest::Resolve(comment) => {
+                command.resolve(&*self.log, &own_branch(&command.checkout, command.issue())?, comment)?;
+            }
         }
         Ok(command.issue().to_string())
     }
 }
 
-/// Returns the branch of `command`'s worktree, unless it belongs to other work. A servitor can point its worktree's HEAD
-/// at any branch, and the daemon removes the worktree on the branch a resolution names.
-fn own_branch(command: &IssueCommand) -> Result<String> {
-    let IssueCheckout { root, config, .. } = &command.checkout;
-    let branch = command.branch()?;
-    let names_other =
-        IssueId::from_issue_branch(&branch, config.tracker.kind).is_some_and(|named| named != *command.issue());
+/// Returns the branch of the worktree `checkout`, unless it belongs to other work than `issue`. A servitor can point its
+/// worktree's HEAD at any branch, and the daemon removes the worktree on the branch a resolution names.
+fn own_branch(checkout: &IssueCheckout, issue: &IssueId) -> Result<String> {
+    let IssueCheckout { root, repo, config } = checkout;
+    let branch = current_branch(root)?;
+    let names_other = IssueId::from_issue_branch(&branch, config.tracker.kind).is_some_and(|named| named != *issue);
     let checkouts = LocalWorktreeManager.list_checkouts(root)?;
     if names_other || checkouts.iter().any(|checkout| checkout.path != *root && checkout.branch == branch) {
         return Err(Error::Validation(format!(
-            "this worktree is on `{branch}`, which belongs to other work than {} {}. Check out its own branch first",
-            command.repo(),
-            command.issue()
+            "this worktree is on `{branch}`, which belongs to other work than {repo} {issue}. Check out its own branch \
+             first"
         )));
     }
     Ok(branch)
@@ -88,6 +108,12 @@ struct AskedIssue {
 }
 
 impl AskedIssue {
+    /// Names `issue` of the repository that the checkout at `repo_path` has as its `origin`.
+    fn in_checkout(repo_path: &Path, issue: &str) -> Result<Self> {
+        let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
+        Ok(Self { repo: repo.to_string(), issue: issue.to_owned() })
+    }
+
     fn read(repo: capnp::text::Reader<'_>, issue: capnp::text::Reader<'_>) -> capnp::Result<Self> {
         Ok(Self { repo: repo.to_string()?, issue: issue.to_string()? })
     }
@@ -96,41 +122,52 @@ impl AskedIssue {
 /// What the daemon launched a servitor for, from the labels it set on the servitor's terminal. A servitor has no Herdr,
 /// so it cannot change them.
 #[derive(Debug, PartialEq, Eq)]
-struct Assignment {
-    repo: RepoId,
-    work: Work,
-    worktree: PathBuf,
+pub(crate) struct Assignment {
+    pub(crate) agent: LabelledAgent,
+    pub(crate) worktree: PathBuf,
+    /// `None` for a terminal without the label.
+    model: Option<String>,
 }
 
 impl Assignment {
     /// Finds the assignment of the servitor in terminal `agent`.
-    fn find(agent: &str, terminals: &[TerminalInfo]) -> Result<Self> {
+    pub(crate) fn find(agent: &str, terminals: &[TerminalInfo]) -> Result<Self> {
         let terminal = terminal_of(terminals, agent)?;
-        let labelled = LabelledAgent::read(terminal);
-        let (Some(LabelledAgent { repo, work, .. }), Some(worktree)) = (labelled, terminal.labels.get(WORKTREE_LABEL))
+        let (Some(labelled), Some(worktree)) = (LabelledAgent::read(terminal), terminal.labels.get(WORKTREE_LABEL))
         else {
             return Err(Error::Config(format!(
                 "{agent}'s terminal lacks the labels that name its issue and worktree, so the daemon cannot tell which \
                  issue it was launched for"
             )));
         };
-        Ok(Self { repo, work, worktree: PathBuf::from(worktree) })
+        let model = terminal.labels.get(MODEL_LABEL).cloned();
+        Ok(Self { agent: labelled, worktree: PathBuf::from(worktree), model })
+    }
+
+    /// Returns the checkout that leads to the project's `.agents/`. The copy of a reviewer lacks an untracked one, so the
+    /// project's entry in `machine` names its checkout.
+    pub(crate) fn project_checkout<'a>(&'a self, machine: &'a DaemonConfig) -> Result<&'a Path> {
+        match self.agent.stage {
+            AgentStage::Review => Ok(&machine.known_project(&self.agent.repo.to_string())?.path),
+            AgentStage::Spec | AgentStage::Implement | AgentStage::Repair => Ok(&self.worktree),
+        }
     }
 
     /// Returns the issue `asked` names when it is the one this servitor was launched for.
     fn authorize(&self, checkout: &IssueCheckout, asked: &AskedIssue) -> Result<IssueId> {
-        if checkout.repo != self.repo {
+        let LabelledAgent { repo, work, .. } = &self.agent;
+        if checkout.repo != *repo {
             return Err(Error::Validation(format!(
-                "this servitor was launched for {} {}, but its worktree belongs to {}",
-                self.repo, self.work, checkout.repo
+                "this servitor was launched for {repo} {work}, but its worktree belongs to {}",
+                checkout.repo
             )));
         }
         let parsed = checkout.parse_issue(&asked.issue);
         let named = parsed.as_ref().map_or_else(|_| asked.issue.trim().to_owned(), ToString::to_string);
-        if asked.repo != self.repo.to_string() || self.work != Work::Issue(named.clone()) {
+        if asked.repo != repo.to_string() || *work != Work::Issue(named.clone()) {
             return Err(Error::Validation(format!(
-                "this servitor was launched for {} {}, not {} {named}",
-                self.repo, self.work, asked.repo
+                "this servitor was launched for {repo} {work}, not {} {named}",
+                asked.repo
             )));
         }
         parsed
@@ -143,16 +180,28 @@ struct IssueDeskServer {
 }
 
 impl IssueDeskServer {
-    /// Runs `request` off the RPC thread, since git, SQLite, and the tracker all block.
+    async fn assignment(&self) -> Result<Assignment> {
+        Assignment::find(&self.agent, &list_terminals(&self.desks.list_terminals).await?)
+    }
+
     async fn answer(&self, asked: AskedIssue, request: IssueRequest) -> capnp::Result<String> {
-        let assignment = Assignment::find(&self.agent, &list_terminals(&self.desks.list_terminals).await?)?;
+        let assignment = self.assignment().await?;
         let desks = Arc::clone(&self.desks);
-        let ran = tokio::task::spawn_blocking(move || desks.run(&assignment, &asked, &request)).await;
-        Ok(ran.map_err(|err| Error::Config(err.to_string()))??)
+        Ok(off_thread(move || desks.run(&assignment, &asked, &request)).await?)
     }
 }
 
 impl issue_desk::Server for IssueDeskServer {
+    async fn stop_asked(
+        self: Rc<Self>,
+        _params: issue_desk::StopAskedParams,
+        mut results: issue_desk::StopAskedResults,
+    ) -> capnp::Result<()> {
+        let (desks, agent) = (Arc::clone(&self.desks), self.agent.clone());
+        results.get().set_asked(off_thread(move || desks.stop_asked(&agent)).await?);
+        Ok(())
+    }
+
     async fn submit_spec(
         self: Rc<Self>,
         params: issue_desk::SubmitSpecParams,
@@ -188,6 +237,88 @@ impl issue_desk::Server for IssueDeskServer {
         results.get().set_issue(issue);
         Ok(())
     }
+
+    async fn request_review(
+        self: Rc<Self>,
+        params: issue_desk::RequestReviewParams,
+        mut results: issue_desk::RequestReviewResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let asked = AskedIssue::read(p.get_repo()?, p.get_issue()?)?;
+        results.get().set_told(self.review(asked, ReviewCall::Request).await?);
+        Ok(())
+    }
+
+    async fn submit_review(
+        self: Rc<Self>,
+        params: issue_desk::SubmitReviewParams,
+        mut results: issue_desk::SubmitReviewResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let asked = AskedIssue::read(p.get_repo()?, p.get_issue()?)?;
+        let report =
+            p.get_has_report().then(|| p.get_report()).transpose()?.map(|text| text.to_string()).transpose()?;
+        results.get().set_told(self.review(asked, ReviewCall::Submit { report }).await?);
+        Ok(())
+    }
+
+    async fn answer_finding(
+        self: Rc<Self>,
+        params: issue_desk::AnswerFindingParams,
+        mut results: issue_desk::AnswerFindingResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let asked = AskedIssue::read(p.get_repo()?, p.get_issue()?)?;
+        let finding = FindingId::parse(p.get_finding()?.to_str()?)?;
+        let answer = if p.get_has_reason() {
+            FindingAnswer::Declined { reason: p.get_reason()?.to_string()? }
+        } else {
+            FindingAnswer::ActedOn
+        };
+        results.get().set_told(self.review(asked, ReviewCall::Answer { finding, answer }).await?);
+        Ok(())
+    }
+
+    async fn review_state(
+        self: Rc<Self>,
+        params: issue_desk::ReviewStateParams,
+        mut results: issue_desk::ReviewStateResults,
+    ) -> capnp::Result<()> {
+        let repo = params.get()?.get_repo()?.to_string()?;
+        match self.reviews_for_pull_request(repo).await? {
+            PullRequestReviews::Open { missing } => results.get().set_missing(missing),
+            PullRequestReviews::Ended { section } => results.get().set_section(section.as_deref().unwrap_or("")),
+        }
+        Ok(())
+    }
+}
+
+/// Asks the daemon at `socket` whether it asked the agent the socket belongs to to stop. Without a daemon, it did not.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails.
+pub(crate) fn ask_stop_asked(socket: &Path) -> Result<bool> {
+    let answered = call_if_live_within(socket, STOP_ASKED_WITHIN, async |service: dc::divining_service::Client| {
+        Ok(stop_asked(&service).await?)
+    })?;
+    Ok(answered == Some(true))
+}
+
+async fn stop_asked(service: &dc::divining_service::Client) -> capnp::Result<bool> {
+    // The daemon asks only servitors to stop.
+    let Some(desk) = desk_of_servitor(service).await? else { return Ok(false) };
+    Ok(desk.stop_asked_request().send().promise.await?.get()?.get_asked())
+}
+
+/// Returns the issue desk of the agent behind `service`, or `None` for an agent that is no servitor: the daemon refuses it
+/// one.
+async fn desk_of_servitor(service: &dc::divining_service::Client) -> capnp::Result<Option<issue_desk::Client>> {
+    match service.issue_desk_request().send().promise.await {
+        Ok(response) => Ok(Some(response.get()?.get_desk()?)),
+        Err(refused) if refused.kind == capnp::ErrorKind::Failed => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Asks the daemon at `socket` to run `request` on `issue` of the checkout at `repo_path`, and returns the issue as its
@@ -205,38 +336,14 @@ pub(crate) fn ask_daemon(
     request: &IssueRequest,
 ) -> Result<String> {
     if ledger.is_some() {
-        return Err(Error::Validation(format!(
-            "--ledger does not work with {BOARD_SOCKET_ENV} set, because the daemon chooses the database"
-        )));
+        return Err(refused_flag("--ledger", "the database"));
     }
-    let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
-    let asked = AskedIssue { repo: repo.to_string(), issue: issue.to_owned() };
-    ask_within(ANSWER_WITHIN, socket, &asked, request)
+    ask_within(ANSWER_WITHIN, socket, &AskedIssue::in_checkout(repo_path, issue)?, request)
 }
 
 fn ask_within(limit: Duration, socket: &Path, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {
-    let answered = call_if_live(socket, async |service: dc::divining_service::Client| {
-        match tokio::time::timeout(limit, send(&service, asked, request)).await {
-            Ok(Err(err)) if err.kind == capnp::ErrorKind::Disconnected => Err(unanswered(socket)),
-            Ok(answer) => Ok(answer?),
-            Err(_elapsed) => Err(unanswered(socket)),
-        }
-    })?;
-    answered.ok_or_else(|| {
-        Error::Config(format!(
-            "no daemon answers at {} ({BOARD_SOCKET_ENV}), so nothing was recorded",
-            socket.display()
-        ))
-    })
-}
-
-/// Reports a call the daemon took but did not answer. It may have finished the tracker write by then.
-fn unanswered(socket: &Path) -> Error {
-    Error::Config(format!(
-        "the daemon at {} ({BOARD_SOCKET_ENV}) gave no answer. The command may still have taken effect, so check the \
-         issue before running it again",
-        socket.display()
-    ))
+    let unanswered = "The command may still have taken effect, so check the issue before running it again";
+    ask_desk(socket, limit, unanswered, async |service| send(&service, asked, request).await)
 }
 
 async fn send(

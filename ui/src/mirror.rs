@@ -167,7 +167,9 @@ impl View {
             recent: model.recent.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model
-                .tabs()
+                .spaces
+                .iter()
+                .flat_map(|s| &s.tabs)
                 .map(|t| {
                     (
                         t.id.clone(),
@@ -337,7 +339,8 @@ mod tests {
         let mut other = model();
         other.remove_pane("p");
         Document::capture(&other, None).replace(&mut m, None);
-        assert!(m.active_space().is_none());
+        assert_eq!(m.active_space().map(|space| space.tabs.len()), Some(0));
+        assert_eq!(m.focused_pane(), None);
     }
     #[test]
     fn late_remote_load_restores_only_that_machines_view() {

@@ -31,7 +31,7 @@ impl Reconciler for StackedPullRequests {
 /// base it sits on.
 fn record_intents(project: &ProjectWorld) -> Vec<Intent> {
     let factory = project.factory_pull_requests();
-    let recorded = project.stacked_prs.as_ref().map_or(&[][..], Vec::as_slice);
+    let recorded = project.stacked_prs.as_slice();
     factory
         .iter()
         .filter(|pr| factory.iter().any(|underneath| underneath.head_ref == pr.base_ref))
@@ -101,8 +101,15 @@ fn hand_over(
         ImplementingAgent::Ready(terminal) => {
             Some(slots.deliver(world, terminal, MessagePurpose::StackSettled(Box::new(settlement))))
         }
+        ImplementingAgent::Archon(owned) => {
+            Some(Intent::mail_archon(MessagePurpose::StackSettled(Box::new(settlement)), owned))
+        }
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
-        // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it.
-        ImplementingAgent::Busy | ImplementingAgent::Errored(_) => None,
+        // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it, and an
+        // archon once it may change the project again.
+        ImplementingAgent::Busy
+        | ImplementingAgent::Stalled(_)
+        | ImplementingAgent::Errored(_)
+        | ImplementingAgent::BarredArchon(_) => None,
     }
 }

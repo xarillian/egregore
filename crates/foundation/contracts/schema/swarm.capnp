@@ -5,6 +5,7 @@ using Common = import "common.capnp";
 enum PollingState {
   polling @0;
   paused @1;
+  stopped @2;
 }
 
 enum LogTone {
@@ -57,6 +58,12 @@ struct TerminalSnapshot {
   hasUsageLimitResetsAt @17 :Bool;
 }
 
+# Time in which memory pressure held an agent back, in Unix epoch seconds.
+struct PressureSpanRecord {
+  from @0 :UInt64;
+  until @1 :UInt64;
+}
+
 struct ActivityMarkRecord {
   terminal @0 :Text;
   state @1 :Text;
@@ -65,6 +72,7 @@ struct ActivityMarkRecord {
   hasForeground @4 :Bool;
   foreground @5 :Text;
   since @6 :UInt64;
+  pressure @7 :List(PressureSpanRecord);
 }
 
 struct HeldMessageRecord {
@@ -78,6 +86,8 @@ struct AgentCounts {
   working @0 :UInt32;
   waiting @1 :UInt32;
   aeon @2 :Text;
+  stopping @3 :UInt32;
+  stopped @4 :UInt32;
 }
 
 struct Cooldown {
@@ -100,6 +110,9 @@ struct SwarmSnapshot {
   # When the live aeon's usage limit ends. Absent while it is at none.
   hasAeonLimitUntil @7 :Bool;
   aeonLimitUntil @8 :UInt64;
+  # Since when agents are at their shared memory limit. Absent while they are below it.
+  hasMemoryLimitSince @9 :Bool;
+  memoryLimitSince @10 :UInt64;
 }
 
 interface LogSink {
@@ -119,10 +132,32 @@ interface SwarmObserver {
   isModelInCooldown @4 (harness :Text, model :Text, nowEpochSecs :UInt64) -> (cooling :Bool);
 }
 
+# The newest change of the polling state that can still be undone. A change to `polling` waits until `undoUntilMs`. Any
+# other change is already in force.
+struct PollingUndo {
+  id @0 :UInt64;
+  from @1 :PollingState;
+  to @2 :PollingState;
+  # Milliseconds since the epoch.
+  undoUntilMs @3 :UInt64;
+  # The full undo time.
+  undoMs @4 :UInt64;
+}
+
 interface DaemonControl {
   pollingState @0 () -> (state :PollingState);
   setPollingState @1 (state :PollingState, updatedAt :UInt64) -> ();
   requestShutdown @2 () -> ();
+  # Tells one agent that was asked to stop to continue. `agent` is its terminal address or its name.
+  resumeAgent @3 (agent :Text) -> ();
+  # Pauses or stops at once, and polls when the undo time ends. `changed` is false, and `id` is unset, when `state` is
+  # already in force, which drops a Play that waits, or when a Play already waits for `polling`.
+  changePolling @4 (state :PollingState) -> (changed :Bool, id :UInt64);
+  undoPolling @5 (id :UInt64) -> ();
+  # The state in force, with the change that can be undone, read together.
+  pollingUndo @6 () -> (state :PollingState, found :Bool, undo :PollingUndo);
+  # Ends the cooldowns of `harness` and of every model on it. `ended` is false when none was running.
+  endCooldown @7 (harness :Text) -> (ended :Bool);
 }
 
 interface SwarmControl {
@@ -175,6 +210,56 @@ struct ArchonSummary {
   lastBatchOutcome @10 :Text;
 }
 
+# A pending mailbox item.
+struct ArchonMail {
+  id @0 :Text;
+  title @1 :Text;
+  body @2 :Text;
+  # Both are empty when the item has no sender, such as an event.
+  fromRole @3 :Text;
+  fromId @4 :Text;
+  source @5 :Text;
+  # Seconds since the epoch.
+  arrivedAt @6 :UInt64;
+}
+
+struct ArchonWake {
+  # Seconds since the epoch.
+  firedAt @0 :UInt64;
+  trigger @1 :Text;
+  outcome @2 :Text;
+  # Input, cached input, and output.
+  tokens @3 :UInt64;
+}
+
+struct ArchonActivity {
+  name @0 :Text;
+  state @1 :Text;
+  hasNextWakeAt @2 :Bool;
+  # Seconds since the epoch.
+  nextWakeAt @3 :UInt64;
+  # Both lists have the newest first.
+  mail @4 :List(ArchonMail);
+  wakes @5 :List(ArchonWake);
+}
+
+enum ArchonChangeKind {
+  wake @0;
+  message @1;
+  dismiss @2;
+}
+
+# A change of the operator that can still be undone.
+struct ArchonChange {
+  id @0 :UInt64;
+  kind @1 :ArchonChangeKind;
+  agent @2 :Text;
+  # Milliseconds since the epoch.
+  undoUntilMs @3 :UInt64;
+  # The full undo time.
+  undoMs @4 :UInt64;
+}
+
 struct ArchonAlarmRecord {
   id @0 :Text;
   agentName @1 :Text;
@@ -196,11 +281,20 @@ interface ArchonControl {
   clearBriefing @2 (agent :Text, key :Text) -> ();
   setMute @3 (agent :Text, peerId :Text, muted :Bool, reason :Text) -> ();
   triggerWake @4 (agent :Text, reason :Text) -> ();
-  prepareAttach @5 (agent :Text) -> (sessionId :Text, harness :Text, model :Text);
-  completeAttach @6 (agent :Text) -> ();
-  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
-  cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
-  listAlarms @9 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
+  # Returns the address of the archon's Herdr terminal. Without one, the daemon starts it and resumes the last session.
+  openTerminal @5 (agent :Text) -> (address :Text);
+  scheduleAlarm @6 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
+  cancelAlarm @7 (agent :Text, alarmId :Text) -> (cancelled :Bool);
+  listAlarms @8 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
+  # Only the operator can call the methods below. No grant of an agent allows them.
+  archonActivity @9 () -> (archons :List(ArchonActivity), changes :List(ArchonChange));
+  # Wakes `agent` when the undo time ends. `changed` is false, and `id` is unset, while such a wake already waits.
+  wakeArchon @10 (agent :Text) -> (changed :Bool, id :UInt64);
+  # Queues `text` for `agent`, which gets it when the undo time ends.
+  messageArchon @11 (agent :Text, text :Text) -> (id :UInt64);
+  # Dismisses an item at once. It fails when the item is not pending, such as while a turn reads it.
+  dismissMail @12 (agent :Text, itemId :Text) -> (id :UInt64);
+  undoArchonChange @13 (id :UInt64) -> ();
 }
 
 interface SwarmService {

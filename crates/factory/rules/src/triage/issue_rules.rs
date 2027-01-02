@@ -1,6 +1,6 @@
 //! Deterministic readiness checks for issues prior to classifier evaluation.
 
-use crate::ports::{IssueReadinessState, TrackerIssue};
+use crate::ports::TrackerIssue;
 
 /// Issue type classification used to separate code tasks from decisions or research.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,12 @@ impl IssueType {
             .into_iter()
             .find(|known| known.as_str().eq_ignore_ascii_case(name))
             .unwrap_or_else(|| Self::Other(name.to_owned()))
+    }
+
+    /// Returns the type named by the first of `labels` that names a known one.
+    #[must_use]
+    pub fn from_labels(labels: &[String]) -> Option<Self> {
+        labels.iter().map(|label| Self::from_name(label)).find(|parsed| !matches!(parsed, Self::Other(_)))
     }
 
     /// Returns whether this issue type produces decisions or findings instead of implementation PRs.
@@ -52,10 +58,6 @@ impl IssueType {
 pub fn check_issue(issue: &TrackerIssue) -> Vec<String> {
     let mut reasons = Vec::new();
 
-    if let IssueReadinessState::Other(state_description) = &issue.readiness_state {
-        reasons.push(state_description.clone());
-    }
-
     if let Some(issue_type) = &issue.issue_type
         && issue_type.is_non_code()
     {
@@ -80,12 +82,14 @@ pub fn check_issue(issue: &TrackerIssue) -> Vec<String> {
 pub fn open_entries(body: &str) -> Vec<&str> {
     let mut entries = Vec::new();
     let mut inside_open = false;
+    let mut fence = CodeFence::default();
 
     for line in body.lines() {
         let trimmed = line.trim();
-        if let Some(heading_text) = parse_markdown_heading(trimmed) {
+        let is_code = fence.holds(trimmed);
+        if !is_code && let Some(heading_text) = parse_markdown_heading(trimmed) {
             inside_open = is_open_heading(heading_text);
-        } else if starts_collapsible_block(trimmed) {
+        } else if !is_code && starts_collapsible_block(trimmed) {
             inside_open = false;
         } else if inside_open && !trimmed.is_empty() {
             entries.push(trimmed);
@@ -93,6 +97,30 @@ pub fn open_entries(body: &str) -> Vec<&str> {
     }
 
     entries
+}
+
+/// Tracks which lines of a Markdown text belong to a fenced code block.
+#[derive(Debug, Default)]
+pub(crate) struct CodeFence {
+    marker: Option<&'static str>,
+}
+
+impl CodeFence {
+    /// Reads the next line and returns whether it is part of a code block, whose opening and closing fences count too.
+    pub(crate) fn holds(&mut self, trimmed_line: &str) -> bool {
+        match self.marker {
+            Some(marker) => {
+                if trimmed_line.starts_with(marker) {
+                    self.marker = None;
+                }
+                true
+            }
+            None => {
+                self.marker = ["```", "~~~"].into_iter().find(|marker| trimmed_line.starts_with(marker));
+                self.marker.is_some()
+            }
+        }
+    }
 }
 
 /// Returns the text of the ATX heading on `trimmed_line`, without its opening and closing `#` runs, or `None` when
@@ -126,7 +154,7 @@ fn starts_collapsible_block(trimmed_line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueType, check_issue};
+    use super::{IssueType, check_issue, open_entries};
     use crate::ports::{IssueId, IssueReadinessState, TrackerIssue};
 
     const READY_BODY: &str = "\
@@ -160,6 +188,19 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
             comments: Vec::new(),
             open_blockers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_issues_type_is_the_first_label_that_names_one() {
+        // Setup
+        let labels = ["p1", "bug", "Feature"].map(str::to_owned);
+
+        // Execute
+        let issue_type = IssueType::from_labels(&labels);
+        let untyped = IssueType::from_labels(&labels[..1]);
+
+        // Assert
+        assert_eq!((issue_type, untyped), (Some(IssueType::Bug), None));
     }
 
     #[test]
@@ -199,6 +240,21 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
     }
 
     #[test]
+    fn a_comment_in_a_fenced_code_block_is_not_a_heading() {
+        // Setup
+        let sample = "\n\n~~~sh\n# Open the log file\ntail daemon.log\n~~~\n";
+        let ready = format!("{READY_BODY}{sample}");
+        let undecided = "## Open\n\n```sh\n# Which of these?\n```\n- Pick one.\n";
+
+        // Execute
+        let (none, some) = (open_entries(&ready), open_entries(undecided));
+
+        // Assert
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(some, ["```sh", "# Which of these?", "```", "- Pick one."]);
+    }
+
+    #[test]
     fn opened_heading_does_not_count_as_open() {
         let body = format!("{READY_BODY}\n\n## Opened follow-ups\n\n- Issue #12");
         let issue = snapshot(Some(&body), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
@@ -206,19 +262,18 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
     }
 
     #[test]
-    fn unready_state_and_non_code_issue_types_are_refused() {
-        let decision = snapshot(
-            Some(READY_BODY),
-            IssueReadinessState::Other("is in Todo, not Queued".to_owned()),
-            Some(IssueType::Decision),
-        );
-        assert_eq!(
-            check_issue(&decision),
-            vec!["is in Todo, not Queued", "has issue type Decision, which does not produce a pull request",]
-        );
-
+    fn non_code_issue_types_are_refused() {
+        // Setup
+        let decision = snapshot(Some(READY_BODY), IssueReadinessState::ReadyForTriage, Some(IssueType::Decision));
         let research = snapshot(Some(READY_BODY), IssueReadinessState::ReadyForTriage, Some(IssueType::Research));
-        assert_eq!(check_issue(&research), vec!["has issue type Research, which does not produce a pull request"]);
+
+        // Execute
+        let decision_reasons = check_issue(&decision);
+        let research_reasons = check_issue(&research);
+
+        // Assert
+        assert_eq!(decision_reasons, ["has issue type Decision, which does not produce a pull request"]);
+        assert_eq!(research_reasons, ["has issue type Research, which does not produce a pull request"]);
     }
 }
 

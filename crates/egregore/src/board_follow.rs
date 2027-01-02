@@ -2,22 +2,23 @@
 
 use std::sync::Arc;
 
+use egregore_client::{rpc_ack_events, rpc_subscribe_since};
 use egregore_contracts::TerminalInfo;
 use egregore_divining_domain::ThreadEvent;
-use egregore_divining_server::{
-    StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
-};
+use egregore_divining_server::{StoreHandle, ThreadScope, thread_subscription_client};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::off_thread::off_thread;
+
 /// Hands `handle` each thread event after `consumer`'s checkpoint, then each live one, and moves the checkpoint past
-/// every event it handled, until `stop` fires or the board stops publishing.
+/// every event it handled, until `stop` fires.
 ///
 /// # Errors
 ///
 /// Returns the first error from `handle`, leaving the checkpoint before that event, so the next follow hands it over
-/// again. Returns an error too when the board cannot be read or the checkpoint cannot move.
+/// again. Returns an error too when the board cannot be read or stops publishing, or the checkpoint cannot move.
 pub(crate) async fn follow_thread_events(
     store: &StoreHandle,
     consumer: &str,
@@ -32,7 +33,7 @@ pub(crate) async fn follow_thread_events(
         tokio::select! {
             _ = &mut *stop => return Ok(()),
             event = received.recv() => {
-                let Some(event) = event else { return Ok(()) };
+                let event = event.ok_or_else(|| Error::Ipc("the board stopped publishing events".to_owned()))?;
                 handle(&event).await?;
                 rpc_ack_events(&subscription, consumer, event.seq).await?;
             }
@@ -40,10 +41,10 @@ pub(crate) async fn follow_thread_events(
     }
 }
 
-/// Lists Herdr's terminals on a blocking thread, since `hc` blocks.
+/// Lists Herdr's terminals.
 pub(crate) async fn list_terminals(list: &TerminalLister) -> Result<Vec<TerminalInfo>> {
     let list = Arc::clone(list);
-    tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))?
+    off_thread(move || list()).await
 }
 
 /// Finds the terminal of the running agent named `agent`.

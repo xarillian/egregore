@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use crate::HarnessKind;
 use crate::environment::EnvironmentSpec;
 
-/// How a launch delivers its prompt text to the harness.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptDelivery {
-    /// Sent as the session's opening user message.
-    InitialMessage(String),
-    /// Supplied as background system context with no opening user message.
-    SystemContext(String),
+/// The network startup work that a harness may do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StartupNetwork {
+    #[default]
+    Standard,
+    /// None, where the harness has a flag for it.
+    Offline,
 }
 
 /// Complete, domain-free specification for building a harness launch command line.
@@ -23,6 +23,14 @@ pub struct LaunchSpec {
     pub mode: Option<String>,
     pub heading: String,
     pub cwd: PathBuf,
-    pub prompt: PromptDelivery,
+    /// Instructions that the session has beside its messages.
+    pub system_context: Option<String>,
+    /// The session's opening user message. Without one, the harness starts at rest.
+    pub first_message: Option<String>,
+    /// The ID of the session to continue, or `None` for a new one.
+    pub resume_session_id: Option<String>,
+    /// Where the harness keeps its sessions, on a harness that takes a directory for them.
+    pub session_dir: Option<PathBuf>,
+    pub startup_network: StartupNetwork,
     pub environment: EnvironmentSpec,
 }

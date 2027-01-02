@@ -2,13 +2,27 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::offered_issue::OfferedIssue;
+use crate::updated_issue::UpdatedIssue;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::issue_status::IssueStatus;
+use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    BranchRuleset, Bypasser, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus, FailedTriageRun,
-    ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RequiredCheck, StatusVerdict,
+    BranchRuleset, Bypasser, CheckSource, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus,
+    FailedTriageRun, FinishedRun, ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin,
+    RepoId, RequiredCheck, RunOutcome, StatusSource, StatusVerdict,
 };
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::stage::Stage;
+use egregore_factory_rules::triage::lints::LINTS;
+use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
+
+/// GitHub's conclusion for a cancelled run or job, in the case that REST uses.
+pub(super) const CANCELLED: &str = "cancelled";
+/// Part of the annotation GitHub puts on a job that it cancelled for running past its `timeout-minutes`.
+const TIMEOUT_ANNOTATION: &str = "exceeded the maximum execution time";
+
+use crate::http::PageInfo;
 
 /// Comment fields every kind of GitHub comment shares.
 pub(super) struct Posted {
@@ -73,7 +87,7 @@ pub(super) fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Res
         return Ok(HeadCi::Unfinished);
     }
     let unsuccessful = latest.iter().filter(|run| !run.concluded("success")).max_by_key(|run| run.finished_at);
-    match unsuccessful.and_then(|run| run.suite.conclusion.as_deref()) {
+    match unsuccessful.and_then(|run| run.conclusion()) {
         Some(conclusion) => Ok(HeadCi::Other(conclusion.to_ascii_lowercase())),
         None => Ok(HeadCi::Passed),
     }
@@ -94,8 +108,15 @@ impl WorkflowSuite<'_> {
         self.suite.conclusion.is_some() && self.suite.status.eq_ignore_ascii_case("COMPLETED")
     }
 
+    /// Returns the run's conclusion, or `cancelled` when the run succeeded although one of its jobs was cancelled.
+    pub(super) fn conclusion(&self) -> Option<&str> {
+        let conclusion = self.suite.conclusion.as_deref()?;
+        let hides_a_cancelled_job = conclusion.eq_ignore_ascii_case("success") && self.suite.has_cancelled_job();
+        Some(if hides_a_cancelled_job { CANCELLED } else { conclusion })
+    }
+
     pub(super) fn concluded(&self, conclusion: &str) -> bool {
-        self.suite.conclusion.as_deref().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
+        self.conclusion().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
     }
 }
 
@@ -110,7 +131,9 @@ pub(super) fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite
             let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
             let finished_at =
                 crate::http::parse_rfc3339_epoch_secs(suite.updated_at.as_deref().unwrap_or(&suite.created_at));
-            (!workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)).then_some(WorkflowSuite {
+            let judges_the_pull_request =
+                [REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME].iter().any(|triage| workflow_name.eq_ignore_ascii_case(triage));
+            (!judges_the_pull_request).then_some(WorkflowSuite {
                 suite,
                 workflow_name,
                 url: run.url.as_str(),
@@ -150,13 +173,36 @@ pub(super) fn parse_mergeable(mergeable: Option<&str>) -> Mergeability {
 }
 
 pub(super) fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Option<StatusVerdict> {
-    let contexts = &commit.status.as_ref()?.contexts;
-    contexts.iter().find(|ctx| ctx.context == REVIEW_TRIAGE).map(|ctx| StatusVerdict {
-        state: ctx.state.to_ascii_lowercase(),
-        description: ctx.description.clone().unwrap_or_default(),
-        creator: ctx.creator.clone().map(|actor| rest_login(Some(actor))),
-    })
+    status_context(commit, REVIEW_TRIAGE).map(GraphQlStatusContext::verdict)
 }
+
+pub(super) fn parse_graphql_lints(commit: &GraphQlPrHeadCommit) -> Result<Option<CommitStatus>> {
+    let Some(context) = status_context(commit, LINTS) else {
+        return Ok(None);
+    };
+    let created_at = context.created_at.as_deref().unwrap_or("");
+    let created_at_epoch_secs = crate::http::forge_epoch_secs(&format_args!("status {LINTS}"), created_at)?;
+    Ok(Some(CommitStatus {
+        verdict: context.verdict(),
+        target_url: context.target_url.clone().unwrap_or_default(),
+        created_at_epoch_secs,
+    }))
+}
+
+fn status_context<'a>(commit: &'a GraphQlPrHeadCommit, name: &str) -> Option<&'a GraphQlStatusContext> {
+    commit.status.as_ref()?.contexts.iter().find(|context| context.context == name)
+}
+
+impl GraphQlStatusContext {
+    fn verdict(&self) -> StatusVerdict {
+        StatusVerdict {
+            state: self.state.to_ascii_lowercase(),
+            description: self.description.clone().unwrap_or_default(),
+            source: StatusSource::Forge(self.creator.clone().map(|actor| rest_login(Some(actor)))),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlIssueData {
     pub(super) repository: Option<GraphQlRepository>,
@@ -235,6 +281,13 @@ pub(super) struct GraphQlActor {
     pub(super) login: String,
 }
 
+impl GraphQlActor {
+    /// Returns the actor as the `author:` qualifier of a search names it, which is `app/<login>` for a GitHub App.
+    fn searched_author(self) -> String {
+        if self.typename.as_deref() == Some("Bot") { format!("app/{}", self.login) } else { self.login }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct RestEnvironmentSecrets {
     pub(super) secrets: Vec<RestSecretName>,
@@ -246,9 +299,20 @@ pub(super) struct RestSecretName {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct RestIssueState {
+    pub(super) number: u64,
+    pub(super) state: String,
+    /// Set when the number names a pull request, which GitHub serves under the same path.
+    #[serde(default)]
+    pub(super) pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct RestIssueComment {
     pub(super) id: u64,
     pub(super) body: String,
+    #[serde(default)]
+    pub(super) user: Option<RestLogin>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +327,12 @@ pub(super) struct RestPullRequest {
     pub(super) labels: Vec<NamedNode>,
     #[serde(default)]
     pub(super) auto_merge: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPullRequestSize {
+    pub(super) additions: u64,
+    pub(super) deletions: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,12 +351,14 @@ pub(super) struct RestBranchName {
 #[derive(Debug, Deserialize)]
 pub(super) struct RestClosedPr {
     pub(super) number: u64,
+    pub(super) title: String,
     pub(super) head: RestBranchName,
     pub(super) base: RestBranchName,
     #[serde(default)]
     pub(super) labels: Vec<NamedNode>,
     pub(super) merged_at: Option<String>,
     pub(super) closed_at: Option<String>,
+    pub(super) updated_at: Option<String>,
     pub(super) body: Option<String>,
 }
 
@@ -347,7 +419,7 @@ impl RestCommitStatus {
             verdict: StatusVerdict {
                 state: self.state,
                 description: self.description.unwrap_or_default(),
-                creator: self.creator.map(|actor| actor.login),
+                source: StatusSource::Forge(self.creator.map(|actor| actor.login)),
             },
             target_url: self.target_url.unwrap_or_default(),
             created_at_epoch_secs,
@@ -383,12 +455,9 @@ pub(super) struct RestRepoId {
 }
 
 impl RestPullRequest {
-    /// Treats a head without a known repository as a fork, so a deleted fork still needs the review label.
     pub(super) fn origin(&self) -> PullRequestOrigin {
-        match (&self.head.repo, &self.base.repo) {
-            (Some(head), Some(base)) if head.id == base.id => PullRequestOrigin::SameRepository,
-            _ => PullRequestOrigin::Fork,
-        }
+        let id = |repo: &Option<RestRepoId>| repo.as_ref().map(|repo| repo.id);
+        PullRequestOrigin::of_repositories(id(&self.head.repo), id(&self.base.repo))
     }
 }
 
@@ -474,6 +543,74 @@ pub(super) struct RestWorkflowRun {
     pub(super) html_url: String,
     pub(super) conclusion: Option<String>,
     pub(super) created_at: String,
+    #[serde(default)]
+    pub(super) check_suite_node_id: Option<String>,
+}
+
+impl RestWorkflowRun {
+    /// Returns whether the run passed or failed, and `None` when it ended another way or still runs. A run that timed
+    /// out or whose workflow file could not start counts as failed. GitHub can also conclude a run that timed out as
+    /// `cancelled`, which only its jobs' annotations show.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.conclusion.as_deref()? {
+            "success" => Some(RunOutcome::Passed),
+            "failure" | "timed_out" | "startup_failure" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCreatedAt {
+    pub(super) created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchRuns {
+    pub(super) workflow_runs: Vec<RestBranchRun>,
+}
+
+/// Newest attempt of a workflow run, or an earlier one when read on its own.
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchRun {
+    pub(super) id: u64,
+    pub(super) name: Option<String>,
+    pub(super) html_url: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) head_sha: String,
+    pub(super) run_attempt: u64,
+    pub(super) run_started_at: String,
+    pub(super) updated_at: String,
+    /// `null` when the fork behind the run was deleted.
+    pub(super) head_repository: Option<RestRepoName>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRepoName {
+    pub(super) full_name: String,
+}
+
+impl RestBranchRun {
+    /// Returns whether the run's branch lives in `repo`, since a fork can use the same branch name.
+    pub(super) fn is_from(&self, repo: &RepoId) -> bool {
+        self.head_repository.as_ref().is_some_and(|head| head.full_name.eq_ignore_ascii_case(&repo.to_string()))
+    }
+
+    /// Returns the run when it passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>> {
+        let outcome = match self.conclusion.as_deref() {
+            Some("success") => RunOutcome::Passed,
+            Some("failure") => RunOutcome::Failed,
+            Some(_) | None => return Ok(None),
+        };
+        let run = format!("workflow run {}", self.html_url);
+        Ok(Some(FinishedRun {
+            outcome,
+            head_sha: self.head_sha.clone(),
+            started_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.run_started_at)?,
+            finished_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.updated_at)?,
+        }))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -537,13 +674,23 @@ pub(super) struct RestRequiredCheck {
 
 impl From<&RequiredCheck> for RestRequiredCheck {
     fn from(check: &RequiredCheck) -> Self {
-        Self { context: check.context.clone(), integration_id: check.ci_only.then_some(super::GITHUB_ACTIONS_APP_ID) }
+        let integration_id = match check.source {
+            CheckSource::Anyone => None,
+            CheckSource::ForgeCi => Some(super::GITHUB_ACTIONS_APP_ID),
+            CheckSource::App(id) => Some(id),
+        };
+        Self { context: check.context.clone(), integration_id }
     }
 }
 
 impl From<RestRequiredCheck> for RequiredCheck {
     fn from(check: RestRequiredCheck) -> Self {
-        Self { context: check.context, ci_only: check.integration_id == Some(super::GITHUB_ACTIONS_APP_ID) }
+        let source = match check.integration_id {
+            None => CheckSource::Anyone,
+            Some(super::GITHUB_ACTIONS_APP_ID) => CheckSource::ForgeCi,
+            Some(id) => CheckSource::App(id),
+        };
+        Self { context: check.context, source }
     }
 }
 
@@ -602,7 +749,25 @@ pub(super) struct RestCreatedPullRequest {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlOpenIssuesData {
-    pub(super) search: Nodes<GraphQlOpenIssue>,
+    pub(super) search: Page<GraphQlOpenIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlIssueNumbersData {
+    pub(super) search: Page<GraphQlIssueNumber>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Page<T> {
+    #[serde(default)]
+    pub(super) page_info: PageInfo,
+    pub(super) nodes: Vec<T>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlIssueNumber {
+    pub(super) number: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -619,6 +784,31 @@ pub(super) struct GraphQlOpenIssue {
     pub(super) labeled: Nodes<GraphQlLabelEvent>,
     #[serde(default)]
     pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
+}
+
+impl GraphQlOpenIssue {
+    /// Returns the stage that the issue's status holds, or `None` when the daemon tracks no such status.
+    pub(super) fn status_stage(&self) -> Option<Stage> {
+        self.status.as_ref().and_then(|status| IssueStatus::from_name(&status.name)).and_then(IssueStatus::stage)
+    }
+
+    /// Returns the stage the issue is at. Triage leaves its label on an issue that it moves to Backlog.
+    pub(super) fn stage(&self) -> Option<Stage> {
+        let mut labels = self.labels.nodes.iter();
+        let is_sent_back = labels.any(|label| label.name == EgregoreLabel::UnderSpecified.name());
+        self.status_stage().or(is_sent_back.then_some(Stage::UnderSpecified))
+    }
+}
+
+/// The issue one number names.
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlNumberedIssueData {
+    pub(super) repository: Option<GraphQlNumberedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlNumberedIssue {
+    pub(super) issue: Option<GraphQlOpenIssue>,
 }
 
 /// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the
@@ -671,6 +861,42 @@ pub(super) fn rest_login(actor: Option<GraphQlActor>) -> String {
         None => "ghost".to_owned(),
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesData {
+    pub(super) repository: Option<GraphQlUpdatedIssuesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlUpdatedIssuesRepository {
+    pub(super) issues: Page<UpdatedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssuesData {
+    pub(super) repository: Option<GraphQlOfferedIssuesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssuesRepository {
+    pub(super) issues: Page<GraphQlOfferedIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOfferedIssue {
+    labels: Nodes<NamedNode>,
+    author: Option<GraphQlActor>,
+}
+
+impl GraphQlOfferedIssue {
+    pub(super) fn offered(self) -> OfferedIssue {
+        OfferedIssue {
+            labels: self.labels.nodes.into_iter().map(|label| label.name).collect(),
+            creator: self.author.map(GraphQlActor::searched_author),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlOpenPrsData {
     pub(super) repository: Option<GraphQlOpenPrsRepository>,
@@ -679,7 +905,7 @@ pub(super) struct GraphQlOpenPrsData {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlOpenPrsRepository {
-    pub(super) pull_requests: Nodes<GraphQlOpenPr>,
+    pub(super) pull_requests: Page<GraphQlOpenPr>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -687,6 +913,8 @@ pub(super) struct GraphQlOpenPrsRepository {
 pub(super) struct GraphQlOpenPr {
     pub(super) number: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) body: String,
     pub(super) head_ref_oid: String,
@@ -705,6 +933,19 @@ pub(super) struct GraphQlOpenPr {
     #[serde(default)]
     pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
     pub(super) commits: Nodes<GraphQlCommitNode>,
+    /// Optional so that a response without it reads as a fork, which gets no agent.
+    #[serde(default)]
+    pub(super) is_cross_repository: Option<bool>,
+}
+
+impl GraphQlOpenPr {
+    pub(super) fn origin(&self) -> PullRequestOrigin {
+        if self.is_cross_repository == Some(false) {
+            PullRequestOrigin::SameRepository
+        } else {
+            PullRequestOrigin::Fork
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -761,10 +1002,15 @@ pub(super) struct GraphQlCommitStatus {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlStatusContext {
     pub(super) context: String,
     pub(super) state: String,
     pub(super) description: Option<String>,
+    #[serde(default)]
+    pub(super) target_url: Option<String>,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) creator: Option<GraphQlActor>,
 }
@@ -778,6 +1024,59 @@ pub(super) struct GraphQlCheckSuite {
     pub(super) created_at: String,
     pub(super) updated_at: Option<String>,
     pub(super) workflow_run: Option<GraphQlWorkflowRun>,
+    /// Jobs of the run's newest attempt. The schema allows `null` here.
+    #[serde(default)]
+    pub(super) check_runs: Option<Nodes<GraphQlCheckRun>>,
+}
+
+impl GraphQlCheckSuite {
+    fn has_cancelled_job(&self) -> bool {
+        self.check_runs.iter().flat_map(|jobs| &jobs.nodes).any(GraphQlCheckRun::is_cancelled)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCheckRun {
+    pub(super) conclusion: Option<String>,
+    /// Read only for the runs of the default branch.
+    #[serde(default)]
+    pub(super) annotations: Option<Nodes<GraphQlAnnotation>>,
+}
+
+impl GraphQlCheckRun {
+    fn is_cancelled(&self) -> bool {
+        self.conclusion.as_deref().is_some_and(|conclusion| conclusion.eq_ignore_ascii_case(CANCELLED))
+    }
+
+    fn timed_out(&self) -> bool {
+        let mut messages = self.annotations.iter().flat_map(|annotations| &annotations.nodes).map(|note| &note.message);
+        self.is_cancelled() && messages.any(|message| message.contains(TIMEOUT_ANNOTATION))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlAnnotation {
+    #[serde(default)]
+    pub(super) message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCheckSuitesData {
+    /// `null` for a suite that GitHub no longer has.
+    pub(super) nodes: Vec<Option<GraphQlSuiteJobs>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlSuiteJobs {
+    pub(super) id: String,
+    pub(super) check_runs: Option<Nodes<GraphQlCheckRun>>,
+}
+
+impl GraphQlSuiteJobs {
+    pub(super) fn has_timed_out_job(&self) -> bool {
+        self.check_runs.iter().flat_map(|jobs| &jobs.nodes).any(GraphQlCheckRun::timed_out)
+    }
 }
 
 #[derive(Debug, Deserialize)]

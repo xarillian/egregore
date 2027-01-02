@@ -10,28 +10,35 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc as StdRc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use capnp::capability::Rc;
+use egregore_client::{
+    decode_log_record, rpc_all_graph_snapshots, rpc_get_thread, rpc_graph_snapshot, rpc_is_harness_in_cooldown,
+    rpc_list_graph_projects, rpc_polling_state, rpc_post_thread, rpc_ranked_feed, rpc_recent_logs, rpc_reply,
+    rpc_request_shutdown, rpc_set_polling_state, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
+};
+use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::ids::BoardId;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
     DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _, TerminalActivity,
     TerminalInfo,
 };
-use egregore_factory_graph::{
-    DependencyGraph, GraphRegistry, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
-    spawn_factory_uds_server,
+use egregore_divining_domain::{
+    AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ThreadFilter, Urgency, VerdictKind,
 };
+use egregore_divining_server::{HeldAnswers, StoreHandle, spawn_divining_uds_server};
+use egregore_divining_store::DiviningStore;
+use egregore_factory_graph::{CallerViewers, DependencyGraph, GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{
-    SwarmHandle, decode_log_record, rpc_is_harness_in_cooldown, rpc_polling_state, rpc_recent_logs,
-    rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_swarm_uds_server,
-};
+use egregore_swarm_server::{SwarmHandle, spawn_swarm_uds_server};
 use rusqlite::Connection;
 use tokio::task::LocalSet;
 
@@ -57,6 +64,21 @@ impl sc::log_sink::Server for RecordingLogSink {
         Ok(())
     }
 }
+
+/// Viewers that answer no call, for a server that only its graphs are asked of.
+struct NoViewer;
+
+impl fc::work_viewer::Server for NoViewer {}
+
+impl fc::usage_viewer::Server for NoViewer {}
+
+impl fc::metrics_viewer::Server for NoViewer {}
+
+impl fc::issue_control::Server for NoViewer {}
+
+impl fc::pull_request_control::Server for NoViewer {}
+
+impl fc::queue_viewer::Server for NoViewer {}
 
 #[tokio::test]
 async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
@@ -91,12 +113,8 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
         log_hub: Arc::clone(&hub),
         shutdown: shutdown.clone(),
         list_terminals: Arc::new(move || Ok(vec![term.clone()])),
-        on_polling_change: None,
-        send_terminal: None,
-        kill_terminal: None,
-        launch_stop: Arc::new(|_| Ok(None)),
         now_epoch_secs: Arc::new(|| 200),
-        persistent: None,
+        ..SwarmHandle::idle()
     };
     let graph_snap = DependencyGraph::from_relations(
         "acme/app",
@@ -131,7 +149,15 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     let (snap, recent, cooling, paused, projects, fetched, all_graphs, shutdown_flag) = local
         .run_until(async {
             let swarm_srv = spawn_swarm_uds_server(&swarm_sock, swarm_handle).expect("swarm srv");
-            let factory_srv = spawn_factory_uds_server(&factory_sock, registry).expect("factory srv");
+            let viewers = CallerViewers {
+                work: capnp_rpc::new_client(NoViewer),
+                usage: capnp_rpc::new_client(NoViewer),
+                metrics: capnp_rpc::new_client(NoViewer),
+                issues: capnp_rpc::new_client(NoViewer),
+                pull_requests: capnp_rpc::new_client(NoViewer),
+                queue: capnp_rpc::new_client(NoViewer),
+            };
+            let factory_srv = spawn_factory_uds_server(&factory_sock, registry, viewers).expect("factory srv");
             let (swarm_svc, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
             let (factory_svc, factory_task) =
                 connect_uds::<fc::factory_service::Client>(&factory_sock).await.expect("factory");
@@ -182,6 +208,79 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     assert_eq!(projects, ["acme/app"]);
     assert_eq!(fetched, Some(graph_snap.clone()));
     assert_eq!(all_graphs, [graph_snap]);
+    drop(fs::remove_dir_all(&dir));
+}
+
+fn thread_with_a_note(board_id: BoardId) -> NewThread {
+    NewThread {
+        id: None,
+        board_id,
+        author_id: "servitor-7".to_owned(),
+        author_role: AuthorRole::Servitor,
+        title: "Read this".to_owned(),
+        body: "While you are away".to_owned(),
+        urgency: Urgency::Normal,
+        parent_ref: None,
+        attachments: vec![NewAttachment {
+            id: None,
+            payload: AttachmentPayload::Note { text: "Note".to_owned(), context: String::new() },
+        }],
+        tags: Vec::new(),
+        created_at: 300,
+    }
+}
+
+#[tokio::test]
+async fn a_paused_daemon_still_serves_new_threads_replies_and_answers() {
+    // Setup
+    let dir = temp_dir("paused");
+    fs::create_dir_all(&dir).expect("temp dir");
+    let swarm_sock = dir.join("swarm.sock");
+    let divining_sock = dir.join("divining.sock");
+    let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("divining store"));
+
+    // Execute
+    let (polling, posted, replied, answered, open_feed) = LocalSet::new()
+        .run_until(async {
+            let swarm_srv = spawn_swarm_uds_server(&swarm_sock, SwarmHandle::idle()).expect("swarm srv");
+            let held = HeldAnswers::new(store.clone(), || Duration::ZERO, |_| {});
+            let divining_srv = spawn_divining_uds_server(&divining_sock, store, held).expect("divining srv");
+            let (swarm, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
+            let (board, board_task) =
+                connect_uds::<dc::divining_service::Client>(&divining_sock).await.expect("divining");
+            rpc_set_polling_state(&swarm, DaemonPollingState::Paused, 201).await.expect("pause");
+
+            let board_id = BoardId::parse("acme-widgets").expect("board id");
+            let thread = rpc_post_thread(&board, &thread_with_a_note(board_id)).await.expect("post");
+            let id = thread.summary.id.clone();
+            let posted = rpc_ranked_feed(&board, None, ThreadFilter::OpenOnly, 310).await.expect("feed");
+            let reply = NewReply::by_operator(id.clone(), "Seen".to_owned(), 320);
+            rpc_reply(&board, &reply).await.expect("reply");
+            let replied = rpc_get_thread(&board, &id).await.expect("thread");
+            let verdict = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Ack, 330);
+            rpc_submit_verdict(&board, &verdict).await.expect("verdict");
+            let answered = rpc_get_thread(&board, &id).await.expect("answered thread");
+            let open_feed = rpc_ranked_feed(&board, None, ThreadFilter::OpenOnly, 340).await.expect("feed");
+            let polling = rpc_polling_state(&swarm).await.expect("polling");
+
+            drop(swarm);
+            drop(board);
+            swarm_task.abort();
+            board_task.abort();
+            drop(swarm_task.await);
+            drop(board_task.await);
+            divining_srv.shutdown().await;
+            swarm_srv.shutdown().await;
+            (polling, posted, replied, answered, open_feed)
+        })
+        .await;
+
+    // Assert
+    assert_eq!(polling, DaemonPollingState::Paused);
+    assert_eq!(posted.iter().map(|ranked| ranked.summary.title.as_str()).collect::<Vec<_>>(), ["Read this"]);
+    assert_eq!(replied.messages.iter().map(|message| message.body.as_str()).collect::<Vec<_>>(), ["Seen"]);
+    assert_eq!(answered.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Ack));
+    assert!(open_feed.is_empty());
     drop(fs::remove_dir_all(&dir));
 }
 

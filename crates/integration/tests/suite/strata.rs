@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::support::TestDaemonLog as DaemonLogWriter;
 use crate::support::TestResult;
 use crate::support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::MODEL_LABEL;
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -25,8 +26,8 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchOutcome, NamedTab, RepoId, TabNaming,
-    TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, LaunchOutcome, LaunchRoom, NamedTab, RepoId,
+    TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_factory_rules::strata::StrataModel;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
@@ -233,6 +234,14 @@ impl HarnessLauncher for RecordingLauncher {
         Ok(())
     }
 
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -247,14 +256,18 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         harness: "pi".to_owned(),
         model: model.to_owned(),
         effort: String::new(),
+        context_limit: ContextLimit::Default,
         work: AgentWork::Implement(IssueId::GitHub(200)).to_work_ref(),
         worktree: PathBuf::from("/wt/issue-200"),
         branch: "egregore/issue-200".to_owned(),
         prompt: "Implement #200".to_owned(),
-        cargo_target_dir: None,
+        shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&egregore_factory_rules::environment::AgentsConfig::new())
             .to_environment_bundle(),
-        fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        fingerprint: Some(Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?),
+        issue: None,
+        resume: None,
+        room: LaunchRoom::Servitor,
     })
 }
 

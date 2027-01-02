@@ -53,10 +53,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # A `pull_request_review` run checks out the pull request by default, which could edit the rules that judge it.
       - name: Checkout target default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: target
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -107,6 +109,91 @@ jobs:
         run: |
           args=(
             triage review "${{ github.repository }}"
+            --repo-path target
+            --event "$EVENT_NAME"
+            --run-url "$RUN_URL"
+            --maintainer "$MAINTAINER"
+          )
+          if [ -n "$PR_NUMBER" ]; then
+            args+=(--pr "$PR_NUMBER")
+          fi
+          if [ -n "$HEAD_SHA" ]; then
+            args+=(--head-sha "$HEAD_SHA")
+          fi
+          egregore/target/debug/egregore "${args[@]}"
+
+  lints:
+    name: Lints
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # A `pull_request_review` run checks out the pull request by default, which could edit the lints that judge it.
+      - name: Checkout target default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find lints
+        id: lints
+        run: |
+          if [ -d target/.agents/lints ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Egregore
+        if: steps.lints.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xarillian/egregore
+          ref: ${{ inputs.egregore_ref }}
+          path: egregore
+          persist-credentials: false
+
+      - name: Name the prebuilt Egregore binary
+        if: steps.lints.outputs.present == 'true'
+        id: prebuilt
+        run: echo "key=egregore-binary-$ImageOS-$(git -C egregore rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the prebuilt Egregore binary
+        if: steps.lints.outputs.present == 'true'
+        id: binary
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: egregore/target/debug/egregore
+          key: ${{ steps.prebuilt.outputs.key }}
+
+      - name: Cache Egregore build
+        if: steps.lints.outputs.present == 'true' && steps.binary.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: egregore
+          shared-key: egregore-binary
+
+      - name: Install Cap'n Proto
+        if: steps.lints.outputs.present == 'true' && steps.binary.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Build Egregore
+        if: steps.lints.outputs.present == 'true' && steps.binary.outputs.cache-hit != 'true'
+        run: cargo build --manifest-path egregore/Cargo.toml --package egregore --locked
+
+      - name: Judge the lints
+        if: steps.lints.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          MAINTAINER: ${{ inputs.maintainer || github.repository_owner }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          EVENT_NAME: ${{ inputs.event_name }}
+          RUN_URL: ${{ inputs.run_url }}
+        run: |
+          args=(
+            triage lints "${{ github.repository }}"
             --repo-path target
             --event "$EVENT_NAME"
             --run-url "$RUN_URL"

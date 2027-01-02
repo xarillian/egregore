@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::ports::{Checkout, TerminalInfo};
+use crate::ports::{ArchonWorktree, Checkout, StalledRun, TerminalInfo};
 
 /// Whether an agent carries a fingerprint, and whether it can take a message now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,14 @@ pub enum ImplementingAgent<'a> {
     Busy,
     /// An agent that stopped on an error. It keeps its fingerprint until someone closes its terminal.
     Errored(&'a TerminalInfo),
-    /// No live agent.
+    /// The archon that owns the branch, which takes the work through its mailbox and holds no slot.
+    Archon(&'a ArchonWorktree),
+    /// The archon that owns the branch left the machine config, or may no longer change the project.
+    BarredArchon(&'a ArchonWorktree),
+    /// The daemon stopped the agent for a stall, and the work waits for the resumed session, a new agent, or the
+    /// operator. No other agent takes it until then.
+    Stalled(&'a StalledRun),
+    /// No live agent, and no open stall.
     Absent,
 }
 
@@ -26,11 +33,16 @@ pub(crate) fn classify_agents<'a>(
     if agents.iter().any(|t| is_busy(t)) {
         return ImplementingAgent::Busy;
     }
-    let with_state = |states: &[&str]| agents.iter().copied().find(|t| states.contains(&t.status_state.as_str()));
-    with_state(&["idle", "done"])
+    let ready = agents.iter().copied().find(|t| ["idle", "done"].contains(&t.status_state.as_str()));
+    ready
         .map(ImplementingAgent::Ready)
-        .or_else(|| with_state(&["error"]).map(ImplementingAgent::Errored))
+        .or_else(|| agents.iter().copied().find(|t| is_errored(t)).map(ImplementingAgent::Errored))
         .unwrap_or(ImplementingAgent::Absent)
+}
+
+/// Returns whether the agent in `terminal` stopped on an error.
+pub(crate) fn is_errored(terminal: &TerminalInfo) -> bool {
+    terminal.status_state == "error"
 }
 
 /// Returns the checkout holding `cwd`. Linked worktrees under `.agents/worktrees/` sit inside the main checkout, so the

@@ -15,12 +15,12 @@ persisted_enum! {
         Pin = "pin",
         Bookmark = "bookmark",
         Dismiss = "dismiss",
-        Snooze = "snooze",
     }
 }
 
 /// Target of a reaction: either a thread or a message, never both.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReactionTarget {
     Thread(ThreadId),
     Message(MessageId),
@@ -50,13 +50,12 @@ mod tests {
             ReactionKind::Pin,
             ReactionKind::Bookmark,
             ReactionKind::Dismiss,
-            ReactionKind::Snooze,
         ];
 
         // Execute / Assert
         for kind in kinds {
             assert_eq!(ReactionKind::parse(kind.as_str()).expect("kind"), kind);
         }
-        assert!(ReactionKind::parse("heart").is_err());
+        assert!(ReactionKind::parse("snooze").is_err());
     }
 }

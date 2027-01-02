@@ -4,6 +4,7 @@
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
 
+use crate::config_keys::{self, ConfigKeys};
 use crate::configs;
 use crate::hc::Core;
 mod corners;
@@ -14,12 +15,11 @@ mod pane_size;
 mod titlebar;
 
 use crate::layout::{
-    Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
+    Axis, Background as Paint, Content, Divider, Fit, Header, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
 };
 use crate::layout_sync;
 use crate::model::{self, Model, Tab};
 use crate::mods::{self, Found, Instance, Request};
-use crate::panels;
 use crate::settings;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -88,7 +88,7 @@ fn file(name: &str) -> PathBuf {
     mods::app_dir().join(name)
 }
 
-fn is_dark(a: gpui::WindowAppearance) -> bool {
+pub(crate) fn is_dark(a: gpui::WindowAppearance) -> bool {
     matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
@@ -111,20 +111,15 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
 
-/// What a new space or tab runs.
-enum Program {
-    /// In a shell that stays when it ends. With no argv, the shell alone.
-    InShell { argv: Option<Vec<String>>, task: Option<String> },
-    /// By itself, so its pane closes when it ends.
-    Alone(Vec<String>),
+/// What a new space or tab runs in a shell that stays when it ends. Without argv, it is the shell alone.
+struct Program {
+    argv: Option<Vec<String>>,
+    task: Option<String>,
 }
 
 impl Program {
     fn argv(self, on: Option<&str>) -> Option<Vec<String>> {
-        match self {
-            Self::InShell { argv, task } => AppWindow::agent_argv(argv, task.as_deref(), on),
-            Self::Alone(argv) => Some(argv),
-        }
+        AppWindow::agent_argv(self.argv, self.task.as_deref(), on)
     }
 }
 
@@ -180,10 +175,18 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is egregore's window (spaces
-/// sidebar, tab bar).
+/// Starts the slot name of the copy that counts for a page.
+const COUNT_SLOT: &str = "count:";
+
+/// How far down the window the command palette hangs, as a share of its height.
+const PALETTE_DROP: f32 = 0.1;
+
+/// The shipped layouts (defaults/layouts): `main` is egregore's window (a
+/// sidebar of pages, spaces and agents, and a tab bar), `egregore-classic` the
+/// one before the pages.
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
+    ("egregore-classic", include_str!("../defaults/layouts/egregore-classic.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -313,9 +316,19 @@ fn missing_mods(name: &str) -> Vec<String> {
     used
 }
 
+/// Selects the person's copy when the start moved their edits to the shown layout.
+fn show_rescued(rescued: &[mods::Rescued]) {
+    let shared = mods::shared("layout");
+    let shown = shared.as_ref().and_then(Value::as_str).unwrap_or("main");
+    if let Some(layout) = rescued.iter().find(|layout| layout.name == shown) {
+        mods::set_shared("layout".into(), json!(layout.clone));
+    }
+}
+
 fn install_layouts() {
-    if let Err(e) = mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
-        tracing::warn!("cannot install layouts: {e}");
+    match mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
+        Ok(rescued) => show_rescued(&rescued),
+        Err(e) => tracing::warn!("cannot install layouts: {e}"),
     }
     for (name, text) in LAYOUT_PREVIEWS {
         let _ = std::fs::write(file(&format!("layouts/{name}")), text);
@@ -394,8 +407,23 @@ struct Term {
     _sub: Subscription,
 }
 
+/// Whether a command also shows the tab that holds its pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabSelection {
+    Select,
+    Unchanged,
+}
+
 enum TerminalChange {
-    Keep { space: String, tab: String, pane: String, name: String, target: Option<String>, axis: Axis },
+    Keep {
+        space: String,
+        tab: String,
+        pane: String,
+        name: String,
+        target: Option<String>,
+        axis: Axis,
+        selection: TabSelection,
+    },
     Park,
 }
 
@@ -406,6 +434,23 @@ struct PendingTerminalChange {
 
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
+
+/// Between the slot of a mod and the id of a terminal it draws (`<slot>#terminal:<id>`).
+const EMBEDDED: &str = "#terminal:";
+
+/// Returns the slot of the terminal that the element `id` draws in the mod of `slot`.
+fn embedded_slot(slot: &str, id: &str) -> String {
+    format!("{slot}{EMBEDDED}{id}")
+}
+
+/// Returns the pane or block that the terminal slot `block` is drawn in.
+fn holder_of(block: &str) -> &str {
+    let embedded = || block.split_once(EMBEDDED).map(|(slot, _)| slot);
+    block.strip_suffix(SWAP).or_else(embedded).unwrap_or(block)
+}
+
+/// The slot of the header the layout puts on a pane (`<pane>#frame`).
+const PANE_HEADER: &str = "#frame";
 
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
@@ -424,8 +469,6 @@ struct Copy {
     /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
-    /// The view of a panel, which runs no mod.
-    panel: Option<AnyView>,
     _watch: Option<Watcher>,
     error: Option<String>,
 }
@@ -458,7 +501,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
-    /// `at: "top"`: centered, this far below the window's top.
+    /// `at: "top"`: centered, this far below the window's top. Up to 1, a share
+    /// of the window's height.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
     fit: bool,
@@ -491,6 +535,7 @@ struct Watched {
     settings: Option<SystemTime>,
     keys: Option<SystemTime>,
     programs: Option<SystemTime>,
+    messages: Option<SystemTime>,
 }
 
 pub struct AppWindow {
@@ -616,7 +661,10 @@ pub struct AppWindow {
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
+    /// The window's logical width, which limits some pane headers.
+    window_width: f32,
     place_write: Option<Task<()>>,
+    keys: Entity<ConfigKeys>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
 }
@@ -643,8 +691,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let runtime =
-            ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        let runtime = ShellRuntime::new_with_components(cx, config_keys::components())
+            .map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}"))
+            .ok();
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
@@ -743,11 +792,29 @@ impl AppWindow {
             _tasks: Vec::new(),
             _focus_lost: None,
             _place: None,
+            window_width: f32::from(window.viewport_size().width),
             place_write: None,
+            keys: cx.new(|cx| ConfigKeys::new(window, cx)),
             _visibility: None,
         };
+        cx.observe(&w.keys, |this, keys, cx| {
+            if mods::set_needs_key(keys.read(cx).needs_key()) {
+                this.refresh_snapshot_mods(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let place_left = config_keys::left();
+        w._tasks.push(cx.spawn(async move |this, cx| {
+            while place_left.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.keys.update(cx, ConfigKeys::leave)).is_err() {
+                    break;
+                }
+            }
+        }));
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
+            this.resize_pane_headers(window, cx);
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
@@ -770,6 +837,7 @@ impl AppWindow {
         });
         settings::install_themes();
         crate::programs::install_icons();
+        crate::messages::install();
         install_layouts();
         let missing = w.load_initial_layout(window, cx);
         #[cfg(target_os = "macos")]
@@ -1151,7 +1219,7 @@ impl AppWindow {
         }
     }
 
-    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool, bool) {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
@@ -1193,11 +1261,22 @@ impl AppWindow {
             }
             self.watched.programs = p_time;
         }
-        (settings_changed, programs_changed)
+        let m_time = mtime(&crate::messages::path());
+        let messages_changed = m_time != self.watched.messages;
+        if messages_changed {
+            match crate::messages::load() {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(file("messages.error"));
+                }
+                Err(e) => self.report("messages", &e),
+            }
+            self.watched.messages = m_time;
+        }
+        (settings_changed, programs_changed, messages_changed)
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (settings_changed, programs_changed) = self.read_config(cx);
+        let (settings_changed, programs_changed, messages_changed) = self.read_config(cx);
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -1210,6 +1289,9 @@ impl AppWindow {
         }
         if programs_changed {
             self.publish(cx);
+        }
+        if messages_changed {
+            self.refresh_mods_matching(|_| true, None, cx);
         }
     }
 
@@ -1513,6 +1595,16 @@ impl AppWindow {
 
     // ---- making the screen match the model ---------------------------------
 
+    /// Reloads the pane headers only when the window's width crosses a header's limit.
+    fn resize_pane_headers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = f32::from(window.viewport_size().width);
+        let old = std::mem::replace(&mut self.window_width, width);
+        if self.pane_style().is_some_and(|style| style.crosses_header_limit(old, width)) {
+            self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Visible slots: terminal blocks (id → address) and mod slots (key → instance).
     fn visible(&self) -> (Vec<(String, String)>, Vec<(String, Instance)>) {
         let mut terms = Vec::new();
@@ -1557,15 +1649,10 @@ impl AppWindow {
         if self.shows_tab()
             && let Some(c) = self.model.active_tab()
         {
-            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+            let style = self.pane_frame().map(|f| f.style);
             for n in c.shown().visible_blocks() {
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    mods.push(pane_header_mod(n, name, props));
+                if let Some(style) = style {
+                    mods.extend(self.pane_header_slot(style, n));
                 }
                 visit(n, &mut terms, &mut mods);
                 if let Some(a) = self.swapped.get(&n.id) {
@@ -1583,7 +1670,47 @@ impl AppWindow {
                 }
             }
         }
+        terms.extend(self.embedded_terms(&mods));
+        mods.extend(self.count_copies());
         (terms, mods)
+    }
+
+    /// Returns the slot and address of each terminal that the copies in `mods` draw inside their views.
+    fn embedded_terms<'a>(&'a self, mods: &'a [(String, Instance)]) -> impl Iterator<Item = (String, String)> + 'a {
+        let copies = mods
+            .iter()
+            .filter_map(|(slot, inst)| Some((slot, self.copies.get(slot).filter(|copy| copy.inst == *inst)?.id)));
+        copies.flat_map(|(slot, copy)| {
+            mods::embedded_terminals(copy).into_iter().map(move |(id, address)| (embedded_slot(slot, &id), address))
+        })
+    }
+
+    /// Gives each mod the views of the terminals it draws, and draws a mod again that had not all of them.
+    fn show_embedded(&self, cx: &mut Context<Self>) {
+        for (slot, copy) in &self.copies {
+            for (id, _) in mods::embedded_terminals(copy.id) {
+                if let Some(term) = self.terms.get(&embedded_slot(slot, &id))
+                    && mods::set_embedded_view(copy.id, &id, &term.view)
+                    && let Some(root) = &copy.root
+                {
+                    let content = root.read(cx).content().entity_id();
+                    App::notify(cx, content);
+                }
+            }
+        }
+    }
+
+    /// Returns the copy of each counting page's mod, which the window draws at zero size.
+    fn count_copies(&self) -> impl Iterator<Item = (String, Instance)> + '_ {
+        mods::pages(&self.folders).into_iter().filter(|(_, page)| page.count).map(|(id, _)| {
+            (format!("{COUNT_SLOT}{id}"), Instance { name: id.to_owned(), props: json!({ "part": "count" }) })
+        })
+    }
+
+    /// Draws the page counts, so their copies run like any shown one.
+    fn render_counts(&self, cx: &mut Context<Self>) -> Div {
+        let copies = self.count_copies().map(|(slot, _)| self.render_slot(&slot, cx));
+        div().absolute().size_0().overflow_hidden().children(copies)
     }
 
     /// Mod slots whose copy may stay alive: every one in the layout (hidden
@@ -1608,29 +1735,18 @@ impl AppWindow {
                 }
             }
         }
-        // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
-        let header = self
-            .chrome
-            .walk()
-            .into_iter()
-            .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
-                _ => None,
-            })
-            .and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+        // The layout's pane style, shown or not (`pane_frame` says what's drawn now).
+        let style = self.chrome.walk().into_iter().find_map(|n| match n.content() {
+            Some(Content::Context { pane, .. }) => pane.as_ref(),
+            _ => None,
+        });
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
                 }
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    let (slot, i) = pane_header_mod(n, name, props);
-                    out.insert(slot, i);
+                if let Some(style) = style {
+                    out.extend(self.pane_header_slot(style, n));
                 }
             }
         }
@@ -1646,6 +1762,7 @@ impl AppWindow {
                 }
             }
         }
+        out.extend(self.count_copies());
         out
     }
 
@@ -1670,9 +1787,9 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
+        let Some(copy) = self.copies.remove(slot) else { return };
+        mods::forget_copy(copy.id);
+        if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
             runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
         }
     }
@@ -1895,7 +2012,7 @@ impl AppWindow {
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => this.open_menu(
                     "pane",
-                    json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }),
+                    json!({ "pane": holder_of(&block), "terminal": addr }),
                     Some(*at),
                     window,
                     cx,
@@ -1932,7 +2049,7 @@ impl AppWindow {
         let want: HashMap<String, Instance> = mods_visible.into_iter().collect();
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
-                let copy = self.load(inst, window, cx);
+                let copy = self.load(&slot, inst, window, cx);
                 if slot.starts_with("float:")
                     && let Some(root) = &copy.root
                 {
@@ -1942,6 +2059,7 @@ impl AppWindow {
             }
         }
         self.publish_shown_copies();
+        self.show_embedded(cx);
 
         // Keyboard to the focused pane when it changes (never steal it from an open dialog).
         let model_pane = self.model.focused_pane();
@@ -1968,7 +2086,7 @@ impl AppWindow {
         }
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_modal = !self.modal_holds_keys(cx);
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -1976,7 +2094,7 @@ impl AppWindow {
         self.tab_shown = tab_shown;
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
             if pane_changed
-                && no_dialog
+                && no_modal
                 && let Some(f) = focused.as_deref().and_then(|p| self.pane_focus(p, cx))
             {
                 f.focus(window, cx);
@@ -1985,7 +2103,7 @@ impl AppWindow {
             let shown = self.shown_agent();
             if shown != self.agent_focused || pane_changed {
                 self.agent_focused = shown.clone();
-                if no_dialog && let Some(t) = shown.and_then(|a| self.agent_view(&block, &a)) {
+                if no_modal && let Some(t) = shown.and_then(|a| self.agent_view(&block, &a)) {
                     t.focus.focus(window, cx);
                 }
             }
@@ -1994,7 +2112,7 @@ impl AppWindow {
             self.agent = None;
             // A mod pane takes the keyboard on a click; until then the window holds
             // it, so another tab's terminal can't keep it (and pull its tab back).
-            if no_dialog {
+            if no_modal {
                 focused.and_then(|p| self.pane_focus(&p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
             }
         } else if revealed {
@@ -2057,6 +2175,10 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The request to unlock a password manager takes the keyboard back by itself.
+        if self.keys.read(cx).asks() {
+            return;
+        }
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
@@ -2158,12 +2280,16 @@ impl AppWindow {
         Ok(())
     }
 
+    /// Whether a dialog, a popup, or the request to unlock a password manager holds the keyboard.
+    fn modal_holds_keys(&self, cx: &App) -> bool {
+        self.keys.read(cx).asks() || self.overlays.iter().any(|o| o.kind.modal_keys())
+    }
+
     /// Gives the focused pane the keyboard, unless something other than the
     /// window holds it: a dialog, a mod block, an input.
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
-        if dialog || self.focused_block.is_some() || !window_holds_keys {
+        if self.modal_holds_keys(cx) || self.focused_block.is_some() || !window_holds_keys {
             return;
         }
         if let Some(f) = self.focused_pane.as_ref().and_then(|p| self.pane_focus(p, cx)) {
@@ -2180,40 +2306,29 @@ impl AppWindow {
     }
 
     fn shows(&self, name: &str) -> bool {
-        panels::exists(name) || self.view_mod(name).is_some()
+        self.view_mod(name).is_some()
     }
 
-    /// Returns the space that a panel's `space` names, or this computer without one.
-    fn panel_subject(&self, props: &Value) -> panels::Subject {
-        let Some(id) = props.get("space").and_then(Value::as_str) else {
-            // No folder has an empty path, so only the machine config applies.
-            return panels::Subject { name: "this computer".into(), folder: Ok(PathBuf::new()) };
-        };
-        match self.model.space(id) {
-            Some(space) => panels::Subject {
-                name: self.model.space_name(space, &home()),
-                folder: configs::folder(space.machine.as_deref(), &space.folder),
-            },
-            None => panels::Subject { name: id.to_owned(), folder: Err(format!("no space {id:?}")) },
-        }
-    }
-
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, panel: None, _watch: None, error: None };
-        copy.panel = panels::open(&copy.inst.name, || self.panel_subject(&copy.inst.props), window, cx);
-        if copy.panel.is_some() {
-            return copy;
-        }
+    /// Loads `inst` into `slot`.
+    fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+        let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
         };
-        copy.id = mods::prepare_load(&copy.inst);
-        self.mod_stamps
-            .borrow_mut()
-            .entry(copy.inst.name.clone())
-            .or_insert_with(|| crate::files::mod_stamp(&folder.dir));
-        match runtime.try_load(&folder.dir, window, cx) {
+        let dir = match folder.runnable_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                tracing::warn!("mod {} failed to load: {e}", copy.inst.name);
+                copy.error = Some(e.to_owned());
+                return copy;
+            }
+        };
+        // A pane header is in the space of its pane.
+        let node = slot.strip_suffix(PANE_HEADER).unwrap_or(slot);
+        copy.id = mods::prepare_load(&copy.inst, self.model.space_of(node).and_then(|space| space.machine.clone()));
+        self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(dir));
+        match runtime.try_load(dir, window, cx) {
             Ok(root) => {
                 if self.file_events.is_none() {
                     copy._watch = runtime
@@ -2322,9 +2437,8 @@ impl AppWindow {
                     let focused =
                         m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
-                    // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        panes.push(self.mod_pane_json(ctx, p, name, focused_pane.as_deref()));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -2351,18 +2465,26 @@ impl AppWindow {
                 }
             }
         }
-        let focused = m.active_space().and_then(|p| {
-            let ctx = p.active_tab()?;
+        for page in &m.pages {
+            for pane in page.root.panes() {
+                if let Some(Content::Mod { name, .. }) = pane.content() {
+                    panes.push(self.mod_pane_json(page, pane, name, focused_pane.as_deref()));
+                }
+            }
+        }
+        let focused = m.active_tab().and_then(|ctx| {
+            // A page can be shown before any space exists.
+            let space = m.active_space().map_or("", |space| space.id.as_str());
             if let Some(block) = block {
                 let address = block.terminal()?;
-                return Some(json!({ "space": p.id, "tab": ctx.id, "pane": null, "terminal": address,
+                return Some(json!({ "space": space, "tab": ctx.id, "pane": null, "terminal": address,
                     "shown": null, "agent": self.shown_agent(), "cwd": self.cwds.get(address) }));
             }
             let pane = ctx.focused_pane()?;
             let cwd = (if self.shows_agent() { self.shown_agent() } else { m.address_of(&pane) })
                 .and_then(|a| self.cwds.get(&a).cloned());
             Some(
-                json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
+                json!({ "space": space, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.shown_agent(), "cwd": cwd }),
             )
         });
@@ -2380,12 +2502,30 @@ impl AppWindow {
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
+        changed |= mods::publish_pages(&self.folders, self.shown_page_mod());
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         if changed {
             self.refresh_snapshot_mods(cx);
         }
         self.write_where(cx);
+    }
+
+    /// Returns what `panes()` lists for a pane that shows a mod: it has no terminal.
+    fn mod_pane_json(&self, tab: &Tab, pane: &Node, name: &str, focused: Option<&str>) -> Value {
+        json!({
+            "pane": pane.id, "terminal": null, "mod": name, "tab": tab.id, "title": name, "name": pane.title,
+            "focused": focused == Some(pane.id.as_str()), "zoomed": tab.zoomed.as_deref() == Some(pane.id.as_str()),
+            "movable": self.pane_movable(&pane.id),
+        })
+    }
+
+    /// Returns the mod whose page is shown.
+    fn shown_page_mod(&self) -> Option<&str> {
+        match self.model.shown_page()?.root.panes().first()?.content() {
+            Some(Content::Mod { name, .. }) => Some(name),
+            _ => None,
+        }
     }
 
     /// Tells the core where each terminal lives, in words: the `where` label,
@@ -2568,6 +2708,7 @@ impl AppWindow {
                 .collect::<Vec<_>>()
         };
         let (listing, was) = (results.is_empty(), shown(&self.documents));
+        let mut window_started = false;
         for (machine, result) in results {
             let Some(slot) = self.documents.get_mut(&machine) else { continue };
             let first = slot.document.is_none();
@@ -2631,11 +2772,15 @@ impl AppWindow {
                 if first && let Some(view) = &self.initial_view {
                     view.apply_machine(&mut self.model, on);
                 }
+                window_started |= first && machine.is_empty();
                 changed = true;
             }
             if conflict {
                 self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
             }
+        }
+        if window_started {
+            self.start_on_home();
         }
         if let Some(machines) = machines {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
@@ -2677,6 +2822,31 @@ impl AppWindow {
         changed
     }
 
+    /// Shows Home in place of the restored tabs. Without a page of that name, the window shows its last tab.
+    fn start_on_home(&mut self) {
+        self.remove_page_tabs();
+        if let Err(error) = self.open_page("Home", None, "Home", None) {
+            tracing::warn!("the window starts on its last tab: {error}");
+        }
+    }
+
+    /// Removes the tabs that show only a page. A layout saved when pages opened in tabs still has them.
+    fn remove_page_tabs(&mut self) {
+        let is_page = |pane: &&Node| match pane.content() {
+            Some(Content::Mod { name, .. }) => self.folders.get(name).is_some_and(|found| found.page.is_some()),
+            _ => false,
+        };
+        let local = self.model.spaces.iter().filter(|space| space.machine.is_none());
+        let page_tabs: Vec<String> = local
+            .flat_map(|space| &space.tabs)
+            .filter(|tab| tab.root.panes().iter().all(is_page))
+            .map(|tab| tab.id.clone())
+            .collect();
+        for tab in page_tabs {
+            self.model.remove_tab(&tab);
+        }
+    }
+
     // ---- core facts --------------------------------------------------------
 
     fn handle_link(
@@ -2687,9 +2857,12 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = block.strip_suffix(SWAP).unwrap_or(block);
+        let pane = holder_of(block);
         let tab = self.model.tab_of(pane);
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
+        // As for a mod drawn there: a handler reads for the space of the clicked pane, and outside every space reads
+        // this computer's daemon.
+        let machine = self.model.space_of(pane).and_then(|space| space.machine.clone());
         let source = json!({
             "terminal": address,
             "machine": address.split_once('/').map(|(machine, _)| machine),
@@ -2701,7 +2874,13 @@ impl AppWindow {
         let handlers: Vec<_> = click
             .handlers
             .iter()
-            .map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone())))
+            .map(|(id, link)| {
+                let dir = match self.folders.get(id) {
+                    Some(folder) => folder.runnable_dir().map(std::path::Path::to_owned).map_err(str::to_owned),
+                    None => Err(format!("no mod folder {id:?}")),
+                };
+                (id.clone(), (dir, link.clone()))
+            })
             .collect();
         let native = click.native.clone();
         let id = mods::new_overlay_id();
@@ -2710,9 +2889,9 @@ impl AppWindow {
             let result = crate::links::dispatch(handlers, |name, (dir, link)| {
                 let call = this.update_in(cx, |this, window, cx| {
                     this.link_errors.remove(name);
-                    let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
+                    let dir = dir.map_err(anyhow::Error::msg)?;
                     let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, window, cx))
+                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -2775,7 +2954,12 @@ impl AppWindow {
             }
             obj.remove(crate::hc::AGENT_SINCE);
         }
+        let headers = self.labelled_pane_headers();
         self.live = live;
+        // A label that arrives after its terminal changes the pane's header.
+        if self.labelled_pane_headers() != headers {
+            self.sync(window, cx);
+        }
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -2881,7 +3065,8 @@ impl AppWindow {
     /// Keeps the model true to core, on every listing: drops panes whose terminal
     /// is gone (ended while hidden, or while the app was closed) and places
     /// terminals labeled `herdr.space` that aren't shown (started by an
-    /// agent, a script, or before a restart). Returns whether anything changed.
+    /// agent, a script, or before a restart), except egregore's daemon, which has no pane. Returns whether anything
+    /// changed.
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // No fresh shells while quitting: the next start brings them back.
         if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3262,7 +3447,7 @@ impl AppWindow {
         ctx_name: Option<&str>,
         program: Program,
         machine: Option<String>,
-        focus: bool,
+        selection: TabSelection,
         window: &Window,
     ) -> Result<Value, String> {
         let follow = folder.is_none();
@@ -3282,7 +3467,7 @@ impl AppWindow {
         let (addr, folder) = self.spawn(program.argv(on), folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
-        if focus {
+        if selection == TabSelection::Select {
             self.model.add_space(&space, name.trim(), &folder, tab)
         } else {
             self.model.add_space_unshown(&space, name.trim(), &folder, tab)
@@ -3303,7 +3488,7 @@ impl AppWindow {
         name: &str,
         folder: Option<String>,
         program: Program,
-        focus: bool,
+        selection: TabSelection,
         window: &Window,
     ) -> Result<Value, String> {
         let space = space
@@ -3319,40 +3504,69 @@ impl AppWindow {
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (addr, _) =
             self.spawn(program.argv(on.as_deref()), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
+        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), selection);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
-    /// Runs egregore's interface to the left of the pane showing terminal `beside`. Without one, uses the space on this
-    /// computer made for `folder`, or a new one.
-    fn start_interface(
-        &mut self,
-        argv: Vec<String>,
-        folder: String,
-        beside: Option<&str>,
-        window: &Window,
-    ) -> Result<Value, String> {
-        if let Some(neighbour) = beside.and_then(|terminal| self.model.pane_of(terminal)) {
-            let started = self.split(Some(neighbour.clone()), Axis::Row, Some(argv), Some(folder), window)?;
-            if let Some(pane) = Self::arg(&started, "pane") {
-                self.model.swap_panes(pane, &neighbour)?;
-                self.model.focus_pane(pane);
+    /// Runs egregore's daemon (argv) in a terminal that no pane shows, and returns that terminal, or the one of the
+    /// daemon that runs already. Its space is the one on this computer made for `folder`, else the shown one or the
+    /// first, else a new one without tabs. The agents that the daemon starts appear there. A `herdr.space` label would have Herdr, or another window
+    /// of this layout, show the daemon in a tab.
+    fn start_daemon(&mut self, argv: Vec<String>, folder: String, window: &Window) -> Result<Value, String> {
+        self.require_document(None)?;
+        let (running, ended): (Vec<_>, Vec<_>) = self
+            .live
+            .iter()
+            .filter(|(_, record)| runs_daemon(record))
+            .partition(|(_, record)| record["state"] == "live");
+        if let Some((address, _)) = running.first() {
+            return Ok(json!({ "terminal": address }));
+        }
+        let ended: Vec<String> = ended.into_iter().map(|(address, _)| address.clone()).collect();
+        let local = || self.model.spaces.iter().filter(|space| space.machine.is_none());
+        let space = local()
+            .find(|space| space.folder == folder)
+            .or_else(|| self.model.active_space().filter(|space| space.machine.is_none()))
+            .or_else(|| local().next())
+            .map(|space| space.id.clone());
+        let space = space.unwrap_or_else(|| self.new_empty_space(&folder));
+        let labels = json!({ "egregore.role": DAEMON, "egregore.agents-space": space });
+        let display = crate::terminal::initial_display(window);
+        let terminal = self
+            .core
+            .run(argv, Some(folder), labels, None, None, display)
+            .map_err(|e| format!("cannot start the daemon: {e:#}"))?;
+        // Each start leaves the terminal of the daemon before it, which holds what that daemon printed last.
+        for address in ended {
+            if let Err(e) = self.core.call("terminal.kill", json!({ "terminal": address })) {
+                tracing::warn!("cannot remove the terminal of an ended daemon: {e:#}");
             }
-            return Ok(started);
         }
-        let program = Program::Alone(argv);
-        let space = self.model.spaces.iter().find(|s| s.machine.is_none() && s.folder == folder).map(|s| s.id.clone());
-        match space {
-            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, true, window),
-            None => self.new_space("", Some(folder), Some("egregore"), program, None, true, window),
-        }
+        Ok(json!({ "terminal": terminal }))
     }
 
-    /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
-    fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
-        if focus {
+    /// Makes a space without tabs on this computer, for `folder`, and returns its id.
+    fn new_empty_space(&mut self, folder: &str) -> String {
+        let id = self.model.fresh_id_on("sp", None);
+        self.model.add_empty_space(&id, folder);
+        if let Some(space) = self.model.space_mut(&id) {
+            space.kind = configs::kind(std::path::Path::new(folder));
+        }
+        id
+    }
+
+    fn focus_model_pane(&mut self, pane: &str, selection: TabSelection) {
+        match selection {
+            TabSelection::Select => self.model.focus_pane(pane),
+            TabSelection::Unchanged => self.model.focus_pane_in_tab(pane),
+        };
+    }
+
+    /// Adds a new tab to its space, which shows it as `selection` says.
+    fn add_new_tab(&mut self, space: &str, tab: Tab, selection: TabSelection) {
+        if selection == TabSelection::Select {
             self.model.add_tab(space, tab);
-            self.model.active = Some(space.to_owned());
+            self.model.select_space(space);
         } else {
             self.model.add_tab_unselected(space, tab);
         }
@@ -3365,7 +3579,7 @@ impl AppWindow {
         name: &str,
         m: String,
         props: Value,
-        focus: bool,
+        selection: TabSelection,
     ) -> Result<Value, String> {
         let space = space
             .or_else(|| self.model.active_space().map(|p| p.id.clone()))
@@ -3378,14 +3592,96 @@ impl AppWindow {
         }
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
-        let (ctx, pane) =
-            (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(
-            &space,
-            Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })),
-            focus,
-        );
+        let (tab, pane) = self.mod_tab(name, m, props, machine.as_deref());
+        let ctx = tab.id.clone();
+        self.add_new_tab(&space, tab, selection);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+    }
+
+    /// Returns a tab whose only pane shows mod `m`, and the pane's id.
+    fn mod_tab(&mut self, name: &str, m: String, props: Value, machine: Option<&str>) -> (Tab, String) {
+        let (ctx, pane) = (self.model.fresh_id_on("tb", machine), self.model.fresh_id_on("p", machine));
+        let block = Node::block(pane.clone(), Content::Mod { name: m, props });
+        (Tab::with_pane(&ctx, name.trim(), block), pane)
+    }
+
+    /// Shows the page called `name`, of mod `owner` when two pages share the
+    /// name, else of a mod that the window supports. The first call opens the page, called `title`. A later one takes
+    /// `props` and `title` when the props differ from the page's own, and keeps both without `props`.
+    fn open_page(
+        &mut self,
+        name: &str,
+        owner: Option<&str>,
+        title: &str,
+        props: Option<Value>,
+    ) -> Result<Value, String> {
+        let id = mods::pages(&self.folders)
+            .into_iter()
+            .filter(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .min_by_key(|(id, _)| self.unsupported(id).is_some())
+            .map(|(id, _)| id.to_owned())
+            .ok_or_else(|| format!("no page {name:?}"))?;
+        let Some((tab, pane)) = self.pane_showing_page(&id) else {
+            let (page, pane) = self.mod_tab(title, id, props.unwrap_or_default(), None);
+            let tab = page.id.clone();
+            self.model.add_page(page);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        };
+        if let Some(props) = props {
+            self.change_page((&tab, &pane), title, props)?;
+        }
+        self.model.focus_pane(&pane);
+        self.focused_pane = None;
+        self.focused_block = None;
+        Ok(json!({ "tab": tab, "pane": pane }))
+    }
+
+    /// Gives the page in `pane` new props and a new title, unless it has those props already.
+    fn change_page(&mut self, (tab, pane): (&str, &str), title: &str, new: Value) -> Result<(), String> {
+        let tab = self.model.tab_mut(tab).ok_or_else(|| format!("no tab {tab:?}"))?;
+        let Some(Kind::Block { content: Content::Mod { props, .. } }) = tab.root.find_mut(pane).map(|n| &mut n.kind)
+        else {
+            return Err(format!("no page in pane {pane:?}"));
+        };
+        if *props != new {
+            *props = new;
+            title.trim().clone_into(&mut tab.name);
+        }
+        Ok(())
+    }
+
+    /// Shows the Config page at the project that holds the folder of `space`, or at this computer's config without one.
+    fn open_config(&mut self, space: Option<&str>) -> Result<Value, String> {
+        let root = match space {
+            Some(id) => {
+                let space = self.model.space(id).ok_or_else(|| format!("no space {id:?}"))?;
+                configs::checkout(&configs::folder(space.machine.as_deref(), &space.folder)?)?
+            }
+            None => None,
+        };
+        let opened = self.open_page("Config", None, "Config", None)?;
+        // The page switches when `at` is new to it, so asking for the same project again works too.
+        let last = mods::shared("config.open").and_then(|open| open["at"].as_u64()).unwrap_or(0);
+        mods::set_shared("config.open".into(), json!({ "root": root, "at": last + 1 }));
+        Ok(opened)
+    }
+
+    /// Returns the tab and pane of the page that mod `id` adds, once it is open.
+    fn pane_showing_page(&self, id: &str) -> Option<(String, String)> {
+        let shows = |pane: &&Node| matches!(pane.content(), Some(Content::Mod { name, .. }) if name == id);
+        self.model.pages.iter().find_map(|page| {
+            let pane = page.root.panes().into_iter().find(shows)?;
+            Some((page.id.clone(), pane.id.clone()))
+        })
+    }
+
+    /// Returns the pane that a split divides: `pane`, else the focused one. A page takes no other pane beside it.
+    fn split_target(&self, pane: Option<String>) -> Result<String, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        if self.model.is_in_page(&target) {
+            return Err("a page does not split: open a tab in a space instead".into());
+        }
+        Ok(target)
     }
 
     fn split(
@@ -3396,7 +3692,7 @@ impl AppWindow {
         folder: Option<String>,
         window: &Window,
     ) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = self.split_target(pane)?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else {
             return Err(format!("no pane {target:?}"));
         };
@@ -3425,7 +3721,7 @@ impl AppWindow {
 
     /// A mod as a pane beside the target (a viewer next to the shell).
     fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = self.split_target(pane)?;
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
@@ -3511,11 +3807,13 @@ impl AppWindow {
         &mut self,
         addr: &str,
         place: &str,
+        beside: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
+        let selection = if beside.is_some() { TabSelection::Unchanged } else { TabSelection::Select };
         if let Some(p) = self.model.pane_of(addr) {
-            self.model.focus_pane(&p);
+            self.focus_model_pane(&p, selection);
             return Ok(json!({ "pane": p }));
         }
         if !self.live.contains_key(addr) {
@@ -3524,13 +3822,22 @@ impl AppWindow {
         if self.changing_terminals.contains(addr) {
             return Err("This terminal already has a pane change in progress.".into());
         }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        let pane_of = |shown| self.model.pane_of(shown).ok_or_else(|| format!("no pane shows terminal {shown:?}"));
+        let neighbour = beside.map(pane_of).transpose()?;
+        let space = match &neighbour {
+            Some(pane) => self.model.space_of(pane),
+            None => self.model.active_space(),
+        };
+        let space = space.map(|p| p.id.clone()).ok_or("no space to keep it in")?;
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
-        let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
+        let target = neighbour.or_else(|| {
+            let splits = matches!(place, "right" | "down");
+            splits.then(|| self.model.focused_pane()).flatten().filter(|pane| !self.model.is_in_page(pane))
+        });
         let ctx = target
             .as_deref()
             .and_then(|p| self.model.tab_of(p))
@@ -3556,6 +3863,7 @@ impl AppWindow {
                 name,
                 target,
                 axis: if place == "right" { Axis::Row } else { Axis::Column },
+                selection,
             },
             window,
             cx,
@@ -3637,7 +3945,7 @@ impl AppWindow {
             return;
         }
         match change {
-            TerminalChange::Keep { space, tab, pane, name, target, axis } => {
+            TerminalChange::Keep { space, tab, pane, name, target, axis, selection } => {
                 if !self.live.contains_key(&address) {
                     return;
                 }
@@ -3654,11 +3962,11 @@ impl AppWindow {
                     if let Some(target) = destination {
                         self.model.split(&target, axis, &pane, &address);
                     } else {
-                        self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
+                        self.add_new_tab(&space, Tab::new(&tab, &name, &pane, &address), selection);
                     }
                 }
                 if let Some(pane) = self.model.pane_of(&address) {
-                    self.model.focus_pane(&pane);
+                    self.focus_model_pane(&pane, selection);
                 }
             }
             TerminalChange::Park => {
@@ -3747,11 +4055,12 @@ impl AppWindow {
         Self::arg(args, k).map(str::to_owned)
     }
 
-    /// Whether a new space or tab is shown: `focus`, true when omitted; None when it isn't a boolean.
-    fn focus(args: &Value) -> Option<bool> {
-        match args.get("focus") {
-            None | Some(Value::Null) => Some(true),
-            Some(v) => v.as_bool(),
+    /// Reads the argument `name`, which selects the tab unless it is false. Returns `None` when it isn't a boolean.
+    fn tab_selection(args: &Value, name: &str) -> Option<TabSelection> {
+        match args.get(name) {
+            None | Some(Value::Null | Value::Bool(true)) => Some(TabSelection::Select),
+            Some(Value::Bool(false)) => Some(TabSelection::Unchanged),
+            Some(_) => None,
         }
     }
 
@@ -3863,8 +4172,10 @@ impl AppWindow {
                 | "terminal.keep"
                 | "terminal.park"
         ) {
-            let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
+            let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::owned(&args, k));
+            let node = node.or_else(|| Self::arg(&args, "beside").and_then(|shown| self.model.pane_of(shown)));
             let target = node
+                .as_deref()
                 .and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id)))
                 .or_else(|| self.model.active_space());
             let machine = if name == "space.new" {
@@ -3910,7 +4221,7 @@ impl AppWindow {
                 ("rename pane", "empty: unnamed", current)
             }
             _ => {
-                let id = Self::owned(&args, "id").or_else(|| self.model.active_tab().map(|c| c.id.clone()));
+                let id = Self::owned(&args, "id").or_else(|| self.model.selected_tab().map(|c| c.id.clone()));
                 let current = id.as_deref().and_then(|i| self.model.tab(i)).map(|c| c.name.clone());
                 args["id"] = json!(id);
                 ("rename tab", "empty: its number", current)
@@ -3927,30 +4238,32 @@ impl AppWindow {
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let active_ctx = self.model.active_tab().map(|c| c.id.clone());
+        let active_ctx = self.model.selected_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
             "space.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
+                let Some(selection) = Self::tab_selection(a, "focus") else {
+                    return self.fail("space.new focus is true or false");
+                };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = self.new_space(
                     name,
                     Self::owned(a, "folder"),
                     Self::arg(a, "tab"),
-                    Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
+                    Program { argv: Self::argv(a), task: Self::owned(a, "task") },
                     Self::owned(a, "machine").filter(|m| !m.is_empty()),
-                    focus,
+                    selection,
                     window,
                 );
                 self.answer(r);
             }
-            "interface.start" => {
+            "daemon.start" => {
                 let (Some(argv), Some(folder)) =
                     (Self::argv(a).filter(|argv| !argv.is_empty()), Self::owned(a, "folder"))
                 else {
-                    return self.fail("interface.start needs argv and folder");
+                    return self.fail("daemon.start needs argv and folder");
                 };
-                let r = self.start_interface(argv, folder, Self::arg(a, "beside"), window);
+                let r = self.start_daemon(argv, folder, window);
                 self.answer(r);
             }
             "space.close" => {
@@ -3958,7 +4271,7 @@ impl AppWindow {
                     return self.fail("no space to close");
                 };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                if !p.tabs.is_empty() && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
@@ -4006,7 +4319,7 @@ impl AppWindow {
                     self.model.spaces.get(i.checked_sub(1)?).map(|p| p.id.clone())
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
-                    Some(id) => self.model.active = Some(id),
+                    Some(id) => self.model.select_space(&id),
                     None => return self.fail("no such space"),
                 }
             }
@@ -4014,12 +4327,15 @@ impl AppWindow {
                 let n = self.model.spaces.len();
                 if let Some(i) = self.model.active_index().filter(|_| n > 0) {
                     let j = if name == "space.next" { (i + 1) % n } else { (i + n - 1) % n };
-                    self.model.active = Some(self.model.spaces[j].id.clone());
+                    let id = self.model.spaces[j].id.clone();
+                    self.model.select_space(&id);
                 }
             }
             // ---- tabs
             "tab.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
+                let Some(selection) = Self::tab_selection(a, "focus") else {
+                    return self.fail("tab.new focus is true or false");
+                };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = match Self::owned(a, "mod") {
                     Some(m) => self.new_mod_tab(
@@ -4027,7 +4343,7 @@ impl AppWindow {
                         name,
                         m,
                         a.get("props").cloned().unwrap_or(Value::Null),
-                        focus,
+                        selection,
                     ),
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => self
@@ -4035,32 +4351,32 @@ impl AppWindow {
                             "",
                             Self::owned(a, "folder"),
                             Some(name),
-                            Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
+                            Program { argv: Self::argv(a), task: Self::owned(a, "task") },
                             None,
-                            focus,
+                            selection,
                             window,
                         ),
                     None => self.new_tab(
                         Self::owned(a, "space"),
                         name,
                         Self::owned(a, "folder"),
-                        Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
-                        focus,
+                        Program { argv: Self::argv(a), task: Self::owned(a, "task") },
+                        selection,
                         window,
                     ),
                 };
                 self.answer(r);
             }
             "tab.close" => {
-                let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                let shown = || self.model.active_tab().map(|tab| tab.id.clone());
+                let Some(id) = Self::owned(a, "id").or_else(shown) else { return self.fail("no tab to close") };
+                if self.model.is_in_page(&id) {
+                    return self.fail(PAGE_STAYS_OPEN);
                 }
-                let (addrs, _) = self.model.remove_tab(&id);
+                if self.model.space_of(&id).is_none() {
+                    return self.fail(format!("no tab {id:?}"));
+                }
+                let addrs = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
             "tab.rename" => {
@@ -4143,6 +4459,13 @@ impl AppWindow {
                     }
                 }
             }
+            // ---- pages
+            "page.open" => {
+                let name = Self::arg(a, "name").unwrap_or_default();
+                let props = a.get("props").filter(|props| !props.is_null()).cloned();
+                let r = self.open_page(name, Self::arg(a, "mod"), Self::arg(a, "title").unwrap_or(name), props);
+                self.answer(r);
+            }
             // ---- panes
             "pane.split" => {
                 let axis = match Self::arg(a, "direction") {
@@ -4165,6 +4488,9 @@ impl AppWindow {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
                     return self.fail("no pane to close");
                 };
+                if self.model.is_in_page(&pane) {
+                    return self.fail(PAGE_STAYS_OPEN);
+                }
                 let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
                 if c.root.find(&pane).is_some_and(|n| !n.closable()) {
                     return;
@@ -4183,7 +4509,11 @@ impl AppWindow {
                 }
             }
             "pane.focus" => {
-                if Self::arg(a, "pane").is_none()
+                let Some(selection) = Self::tab_selection(a, "select") else {
+                    return self.fail("pane.focus select is true or false");
+                };
+                if selection == TabSelection::Select
+                    && Self::arg(a, "pane").is_none()
                     && let Some(terminal) = Self::arg(a, "terminal")
                     && let Some(block) =
                         self.shown_chrome().visible_blocks().into_iter().find(|n| n.terminal() == Some(terminal))
@@ -4192,7 +4522,7 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys())
+                    if !self.modal_holds_keys(cx)
                         && let Some(f) = self.pane_focus(&id, cx)
                     {
                         f.focus(window, cx);
@@ -4204,11 +4534,13 @@ impl AppWindow {
                 let pane =
                     Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
-                self.focused_block = None;
-                self.model.focus_pane(&p);
-                self.focused_pane = None;
-                self.agent = self.model.address_of(&p);
-                self.swapped.remove(&p);
+                self.focus_model_pane(&p, selection);
+                if selection == TabSelection::Select {
+                    self.focused_block = None;
+                    self.focused_pane = None;
+                    self.agent = self.model.address_of(&p);
+                    self.swapped.remove(&p);
+                }
             }
             "pane.go" => {
                 let dir = Self::arg(a, "direction").unwrap_or_default();
@@ -4263,8 +4595,8 @@ impl AppWindow {
                             None,
                             &name,
                             Self::owned(a, "folder"),
-                            Program::InShell { argv, task: None },
-                            true,
+                            Program { argv, task: None },
+                            TabSelection::Select,
                             window,
                         )
                     }
@@ -4272,12 +4604,12 @@ impl AppWindow {
                 self.answer(r);
             }
             "terminal.keep" => {
-                let r = self.keep_terminal(
-                    Self::arg(a, "terminal").unwrap_or_default(),
-                    Self::arg(a, "place").unwrap_or("tab"),
-                    window,
-                    cx,
-                );
+                let beside = Self::arg(a, "beside");
+                let place = Self::arg(a, "place").unwrap_or(if beside.is_some() { "right" } else { "tab" });
+                if beside.is_some() && !matches!(place, "right" | "down") {
+                    return self.fail(format!("terminal.keep place beside a terminal is right or down, not {place:?}"));
+                }
+                let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), place, beside, window, cx);
                 self.answer(r);
             }
             "terminal.park" => {
@@ -4636,7 +4968,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": PALETTE_DROP, "width": 620 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4655,14 +4987,8 @@ impl AppWindow {
                 return;
             }
             "app.config" => {
-                if self.overlays.iter().any(|o| o.id == "config") {
-                    self.close_overlay("config", window, cx);
-                } else {
-                    let spec = json!({ "mod": panels::CONFIG, "kind": "popup", "width": 460, "height": 0.7,
-                        "props": { "space": Self::owned(a, "space") } });
-                    self.open_overlay("config".into(), spec, window, cx);
-                }
-                return;
+                let r = self.open_config(Self::arg(a, "space"));
+                self.answer(r);
             }
             "app.help" => {
                 if self.overlays.iter().any(|o| o.id == "help") {
@@ -4720,7 +5046,7 @@ impl AppWindow {
         if self.chrome.find(id).is_some() {
             return self.chrome_mut().find_mut(id);
         }
-        self.model.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find_map(|c| c.root.find_mut(id))
+        self.model.tab_of_mut(id)?.root.find_mut(id)
     }
 
     /// The nearest visible pane, also considering focusable mods for `pane.go`.
@@ -4774,7 +5100,7 @@ impl AppWindow {
         }
         self.focused_block = Some(id.to_owned());
         self.sync(window, cx);
-        if !self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if !self.modal_holds_keys(cx) {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
@@ -4798,9 +5124,12 @@ impl AppWindow {
                 || self.model.active_tab().is_some_and(|t| t.shown().visible_blocks().iter().any(|n| n.id == id)))
     }
 
-    /// Its mod.json says `"focusable": true` (`go` asks only of visible blocks).
+    /// Its mod.json or its block's props say `"focusable": true` (`go` asks only
+    /// of visible blocks).
     fn focusable(&self, id: &str) -> bool {
-        self.copies.get(id).and_then(|c| self.view_mod(&c.inst.name)).is_some_and(|f| f.hint.focusable)
+        self.copies.get(id).is_some_and(|c| {
+            c.inst.props["focusable"] == true || self.view_mod(&c.inst.name).is_some_and(|f| f.hint.focusable)
+        })
     }
 
     /// Moves the divider nearest a pane along `dir`'s axis, as a mouse drag would.
@@ -5000,11 +5329,12 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() {
+        let takes_keys = kind.modal_keys() && !self.keys.read(cx).asks();
+        if takes_keys {
             focus.focus(window, cx);
         }
         if layout.is_none() {
-            let copy = self.load(Instance { name, props }, window, cx);
+            let copy = self.load(&slot, Instance { name, props }, window, cx);
             // Popups (menus) are as tall as what's in them; `height` is the most.
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
@@ -5047,9 +5377,7 @@ impl AppWindow {
         }
         if has_layout {
             self.sync(window, cx);
-            if kind.modal_keys()
-                && let Some(t) = first_term.and_then(|b| self.terms.get(&b))
-            {
+            if takes_keys && let Some(t) = first_term.and_then(|b| self.terms.get(&b)) {
                 t.focus.focus(window, cx);
             }
         } else {
@@ -5077,8 +5405,10 @@ impl AppWindow {
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
+        // A counting copy is drawn at no size, so a mod's command does not reach it.
+        let on_screen = shown.iter().filter(|(slot, _)| !slot.starts_with(COUNT_SLOT));
         mods::set_shown_copies(
-            shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
+            on_screen.filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
         );
     }
 
@@ -5147,11 +5477,28 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("egregore")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::Redraw => cx.notify(),
+            Request::AreaMoved(view) => {
+                gpui::App::notify(cx, view);
+                self.refresh_snapshot_mods(cx);
+            }
+            Request::Sync => self.sync(window, cx),
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
                     mods::config_changed();
                     self.refresh_snapshot_mods(cx);
                 }
+            }
+            Request::PlacesChanged(places) => {
+                if configs::store_places(places) {
+                    mods::places_changed();
+                    self.refresh_snapshot_mods(cx);
+                }
+            }
+            #[cfg(unix)]
+            Request::DaemonRead(update) => {
+                mods::store_daemon_read(update);
+                self.refresh_snapshot_mods(cx);
             }
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -5181,10 +5528,17 @@ impl AppWindow {
             let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(
+                    self.copies
+                        .values()
+                        // The folder's own line gives the reason for all of its copies.
+                        .filter(|c| self.unsupported(&c.inst.name).is_none())
+                        .filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))),
+                )
                 .chain(
                     self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))),
                 )
+                .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.api_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| {
                     s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))
@@ -5303,8 +5657,9 @@ impl AppWindow {
         let top = |p: &std::path::PathBuf| {
             p.components().next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)).unwrap_or_default()
         };
-        if changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "themes"))
-        {
+        if changed.iter().any(|p| {
+            matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "messages.ftl" | "themes")
+        }) {
             self.reload_config(window, cx);
         }
         // The theme showing may be the file that changed.
@@ -5320,7 +5675,7 @@ impl AppWindow {
             crate::macos::refresh_menus(cx);
         }
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let edited: BTreeSet<String> = changed_mods
+        let mut edited: BTreeSet<String> = changed_mods
             .into_iter()
             .filter(|name| {
                 let Some(folder) = self.folders.get(name) else { return true };
@@ -5338,12 +5693,20 @@ impl AppWindow {
         // saved code: reloading them too would start them twice.
         let loaded: BTreeSet<u64> = self.copies.values().filter(|c| c.root.is_some()).map(|c| c.id).collect();
         let count = self.copies.len();
-        self.copies.retain(|_, c| c.root.is_some() || !edited.contains(&c.inst.name));
+        self.copies.retain(|_, c| {
+            let keep = c.root.is_some() || !edited.contains(&c.inst.name);
+            if !keep {
+                mods::forget_copy(c.id);
+            }
+            keep
+        });
         let retry = self.copies.len() != count;
         self.sync_folders(window, cx);
         if retry {
             self.sync(window, cx);
         }
+        // A mod that the window no longer supports keeps the code that it runs.
+        edited.retain(|name| self.unsupported(name).is_none());
         let Some(runtime) = self.runtime.clone() else { return };
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
@@ -5383,6 +5746,11 @@ impl AppWindow {
         }
     }
 
+    /// Returns why the window does not support the mod `name`, or `None` when it does.
+    fn unsupported(&self, name: &str) -> Option<&str> {
+        self.folders.get(name)?.api_error.as_deref()
+    }
+
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
             || names.iter().all(|name| self.failed_loads.contains(name))
@@ -5401,7 +5769,7 @@ impl AppWindow {
     /// dialogs and windows too (toasts close). Hidden copies start fresh when
     /// shown. Terminals, the core and the layout stay.
     fn restart_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let fresh = match ShellRuntime::replace_default(cx) {
+        let fresh = match ShellRuntime::replace_default(cx, config_keys::components()) {
             Ok(fresh) => fresh,
             Err(e) => {
                 tracing::error!("could not start a new script runtime: {e:#}");
@@ -5434,11 +5802,13 @@ impl AppWindow {
         // A failure in the fresh VM gets reported, not retried forever.
         self.restarting_mods = true;
         // The frame takes the keyboard first, as when it opened.
-        if let Some(focus) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()) {
+        if !self.keys.read(cx).asks()
+            && let Some(focus) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone())
+        {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
@@ -5471,6 +5841,7 @@ impl AppWindow {
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
+        let pages_changed = mods::pages(&self.folders) != mods::pages(&found);
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
         if added || removed || view_changed {
@@ -5482,10 +5853,14 @@ impl AppWindow {
             .copies
             .iter()
             .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
+            // A load would fail and end the version that still runs.
+            .filter(|(_, c)| c.root.is_none() || self.unsupported(&c.inst.name).is_none())
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
-            self.copies.remove(slot);
+            if let Some(copy) = self.copies.remove(slot) {
+                mods::forget_copy(copy.id);
+            }
         }
         // A mod seen for the first time goes where it asked (unless the layout already shows it).
         let seen_before = self.seen.len();
@@ -5517,6 +5892,7 @@ impl AppWindow {
             || added
             || removed
             || view_changed
+            || pages_changed
             || layout_changed
             || self.unseen_link_handlers().next().is_some()
         {
@@ -5560,6 +5936,43 @@ impl AppWindow {
         })
     }
 
+    /// Returns the header `style` gives a pane: none for a page,
+    /// a labelled one when the pane's terminal matches it in a window this wide,
+    /// else the ordinary one.
+    fn pane_header<'a>(&self, style: &'a PaneFrame, pane: &Node) -> Option<&'a Header> {
+        if self.model.is_in_page(&pane.id) {
+            return None;
+        }
+        let record = pane.terminal().and_then(|address| self.live.get(address));
+        let labels = record.map_or(&Value::Null, |record| &record["labels"]);
+        style.header_for(labels, self.window_width)
+    }
+
+    /// Returns `frame` with the header of `pane`, or unchanged without a pane.
+    fn framing<'a>(&self, frame: pane_size::TabFrame<'a>, pane: Option<&Node>) -> pane_size::TabFrame<'a> {
+        match pane {
+            Some(pane) => frame.with_header(self.pane_header(frame.style, pane)),
+            None => frame,
+        }
+    }
+
+    /// Returns the slot and copy of a pane's header mod.
+    fn pane_header_slot(&self, style: &PaneFrame, pane: &Node) -> Option<(String, Instance)> {
+        match &self.pane_header(style, pane).filter(|_| pane.is_pane())?.content {
+            HeaderContent::Mod { name, props } => Some(pane_header_mod(pane, name, props)),
+            HeaderContent::Builtin(_) => None,
+        }
+    }
+
+    /// Returns each pane's header, in the layouts where a terminal's labels choose it.
+    fn labelled_pane_headers(&self) -> Vec<Option<Header>> {
+        let Some(style) = self.pane_style().filter(|style| !style.labelled_headers.is_empty()) else {
+            return Vec::new();
+        };
+        let panes = self.model.tabs().flat_map(|tab| tab.root.panes());
+        panes.map(|pane| self.pane_header(style, pane).cloned()).collect()
+    }
+
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
@@ -5576,9 +5989,10 @@ impl AppWindow {
         if let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) {
             let frame = self.pane_frame();
             let square_frame = frame.is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
-            let paints_header =
-                frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
             for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
+                let paints_header = frame
+                    .and_then(|frame| self.framing(frame, Some(pane)).header)
+                    .is_some_and(|header| header.program_background);
                 if let Some(terminal) = self.pane_term(&pane.id) {
                     let extend = square_frame
                         && pane.radius.unwrap_or(0.) == 0.
@@ -5623,6 +6037,7 @@ impl AppWindow {
         let cover = own_cover.as_ref().or_else(|| scope.active());
         let line = frame.border(on);
         let f = frame.style;
+        let header = self.framing(frame, Some(n)).header;
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -5638,7 +6053,7 @@ impl AppWindow {
         // program colors the header, that strip takes the program's color too, so nothing
         // shows between the tab, the header and the terminal. Drawn over the border only,
         // and only then: otherwise the frame draws exactly as before.
-        let rim = match (&f.background, &f.border, &f.header, line) {
+        let rim = match (&f.background, &f.border, header, line) {
             (Some(Paint::Color(bg)), Some(border), Some(h), Some(l))
                 if *bg == border.color
                     && l == border
@@ -5713,7 +6128,7 @@ impl AppWindow {
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
-        let Some(h) = &f.header else { return finish(el.child(body)) };
+        let Some(h) = header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
         if h.program_background
             && f.radius.unwrap_or(0.) == 0.
@@ -5864,7 +6279,7 @@ impl AppWindow {
             }
         };
         let row = frame
-            .and_then(|f| f.style.header.as_ref())
+            .and_then(|f| self.framing(f, Some(n)).header)
             .filter(|h| !h.bottom() && !h.hover())
             .map(pane_size::header_height);
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
@@ -5940,12 +6355,23 @@ impl AppWindow {
                         div().size_full().into_any_element()
                     }
                     None => {
+                        let (title, command, purpose, fallback) = if self.model.active_space().is_some() {
+                            (
+                                "No tab open",
+                                "tab.new",
+                                "open a terminal in this space",
+                                "A new tab opens in the space's folder.",
+                            )
+                        } else {
+                            let fallback = "A space keeps a folder, its terminals, and its agents together.";
+                            ("No space open", "space.new", "create a space", fallback)
+                        };
                         let hint = crate::keys::listing()
                             .into_iter()
-                            .find(|(section, _, action)| section == "global" && action == "space.new")
+                            .find(|(section, _, action)| section == "global" && action == command)
                             .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                || fallback.to_owned(),
+                                |(_, key, _)| format!("Press {} to {purpose}.", crate::keys::shortcut_label(&key)),
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
@@ -5975,7 +6401,7 @@ impl AppWindow {
                                             .text_size(settings::z(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c("foreground"))
-                                            .child("No space open"),
+                                            .child(title),
                                     )
                                     .child(
                                         div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint),
@@ -6003,7 +6429,13 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         let copy = self.copies.get(slot);
-        let view = copy.and_then(|copy| copy.panel.clone().or_else(|| copy.root.clone().map(AnyView::from)));
+        // A mod's cached view does not build its terminals again in each frame that they are on screen.
+        for (id, _) in copy.map(|copy| mods::embedded_terminals(copy.id)).unwrap_or_default() {
+            if let Some(term) = self.terms.get(&embedded_slot(slot, &id)) {
+                term.view.read(cx).mark_shown();
+            }
+        }
+        let view = copy.and_then(|copy| copy.root.clone().map(AnyView::from));
         match (view, copy) {
             (Some(view), Some(Copy { inst, .. })) => div()
                 .size_full()
@@ -6267,6 +6699,31 @@ impl AppWindow {
         }
     }
 
+    /// Draws the keys where the Config page keeps their place, after the mods and under the dialogs.
+    fn keys_page(&self) -> impl IntoElement {
+        let keys = self.keys.clone();
+        canvas(
+            move |_, window, cx| {
+                let spot = config_keys::spot()?;
+                let mut page = div().w(spot.bounds.size.width).child(keys).into_any_element();
+                let room = size(spot.bounds.size.width.into(), AvailableSpace::MinContent);
+                if config_keys::reserve(page.layout_as_root(room, window, cx).height) {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+                window.with_content_mask(Some(spot.clip.clone()), |window| {
+                    page.prepaint_at(spot.bounds.origin, window, cx);
+                });
+                Some((page, spot.clip))
+            },
+            |_, drawn, window, cx| {
+                if let Some((mut page, clip)) = drawn {
+                    window.with_content_mask(Some(clip), |window| page.paint(window, cx));
+                }
+            },
+        )
+        .absolute()
+    }
+
     fn render_overlays(
         &self,
         viewport: Size<Pixels>,
@@ -6283,6 +6740,7 @@ impl AppWindow {
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let top = o.top.map(|offset| span(offset, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -6296,9 +6754,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| {
-                    d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg()
-                })
+                .when(!o.bare, |d| d.bg(c("popover")).border_2().border_color(c("foreground")))
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6333,11 +6789,14 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                        .bg(gpui::rgba(0x1a1a_1888))
                         .occlude()
                         .flex()
-                        .items_center()
                         .justify_center()
+                        .map(|d| match top {
+                            Some(top) => d.items_start().pt(top),
+                            None => d.items_center(),
+                        })
                         .when(!o.modal, |d| {
                             d.on_mouse_down(
                                 MouseButton::Left,
@@ -6348,9 +6807,9 @@ impl AppWindow {
                         .into_any_element(),
                 ),
                 OverlayKind::Popup => {
-                    let at = match o.top {
+                    let at = match top {
                         // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                        Some(top) => point((viewport.width - w) / 2.0, top),
                         None => o.at,
                     };
                     overlays.push(
@@ -6379,8 +6838,6 @@ impl AppWindow {
                 }
             }
         }
-        // The padding gives the cards' shadows room while keeping their positions.
-        let shadow = px(16.0);
         windows.push(
             div()
                 .absolute()
@@ -6395,8 +6852,6 @@ impl AppWindow {
                     layer.child(
                         div()
                             .id(TOAST_STACK_ID)
-                            .p(shadow)
-                            .m(-shadow)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.toast_scroll)
@@ -6702,6 +7157,7 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
             AppWindow::arg(args, "pane").is_none()
         }
         "pane.go" => true,
+        "terminal.keep" if AppWindow::arg(args, "beside").is_some() => false,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
     }
@@ -6786,7 +7242,7 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     let mut props = if props.is_object() { props.clone() } else { json!({}) };
     props["pane"] = json!(n.id);
     props["terminal"] = json!(n.terminal());
-    (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+    (format!("{}{PANE_HEADER}", n.id), Instance { name: name.to_owned(), props })
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).
@@ -6906,6 +7362,16 @@ fn kill_targets(
     doomed
 }
 
+/// The `egregore.role` of the terminal that runs egregore's daemon.
+const DAEMON: &str = "daemon";
+
+/// Why a page refuses `tab.close` and `pane.close`.
+const PAGE_STAYS_OPEN: &str = "a page does not close: select a space, a tab or another page";
+
+fn runs_daemon(record: &Value) -> bool {
+    record.pointer("/labels/egregore.role").and_then(Value::as_str) == Some(DAEMON)
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground")
         .and_then(|f| f.get("argv"))
@@ -6949,10 +7415,8 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
     let pane = adoption_id(model, "p", addr);
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
     if model.space(space).is_none() {
-        let active = model.active.clone();
-        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.add_space_unshown(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
         model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
-        model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone()))
     {
         let container = adoption_id(model, "s", addr);
@@ -7077,6 +7541,7 @@ impl Render for AppWindow {
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let counts = self.render_counts(cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
@@ -7104,6 +7569,9 @@ impl Render for AppWindow {
                 {
                     return;
                 }
+                if this.keys.read(cx).asks() {
+                    return;
+                }
                 // Nothing selected: the copy chord goes to the program (#216).
                 if a.id() == "terminal.copy" {
                     if !this.copy_key(w, cx) {
@@ -7114,6 +7582,7 @@ impl Render for AppWindow {
                 this.run_action(a.id(), w, cx);
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| match a.command() {
+                _ if this.keys.read(cx).asks() => {}
                 Ok((name, args)) => {
                     #[cfg(target_os = "macos")]
                     if let Some(action) = crate::macos::action(&name) {
@@ -7169,10 +7638,13 @@ impl Render for AppWindow {
                 }),
             )
             .child(tree)
+            .child(self.keys_page())
+            .child(counts)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .children(self.keys.read(cx).layers())
             .child(crate::bench::frame_end())
     }
 }
@@ -7889,12 +8361,12 @@ mod tests {
             serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
-            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 42.0),
+            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 42.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 42.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
@@ -7985,6 +8457,8 @@ mod tests {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("EGREGORE_UI_HOME", &home)
+            // A shipped layout floats the undo bar, which reads the daemon: never the one this machine runs.
+            .env("XDG_RUNTIME_DIR", &home)
             .env("HERDR_TEST_WINDOW", name)
             .envs(env.iter().copied())
             .output()
@@ -8034,6 +8508,8 @@ mod tests {
         layout: serde_json::Value,
     ) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
+        // The daemon's reader, which a shipped layout starts, calls from its own thread while the window opens.
+        cx.executor().allow_parking();
         let home = crate::mods::app_dir();
         crate::mods::write_workspace().unwrap();
         let folder = home.join("mods").join(mod_name);
@@ -8057,6 +8533,19 @@ mod tests {
         });
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    /// Waits until `done` returns a value that another thread brings about.
+    fn wait_for<T>(cx: &mut gpui::VisualTestContext, wanted: &str, mut done: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            if let Some(found) = done() {
+                return found;
+            }
+            assert!(std::time::Instant::now() < deadline, "still waiting for {wanted}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -8794,12 +9283,18 @@ export default class TestSettings extends Settings {
         });
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect(),
-            )
-        })
+        let errors = view.update(cx, |this, _| this.copies.values().filter_map(|c| c.error.clone()).collect());
+        (mounted_mods(view, cx), errors)
+    }
+
+    /// Returns how many mods are mounted, without the copies that count for a page.
+    fn mounted_mods(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> usize {
+        view.update(cx, |this, _| mounted(this))
+    }
+
+    fn mounted(window: &super::AppWindow) -> usize {
+        let counts = |slot: &str| slot.starts_with(super::COUNT_SLOT);
+        window.copies.iter().filter(|(slot, copy)| !counts(slot) && copy.root.is_some()).count()
     }
 
     fn open_heavy(
@@ -8813,11 +9308,7 @@ export default class TestSettings extends Settings {
             serde_json::json!({ "id": "heavy", "type": "block", "content": { "mod": "heavy" } }),
         );
         cx.run_until_parked();
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            1,
-            "the mod loads"
-        );
+        assert_eq!(mounted_mods(&view, cx), 1, "the mod loads");
         (view, cx)
     }
 
@@ -8954,10 +9445,7 @@ export default class TestSettings extends Settings {
         });
         cx.run_until_parked();
         let (loaded, errors) = view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>(),
-            )
+            (mounted(this), this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>())
         });
         assert_eq!(loaded, 20, "{errors:?}");
         assert!(errors.is_empty());
@@ -9023,7 +9511,7 @@ export default class TestSettings extends Settings {
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
-            assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 2);
+            assert_eq!(mounted(this), 2);
             assert_eq!(crate::mods::shared("vmdead.sentinel"), Some(serde_json::json!(42)));
             let errors: Vec<_> = this.copies.values().filter_map(|c| c.error.as_ref()).collect();
             assert_eq!(errors.len(), 1, "the broken mod's error is still reported");
@@ -9111,7 +9599,7 @@ export default class TestSettings extends Settings {
                 );
                 assert!(this.runtime.as_ref().unwrap().memory_share() >= super::RESTART_MODS_AT);
                 assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
-                assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 1);
+                assert_eq!(mounted(this), 1);
             });
         }
         std::fs::write(home.join("mods/broken/main.js"), "throw null;").unwrap();
@@ -9248,11 +9736,7 @@ export default class TestSettings extends Settings {
         assert!(first.upgrade().is_none(), "the old VM is freed");
         assert_eq!(popup(&view, cx), (true, true), "on the new VM the popup shows its mod again");
         assert!(view.update(cx, |this, _| !this.overlays.iter().any(|o| o.id == "note")), "a toast is not shown twice");
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            2,
-            "the block and the popup"
-        );
+        assert_eq!(mounted_mods(&view, cx), 2, "the block and the popup");
     }
 
     #[test]
@@ -10741,10 +11225,37 @@ export default class Probe extends View {
     }
 
     include!("window/drag_tests.rs");
-    include!("window/interface_tests.rs");
+    include!("window/start_tests.rs");
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    include!("window/config_page_tests.rs");
+    #[cfg(unix)]
+    include!("window/config_keys_tests.rs");
+    include!("window/page_tests.rs");
+    #[cfg(unix)]
+    include!("window/snap_scroll_tests.rs");
+    include!("window/api_version_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_action_tests.rs");
+    #[cfg(unix)]
+    include!("window/inbox_tests.rs");
+    #[cfg(unix)]
+    include!("window/item_tests.rs");
+    #[cfg(unix)]
+    include!("window/home_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_page_tests.rs");
+    #[cfg(unix)]
+    include!("window/filter_tests.rs");
+    #[cfg(unix)]
+    include!("window/archons_page_tests.rs");
+    #[cfg(unix)]
+    include!("window/metrics_tests.rs");
+    #[cfg(unix)]
+    include!("window/divider_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
@@ -10933,7 +11444,7 @@ export default class Fixture extends View {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
             let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
+                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), None, window, cx)
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {
@@ -11349,6 +11860,8 @@ export default class Probe extends View { render() { return div().child("probe")
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
             assert!(!super::needs_model_pane(name, &json!({"place": "tab"})), "{name}");
         }
+        let beside = json!({"place": "right", "beside": "t1"});
+        assert!(!super::needs_model_pane("terminal.keep", &beside), "it names its own neighbour");
         for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
         }
@@ -11382,9 +11895,11 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        for name in ["main", "egregore-classic"] {
+            let layout = super::default_layout(name);
+            assert!(layout.find("main").is_some() && layout.find("sidebar").is_some(), "{name}");
+            assert!(layout.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        }
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));

@@ -2,8 +2,11 @@
 
 use serde::Deserialize;
 
-use egregore_factory_rules::ports::{CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusVerdict};
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
+use egregore_factory_rules::ports::{
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, PrReview, PullRequestOrigin, RunOutcome,
+    StatusSource, StatusVerdict,
+};
+use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
 use crate::http::forge_epoch_secs;
 
@@ -76,10 +79,18 @@ pub(super) struct ForgejoPrBranch {
     pub(super) repo_id: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub(super) struct ForgejoChangedFile {
+    pub(super) additions: u64,
+    pub(super) deletions: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoPullRequest {
     pub(super) number: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) body: Option<String>,
     pub(super) state: String,
@@ -102,6 +113,10 @@ pub(super) struct ForgejoPullRequest {
 }
 
 impl ForgejoPullRequest {
+    pub(super) fn origin(&self) -> PullRequestOrigin {
+        PullRequestOrigin::of_repositories(self.head.repo_id, self.base.repo_id)
+    }
+
     pub(super) fn label_names(&self) -> Vec<String> {
         self.labels.iter().map(|label| label.name.clone()).collect()
     }
@@ -121,8 +136,9 @@ pub(super) struct ForgejoReview {
     pub(super) state: String,
     #[serde(default)]
     pub(super) commit_id: Option<String>,
+    /// When the review was submitted or last changed. Forgejo's `submitted_at` is when its author began the draft.
     #[serde(default)]
-    pub(super) submitted_at: Option<String>,
+    pub(super) updated_at: Option<String>,
     #[serde(default)]
     pub(super) stale: Option<bool>,
     #[serde(default)]
@@ -153,11 +169,20 @@ pub(super) struct ForgejoReviewComment {
     pub(super) path: Option<String>,
     #[serde(default)]
     pub(super) position: Option<i64>,
+    /// Line on the old side of the diff, for a comment on a removed line.
+    #[serde(default)]
+    pub(super) original_position: Option<i64>,
     #[serde(default)]
     pub(super) resolver: Option<ForgejoUser>,
 }
 
 impl ForgejoReviewComment {
+    /// Returns whether both comments sit on the same line, given that they belong to the same review. Forgejo groups a
+    /// review's comments into conversations by line.
+    pub(super) fn shares_conversation_with(&self, other: &Self) -> bool {
+        self.path == other.path && self.position == other.position && self.original_position == other.original_position
+    }
+
     pub(super) fn into_comment(
         self,
         target: CommentTarget,
@@ -215,8 +240,9 @@ pub(super) struct ForgejoTimeline {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoCombinedStatus {
+    /// Null when the commit has no status.
     #[serde(default)]
-    pub(super) statuses: Vec<ForgejoCommitStatus>,
+    pub(super) statuses: Option<Vec<ForgejoCommitStatus>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,28 +265,36 @@ impl ForgejoCommitStatus {
         self.context.as_deref() == Some(context)
     }
 
-    pub(super) fn into_commit_status(self) -> Result<CommitStatus, egregore_factory_rules::error::Error> {
+    pub(super) fn into_verdict(self) -> StatusVerdict {
+        StatusVerdict {
+            state: self.status,
+            description: self.description.unwrap_or_default(),
+            source: StatusSource::Forge(self.creator.map(|user| user.login)),
+        }
+    }
+
+    pub(super) fn into_commit_status(mut self) -> Result<CommitStatus, egregore_factory_rules::error::Error> {
         let created_at_epoch_secs = forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
-        Ok(CommitStatus {
-            verdict: StatusVerdict {
-                state: self.status,
-                description: self.description.unwrap_or_default(),
-                creator: self.creator.map(|user| user.login),
-            },
-            target_url: self.target_url.unwrap_or_default(),
-            created_at_epoch_secs,
-        })
+        let target_url = self.target_url.take().unwrap_or_default();
+        Ok(CommitStatus { verdict: self.into_verdict(), target_url, created_at_epoch_secs })
     }
 }
 
 impl ForgejoReview {
+    /// Returns whether the author has yet to submit the review.
+    pub(super) fn is_draft(&self) -> bool {
+        self.state.eq_ignore_ascii_case("PENDING")
+    }
+
     pub(super) fn into_pr_review(self) -> PrReview {
-        let state = if self.dismissed == Some(true) {
-            "DISMISSED".to_owned()
-        } else if self.stale == Some(true) {
-            "STALE".to_owned()
-        } else {
-            self.state.to_ascii_uppercase()
+        // Name a comment and a review request first, because a push marks every review as stale, and neither of the two
+        // replaces an approval.
+        let state = match self.state.to_ascii_uppercase().as_str() {
+            "COMMENT" => "COMMENTED".to_owned(),
+            "REQUEST_REVIEW" => "PENDING".to_owned(),
+            _ if self.dismissed == Some(true) => "DISMISSED".to_owned(),
+            _ if self.stale == Some(true) => "STALE".to_owned(),
+            state => state.to_owned(),
         };
         PrReview {
             author: self.user.map(|user| user.login).unwrap_or_default(),
@@ -306,12 +340,53 @@ impl ForgejoActionRun {
         }
     }
 
+    /// Returns whether the run passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.conclusion()? {
+            "success" => Some(RunOutcome::Passed),
+            "failure" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the run has yet to end. A skipped run has no [`Self::conclusion`] and is not active either.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "waiting" | "running" | "blocked")
+    }
+
+    /// Returns the key that orders runs from oldest to newest. The ID orders runs created in the same second.
+    pub(super) fn creation_order(&self) -> (u64, u64) {
+        (self.created_epoch_secs(), self.id)
+    }
+
     pub(super) fn created_epoch_secs(&self) -> u64 {
         self.created.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).unwrap_or(0)
     }
 
+    /// Returns the run when it passed or failed, and `None` when it was cancelled or still runs. The run carries no start
+    /// or end time, so its creation time stands for both.
+    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>, egregore_factory_rules::error::Error> {
+        let Some(outcome) = self.outcome() else {
+            return Ok(None);
+        };
+        let Some(head_sha) = self.commit_sha.clone() else {
+            return Err(egregore_factory_rules::error::Error::Forge(format!(
+                "workflow run {} names no commit",
+                self.id
+            )));
+        };
+        let created = self.created.as_deref().unwrap_or_default();
+        let created_at_epoch_secs = forge_epoch_secs(&format_args!("workflow run {}", self.id), created)?;
+        Ok(Some(FinishedRun {
+            outcome,
+            head_sha,
+            started_at_epoch_secs: created_at_epoch_secs,
+            finished_at_epoch_secs: created_at_epoch_secs,
+        }))
+    }
+
     pub(super) fn is_triage_run(&self) -> bool {
-        self.workflow_id.as_deref() == Some("egregore.yml") || self.title.as_deref() == Some("Egregore")
+        self.workflow_id.as_deref() == Some("egregore.yml") || self.title.as_deref() == Some(TRIAGE_WORKFLOW_NAME)
     }
 
     /// Returns the pull request number the run carries, when its payload names one.
@@ -388,12 +463,4 @@ pub(super) struct ForgejoCreatedIssue {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoContentEntry {
     pub(super) name: String,
-}
-
-/// Returns the state the status API writes for a review triage conclusion.
-pub(super) fn status_state(conclusion: CheckConclusion) -> &'static str {
-    match conclusion {
-        CheckConclusion::Success => "success",
-        CheckConclusion::ActionRequired => "failure",
-    }
 }

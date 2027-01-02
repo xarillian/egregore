@@ -44,6 +44,25 @@ pub enum Subagents {
     Unavailable,
 }
 
+/// How many context tokens a session holds when its harness compacts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactAt(pub u64);
+
+impl CompactAt {
+    /// Returns the value of Claude Code's `--autocompact` flag. Claude Code caps a value above the model's window at
+    /// the window.
+    #[must_use]
+    pub fn claude_autocompact(self) -> String {
+        self.0.to_string()
+    }
+
+    /// Returns the environment assignment that sets where agy compacts.
+    #[must_use]
+    pub fn agy_override(self) -> String {
+        format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={}", self.0)
+    }
+}
+
 /// Complete, role-agnostic specification for preparing a harness environment directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentSpec {
@@ -56,4 +75,25 @@ pub struct EnvironmentSpec {
     pub removed_tools: ToolRestrictions,
     pub code_intelligence: CodeIntelligence,
     pub subagents: Subagents,
+    pub compaction: CompactAt,
+    /// What the agent is told about its limits, or `None` when it has none.
+    pub limits: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CompactAt;
+
+    #[test]
+    fn a_compaction_limit_has_the_form_that_claude_and_agy_read() {
+        // Setup
+        let compaction = CompactAt(250_000);
+
+        // Execute
+        let (claude, agy) = (compaction.claude_autocompact(), compaction.agy_override());
+
+        // Assert
+        assert_eq!(claude, "250000");
+        assert_eq!(agy, "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000");
+    }
 }

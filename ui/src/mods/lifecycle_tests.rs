@@ -756,8 +756,7 @@ export default class extends View {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
     herdr_shell::policy::set_default(
-        Policy::new()
-            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+        with_mod_modules(Policy::new(), Instance { name: "test".into(), props: Value::Null }, 0, None)
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -802,8 +801,7 @@ export default class extends View {
     let notes = Rc::new(RefCell::new(Vec::new()));
     let calls = notes.clone();
     herdr_shell::policy::set_default(
-        Policy::new()
-            .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42))
+        with_mod_modules(Policy::new(), Instance { name: "focus-test".into(), props: Value::Null }, 42, None)
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -841,8 +839,7 @@ export default class extends View {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
     herdr_shell::policy::set_default(
-        Policy::new()
-            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+        with_mod_modules(Policy::new(), Instance { name: "test".into(), props: Value::Null }, 0, None)
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -1021,15 +1018,18 @@ export default class extends View {
     let reading = Rc::new(Cell::new(false));
     let started = reading.clone();
     herdr_shell::policy::set_default(
-        Policy::new()
-            .with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44))
-            .unwrap()
-            .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
-                started.set(true);
-                Ok(HostValue::Null)
-            }))
-            .unwrap(),
+        with_mod_modules(
+            Policy::new().with_capabilities(capabilities()),
+            Instance { name: "read-test".into(), props: Value::Null },
+            44,
+            None,
+        )
+        .unwrap()
+        .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
+            started.set(true);
+            Ok(HostValue::Null)
+        }))
+        .unwrap(),
     );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
@@ -1232,7 +1232,8 @@ export default class extends View {
             window.remove_window();
         })
         .unwrap();
-    assert!(start.elapsed() < Duration::from_millis(200));
+    // `wait` never finishes, so any bound tells the deadline from a hang. A loaded machine took over 200ms.
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[gpui::test]
@@ -1257,4 +1258,57 @@ export default class extends View {
     assert!(start.elapsed() < Duration::from_millis(200));
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
+}
+
+/// Loads a mod with `source` and the `egregore` module that `module` gives, and returns what it gave to `note`.
+fn noted_by_mod(cx: &mut TestAppContext, source: &str, module: HostModule) -> Vec<f64> {
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(source);
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    let note = HostModule::new("fixture").function("note", move |a| {
+        calls.borrow_mut().push(a.number(0)?);
+        Ok(HostValue::Null)
+    });
+    herdr_shell::policy::set_default(Policy::new().with_host_module(note).unwrap().with_host_module(module).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    cx.run_until_parked();
+    notes.take()
+}
+
+#[gpui::test]
+fn a_mod_reads_the_version_of_the_mod_api(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { apiVersion } from "egregore";
+import { note } from "fixture";
+export default class extends View {
+  init() { note(apiVersion()); }
+  render() { return div(); }
+}"#;
+    let (_, egregore) = mod_modules(Instance { name: "probe".into(), props: Value::Null }, 1, None);
+
+    let noted = noted_by_mod(cx, source, egregore);
+
+    assert_eq!(noted, [f64::from(MOD_API_VERSION)]);
+}
+
+#[gpui::test]
+fn a_deprecated_function_still_answers(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { oldCount } from "egregore";
+import { note } from "fixture";
+export default class extends View {
+  init() { note(oldCount()); }
+  render() { return div(); }
+}"#;
+    let module = HostModule::new("egregore")
+        .function("oldCount", |_| Ok(HostValue::from(7.0)))
+        .declarations("/** @deprecated Use `count`. */\nexport function oldCount(): number;");
+
+    let noted = noted_by_mod(cx, source, module);
+
+    assert_eq!(noted, [7.0]);
 }

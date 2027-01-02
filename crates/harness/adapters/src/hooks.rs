@@ -7,7 +7,8 @@ use egregore_harness_core::{HarnessKind, HookEvent, HookReply, HookVerdict, anti
 use egregore_harness_env::output_filter::{FilteredOutput, filter_shell_output, filter_shell_streams, reads_files};
 use serde_json::{Value, json};
 
-/// Extracts the working directory from a harness hook JSON payload.
+/// Returns the working directory `payload` names, or `.` without one. Claude Code falls back to `CLAUDE_PROJECT_DIR`
+/// first.
 #[must_use]
 pub fn extract_hook_directory(harness: HarnessKind, payload: &serde_json::Value) -> PathBuf {
     let candidate = match harness {

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,17 +45,25 @@ pub(crate) fn run_logged(
         .stderr(out)
         .spawn()
         .map_err(|err| Error::Config(format!("cannot run `{program}`: {err}")))?;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            if status.success() {
-                return Ok(Exit::Success);
-            }
-            return Ok(Exit::Failed(format!("`{program}` exited with {status}{}", tail(log))));
-        }
-        if Instant::now() >= deadline {
+    match exit_by(&mut child, deadline, poll)? {
+        Some(status) if status.success() => Ok(Exit::Success),
+        Some(status) => Ok(Exit::Failed(format!("`{program}` exited with {status}{}", tail(log)))),
+        None => {
             child.kill()?;
             child.wait()?;
-            return Ok(Exit::Failed(format!("`{program}` did not finish in time and was stopped{}", tail(log))));
+            Ok(Exit::Failed(format!("`{program}` did not finish in time and was stopped{}", tail(log))))
+        }
+    }
+}
+
+/// Waits for `child` to exit, checking every `poll`, and returns `None` when it still runs at `deadline`.
+pub(crate) fn exit_by(child: &mut Child, deadline: Instant, poll: Duration) -> Result<Option<ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
         }
         thread::sleep(poll);
     }

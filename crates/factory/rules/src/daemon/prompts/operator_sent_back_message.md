@@ -1,0 +1,3 @@
+The operator sent {{repo}} pull request #{{pr_number}} back to you at {{head_sha}}. What review triage said about this version: {{findings}}. The operator gave egregore no reason. Read the reviews and comments on the pull request first, and change what they ask for on branch `{{head_ref}}`. Verify locally, and push commits to update the pull request. If nothing there says what to change, ask with `egregore divine ask` and end your turn. If no change is right, say why in a comment on the pull request, and end your turn without a push. The pull request then goes back to the operator. End every comment you post on the forge with this text:
+
+{{agent_marker}}

@@ -4,6 +4,7 @@ verify_cmd = ["cargo", "xtask", "check"]
 
 [tracker]
 kind = "github"
+maintainer = "xarillian"
 
 [spec]
 enabled = true
@@ -14,18 +15,15 @@ model = "jev-1.14.0"
 
 [review]
 max_diff_lines = 1500
-min_probability = 0.8
 auto_merge = "squash"
 
 [lint]
-# Benched on 12 past pull requests: no clean one fell below 0.69, and most planted restating comments did.
-min_probability = 0.6
 fallback = "local"
 
 [worktree]
 shared_target_dir = true
 
-[pickup]
+[queue]
 assignee = ["@daemon", "@maintainer", "@none"]
 
 [agents.spec]

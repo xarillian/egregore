@@ -1,32 +1,23 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { Element, element, find, load, texts } from "./test-support";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, any[]> = {};
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? (target as any)[key] : (...args: any[]) => {
-        if (key === "child") target.nodes.push(args[0]);
-        else if (key === "children") target.nodes.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
-const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
 let dark = true;
 const home = "/home/app";
 let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
+// The pages, spaces and agents the window shows.
+let world = { pages: [] as any[], issues: [] as any[], spaces: [] as any[], panes: [] as any[], agents: [] as any[], terminals: [] as any[] };
+const ran: unknown[][] = [];
+let tree: unknown = null;
 const values = {
+  pages: () => world.pages, work: () => ({ issues: world.issues }), spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents,
+  terminals: () => world.terminals, layout: () => tree, run: (...args: unknown[]) => ran.push(args), props: () => ({}), closeOverlay() {},
+  localStorage: { getItem: () => null, setItem() {} },
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },
@@ -56,13 +47,6 @@ const body = source
   .replace("export default class Palette", "class Palette")
   .replace("export async function modPalettes", "async function modPalettes");
 const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
-function find(root: Element, id: string): Element | undefined {
-  if (root?.calls?.id?.[0] === id) return root;
-  for (const child of root?.nodes ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-}
 
 test("shortcut labels follow the key grammar on both platforms", () => {
   for (const [keys, linux, mac] of [
@@ -101,15 +85,128 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-test("palette input shows the command key only on macos", () => {
-  for (const [os, icon] of [["macos", "frame/palette/command.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
-    platform = os; icons.length = 0;
+const sidebarRows = await load("sheet-side", "work.js", "workRows");
+const paletteRows = new Function(...Object.keys(values), `${body}\nreturn workRows;`)(...Object.values(values));
+const running = {
+  pages: [{ mod: "inbox", name: "Inbox", listed: true }, { mod: "item", name: "Issue", listed: false }],
+  issues: [
+    { id: "acme/app#547", issue: "#547", title: "Update both programs" },
+    { id: "acme/app#548", issue: "#548", title: null },
+  ],
+  spaces: [{ id: "s1", name: "chorus-rust", tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "fix login", named: true }] }],
+  panes: [{ pane: "p1", tab: "t2", terminal: "a2", program: { name: "Claude Code", agent: true } }],
+  agents: [{ address: "a2", tab: "t2", status: "working", program: { name: "Claude Code" } }],
+  terminals: [
+    { address: "a1", state: "live", labels: { "egregore.stage": "implement", "egregore.issue": "#528", "egregore.title": "#528: Merge guarded files" } },
+    { address: "a2", state: "live", labels: {} },
+    { address: "a3", state: "live", parent: "a1", labels: { "egregore.stage": "spec", "egregore.issue": "ENG-12" } },
+    { address: "a4", state: "live", labels: { "egregore.role": "aeon" } },
+    { address: "a5", state: "live", labels: { "egregore.role": "daemon" } },
+    { address: "a6", state: "live", labels: { "egregore.archon": "acme__app___2e-js__docs" } },
+  ],
+};
+
+test("search names each running agent as the sidebar does", () => {
+  const args = [running.terminals, running.agents, running.panes, running.spaces] as const;
+  expect(paletteRows(...args)).toEqual(sidebarRows(...args));
+  expect(sidebarRows(...args).map((r: any) => r.name)).toEqual(["aeon", "docs", "impl-528", "fix login"]);
+});
+
+test("search finds a page, an issue by its number or its title, a space, and an agent by its work or its title, and Enter runs it", () => {
+  world = running;
+  for (const [query, command, args] of [
+    ["inbox", "page.open", { name: "Inbox", mod: "inbox" }],
+    ["547", "page.open", { name: "Issue", title: "#547", props: { item: "acme/app#547" } }],
+    ["both programs", "page.open", { name: "Issue", title: "#547", props: { item: "acme/app#547" } }],
+    ["548", "page.open", { name: "Issue", title: "#548", props: { item: "acme/app#548" } }],
+    ["chorus", "space.select", { id: "s1" }],
+    ["impl-528", "terminal.keep", { terminal: "a1", place: "tab" }],
+    ["merge guarded", "terminal.keep", { terminal: "a1", place: "tab" }],
+    ["fix login", "pane.focus", { terminal: "a2" }],
+    ["new tab", "tab.new", {}],
+  ] as const) {
     const view = new Palette();
-    view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
-    view.rows = () => [];
-    view.render();
-    expect(icons).toEqual([icon]);
+    view.query = query; view.recent = [];
+    ran.length = 0;
+    view.go(view.rows()[0]?.e);
+    expect(ran, query).toEqual([[command, args]]);
   }
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search leaves out the issues when no page shows them", () => {
+  // Setup
+  world = { ...running, pages: [] };
+  const view = new Palette();
+  view.query = "547"; view.recent = [];
+
+  // Execute
+  const groups = view.rows().map((row: any) => row.e?.group);
+
+  // Assert
+  expect(groups).not.toContain("Issue");
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search leaves out a page that only a command shows", () => {
+  // Setup
+  world = running;
+  const view = new Palette();
+  view.query = ""; view.recent = [];
+
+  // Execute
+  const pages = view.rows().flatMap((row: any) => (row.e?.group === "Page" ? [row.e.title] : []));
+
+  // Assert
+  expect(pages).toEqual(["Inbox"]);
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search offers to fold the sidebar only in a layout with the tab row that folds it", () => {
+  // Setup
+  const view = new Palette();
+  view.query = "fold"; view.recent = [];
+  const offered = () => view.rows().some((r: any) => r.e.name === "sheet-tabs.fold");
+
+  // Execute
+  const without = offered();
+  tree = { children: [{ children: [{ content: { mod: "sheet-tabs" } }] }] };
+  const within = offered();
+  tree = null;
+
+  // Assert
+  expect([without, within]).toEqual([false, true]);
+});
+
+test("search offers to stop, start, and pause the daemon only in a layout with the buttons that do it", () => {
+  // Setup
+  const view = new Palette();
+  view.query = "daemon"; view.recent = [];
+  const offered = () => view.rows().map((r: any) => r.e.name).filter((name: string) => name.startsWith("daemon-buttons."));
+
+  // Execute
+  const without = offered();
+  tree = { children: [{ children: [{ content: { mod: "daemon-buttons" } }] }] };
+  const within = offered().sort();
+  tree = null;
+
+  // Assert
+  expect(without).toEqual([]);
+  expect(within).toEqual(["daemon-buttons.pause", "daemon-buttons.play", "daemon-buttons.stop"]);
+});
+
+test("search wraps its arrows at both ends and says when nothing matches", () => {
+  const view = new Palette();
+  view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
+  view.rows = () => Array.from({ length: 3 }, (_, i) => ({ e: { name: "test", title: `Command ${i}`, args: {} } }));
+  const press = (key: string) => view.render().calls.on_key_down[0]({ key }, { notify() {}, stop_propagation() {} });
+  press("up");
+  expect(view.at).toBe(2);
+  press("down");
+  expect(view.at).toBe(0);
+  view.rows = () => [];
+  view.query = "zebra";
+  expect(texts(view.render())).toContain("No match.");
 });
 
 test("palette scrolls past group titles with small movements", () => {

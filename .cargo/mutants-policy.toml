@@ -11,11 +11,17 @@ excluded_packages = [
     "egregore-test-support",
 ]
 
-# The most mutants a pull request runs in each Cargo workspace, over all of its shards. Each shard must finish within
-# the timeout of mutants-pr.yml. A larger diff is sampled. A mutant of `ui/` takes over a minute to build and test.
+# The most mutants a pull request runs in each Cargo workspace, over all of its shards. A larger diff is sampled.
 [pr_max_mutants]
 egregore = 500
 ui = 150
+
+# The most mutants one shard of a pull request runs, which sets how many jobs mutants-pr.yml starts: at most 10 for
+# `egregore` and 15 for `ui`. GitHub runs 20 jobs of an account at once on its free plan, and more shards would queue.
+# A mutant of `ui/` takes about a minute, and one of `egregore` up to 20 seconds.
+[pr_mutants_per_shard]
+egregore = 50
+ui = 10
 
 # The directories that hold each subsystem's crates.
 [subsystems]
@@ -25,9 +31,8 @@ divining = ["crates/divining"]
 oneironautics = ["oneironautics"]
 swarm = ["crates/swarm"]
 factory = ["crates/factory"]
-interface = ["crates/interface"]
 xtask = ["xtask"]
-egregore = ["crates/egregore", "crates/integration"]
+egregore = ["crates/client", "crates/egregore", "crates/integration"]
 # `ui/` is a Cargo workspace of its own, and its directories are relative to it.
 ui = ["."]
 
@@ -51,6 +56,7 @@ egregore-swarm-core = 90
 
 # Tier 3 (80%): orchestration, servers, adapters, and CLI
 egregore = 80
+egregore-client = 80
 egregore-divining-bridge = 80
 egregore-divining-server = 80
 egregore-divining-store = 80
@@ -59,8 +65,6 @@ egregore-factory-forge = 80
 egregore-factory-graph = 80
 egregore-factory-workflows = 80
 egregore-harness-adapters = 80
-egregore-interface = 80
-egregore-style = 80
 egregore-swarm-daemon = 80
 egregore-swarm-runtime = 80
 egregore-swarm-server = 80

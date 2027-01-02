@@ -4,7 +4,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{Answer, AttachmentVerdict, NewQuestion, QUESTION_ID_PREFIX, Question};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
-use crate::{DbResult, DiviningStore, to_i64, to_u64};
+use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
 
 const QUESTION_SELECT: &str = "SELECT id, at, agent, repo, issue, question, why, thread_id, answer, answered_by, \
                                answered_at FROM questions";
@@ -18,6 +18,7 @@ impl DiviningStore {
     /// SQLite failure.
     pub fn ask(&self, asked: &NewQuestion) -> Result<Question> {
         asked.validate()?;
+        let tx = write_transaction(&self.conn)?;
         let next: i64 =
             self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM questions", [], |row| row.get(0)).db()?;
         let id = format!("{QUESTION_ID_PREFIX}{next}");
@@ -35,6 +36,7 @@ impl DiviningStore {
                 ],
             )
             .db()?;
+        tx.commit().db()?;
         self.expect_question(&id)
     }
 
@@ -48,6 +50,7 @@ impl DiviningStore {
         if text.trim().is_empty() {
             return Err(Error::Validation("an answer must not be empty".to_owned()));
         }
+        let tx = write_transaction(&self.conn)?;
         let question = self.expect_question(id)?;
         if let Some(answer) = question.answer {
             return Err(Error::Validation(format!("{} already answered question `{id}`", answer.by)));
@@ -58,6 +61,7 @@ impl DiviningStore {
                 params![id, text.trim(), by.trim(), to_i64(at, "answered_at")?],
             )
             .db()?;
+        tx.commit().db()?;
         self.expect_question(id)
     }
 
@@ -72,7 +76,24 @@ impl DiviningStore {
         rows.into_iter().collect()
     }
 
-    fn expect_question(&self, id: &str) -> Result<Question> {
+    /// Returns the questions asked about `issue` of `repo`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the questions cannot be read.
+    pub fn questions_about(&self, repo: &str, issue: &str) -> Result<Vec<Question>> {
+        let sql = format!("{QUESTION_SELECT} WHERE repo = ?1 AND issue = ?2 ORDER BY rowid");
+        let mut stmt = self.conn.prepare(&sql).db()?;
+        let rows = stmt.query_map(params![repo, issue], read_question).db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()?.into_iter().collect()
+    }
+
+    /// Returns the question `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when no question has that ID, and [`Error::Database`] on SQLite failure.
+    pub fn expect_question(&self, id: &str) -> Result<Question> {
         self.conn
             .query_row(&format!("{QUESTION_SELECT} WHERE id = ?1"), params![id], read_question)
             .optional()
@@ -131,10 +152,12 @@ fn read_answer((text, by, at): (String, String, i64)) -> Result<Answer> {
 #[cfg(test)]
 mod tests {
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, ParentRef, Urgency,
+        VerdictKind,
     };
 
     use crate::DiviningStore;
+    use crate::tests::{new_database, while_another_connection_runs};
 
     fn asked() -> NewQuestion {
         NewQuestion {
@@ -166,6 +189,56 @@ mod tests {
     }
 
     #[test]
+    fn a_question_asked_while_another_connection_asks_one_gets_an_id_of_its_own() {
+        // Setup
+        let path = new_database("busy-ask");
+        let store = DiviningStore::open(&path).expect("store");
+        let other_question = "INSERT INTO questions (id, at, agent, repo, issue, question, why)
+                              VALUES ('q-1', 90, 'servitor-2', 'acme/app', '#7', 'Which?', 'It is asked.')";
+
+        // Execute
+        let question = while_another_connection_runs(&path, other_question, || store.ask(&asked()));
+
+        // Assert
+        let question = question.expect("ask");
+        let ids: Vec<String> = store.questions().expect("questions").into_iter().map(|asked| asked.id).collect();
+        assert_eq!(ids, ["q-1".to_owned(), question.id]);
+    }
+
+    #[test]
+    fn an_answer_given_while_another_connection_answers_is_refused() {
+        // Setup
+        let path = new_database("busy-answer");
+        let store = DiviningStore::open(&path).expect("store");
+        let question = store.ask(&asked()).expect("ask");
+        let other_answer = "UPDATE questions SET answer = 'All of them.', answered_by = 'operator', answered_at = 150";
+
+        // Execute
+        let answered = while_another_connection_runs(&path, other_answer, || {
+            store.answer_question(&question.id, "aeon", "Those from forks.", 160)
+        });
+
+        // Assert
+        assert!(answered.is_err_and(|err| err.to_string().contains("operator already answered")));
+    }
+
+    #[test]
+    fn the_questions_about_an_issue_leave_out_those_of_other_issues_and_repositories() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let first = store.ask(&asked()).expect("ask");
+        store.ask(&NewQuestion { issue: "#7".to_owned(), ..asked() }).expect("ask about another issue");
+        store.ask(&NewQuestion { repo: "acme/web".to_owned(), ..asked() }).expect("ask in another repository");
+        let second = store.ask(&NewQuestion { at: 120, ..asked() }).expect("ask again");
+
+        // Execute
+        let about = store.questions_about("acme/app", "#42").expect("questions");
+
+        // Assert
+        assert_eq!(about, [first, second]);
+    }
+
+    #[test]
     fn a_question_without_words_is_refused() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -192,7 +265,7 @@ mod tests {
             title: "Which pull requests count as external?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(question.id.clone()),
+            parent_ref: Some(ParentRef { name: question.id.clone(), kind: None }),
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::Poll {

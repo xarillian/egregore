@@ -3,11 +3,12 @@
 //! write to them. Needs `bwrap` on `PATH`.
 
 use crate::isolated;
+use crate::support::git;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use egregore_contracts::GuardedFiles;
 use egregore_swarm_runtime::guarded_merge::bring_guarded_files;
@@ -65,7 +66,7 @@ impl Project {
     }
 
     /// Commits `changes` to `main`, pushes it, and returns the new tip.
-    fn advance(&self, changes: &[(&str, Option<&str>)]) -> TestResult<String> {
+    fn advance(&self, changes: &[(&str, Option<&str>)]) -> io::Result<String> {
         apply(&self.checkout, changes)?;
         git(&self.checkout, &["add", "--all", "--", ".", ":!.agents/worktrees"])?;
         git(&self.checkout, &["commit", "--quiet", "-m", "advance"])?;
@@ -82,7 +83,7 @@ impl Project {
 
     /// Advances `main` by changing a standalone guarded file, and changing, adding, and removing one in a guarded
     /// directory.
-    fn advance_guarded(&self) -> TestResult<String> {
+    fn advance_guarded(&self) -> io::Result<String> {
         self.advance(&[
             ("settings.toml", Some("two\n")),
             (".github/workflows/changed.yml", Some("two\n")),
@@ -104,6 +105,7 @@ impl Project {
         let sandbox = Sandbox::new(SandboxHost {
             bwrap: Some(bwrap),
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             home: self.dir.join("home"),
             runtime_dir: None,
             state_dir: self.dir.join("state"),
@@ -115,7 +117,7 @@ impl Project {
             masked: Vec::new(),
         });
         let room =
-            AgentRoom { worktree: &self.worktree, checkout: &self.checkout, cargo_target: None, board_socket: None };
+            AgentRoom { worktree: &self.worktree, checkout: &self.checkout, shared_target: None, board_socket: None };
         let command = sandbox.wrap(&room)?;
         let (program, args) = command.split_first().ok_or("an empty command")?;
         let mut child = isolated::binary(program, &self.dir.join("home"))
@@ -137,7 +139,7 @@ impl Project {
         fs::read_to_string(self.worktree.join(path)).ok()
     }
 
-    fn status(&self) -> TestResult<String> {
+    fn status(&self) -> io::Result<String> {
         git(&self.worktree, &["status", "--porcelain", "--untracked-files=all"])
     }
 }
@@ -200,19 +202,6 @@ impl Drop for Servitor {
         drop(self.child.kill());
         drop(self.child.wait());
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let output = Command::new("git")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(args)
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&output.stderr)).into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
 }
 
 fn apply(dir: &Path, changes: &[(&str, Option<&str>)]) -> io::Result<()> {
@@ -411,5 +400,41 @@ fn a_directory_above_a_guarded_path_cannot_be_moved_aside() -> TestResult {
         assert_ne!(status?, 0);
     }
     assert_eq!(project.status()?, "");
+    Ok(())
+}
+
+#[test]
+fn a_servitor_cannot_tamper_with_git_worktree_admin_or_config_worktree() -> TestResult {
+    // Setup
+    let project = Project::new("worktree-admin")?;
+    let mut servitor = project.launch()?;
+    let sibling = project.checkout.join(".agents/worktrees/issue-2");
+    git(&project.checkout, &["worktree", "add", "--quiet", "-b", "egregore/issue-2", &sibling.display().to_string()])?;
+    let own_admin = project.checkout.join(".git/worktrees/issue-1");
+    let sibling_admin = project.checkout.join(".git/worktrees/issue-2");
+
+    // Execute
+    servitor.expect("echo ok > ok.txt && git add ok.txt && git commit --quiet -m ok")?;
+    let attempts = [
+        format!("mv '{}' '{}.bak'", own_admin.display(), own_admin.display()),
+        format!("mv '{0}/.git/worktrees' '{0}/.git/worktrees.bak'", project.checkout.display()),
+        format!("echo evil > '{}/commondir'", own_admin.display()),
+        format!("echo evil > '{}/gitdir'", own_admin.display()),
+        format!("echo '[core]' > '{}/config.worktree'", own_admin.display()),
+        format!("echo '[core]' > '{}/.git/config.worktree'", project.checkout.display()),
+        format!("echo evil > '{}/commondir'", sibling_admin.display()),
+        format!("echo '[core]' > '{}/config.worktree'", sibling_admin.display()),
+        format!("mkdir '{}/.git/worktrees/forged'", project.checkout.display()),
+    ];
+    let mut succeeded = Vec::new();
+    for script in attempts {
+        let (status, _) = servitor.run(&script)?;
+        if status == 0 {
+            succeeded.push(script);
+        }
+    }
+
+    // Assert
+    assert!(succeeded.is_empty(), "{succeeded:?}");
     Ok(())
 }

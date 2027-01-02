@@ -1,8 +1,11 @@
 //! The note issue triage leaves on a passing issue that still waits on open blockers.
 
+/// How the triage feedback of a passing issue opens, and the whole of it when nothing blocks the issue.
+pub const PASSED: &str = "Issue triage passed this issue.";
+
 /// Returns the triage feedback for a passing issue with `open_blockers`, or `None` when nothing blocks it.
 ///
-/// Triage passes an issue on its text alone, so the note is the only place a passing issue says why pickup waits.
+/// Triage passes an issue on its text alone, so the note is the only place a passing issue says why queue waits.
 #[must_use]
 pub fn blocker_note(open_blockers: &[String]) -> Option<String> {
     let (waits_on, once) = match open_blockers {
@@ -10,7 +13,7 @@ pub fn blocker_note(open_blockers: &[String]) -> Option<String> {
         [_] => ("this open blocker", "it closes"),
         _ => ("these open blockers", "they all close"),
     };
-    let mut note = format!("Issue triage passed this issue. It waits on {waits_on}:\n");
+    let mut note = format!("{PASSED} It waits on {waits_on}:\n");
     for blocker in open_blockers {
         note.push_str("\n- ");
         note.push_str(blocker);

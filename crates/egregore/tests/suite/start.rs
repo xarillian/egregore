@@ -1,16 +1,23 @@
-//! Runs a bare `egregore` against a fake `hc` and checks what it starts and what the maintainer is shown.
+//! Runs `egregore` and `egregore daemon run` against a fake `hc` and a stand-in window that starts the real daemon.
 
 use crate::isolated;
+use crate::support::window::{accept, open_window};
 use std::fs;
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use egregore_client::rpc_work;
+use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::window::WINDOW_ENV;
+use egregore_contracts::work::WorkIssue;
+use egregore_ipc::rpc::connect_uds;
 use egregore_test_support::{temp_socket_dir, write_executable};
+use tokio::task::LocalSet;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -28,24 +35,38 @@ case "$cmd" in
       sep=,
     done
     echo ']}' ;;
+  get)
+    ended=
+    [ -f "$dir/daemon_ends" ] && ended='"finished_ms":1,'
+    printf '{"address":"%s",%s"status":{"state":"working"},"labels":{}}\n' "$2" "$ended" ;;
+  read) echo '{"text":"Error: the ledger is newer than this egregore\\n"}' ;;
   run)
     printf '%s\n' "$@" end-of-run >> "$dir/hc_runs"
     while [ $# -gt 0 ]; do
       [ "$1" = --name ] && echo "$2" >> "$dir/names"
       shift
     done ;;
-  attach) echo "$*" >> "$dir/hc_attach" ;;
 esac
 "#;
 
 /// Fake `egregore-ui`: records each call. Without arguments it opens the window, and commands fail until it is open.
-/// It refuses to focus a terminal once `no_pane` exists.
+/// `daemon.start` runs the command it is given behind the socket that `EGREGORE_TEST_WINDOW` names, unless
+/// `daemon_ends` exists.
 const FAKE_WINDOW: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 echo "${HC_TERMINAL_ID:-outside} $*" >> "$dir/window_calls"
 [ $# -eq 0 ] && { touch "$dir/window_open"; exit 0; }
 [ -f "$dir/window_open" ] || { echo "egregore-ui: no egregore window" >&2; exit 2; }
-[ "$2" = pane.focus ] && [ -f "$dir/no_pane" ] && { echo '{"error":"no pane"}'; exit 1; }
+if [ "$2" = daemon.start ]; then
+  if [ ! -f "$dir/daemon_ends" ]; then
+    argv=$(echo "$3" | sed 's/.*"argv":\[\([^]]*\)\].*/\1/; s/[",]/ /g')
+    EGREGORE_WINDOW=$EGREGORE_TEST_WINDOW HC_TERMINAL_ID=t-egregore $argv > /dev/null 2>&1 &
+    echo $! > "$dir/daemon_pid"
+    echo egregore >> "$dir/names"
+  fi
+  echo '{"terminal":"t-egregore"}'
+  exit 0
+fi
 echo '{"ok":true}'
 "#;
 
@@ -64,7 +85,7 @@ impl Setup {
         fs::create_dir_all(path.join("bin"))?;
         write_executable(&path.join("bin/hc"), FAKE_HC)?;
         fs::write(path.join("bin/hc_runs"), "")?;
-        fs::write(path.join("bin/hc_attach"), "")?;
+        fs::write(path.join("bin/window_calls"), "")?;
         fs::write(path.join("config.toml"), CLAUDE_AEON)?;
         Ok(Self(path))
     }
@@ -72,13 +93,18 @@ impl Setup {
     /// Installs a fake `egregore-ui` on this setup's `PATH`.
     fn with_window(self) -> io::Result<Self> {
         write_executable(&self.0.join("bin/egregore-ui"), FAKE_WINDOW)?;
-        fs::write(self.0.join("bin/window_calls"), "")?;
+        open_window(&self.0)?;
         Ok(self)
     }
 
     /// Returns each call of the fake `egregore-ui`, led by the Herdr terminal it saw.
     fn window_calls(&self) -> io::Result<Vec<String>> {
         Ok(fs::read_to_string(self.0.join("bin/window_calls"))?.lines().map(str::to_owned).collect())
+    }
+
+    /// Returns the calls that had the window start a daemon.
+    fn daemon_starts(&self) -> io::Result<Vec<String>> {
+        Ok(self.window_calls()?.into_iter().filter(|call| call.contains("do daemon.start ")).collect())
     }
 
     /// Runs bare `egregore` outside Herdr.
@@ -100,6 +126,7 @@ impl Setup {
             .arg(self.0.join("egregore.db"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env("DISPLAY", ":0")
+            .env("EGREGORE_TEST_WINDOW", self.0.join("open-window.sock"))
             .env_remove("SSH_CONNECTION")
             .env_remove("SSH_TTY")
             .env_remove("HC_TERMINAL_ID")
@@ -111,14 +138,37 @@ impl Setup {
         command
     }
 
+    /// Returns a command that runs the daemon on this setup's config and ledger, with `args`, behind an open window.
+    fn serve(&self, args: &[&str]) -> io::Result<Command> {
+        let mut command = self.cli_command(&["daemon", "serve", "--config"]);
+        command.arg(self.0.join("config.toml")).arg("--ledger").arg(self.0.join("egregore.db")).args(args);
+        command.env(WINDOW_ENV, open_window(&self.0)?);
+        Ok(command)
+    }
+
     fn run_cli(&self, args: &[&str]) -> io::Result<Output> {
-        isolated::egregore(&self.0)
+        self.cli_command(args).output()
+    }
+
+    fn cli_command(&self, args: &[&str]) -> Command {
+        let mut command = isolated::egregore(&self.0);
+        command
             .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
+            .env("DISPLAY", ":0")
+            .env("EGREGORE_TEST_WINDOW", self.0.join("open-window.sock"))
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_TTY")
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Returns what `daemon log` prints, or `None` while no daemon serves it.
+    fn daemon_log(&self) -> Option<String> {
+        let output = self.run_cli(&["daemon", "log"]).ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// Returns each recorded `hc run` as its arguments.
@@ -131,10 +181,6 @@ impl Setup {
             .collect())
     }
 
-    fn attached_to(&self) -> io::Result<String> {
-        fs::read_to_string(self.0.join("bin/hc_attach"))
-    }
-
     fn status(&self) -> io::Result<String> {
         let cfg = self.0.join("config.toml").display().to_string();
         let ledger = self.0.join("egregore.db").display().to_string();
@@ -145,6 +191,9 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
+        if let Ok(pid) = fs::read_to_string(self.0.join("bin/daemon_pid")) {
+            drop(Command::new("kill").args(["-9", pid.trim()]).status());
+        }
         drop(fs::remove_dir_all(&self.0));
     }
 }
@@ -154,46 +203,29 @@ fn has_pair(run: &[String], flag: &str, value: &str) -> bool {
 }
 
 #[test]
-fn outside_herdr_egregore_starts_itself_in_a_herdr_terminal_and_attaches_to_it() -> io::Result<()> {
-    // Setup
-    let setup = Setup::new()?;
-
-    // Execute
-    let output = setup.start()?;
-
-    // Assert
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let runs = setup.hc_runs()?;
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert!(has_pair(&runs[0], "--name", "egregore"), "{runs:?}");
-    assert!(runs[0].contains(&"--no-parent".to_owned()), "{runs:?}");
-    assert!(has_pair(&runs[0], "--config", &setup.0.join("config.toml").display().to_string()), "{runs:?}");
-    assert!(has_pair(&runs[0], "--ledger", &setup.0.join("egregore.db").display().to_string()), "{runs:?}");
-    assert!(!runs[0].contains(&"daemon".to_owned()), "the terminal runs bare egregore: {runs:?}");
-    assert_eq!(setup.attached_to()?.trim(), "egregore");
-    Ok(())
-}
-
-#[test]
-fn with_the_window_installed_egregore_opens_it_and_runs_the_interface_there() -> io::Result<()> {
+fn egregore_opens_the_window_and_starts_the_paused_daemon_and_its_aeon_there() -> io::Result<()> {
     for terminal in [None, Some("t-shell")] {
         // Setup
         let setup = Setup::new()?.with_window()?;
 
         // Execute
         let output = setup.start_in(terminal)?;
+        let status = setup.status()?;
+        let aeon = wait_for(|| setup.hc_runs().ok()?.into_iter().find(|run| has_pair(run, "--name", "aeon")));
 
         // Assert
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(setup.hc_runs()?.is_empty(), "the window starts the terminal, not `hc run`");
+        assert!(status.contains("Daemon: paused"), "{status}");
+        assert!(aeon.is_some(), "{:?}", setup.hc_runs()?);
         let calls = setup.window_calls()?;
         assert!(calls.contains(&"outside ".to_owned()), "opens a window that knows no Herdr terminal: {calls:?}");
-        let started =
-            calls.iter().find_map(|call| call.split_once("do interface.start ")).expect("starts the interface");
-        let args: serde_json::Value = serde_json::from_str(started.1)?;
-        let argv = args["argv"].as_array().expect("argv");
-        let config = setup.0.join("config.toml").display().to_string();
-        assert!(argv.windows(2).any(|pair| pair[0] == "--config" && pair[1] == config.as_str()), "{args}");
+        let started = setup.daemon_starts()?;
+        let [(_, args)] =
+            &started.iter().filter_map(|call| call.split_once("do daemon.start ")).collect::<Vec<_>>()[..]
+        else {
+            panic!("starts one daemon: {calls:?}")
+        };
+        let args: serde_json::Value = serde_json::from_str(args)?;
         let folder = args["folder"].as_str().expect("folder");
         assert_eq!(fs::canonicalize(folder)?, fs::canonicalize(&setup.0)?);
     }
@@ -201,62 +233,93 @@ fn with_the_window_installed_egregore_opens_it_and_runs_the_interface_there() ->
 }
 
 #[test]
-fn over_ssh_egregore_starts_in_a_herdr_terminal_though_the_window_is_installed() -> io::Result<()> {
+fn neither_the_window_nor_the_daemon_starts_when_the_window_cannot_open() -> io::Result<()> {
     // Setup
-    let setup = Setup::new()?.with_window()?;
+    let over_ssh = Setup::new()?.with_window()?;
+    let no_display = Setup::new()?.with_window()?;
+    let not_installed = Setup::new()?;
+    let config = not_installed.0.join("config.toml").display().to_string();
 
     // Execute
-    let output = setup.start_command(None).env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22").output()?;
+    let started = [
+        (&over_ssh, over_ssh.start_command(None).env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22").output()?, "desktop"),
+        #[cfg(target_os = "linux")]
+        (
+            &no_display,
+            no_display.start_command(None).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output()?,
+            "desktop",
+        ),
+        (&not_installed, not_installed.start()?, "egregore update"),
+        (&not_installed, not_installed.run_cli(&["daemon", "run", "--config", &config])?, "egregore update"),
+    ];
 
     // Assert
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(setup.hc_runs()?.len(), 1);
-    assert!(setup.window_calls()?.is_empty());
+    for (setup, output, reason) in started {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(setup.window_calls()?.is_empty() && setup.hc_runs()?.is_empty(), "{stderr}");
+    }
+    drop(no_display);
     Ok(())
 }
 
 #[test]
-fn without_the_window_egregore_says_how_to_install_it() -> io::Result<()> {
+fn the_daemon_refuses_to_run_outside_the_window() -> io::Result<()> {
     // Setup
     let setup = Setup::new()?;
+
+    // Execute
+    let output = setup.run_cli(&["daemon", "serve"])?;
+
+    // Assert
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("the daemon runs only with egregore's window"), "{stderr}");
+    assert!(setup.hc_runs()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn starting_again_only_raises_the_window() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?.with_window()?;
+    let first = setup.start()?;
+    fs::write(setup.0.join("bin/window_calls"), "")?;
+
+    // Execute
+    let again = setup.start()?;
+
+    // Assert
+    assert!(first.status.success() && again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    // Wait for the detached `egregore-ui` raise process to log its call, because `Window::open` returns as soon as
+    // `status` answers against the already-open window.
+    let raised = wait_for(|| setup.window_calls().ok()?.into_iter().find(|call| call == "outside "));
+    assert!(raised.is_some(), "raises the window: {:?}", setup.window_calls()?);
+    assert!(setup.daemon_starts()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_daemon_that_ends_while_it_starts_is_reported_with_its_last_words() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?.with_window()?;
+    fs::write(setup.0.join("bin/daemon_ends"), "")?;
 
     // Execute
     let output = setup.start()?;
 
     // Assert
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("cargo install --locked --git") && stderr.contains("egregore-ui"), "{stderr}");
-    Ok(())
-}
-
-#[test]
-fn starting_again_raises_the_window_that_shows_the_running_daemon() -> io::Result<()> {
-    // Setup
-    let setup = Setup::new()?.with_window()?;
-    fs::write(setup.0.join("bin/names"), "egregore\n")?;
-    fs::write(setup.0.join("bin/window_open"), "")?;
-
-    // Execute
-    let shown = setup.start()?;
-    let calls = setup.window_calls()?;
-    fs::write(setup.0.join("bin/no_pane"), "")?;
-    let elsewhere = setup.start()?;
-
-    // Assert
-    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
-    assert!(calls.iter().any(|call| call.contains("do pane.focus") && call.contains("t-egregore")), "{calls:?}");
-    assert!(calls.contains(&"outside ".to_owned()), "raises the window: {calls:?}");
-    assert!(!elsewhere.status.success(), "a daemon outside the window is reported");
-    assert!(String::from_utf8_lossy(&elsewhere.stderr).contains("egregore is already running"));
-    assert!(setup.hc_runs()?.is_empty());
+    assert!(!output.status.success());
+    assert!(stderr.contains("the daemon ended while it started: Error: the ledger is newer"), "{stderr}");
     Ok(())
 }
 
 #[test]
 fn bare_egregore_refuses_when_aeon_is_unconfigured() -> io::Result<()> {
     // Setup
-    let setup = Setup::new()?;
+    let setup = Setup::new()?.with_window()?;
     fs::write(setup.0.join("config.toml"), "")?;
 
     // Execute
@@ -265,30 +328,35 @@ fn bare_egregore_refuses_when_aeon_is_unconfigured() -> io::Result<()> {
     // Assert
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("[aeon]") && stderr.contains("egregore daemon run"), "{stderr}");
-    assert!(setup.hc_runs()?.is_empty());
+    assert!(stderr.contains("[aeon]"), "{stderr}");
+    assert!(setup.window_calls()?.is_empty(), "opens nothing");
     Ok(())
 }
 
 #[test]
-fn daemon_run_resumes_the_running_daemon_and_daemon_pause_pauses_it() -> io::Result<()> {
+fn daemon_run_opens_the_window_with_a_polling_daemon_and_resumes_the_one_that_runs() -> io::Result<()> {
     // Setup
-    let setup = Setup::new()?;
-    let ledger = setup.0.join("egregore.db").display().to_string();
-    assert!(setup.start()?.status.success());
+    let setup = Setup::new()?.with_window()?;
+    let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+    let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+    let run = ["daemon", "run", "--config", &config, "--ledger", &ledger];
 
     // Execute
-    let run_out = setup.run_cli(&["daemon", "run", "--ledger", &ledger])?;
+    let started = setup.run_cli(&run)?;
     let polling = setup.status()?;
-    let pause_out = setup.run_cli(&["daemon", "pause", "--ledger", &ledger])?;
+    let pause = setup.run_cli(&["daemon", "pause", "--ledger", &ledger])?;
     let paused = setup.status()?;
+    let resumed = setup.run_cli(&run)?;
+    let resumed_status = setup.status()?;
 
     // Assert
-    assert!(run_out.status.success(), "{}", String::from_utf8_lossy(&run_out.stderr));
-    assert_eq!(setup.hc_runs()?.len(), 1, "does not spawn another daemon");
+    for output in [&started, &pause, &resumed] {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
     assert!(polling.contains("Daemon: polling"), "{polling}");
-    assert!(pause_out.status.success(), "{}", String::from_utf8_lossy(&pause_out.stderr));
     assert!(paused.contains("Daemon: paused"), "{paused}");
+    assert!(resumed_status.contains("Daemon: polling"), "{resumed_status}");
+    assert_eq!(setup.daemon_starts()?.len(), 1, "the second run starts no other daemon");
     Ok(())
 }
 
@@ -303,11 +371,9 @@ fn wait_for<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
 /// Accepts a daemon's connection as the window does, and returns it. The window is open until it is dropped.
 fn accept_daemon(window: &UnixListener) -> io::Result<UnixStream> {
     window.set_nonblocking(true)?;
-    let mut daemon = wait_for(|| window.accept().ok()).ok_or(io::ErrorKind::TimedOut)?.0;
+    let daemon = wait_for(|| window.accept().ok()).ok_or(io::ErrorKind::TimedOut)?.0;
     daemon.set_nonblocking(false)?;
-    BufReader::new(&daemon).read_line(&mut String::new())?;
-    daemon.write_all(b"{\"ok\":true}\n")?;
-    Ok(daemon)
+    accept(daemon)
 }
 
 #[test]
@@ -319,7 +385,7 @@ fn a_daemon_in_the_window_runs_until_the_window_closes() -> io::Result<()> {
     fs::create_dir_all(&sockets)?;
     let window = UnixListener::bind(sockets.join("w.sock"))?;
     let mut daemon = isolated::egregore(&setup.0)
-        .args(["daemon", "run", "--paused", "--config"])
+        .args(["daemon", "serve", "--config"])
         .arg(setup.0.join("config.toml"))
         .arg("--ledger")
         .arg(setup.0.join("egregore.db"))
@@ -348,34 +414,11 @@ fn a_daemon_in_the_window_runs_until_the_window_closes() -> io::Result<()> {
 }
 
 #[test]
-fn starting_again_refuses_naming_the_running_daemon_and_starts_nothing() -> io::Result<()> {
+fn starting_refuses_naming_every_project_without_queue() -> io::Result<()> {
     // Setup
-    let setup = Setup::new()?;
-    setup.start()?;
-
-    // Execute
-    let outside = setup.start()?;
-    let inside = setup.start_in(Some("t-shell"))?;
-
-    // Assert
-    for output in [outside, inside] {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{stderr}");
-        assert!(
-            stderr.contains("egregore is already running. Its daemon's interface is terminal t-egregore"),
-            "{stderr}"
-        );
-    }
-    assert_eq!(setup.hc_runs()?.len(), 1, "the first start's terminal, and nothing more");
-    Ok(())
-}
-
-#[test]
-fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pickup() -> io::Result<()> {
-    // Setup
-    let setup = Setup::new()?;
+    let setup = Setup::new()?.with_window()?;
     let mut projects = String::from(CLAUDE_AEON);
-    for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[pickup]\nunfiltered = true\n")] {
+    for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[queue]\nunfiltered = true\n")] {
         let path = setup.0.join(name);
         fs::create_dir_all(path.join(".agents"))?;
         fs::write(path.join(".agents/egregore.toml"), format!("default_branch = \"main\"\n\n{manifest}"))?;
@@ -391,6 +434,81 @@ fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pic
     assert!(!output.status.success());
     assert!(stderr.contains("acme/billing: ") && stderr.contains("acme/ledger: "), "{stderr}");
     assert!(!stderr.contains("acme/shop"), "{stderr}");
-    assert!(setup.hc_runs()?.is_empty(), "starts nothing");
+    assert!(setup.window_calls()?.is_empty(), "starts nothing");
+    Ok(())
+}
+
+#[test]
+fn a_once_run_launches_the_aeon_unless_the_factory_is_stopped() -> io::Result<()> {
+    for (before, launches) in [(None, 1), (Some("pause"), 1), (Some("stop"), 0)] {
+        // Setup
+        let setup = Setup::new()?;
+        let ledger = setup.0.join("egregore.db").display().to_string();
+        if let Some(command) = before {
+            let set = setup.run_cli(&["daemon", command, "--ledger", &ledger])?;
+            assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+        }
+
+        // Execute
+        let ran = setup.serve(&["--once"])?.output()?;
+
+        // Assert
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(setup.hc_runs()?.len(), launches, "after {before:?}");
+    }
+    Ok(())
+}
+
+/// Returns the work the factory serves on `socket`, or `None` while it serves none.
+fn served_work(socket: &Path) -> Option<Vec<WorkIssue>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    LocalSet::new().block_on(&runtime, async {
+        let (service, task) = connect_uds::<fc::factory_service::Client>(socket).await.ok()?;
+        let work = rpc_work(&service).await.ok();
+        task.abort();
+        work
+    })
+}
+
+#[test]
+fn a_running_daemon_serves_the_work_its_passes_publish() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let mut run = setup.serve(&[])?;
+
+    // Execute
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let socket = setup.0.join(".run/egregore/factory.sock");
+    let work = wait_for(|| served_work(&socket));
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert_eq!(work, Some(Vec::new()), "{:?}", setup.daemon_log());
+    Ok(())
+}
+
+#[test]
+fn a_daemon_serves_until_quit_and_logs_a_stop_set_meanwhile() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let ledger = setup.0.join("egregore.db").display().to_string();
+    let mut run = setup.serve(&[])?;
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let served = wait_for(|| setup.daemon_log());
+
+    // Execute
+    let stop = setup.run_cli(&["daemon", "stop", "--ledger", &ledger])?;
+    let stopped = |log: &String| log.contains("asks working agents to end their turns");
+    let logged = wait_for(|| setup.daemon_log().filter(stopped));
+    let quit = setup.run_cli(&["daemon", "quit"])?;
+    let ended = wait_for(|| daemon.try_wait().transpose());
+    daemon.kill()?;
+
+    // Assert
+    assert!(served.is_some(), "no daemon served: {ended:?}");
+    assert!(stop.status.success() && quit.status.success());
+    assert!(logged.is_some(), "{:?}", setup.daemon_log());
+    assert!(matches!(&ended, Some(Ok(status)) if status.success()), "{ended:?}");
     Ok(())
 }

@@ -7,6 +7,7 @@
 //! the built-in tools named in `removed_tools`.
 
 mod antigravity;
+mod antigravity_hooks;
 mod baseline;
 mod claude;
 mod code_intelligence;
@@ -29,8 +30,11 @@ use egregore_harness_core::environment::{
     profile_skills,
 };
 
+pub use antigravity_hooks::read_antigravity_hooks;
 pub use baseline::{MENDING_NUDGE, herdr_instructions};
+pub use egregore_hooks::ANTIGRAVITY_HOOK_NAME;
 use egregore_hooks::EgregoreHooks;
+pub(crate) use egregore_hooks::running_binary;
 
 /// The words a harness launch gains from its environment.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub struct LaunchEnvironment {
     pub prefix: Vec<String>,
     /// Flags right after the harness program.
     pub flags: Vec<String>,
+    /// The environment directory.
+    pub dir: PathBuf,
 }
 
 /// Where this machine's harnesses keep their own configuration, and where Egregore writes environments.
@@ -70,7 +76,27 @@ impl Machine {
         }
     }
 
-    /// Reads the machine's directories from `HOME` and the variables each harness honours.
+    /// Returns this machine with environments written under `state_home`, as [`Machine::new`] places them.
+    #[must_use]
+    pub fn with_state_home(self, state_home: &Path) -> Self {
+        let Self { environments, pi_heading_extension, .. } = Self::new(&self.home, state_home);
+        Self { environments, pi_heading_extension, ..self }
+    }
+
+    /// Returns the home directory that `~/` paths resolve against.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Returns where the user's own Antigravity hooks file sits, whether or not there is one.
+    #[must_use]
+    pub fn antigravity_hooks_file(&self) -> PathBuf {
+        self.gemini_dir.join("config/hooks.json")
+    }
+
+    /// Reads the machine's directories from `HOME` and the variables that Claude Code and pi honour. `agy` honours none,
+    /// so its directory is always `~/.gemini`.
     ///
     /// # Errors
     ///
@@ -88,8 +114,6 @@ impl Machine {
             machine.claude_json = dir.join(".claude.json");
             machine.claude_dir = dir;
         }
-        // agy resolves a relative ANTIGRAVITY_CONFIG_REL_DIR against HOME, unlike the other two.
-        machine.gemini_dir = set("ANTIGRAVITY_CONFIG_REL_DIR").map_or(machine.gemini_dir, |dir| home.join(dir));
         machine.pi_agent_dir = set("PI_CODING_AGENT_DIR").unwrap_or(machine.pi_agent_dir);
         machine.pi_heading_extension =
             crate::xdg_path("XDG_STATE_HOME", &[".local", "state"], "pi/heading.ts", "the pi heading extension")?;
@@ -99,15 +123,15 @@ impl Machine {
 
 /// Writes the environment `spec` asks for on `harness` and returns how to launch the harness in it.
 ///
-/// The directory is named by a digest of what it holds and never changes once written, so launches of a profile share
-/// it and a live agent never has its files replaced underneath it. A change to the manifest or to the user's settings
-/// gives the next launch a new directory. When `extra_context` is non-blank, it is appended to the environment's
-/// context file under `# From Egregore`.
+/// The directory is named by a digest of what this function writes, and this function leaves an existing one as it is.
+/// Launches of a profile therefore share it, and a live agent never has its files replaced underneath it. A change to
+/// the manifest or to the user's settings gives the next launch a new directory. When `extra_context` is non-blank, it
+/// is appended to the environment's context file under `# From Egregore`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the manifest names a path that is missing or of the wrong kind, and
-/// [`Error::Io`] when the environment cannot be written.
+/// Returns [`Error::Config`] when the manifest names a path that is missing or of the wrong kind, or when `agy` would
+/// refuse a hooks file that an Antigravity environment merges, and [`Error::Io`] when the environment cannot be written.
 pub fn prepare(
     spec: &EnvironmentSpec,
     harness: HarnessKind,
@@ -146,7 +170,7 @@ struct LaunchPlan {
 impl LaunchPlan {
     fn resolve(self, dir: &Path) -> LaunchEnvironment {
         let resolve = |words: Vec<Word>| words.into_iter().map(|word| word.resolve(dir)).collect();
-        LaunchEnvironment { prefix: resolve(self.prefix), flags: resolve(self.flags) }
+        LaunchEnvironment { prefix: resolve(self.prefix), flags: resolve(self.flags), dir: dir.to_path_buf() }
     }
 }
 
@@ -154,11 +178,10 @@ impl LaunchPlan {
 #[derive(Debug)]
 enum Word {
     Plain(String),
-    /// `before` followed by the environment directory, joined with `relative` when it names an entry.
-    InDir {
-        before: &'static str,
-        relative: Option<String>,
-    },
+    /// The environment directory itself.
+    Dir,
+    /// The entry of the environment directory at this relative path.
+    Entry(String),
 }
 
 impl Word {
@@ -166,21 +189,15 @@ impl Word {
         Self::Plain(text.to_owned())
     }
 
-    /// Returns the path of `relative` inside the environment.
     fn entry(relative: impl Into<String>) -> Self {
-        Self::InDir { before: "", relative: Some(relative.into()) }
-    }
-
-    /// Returns the environment directory itself, after `before`.
-    const fn dir(before: &'static str) -> Self {
-        Self::InDir { before, relative: None }
+        Self::Entry(relative.into())
     }
 
     fn resolve(self, dir: &Path) -> String {
         match self {
             Self::Plain(text) => text,
-            Self::InDir { before, relative: None } => format!("{before}{}", dir.display()),
-            Self::InDir { before, relative: Some(relative) } => format!("{before}{}", dir.join(relative).display()),
+            Self::Dir => dir.display().to_string(),
+            Self::Entry(relative) => dir.join(relative).display().to_string(),
         }
     }
 }
@@ -202,6 +219,7 @@ struct Contents<'a> {
     /// The repository's `CLAUDE.md`.
     claude_md: Option<ContextSection>,
     context_files: Vec<ContextSection>,
+    limits: Option<ContextSection>,
     extra_context: Option<ContextSection>,
     spec: &'a EnvironmentSpec,
 }
@@ -224,6 +242,10 @@ impl<'a> Contents<'a> {
             };
             Ok(Some(ContextSection { source: format!("the repository's {name}"), text: fs::read_to_string(path)? }))
         };
+        let limits = spec
+            .limits
+            .as_ref()
+            .map(|text| ContextSection { source: "Egregore's limits".to_owned(), text: text.clone() });
         let extra_context = extra_context
             .filter(|text| !text.trim().is_empty())
             .map(|text| ContextSection { source: "Egregore".to_owned(), text: text.to_owned() });
@@ -234,18 +256,19 @@ impl<'a> Contents<'a> {
             agents_md: repo_file("AGENTS.md")?,
             claude_md: repo_file("CLAUDE.md")?,
             context_files,
+            limits,
             extra_context,
             spec,
         })
     }
 
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
-    /// manifest's context files, and then any extra context from Egregore.
+    /// manifest's context files, the agent's limits, and then any extra context from Egregore.
     fn context(&self, user_hooks: &Value, harness: HarnessKind, repo_files: &[&ContextSection]) -> String {
         let herdr = (self.spec.subagents == Subagents::Herdr && !mentions_herdr(user_hooks))
             .then(|| ContextSection { source: "Herdr".to_owned(), text: herdr_instructions(harness) });
-        let sections =
-            herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(&self.extra_context);
+        let from_egregore = self.limits.iter().chain(&self.extra_context);
+        let sections = herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(from_egregore);
         sections
             .map(|section| format!("# From {}\n\n{}\n", section.source, section.text.trim_end()))
             .collect::<Vec<_>>()
@@ -363,14 +386,14 @@ fn environment_root(machine: &Machine, spec: &EnvironmentSpec, harness: HarnessK
     machine.environments.join(&spec.scope_label).join(&spec.profile_label).join(harness.as_str())
 }
 
-/// Moves `staging` to `dir`, or drops it when an identical environment is already there.
-fn settle(staging: &Path, dir: &Path) -> Result<()> {
+/// Moves `staging` to `dir`, or drops it when an identical directory is already there.
+pub(crate) fn settle(staging: &Path, dir: &Path) -> Result<()> {
     if fs::symlink_metadata(dir).is_ok() {
         return remove_if_present(staging);
     }
     match fs::rename(staging, dir) {
         Ok(()) => Ok(()),
-        // Another launch settled the same digest first.
+        // Another process settled an identical directory first.
         Err(_) if fs::symlink_metadata(dir).is_ok() => remove_if_present(staging),
         Err(err) => Err(err.into()),
     }
@@ -435,7 +458,7 @@ fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(fs::remove_dir_all(path)?),
         Ok(_) => Ok(fs::remove_file(path)?),
@@ -529,7 +552,7 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
     };
     match serde_json::from_str(&text) {
         Ok(Value::Object(object)) => Ok(object),

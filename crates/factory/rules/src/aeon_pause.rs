@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::aeon::AEON_HARNESS_LABEL;
 use crate::daemon::DaemonConfig;
 use crate::daemon::effect::{EffectKey, EffectKind};
-use crate::daemon::stall::{RecordedPause, pause_event, running_limit};
+use crate::daemon::stall::{EndedCooldown, RecordedPause, pause_event, running_limit};
 use crate::daemon::world::MODEL_LABEL;
 use crate::ports::{TerminalInfo, UsageLimit};
 
@@ -22,15 +22,17 @@ pub struct AeonPause {
 
 impl AeonPause {
     /// Returns the pause the aeon in `terminal` shows at `now`, or `None` when it lacks a rest time, shows no limit, or
-    /// shows one whose reset has passed. `recorded` holds the pauses the ledger has for [`Self::subject`].
+    /// shows one whose reset has passed or whose cooldown the operator ended. `recorded` holds the pauses the ledger has
+    /// for [`Self::subject`], and `ended` the ended cooldowns of the aeon's harness.
     #[must_use]
     pub fn paused(
         config: &DaemonConfig,
         terminal: &TerminalInfo,
         recorded: &[RecordedPause],
+        ended: &[EndedCooldown],
         now: u64,
     ) -> Option<Self> {
-        let (limit, rested_at) = running_limit(terminal, recorded, now)?;
+        let (limit, rested_at) = running_limit(terminal, recorded, ended, now)?;
         Some(Self { terminal: terminal.address.clone(), harness: aeon_harness(config, terminal), limit, rested_at })
     }
 
@@ -146,11 +148,12 @@ mod tests {
         };
 
         // Execute
-        let keys = [Some(201), Some(200), None]
-            .map(|resets_at| AeonPause::paused(&config, &aeon(&labels, resets_at), &[], 200).map(|pause| pause.key()));
+        let keys = [Some(201), Some(200), None].map(|resets_at| {
+            AeonPause::paused(&config, &aeon(&labels, resets_at), &[], &[], 200).map(|pause| pause.key())
+        });
         let after_a_reset = [100, 99].map(|rested_at| {
             let recorded = [RecordedPause { resets_at: 200, rested_at }];
-            AeonPause::paused(&config, &aeon(&labels, None), &recorded, 200).map(|pause| pause.key())
+            AeonPause::paused(&config, &aeon(&labels, None), &recorded, &[], 200).map(|pause| pause.key())
         });
 
         // Assert

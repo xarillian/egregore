@@ -1,4 +1,4 @@
-//! Generic structured log records and writer port shared across `swarm`, `factory`, and `interface`.
+//! Generic structured log records and writer port shared across `swarm` and `factory`.
 
 use std::path::Path;
 
@@ -33,9 +33,9 @@ pub struct LogRecord {
     pub seq: u64,
     /// RFC 3339 local timestamp with offset, such as `2026-12-07T15:45:46-06:00`.
     pub timestamp: String,
-    /// Short verb shown in the TUI log column, such as `launched`, `pass`, `merged`, or `failed`.
+    /// Short verb shown in a log column, such as `launched`, `pass`, `merged`, or `failed`.
     pub verb: String,
-    /// Single-line summary shown in the TUI log panel.
+    /// Single-line summary of the event.
     pub text: String,
     /// Full human-readable sentences written to `daemon.log` and wrapped on the console.
     pub sentences: Vec<String>,
@@ -45,6 +45,23 @@ pub struct LogRecord {
     pub block: LogBlock,
     /// Optional local timestamp for the next scheduled pass, carried on pass-end records.
     pub next_pass: Option<String>,
+}
+
+impl LogRecord {
+    /// Returns a record of one sentence, which is also its summary. The log stamps it with the time of the write.
+    #[must_use]
+    pub fn sentence(tone: LogTone, verb: &str, sentence: String) -> Self {
+        Self {
+            seq: 0,
+            timestamp: String::new(),
+            verb: verb.to_owned(),
+            text: sentence.clone(),
+            sentences: vec![sentence],
+            tone,
+            block: LogBlock::None,
+            next_pass: None,
+        }
+    }
 }
 
 /// Generic sink for structured daemon log records.
@@ -61,4 +78,23 @@ pub trait StructuredLog {
 
     /// Returns the path of the log file, or `None` when this log writes to the console alone.
     fn path(&self) -> Option<&Path>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogBlock, LogRecord, LogTone};
+
+    #[test]
+    fn a_record_of_one_sentence_shows_it_in_the_panel_and_in_the_log_file() {
+        // Setup
+        let sentence = "Kept the last valid machine config.".to_owned();
+
+        // Execute
+        let record = LogRecord::sentence(LogTone::Warning, "kept", sentence.clone());
+
+        // Assert
+        assert_eq!((record.verb.as_str(), record.tone, record.block), ("kept", LogTone::Warning, LogBlock::None));
+        assert_eq!(record.text, sentence);
+        assert_eq!(record.sentences, [sentence]);
+    }
 }

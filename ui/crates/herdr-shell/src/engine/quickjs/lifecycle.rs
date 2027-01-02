@@ -80,6 +80,7 @@ impl ShellRuntime {
                 let binding = ContextBinding::Task(Rc::new(TaskBinding {
                     owner: Some(view.downgrade()),
                     application: Some(Rc::downgrade(&application)),
+                    policy: policy.clone(),
                 }));
                 let result: Value = close.call((This(instance), context_object(ctx, binding)?))?;
                 Ok(result.into_promise().map(|promise| Persistent::save(ctx, promise)))

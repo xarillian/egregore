@@ -9,14 +9,18 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
-use egregore_factory_workflows::authoring::create_pr;
+use egregore_factory_workflows::authoring::{PullRequestMarks, create_pr};
+use egregore_factory_workflows::change_review::PullRequestReviews;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::wiring::{build_forge, build_local_git, decision_model, lint_fallback};
+use crate::issue_desk::ask_reviews_for_pull_request;
+use crate::rpc::agent_socket;
+use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
+use crate::worktree_desk::ask_open_pull_requests;
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -106,20 +110,33 @@ fn describe(outcome: &MergeOutcome, commit: &str) -> String {
 
 fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
+    let asked =
+        agent_socket().map(|socket| ask_open_pull_requests(&socket, &args.repo, &args.head)).transpose()?.flatten();
+    if let Some(archon) = &asked {
+        archon.require_room()?;
+    }
+    let reviews = ended_reviews(&args.repo, &config)?;
     let forge = build_forge(&repo_id, &config)?;
     let body = fs::read_to_string(&args.body_file)?;
     let base_branch = args.base.unwrap_or_else(|| config.default_branch.clone());
     let git = build_local_git(config.forge.kind, None);
-    let connect = decision_model(None, None);
+    let connect = lint_judge(None, None);
     let fallback = lint_fallback(None, None);
     let fingerprint = LocalWorktreeManager.read_fingerprint(&args.repo_path)?;
+    let rules = body_rules(&args.repo_path, config.forge.kind)?;
     let opened = create_pr(
         forge.as_ref(),
         &args.repo_path,
+        &config,
         &PullRequestDraft { title: args.title, body, head_branch: args.head, base_branch },
         &LintDeps { git: &git, connect: &connect, fallback: &fallback },
-        fingerprint.as_ref(),
+        PullRequestMarks {
+            fingerprint: fingerprint.as_ref(),
+            archon: asked.as_ref().map(|asked| asked.archon.as_str()),
+            adversarial_review: reviews.as_deref(),
+        },
+        &rules,
     )?;
     let mut out = io::stdout().lock();
     if let Some(notice) = opened.notice {
@@ -127,6 +144,28 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     }
     writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the section that a pull request in `repo` gets on the reviews of this agent's change. Outside an agent there are
+/// none.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] while the reviews are open or a finding has no answer, and [`Error::Config`] when the project
+/// has reviews and no daemon answers.
+fn ended_reviews(repo: &str, config: &ProjectConfig) -> Result<Option<String>> {
+    let Some(socket) = agent_socket() else { return Ok(None) };
+    match ask_reviews_for_pull_request(&socket, repo)? {
+        Some(PullRequestReviews::Open { missing }) => {
+            Err(Error::Validation(format!("the pull request cannot open yet: {missing}")))
+        }
+        Some(PullRequestReviews::Ended { section }) => Ok(section),
+        None if config.adversarial_review.enabled => Err(Error::Config(format!(
+            "no daemon at {} can say whether the reviews of this change have ended. Run the command again later",
+            socket.display()
+        ))),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

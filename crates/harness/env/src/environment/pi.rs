@@ -36,7 +36,7 @@ pub(super) fn write(
     write_owner_only_json(&staging.join("mcp.json"), &mcp)?;
     write_file(&staging.join(PI_EXTENSION_ENTRY), PI_EXTENSION)?;
 
-    let mut flags = vec![Word::plain("--agent-dir"), Word::dir(""), Word::plain("--no-skills")];
+    let mut flags = vec![Word::plain("--agent-dir"), Word::Dir, Word::plain("--no-skills")];
     for name in &skills {
         flags.extend([Word::plain("--skill"), Word::entry(format!("skills/{name}"))]);
     }
@@ -57,6 +57,6 @@ pub(super) fn write(
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);
     }
-    flags.extend(hooks.pi_flags());
+    flags.extend(hooks.pi_flags(contents.spec.compaction));
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }

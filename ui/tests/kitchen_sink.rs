@@ -14,14 +14,15 @@
 //!   enforced by the TypeScript compiler in `scripts/api-lock.test.ts`.
 //! - Runtime execution here verifies zero JS/render/shell-WARN diagnostics,
 //!   exact event payloads in the rendered `events:...` line, bounded completion
-//!   of the async `herdr` chain and timers, and execution of every exported
-//!   function in `defaults/herdr.d.ts` (against deterministic in-memory stubs;
-//!   real `src/mods.rs` handlers are tested separately).
+//!   of the async `herdr` chain and timers, and use of every exported function
+//!   and component in `defaults/herdr.d.ts` and `defaults/egregore.d.ts` (against
+//!   deterministic in-memory stubs; real `src/mods.rs` handlers are tested
+//!   separately).
 
 use gpui::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, PinchEvent,
-    ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, WindowBounds, WindowOptions, bounds,
-    point, px, size,
+    Entity, IntoElement as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    ParentElement as _, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
+    WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
 use herdr_shell::{
     Capabilities, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime, policy::Policy,
@@ -222,7 +223,6 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "selection": null
             }]),
         ),
-        ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("terminalRows", json!({ "total": 1, "from": 0, "rows": ["ready"] })),
         (
             "focused",
@@ -373,19 +373,159 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
     panic!("missing `\"events:...\"` text node in render tree:\n{tree}");
 }
 
-fn declared_herdr_functions() -> BTreeSet<String> {
-    let dts = include_str!("../defaults/herdr.d.ts");
+/// Deterministic stub for the `egregore` host module, validated against `defaults/egregore.d.ts`.
+fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
+    let answers = [
+        (
+            "pages",
+            json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 1, "listed": true }]),
+        ),
+        ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
+        ("configPlaces", json!({ "places": [], "error": null })),
+        ("configRevision", json!(0)),
+        ("needsKey", json!(false)),
+        ("message", json!("Placeholders")),
+        ("apiVersion", json!(1)),
+        ("prompts", json!({ "prompts": [], "placeholders": {} })),
+        (
+            "daemon",
+            json!({ "running": true, "error": null, "polling": "polling", "stopping": 0, "stopped": 0, "change": null }),
+        ),
+        ("archons", json!({ "running": true, "error": null, "archons": [], "changes": [] })),
+        ("inbox", json!({ "running": true, "error": null, "threads": [] })),
+        ("thread", json!({ "running": true, "error": null, "thread": null })),
+        ("waitingAnswers", json!({ "running": true, "error": null, "answers": [] })),
+        ("work", json!({ "running": true, "error": null, "issues": [] })),
+        ("workItem", json!({ "running": true, "error": null, "item": null })),
+        ("graph", json!({ "running": true, "error": null, "graph": null })),
+        ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
+        ("workForOperator", json!({ "running": true, "error": null, "work": [] })),
+        ("issueChanges", json!({ "running": true, "error": null, "changes": [] })),
+        ("pullRequestChanges", json!({ "running": true, "error": null, "changes": [] })),
+        ("mentionNames", json!({ "running": true, "error": null, "names": [] })),
+        ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
+    ];
+    let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
+    for name in ["setPageCount", "setFloatClearance", "snapBy", "snapTo"] {
+        let state = state.clone();
+        module = module.function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(HostValue::Null)
+        });
+    }
+    for (name, value) in answers {
+        let state = state.clone();
+        module = module.function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(to_host(&value))
+        });
+    }
+    for name in [
+        "reply",
+        "answer",
+        "react",
+        "removeReaction",
+        "remind",
+        "removeReminder",
+        "reactToWork",
+        "removeWorkReaction",
+        "undo",
+        "sendAgain",
+        "recordEngagement",
+        "setDaemon",
+    ] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
+        });
+    }
+    for name in ["wakeArchon", "openArchonTerminal", "messageArchon", "dismissMail"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!("archon-1")))))
+        });
+    }
+    for name in ["start", "pause", "resume", "hold", "release", "addToQueue", "removeFromQueue"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!("issue-1")))))
+        });
+    }
+    for name in ["approvePullRequest", "sendBackPullRequest"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!("pull-request-1")))))
+        });
+    }
+    for name in ["bringBackRemoved", "issuesOutsideQueue"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!([])))))
+        });
+    }
+    let drawn = state.clone();
+    module = module.component("Terminal", move |args, _, _| {
+        assert_eq!(args.props().get("terminal").and_then(HostValue::as_str), Some("t1"));
+        drawn.borrow_mut().called.insert("Terminal".into());
+        div().into_any_element()
+    });
+    let slid = state.clone();
+    module = module.component("SnapScroll", move |mut args, _, _| {
+        slid.borrow_mut().called.insert("SnapScroll".into());
+        div().children(args.take_children()).into_any_element()
+    });
+    let located = state.clone();
+    module = module.function("snapPosition", move |_| {
+        located.borrow_mut().called.insert("snapPosition".into());
+        Ok(to_host(&json!({ "at": "one", "to": "one", "moving": false })))
+    });
+    let found = state.clone();
+    module = module.async_function("projectAt", move |_| {
+        found.borrow_mut().called.insert("projectAt".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "root": "/app", "project": "acme/app" })))))
+    });
+    let queried = state.clone();
+    module = module.async_function("queryMetrics", move |_| {
+        queried.borrow_mut().called.insert("queryMetrics".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "columns": ["n"], "rows": [[1]], "cut_short": false })))))
+    });
+    let choices = json!({ "open": 2, "labels": ["agent"], "creators": ["alice"], "statuses": ["Todo"] });
+    for (name, answer) in [("queueChoices", choices), ("countPassingFilter", json!(1))] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&answer))))
+        });
+    }
+    for name in ["previewConfig", "saveConfig"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!({ "places": [], "files": [], "refusals": [] })))))
+        });
+    }
+    module
+}
+
+/// Returns the names of the exported functions and components.
+fn declared_exports() -> BTreeSet<String> {
+    let dts = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/egregore.d.ts"));
     let mut names = BTreeSet::new();
     for line in dts.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("export function ")
+        if let Some(rest) = trimmed.strip_prefix("export function ").or_else(|| trimmed.strip_prefix("export const "))
             && let Some(name) = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()
             && !name.is_empty()
         {
             names.insert(name.to_owned());
         }
     }
-    assert!(!names.is_empty(), "failed to parse exported functions from defaults/herdr.d.ts");
+    assert!(!names.is_empty(), "failed to parse the exports of the declarations");
     names
 }
 
@@ -403,7 +543,9 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         .with_capabilities(Capabilities::new().storage(true).clipboard_read(true).clipboard_write(true))
         .with_shared_storage_path(scratch.0.join("store.json"))
         .with_host_module(build_herdr_stub(stub_state.clone()))
-        .expect("herdr stub matches defaults/herdr.d.ts");
+        .expect("herdr stub matches defaults/herdr.d.ts")
+        .with_host_module(build_egregore_stub(stub_state.clone()))
+        .expect("egregore stub matches defaults/egregore.d.ts");
     herdr_shell::policy::set_default(policy);
 
     let fixture_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kitchen-sink");
@@ -547,9 +689,9 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
             break;
         }
     }
-    let expected_herdr_fns = declared_herdr_functions();
+    let expected_exports = declared_exports();
     let called_so_far = stub_state.borrow().called.clone();
-    let missing_so_far: Vec<_> = expected_herdr_fns.difference(&called_so_far).cloned().collect();
+    let missing_so_far: Vec<_> = expected_exports.difference(&called_so_far).cloned().collect();
     assert!(
         async_settled,
         "timed out waiting for async herdr chain (`async-done`) and timer (`timer-after`) to complete; recorded events: {events:?}; missing herdr calls: {missing_so_far:?}"
@@ -602,15 +744,15 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         "expected async close(cx) to run to completion"
     );
 
-    // Confirm every single exported function in defaults/herdr.d.ts was executed.
-    let expected_herdr_fns = declared_herdr_functions();
+    // Confirm that every exported function of both modules was executed, and every component drawn.
+    let expected_exports = declared_exports();
     let called = stub_state.borrow().called.clone();
-    let missing: Vec<_> = expected_herdr_fns.difference(&called).cloned().collect();
+    let missing: Vec<_> = expected_exports.difference(&called).cloned().collect();
     assert!(
         missing.is_empty(),
-        "kitchen-sink did not execute all declared `herdr` functions; missing: {missing:?} (called {}/{})",
+        "kitchen-sink did not use every declared host export; missing: {missing:?} (called {}/{})",
         called.len(),
-        expected_herdr_fns.len()
+        expected_exports.len()
     );
 
     assert_clean(&mut context);

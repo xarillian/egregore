@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
-    ClaudeEnvironment, CodeIntelligence, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill, EmbeddedSkillFile,
-    EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
+    AntigravityEnvironment, ClaudeEnvironment, CodeIntelligence, CompactAt, DeclaredEnvironment as RoleEnvironment,
+    EmbeddedSkill, EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
 
@@ -89,6 +90,8 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
+        compaction: CompactAt(400_000),
+        limits: None,
     }
 }
 
@@ -203,11 +206,7 @@ impl Fixture {
 fn environment_dir_of(launch: &LaunchEnvironment, harness: Harness) -> PathBuf {
     let path = match harness {
         Harness::Claude => flag_value(&launch.flags, "--settings").map(|settings| Path::new(settings).parent()),
-        Harness::Antigravity => launch
-            .prefix
-            .iter()
-            .find_map(|word| word.strip_prefix("ANTIGRAVITY_CONFIG_REL_DIR="))
-            .map(|dir| Some(Path::new(dir))),
+        Harness::Antigravity => flag_value(&launch.flags, "--gemini_dir").map(|dir| Some(Path::new(dir))),
         Harness::Pi => flag_value(&launch.flags, "--agent-dir").map(|dir| Some(Path::new(dir))),
     };
     path.flatten().expect("launch names its environment").to_path_buf()
@@ -280,15 +279,32 @@ fn claude_keeps_the_users_general_settings_and_hooks_but_not_their_plugins() {
     assert_eq!(settings["autoMemoryEnabled"], false);
 }
 
-#[test]
-fn claude_suppresses_its_trailers_for_a_role_that_lists_nothing() {
+/// Returns the `attribution` Claude Code launches with for a role whose own `claude.settings` asks for a trailer,
+/// under `model_attribution`.
+fn claude_attribution(model_attribution: Option<ModelAttribution>) -> Value {
     let fixture = Fixture::new();
-    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"Co-Authored-By: Claude"}}"#);
+    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"the user's trailer"}}"#);
+    let settings = serde_json::json!({ "attribution": { "commit": "the role's trailer" } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        model_attribution,
+        ..RoleEnvironment::default()
+    };
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+    json(&dir.join("settings.json"))["attribution"].clone()
+}
 
-    let (_, dir) =
-        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+#[test]
+fn claude_suppresses_its_trailers_whatever_the_settings_say_unless_the_role_allows_attribution() {
+    // Setup
+    let settings = [None, Some(ModelAttribution::Refused), Some(ModelAttribution::Allowed)];
 
-    assert_eq!(json(&dir.join("settings.json"))["attribution"], serde_json::json!({ "commit": "", "pr": "" }));
+    // Execute
+    let written = settings.map(claude_attribution);
+
+    // Assert
+    let blank = serde_json::json!({ "commit": "", "pr": "" });
+    assert_eq!(written, [blank.clone(), blank, serde_json::json!({ "commit": "the role's trailer" })]);
 }
 
 #[test]
@@ -334,6 +350,30 @@ fn an_agent_that_cannot_start_subagents_hears_nothing_of_herdr() {
 
     // Assert
     assert!(!fs::read_to_string(dir.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn every_harness_and_role_reads_the_limits_in_its_context() {
+    // Setup
+    let fixture = Fixture::new();
+    let context_files =
+        [(Harness::Claude, "context.md"), (Harness::Antigravity, "AGENTS.md"), (Harness::Pi, "context.md")];
+    let launches = context_files
+        .into_iter()
+        .flat_map(|(harness, file)| [Role::Spec, Role::Implementation, Role::Aeon].map(|role| (harness, file, role)));
+
+    for (harness, file, role) in launches {
+        let unlimited = fixture.environment(role, RoleEnvironment::default());
+        let limited = EnvironmentSpec { limits: Some("You may use 3 cores.".to_owned()), ..unlimited.clone() };
+
+        // Execute
+        let [told, untold] = [limited, unlimited]
+            .map(|spec| fs::read_to_string(fixture.build(&spec, harness).1.join(file)).expect("context"));
+
+        // Assert
+        assert!(told.contains("# From Egregore's limits\n\nYou may use 3 cores.\n"), "{role:?} {harness:?}: {told}");
+        assert!(!untold.contains("Egregore's limits"), "{role:?} {harness:?}: {untold}");
+    }
 }
 
 #[test]
@@ -433,7 +473,7 @@ fn claude_writes_each_mcp_server_in_its_own_shape() {
 }
 
 #[test]
-fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
+fn antigravity_gets_the_baseline_the_role_set_and_egregores_hooks_through_its_gemini_dir() {
     // Setup
     let fixture = Fixture::new();
 
@@ -441,14 +481,11 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     let (launch, dir) = fixture.build(&fixture.restricted(), Harness::Antigravity);
 
     // Assert
-    assert_eq!(
-        launch.prefix,
-        [
-            "env".to_owned(),
-            format!("ANTIGRAVITY_CONFIG_REL_DIR={}", dir.display()),
-            "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
-        ]
-    );
+    assert_eq!(launch.prefix, ["env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000"]);
+    assert_eq!(launch.flags, ["--gemini_dir", dir.to_str().expect("utf8"), "--no-server"]);
+    let hooks = json(&dir.join("config/hooks.json"));
+    let secrets = hooks["egregore"]["PreToolUse"][1]["hooks"][0]["command"].as_str().expect("the secret guard");
+    assert!(secrets.ends_with(" hook antigravity secrets"), "{secrets}");
     assert_eq!(names_in(&dir.join("config/skills")), expected_skills(Role::Spec, &["prompting-models"]));
     let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("ZEBRAQUILL"), "{instructions}");
@@ -460,6 +497,21 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
 }
 
 #[test]
+fn antigravity_is_told_to_compact_at_the_agents_limit() {
+    // Setup
+    let fixture = Fixture::new();
+    let mut spec = fixture.restricted();
+    spec.compaction = CompactAt(250_000);
+
+    // Execute
+    let (launch, _) = fixture.build(&spec, Harness::Antigravity);
+
+    // Assert
+    let setting = "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000".to_owned();
+    assert!(launch.prefix.contains(&setting), "{:?}", launch.prefix);
+}
+
+#[test]
 fn antigravity_keeps_the_users_hooks_and_general_settings_but_not_their_plugins() {
     let fixture = Fixture::new();
 
@@ -467,6 +519,99 @@ fn antigravity_keeps_the_users_hooks_and_general_settings_but_not_their_plugins(
 
     assert_eq!(json(&dir.join("config/config.json")), serde_json::json!({ "theme": "dark" }));
     assert_eq!(json(&dir.join("config/hooks.json"))["memory"]["Stop"][0]["command"], "memory ingest");
+}
+
+#[test]
+fn an_antigravity_environment_leaves_the_users_own_hooks_file_as_it_was() {
+    // Setup
+    let fixture = Fixture::new();
+    let own = fixture.machine.gemini_dir.join("config/hooks.json");
+    let before = fs::read(&own).expect("the user's hooks");
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.restricted(), Harness::Antigravity);
+
+    // Assert
+    assert_eq!(fs::read(&own).expect("the user's hooks"), before);
+    assert!(!fs::symlink_metadata(dir.join("config/hooks.json")).expect("hooks").file_type().is_symlink());
+}
+
+/// Writes `hooks` as the role's own hooks file and returns the spec role's environment with it.
+fn with_role_hooks(fixture: &Fixture, hooks: &Value) -> EnvironmentSpec {
+    fixture.write("repo/agy-hooks.json", &hooks.to_string());
+    let antigravity = AntigravityEnvironment { hooks: Some("agy-hooks.json".to_owned()), ..Default::default() };
+    fixture.environment(Role::Spec, RoleEnvironment { antigravity: Some(antigravity), ..RoleEnvironment::default() })
+}
+
+fn grouped_stop() -> Value {
+    serde_json::json!({ "notify": { "Stop": [{ "hooks": [{ "type": "command", "command": "notify.sh" }] }] } })
+}
+
+#[test]
+fn a_role_hooks_file_that_groups_a_stop_handler_fails_the_antigravity_launch_and_leaves_no_environment() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &grouped_stop());
+
+    // Execute
+    let err = prepare(&environment, Harness::Antigravity, &fixture.machine, None).expect_err("a group").to_string();
+
+    // Assert
+    let file = fixture.repo().join("agy-hooks.json").display().to_string();
+    assert!(err.contains(&file) && err.contains("`notify` holds a group at Stop[0]"), "{err}");
+    assert_eq!(names_in(&fixture.role_dir(Role::Spec, Harness::Antigravity)), Vec::<String>::new());
+}
+
+#[test]
+fn a_hooks_file_that_agy_refuses_does_not_stop_a_launch_on_another_harness() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &grouped_stop());
+
+    // Execute
+    let launches = [Harness::Claude, Harness::Pi].map(|harness| prepare(&environment, harness, &fixture.machine, None));
+
+    // Assert
+    assert!(launches.iter().all(Result::is_ok), "{launches:?}");
+}
+
+#[test]
+fn a_mistake_in_the_users_own_antigravity_hooks_fails_the_launch_and_names_their_file() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &serde_json::json!({}));
+    fixture.write("home/.gemini/config/hooks.json", &grouped_stop().to_string());
+
+    // Execute
+    let err = prepare(&environment, Harness::Antigravity, &fixture.machine, None).expect_err("a group").to_string();
+
+    // Assert
+    let own = fixture.machine.antigravity_hooks_file().display().to_string();
+    assert!(err.contains(&own) && !err.contains("agy-hooks.json"), "{err}");
+}
+
+#[test]
+fn a_valid_role_hooks_file_runs_beside_the_users_hooks_and_egregores() {
+    // Setup
+    let fixture = Fixture::new();
+    let stop = serde_json::json!([{ "type": "command", "command": "notify.sh" }]);
+    let pre_tool_use = serde_json::json!([{ "matcher": "*", "hooks": [{ "command": "lint.sh" }] }]);
+    let (_, without) =
+        fixture.build(&fixture.environment(Role::Spec, RoleEnvironment::default()), Harness::Antigravity);
+    let role_hooks = serde_json::json!({ "notify": { "Stop": stop, "PreToolUse": pre_tool_use } });
+
+    // Execute
+    let (_, dir) = fixture.build(&with_role_hooks(&fixture, &role_hooks), Harness::Antigravity);
+
+    // Assert
+    let hooks = json(&dir.join("config/hooks.json"));
+    let expected = json(&without.join("config/hooks.json"));
+    assert_eq!(hooks["notify"], role_hooks["notify"]);
+    assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
+    assert_eq!(hooks["egregore"], expected["egregore"]);
+    for event in ["SessionStart", "PreToolUse", "PostToolUse", "Stop"] {
+        assert!(hooks["egregore"][event].is_array(), "{event}: {hooks}");
+    }
 }
 
 #[test]
@@ -911,14 +1056,13 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
     let hooks: Value =
         serde_json::from_str(&fs::read_to_string(agy.join("config/hooks.json")).expect("hooks")).expect("hooks json");
-    let agy_hook =
-        |event: &str, at: usize| hooks["egregore"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
-    assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));
-    assert!(agy_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
-    assert!(agy_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
-    assert!(agy_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
+    let agy_hook = |pointer: &str| hooks["egregore"].pointer(pointer).and_then(Value::as_str).map(str::to_owned);
+    assert!(agy_hook("/SessionStart/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity start")));
+    assert!(agy_hook("/PreToolUse/0/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
+    assert!(agy_hook("/PreToolUse/1/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
+    assert!(agy_hook("/PostToolUse/0/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
     assert_eq!(hooks["egregore"]["PostToolUse"][0]["matcher"], "run_command");
-    assert!(agy_hook("Stop", 0).is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
+    assert!(agy_hook("/Stop/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
     assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
     let extension = pi.join("egregore-hooks.ts");
     let source = fs::read_to_string(&extension).expect("extension");
@@ -934,11 +1078,7 @@ fn git_repository(fixture: &Fixture, files: &[&str]) {
     for file in files {
         fixture.write(&format!("repo/{file}"), "");
     }
-    let mut git = std::process::Command::new("git");
-    for var in super::code_intelligence::GIT_LOCATION_VARS {
-        git.env_remove(var);
-    }
-    let status = git.arg("-C").arg(fixture.repo()).args(["init", "-q"]).status().expect("git runs");
+    let status = egregore_contracts::git::git_in(&fixture.repo()).args(["init", "-q"]).status().expect("git runs");
     assert!(status.success());
 }
 
@@ -1039,10 +1179,8 @@ fn antigravity_appends_extra_context_to_agents_md_after_declared_context_files()
     let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Antigravity, Some("AEON_PROMPT"));
 
     // Assert
-    assert_eq!(launch.flags, ["--add-dir".to_owned(), dir.join("context").display().to_string()]);
-    assert_eq!(names_in(&dir.join("context")), ["AGENTS.md"]);
-    assert_eq!(fs::read_link(dir.join("AGENTS.md")).expect("AGENTS.md symlink"), Path::new("context/AGENTS.md"));
-    let instructions = fs::read_to_string(dir.join("context/AGENTS.md")).expect("context/AGENTS.md");
+    assert_eq!(launch.flags, ["--gemini_dir", dir.to_str().expect("utf8"), "--no-server"]);
+    let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     let zebra_at = instructions.find("ZEBRAQUILL").expect("declared context file");
     let heading_at = instructions.find("# From Egregore").expect("extra context heading");
     let prompt_at = instructions.find("AEON_PROMPT").expect("extra context body");
@@ -1077,13 +1215,12 @@ fn blank_extra_context_adds_no_egregore_section() {
 
     // Execute
     let (_, agy_none) = fixture.build_with_context(&environment, Harness::Antigravity, None);
-    let (agy_blank_launch, agy_blank) = fixture.build_with_context(&environment, Harness::Antigravity, Some(" \n\t "));
+    let (_, agy_blank) = fixture.build_with_context(&environment, Harness::Antigravity, Some(" \n\t "));
     let (_, pi_none) = fixture.build_with_context(&environment, Harness::Pi, None);
     let (_, pi_blank) = fixture.build_with_context(&environment, Harness::Pi, Some(" \n\t "));
 
     // Assert
     assert_eq!(agy_none, agy_blank);
-    assert!(agy_blank_launch.flags.is_empty(), "{:?}", agy_blank_launch.flags);
     assert_eq!(pi_none, pi_blank);
     assert!(!fs::read_to_string(agy_blank.join("AGENTS.md")).expect("AGENTS.md").contains("# From Egregore"));
     assert!(!fs::read_to_string(pi_blank.join("context.md")).expect("context.md").contains("# From Egregore"));
@@ -1172,4 +1309,21 @@ fn a_spec_agent_on_pi_starts_without_its_edit_tool() {
     // Assert
     assert_eq!(flag_value(&spec.flags, "--exclude-tools"), Some("edit"));
     assert!(!implementation.flags.iter().any(|word| word == "--exclude-tools"), "{:?}", implementation.flags);
+}
+
+#[test]
+fn a_machine_with_another_state_home_keeps_its_configuration_and_writes_only_there() {
+    // Setup
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+
+    // Execute
+    let machine = fixture.machine.clone().with_state_home(&elsewhere);
+    let launch = prepare(&fixture.restricted(), Harness::Antigravity, &machine, None).expect("environment builds");
+
+    // Assert
+    assert!(launch.dir.starts_with(&elsewhere), "{}", launch.dir.display());
+    assert_eq!(launch.dir, environment_dir_of(&launch, Harness::Antigravity));
+    assert_eq!(machine.pi_heading_extension, elsewhere.join("egregore/pi/heading.ts"));
+    assert_eq!(json(&launch.dir.join("config/hooks.json"))["memory"]["Stop"][0]["command"], "memory ingest");
 }

@@ -697,6 +697,22 @@ impl TerminalView {
         }
     }
 
+    /// Puts a program behind the terminal, and returns what it is sent, as `(channel, kind, payload)`.
+    #[cfg(test)]
+    pub(crate) fn connect_test_program(&mut self) -> impl Iterator<Item = (u32, u8, Vec<u8>)> + use<> {
+        let (core, frames) = crate::hc::recording();
+        let mut grid = self.grid.borrow_mut();
+        (grid.core, grid.channel) = (core, Some(7));
+        frames
+    }
+
+    /// Returns what was typed, out of what a program behind the terminal is sent.
+    #[cfg(test)]
+    pub(crate) fn typed_input(frames: impl Iterator<Item = (u32, u8, Vec<u8>)>) -> String {
+        let sent = frames.filter(|(channel, kind, _)| (*channel, *kind) == (7, crate::hc::DATA));
+        String::from_utf8(sent.flat_map(|(_, _, bytes)| bytes).collect()).unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn ingest_test_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         assert!(self.ingest([Stream::Data(bytes.to_vec())], cx));
@@ -2527,17 +2543,34 @@ fn paint_cell_text(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetric
     let _ = line.paint(origin, metrics.size.height, TextAlign::Left, None, window, cx);
 }
 
+/// Returns the font that draws `c`. Text that the terminal's font lacks takes a weight that fallback fonts have.
+fn font_of_cell(c: &vt::Cell, ts: &gpui::WindowTextSystem) -> Font {
+    let mut font = cell_font(c.bold, c.italic);
+    if takes_fallback_weight(c, &font, ts) {
+        font.weight = if c.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+    }
+    font
+}
+
+// cosmic-text accepts its preferred fallback fonts only at the exact weight of the text, and few have the default bold
+// weight of 600, so a bold ✔ would become a color emoji. Remove this and `font_of_cell` when cosmic-text accepts
+// fallback fonts at the nearest weight.
+fn takes_fallback_weight(c: &vt::Cell, font: &Font, ts: &gpui::WindowTextSystem) -> bool {
+    cfg!(target_os = "linux") && font.weight != FontWeight::NORMAL && lacks_glyph(&c.text, font, ts)
+}
+
+/// Returns whether `font` has no glyph for the first character of `text`. ASCII always counts as present.
+fn lacks_glyph(text: &str, font: &Font, ts: &gpui::WindowTextSystem) -> bool {
+    !text.is_ascii()
+        && text.chars().next().is_some_and(|first| ts.advance(ts.resolve_font(font), px(1.0), first).is_err())
+}
+
 // Force-width shaping moves glyph origins, but does not resize fallback glyphs.
 fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
-    if c.wide || c.text.is_ascii() {
+    if c.wide || !lacks_glyph(&c.text, font, ts) {
         return None;
     }
-    let first = c.text.chars().next()?;
     let size = px(crate::settings::font_size());
-    let primary = ts.resolve_font(font);
-    if ts.advance(primary, size, first).is_ok() {
-        return None;
-    }
     let run = TextRun { len: c.text.len(), font: font.clone(), ..Default::default() };
     let line = ts.shape_line(c.text.clone().into(), size, &[run], None);
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
@@ -2831,7 +2864,12 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
             continue;
         }
-        let mut text_font = cell_font(c.bold, c.italic);
+        let requested_font = cell_font(c.bold, c.italic);
+        let fallback_weight = takes_fallback_weight(c, &requested_font, window.text_system());
+        let mut text_font = requested_font.clone();
+        if fallback_weight {
+            text_font.weight = if c.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+        }
         if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
@@ -2872,7 +2910,8 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.italic == c.italic
                     && d.faint == c.faint
                     && d.underline == c.underline
-                    && d.strike == c.strike;
+                    && d.strike == c.strike
+                    && takes_fallback_weight(d, &requested_font, window.text_system()) == fallback_weight;
                 // Bundled fallback icons are fitted separately from the text run.
                 if !same
                     || cursor == Some(x)
@@ -2957,7 +2996,7 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
 }
 
 /// The find field's editor colors, following the theme at open time.
-fn find_input_style() -> InputEditorStyle {
+pub(crate) fn find_input_style() -> InputEditorStyle {
     InputEditorStyle {
         foreground: crate::settings::color("foreground"),
         muted_foreground: crate::settings::color("muted"),
@@ -3380,7 +3419,7 @@ fn paint_grid(
                 if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
                     let run = TextRun {
                         len: c.text.len(),
-                        font: cell_font(c.bold, c.italic),
+                        font: font_of_cell(c, window.text_system()),
                         color: hsla(frame.bg),
                         background_color: None,
                         underline: None,
@@ -3446,7 +3485,7 @@ fn paint_grid(
             let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
             window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
             let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
-            window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
+            window.paint_quad(fill(snap_box(thumb), color));
             g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
             g.track = Some(lane);
         }
@@ -3856,14 +3895,12 @@ impl Render for TerminalView {
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
-                                .rounded_full()
                                 .py_1()
                                 .pl_2()
                                 .pr_1()
                                 .border_1()
                                 .border_color(color("border"))
                                 .bg(color("popover"))
-                                .shadow_md()
                                 .text_xs()
                                 .text_color(color("foreground"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3873,7 +3910,6 @@ impl Render for TerminalView {
                                     div()
                                         .id("fit-terminal")
                                         .flex_none()
-                                        .rounded_full()
                                         .px_2()
                                         .bg(color("raised"))
                                         .hover(|d| d.bg(color("hover")))
@@ -3905,11 +3941,9 @@ impl Render for TerminalView {
                         .justify_end()
                         .overflow_hidden()
                         .px_1()
-                        .rounded_md()
                         .border_1()
                         .border_color(crate::settings::color("border"))
                         .bg(crate::settings::color("popover"))
-                        .shadow_md()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
                         .when(!search_label.is_empty(), |bar| {
@@ -3944,7 +3978,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3964,7 +3997,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3983,7 +4015,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
@@ -3999,7 +4030,6 @@ impl Render for TerminalView {
                         .right_3()
                         .px_2()
                         .py_1()
-                        .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
@@ -4014,7 +4044,6 @@ impl Render for TerminalView {
                         .left_3()
                         .px_2()
                         .py_1()
-                        .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
@@ -4034,6 +4063,24 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_state_changed, scroll_target};
     use serde_json::{Value, json};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bundled_fonts_provide_the_default_families_without_system_fonts() {
+        // Setup
+        let platform = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT);
+        let system = gpui::TextSystem::new(std::sync::Arc::new(platform));
+
+        // Execute
+        let added = system.add_fonts(crate::settings::bundled_fonts());
+
+        // Assert
+        added.unwrap();
+        let families = system.all_font_names();
+        for family in [crate::settings::DEFAULT_UI_FONT, crate::settings::DEFAULT_FONT] {
+            assert!(families.iter().any(|name| name == family), "{family} is not in {families:?}");
+        }
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {

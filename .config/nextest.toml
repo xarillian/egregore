@@ -1,6 +1,15 @@
 # Retry failing tests during mutation runs so wall-clock flakes under load
 # pass on retry instead of counting a surviving mutant as caught.
 [profile.mutants]
-fail-fast = true
+# These tests mostly wait, so one for each CPU leaves a runner idle. `ui/` keeps the default, because one of its tests
+# fails its first try with 8, and a test that fails every retry counts as a caught mutant.
+test-threads = 8
+# A mutant is caught once a test has failed every retry, so the tests still running cannot change the result.
+fail-fast = { max-fail = 1, terminate = "immediate" }
 flaky-result = "pass"
 retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
+
+# Unit tests catch most mutants and take milliseconds. By default they wait for the integration tests, which take seconds.
+[[profile.mutants.overrides]]
+filter = "kind(lib) or kind(bin)"
+priority = 100

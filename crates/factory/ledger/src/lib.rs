@@ -2,25 +2,39 @@
 
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
+mod change_reviews;
 mod daemon_state;
+mod issue_choices;
+mod metrics;
+mod pull_request_changes;
 mod query;
 mod runs;
 mod schema;
 mod snags;
 mod stage_store;
+mod stalls;
 mod state;
 mod triage;
 
+#[cfg(test)]
+mod change_reviews_tests;
+#[cfg(test)]
+mod issue_choices_tests;
+#[cfg(test)]
+mod pull_request_changes_tests;
+#[cfg(test)]
+mod stalls_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
@@ -28,10 +42,16 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore, OverrideRecord,
+    RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
+    TerminalInfo, TriageVerdictRecord,
 };
 
+pub use issue_choices::OpenIssue;
+pub use metrics::{
+    RecordedIssue, RecordedPullRequest, RecordedRun, RecordedSnag, RecordedStay, RecordedUsageLimit, RecordedVerdict,
+    TriageTarget,
+};
 pub use query::{StateReader, Table};
 pub use stage_store::SqliteStageStore;
 
@@ -95,6 +115,12 @@ impl<T> DbResult<T> for rusqlite::Result<T> {
     }
 }
 
+/// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as busy,
+/// without waiting, when another connection writes in between.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()
+}
+
 pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
 }
@@ -107,15 +133,6 @@ pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
     i64::try_from(epoch_secs).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
 }
 
-pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
-    match issue {
-        IssueId::GitHub(_) => TrackerKind::GitHub,
-        IssueId::GitLab(_) => TrackerKind::GitLab,
-        IssueId::Forgejo(_) => TrackerKind::Forgejo,
-        IssueId::Linear(_) => TrackerKind::Linear,
-    }
-}
-
 pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
     u64::try_from(at).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
 }
@@ -123,6 +140,12 @@ pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
 impl LedgerStore for SqliteLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
         self.do_record_triage_verdict(record)
+    }
+    fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts> {
+        self.do_review_verdicts(repo)
+    }
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>> {
+        self.do_issues_sent_back(repo)
     }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)
@@ -138,6 +161,26 @@ impl LedgerStore for SqliteLedger {
     }
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
         self.do_fingerprints(repo, tracker)
+    }
+    fn record_pull_request_fingerprint(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint> {
+        self.do_record_pull_request_fingerprint(repo, pr_number, fingerprint)
+    }
+    fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>> {
+        self.do_pull_request_fingerprints(repo)
+    }
+    fn record_archon_worktree(&self, worktree: &ArchonWorktree) -> Result<()> {
+        self.do_record_archon_worktree(worktree)
+    }
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>> {
+        self.do_archon_worktrees()
+    }
+    fn forget_archon_worktree(&self, repo: &RepoId, branch: &str) -> Result<()> {
+        self.do_forget_archon_worktree(repo, branch)
     }
     fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         self.do_ci_repair_attempts(repo, pr_number, head_sha)
@@ -176,6 +219,13 @@ impl LedgerStore for SqliteLedger {
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         self.do_record_effect(key, applied_at)
     }
+
+    fn renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()> {
+        self.do_renew_effect(key, applied_at, detail)
+    }
+    fn forget_effect(&self, key: &EffectKey) -> Result<()> {
+        self.do_forget_effect(key)
+    }
     fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
         self.do_applied_effects(kind, subject)
     }
@@ -200,22 +250,25 @@ impl LedgerStore for SqliteLedger {
     fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()> {
         self.do_link_snag_issue(fingerprint, issue_number)
     }
-    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
-        self.do_list_recent_snags(limit)
-    }
-    fn last_digest_cursor(&self) -> Result<Option<String>> {
-        self.do_last_digest_cursor()
-    }
-    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()> {
-        self.do_record_digest_sent(sent_at, cursor_at)
-    }
-    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
-        self.do_digest_snapshot(since_iso)
-    }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
         self.load_daemon_polling_state()
     }
     fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
         self.store_daemon_polling_state(state, updated_at)
+    }
+    fn stop_requests(&self) -> Result<Vec<StopRequest>> {
+        self.do_stop_requests()
+    }
+    fn record_stop_request(&self, request: &StopRequest) -> Result<()> {
+        self.do_record_stop_request(request)
+    }
+    fn clear_stop_request(&self, terminal: &str) -> Result<()> {
+        self.do_clear_stop_request(terminal)
+    }
+    fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()> {
+        self.do_mark_stop_request_resumed(terminal, resumed_at)
+    }
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
+        self.do_drop_closed_stop_requests(live)
     }
 }

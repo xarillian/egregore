@@ -41,15 +41,20 @@ impl GitHubAdapter {
     pub(super) fn set_status_of_node(&self, issue_id: &str, status: IssueStatus) -> Result<IssueTransition> {
         let variables = serde_json::json!({ "issueId": issue_id, "statusId": self.status_id(status)? });
         let _: serde_json::Value = self.graphql(SET_ISSUE_STATUS, &variables)?;
-        Ok(IssueTransition::State { to: status.name().to_owned() })
+        Ok(IssueTransition::State { to: self.status_name(status).to_owned() })
+    }
+
+    /// Returns the name of `status` in this repository, whose maintainer may name another status as the backlog.
+    pub(super) fn status_name(&self, status: IssueStatus) -> &str {
+        if status == IssueStatus::Backlog { &self.backlog } else { status.name() }
     }
 
     fn status_id(&self, status: IssueStatus) -> Result<String> {
         self.planning_statuses()?
             .iter()
-            .find(|candidate| IssueStatus::from_name(&candidate.name) == Some(status))
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(self.status_name(status)))
             .map(|found| found.id.clone())
-            .ok_or_else(|| Error::Tracker(format!("{} has no `{}` issue status", self.repo, status.name())))
+            .ok_or_else(|| Error::Tracker(format!("{} has no `{}` issue status", self.repo, self.status_name(status))))
     }
 
     /// Reads the repository's statuses once per adapter, since their ids do not change while the daemon runs.

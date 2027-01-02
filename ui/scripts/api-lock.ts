@@ -90,13 +90,21 @@ function createVirtualHost(files: Map<string, string>): ts.CompilerHost {
   };
 }
 
-function wrapHerdrModule(herdrDts: string): string {
-  const body = herdrDts
+/** The declarations of the modules a mod imports from egregore's window. A bare string is those of `herdr`. */
+export type HostDts = string | { herdr: string; egregore: string };
+
+function wrapHostModules(host: HostDts): string {
+  if (typeof host === "string") return wrapModule("herdr", host);
+  return wrapModule("herdr", host.herdr) + wrapModule("egregore", host.egregore);
+}
+
+function wrapModule(name: string, dts: string): string {
+  const body = dts
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((line) => (line.length > 0 ? `  ${line}` : ""))
     .join("\n");
-  return `declare module "herdr" {\n${body}\n}\n`;
+  return `declare module "${name}" {\n${body}\n}\n`;
 }
 
 function formatDiagnostic(d: ts.Diagnostic): string {
@@ -105,13 +113,13 @@ function formatDiagnostic(d: ts.Diagnostic): string {
 
 function createStandaloneProgram(
   kitDts: string,
-  herdrDts: string,
+  herdrDts: HostDts,
   oldProgram?: ts.Program,
 ): ts.Program {
   const files = new Map<string, string>([
     ["/runtime-builtins.d.ts", RUNTIME_BUILTINS_DTS],
     ["/gpui-kit.d.ts", kitDts.replace(/\r\n/g, "\n")],
-    ["/herdr.d.ts", wrapHerdrModule(herdrDts)],
+    ["/herdr.d.ts", wrapHostModules(herdrDts)],
   ]);
   return ts.createProgram(
     [...files.keys()],
@@ -121,16 +129,16 @@ function createStandaloneProgram(
   );
 }
 
-let cachedOldKey: { kit: string; herdr: string; prog: ts.Program; diags: Set<string> } | null = null;
+let cachedOldKey: { kit: string; herdr: HostDts; prog: ts.Program; diags: Set<string> } | null = null;
 let cachedOldPrep: {
   kit: string;
-  herdr: string;
+  herdr: HostDts;
   handlesSig: string;
   polarities: Map<string, PolarityInfo>;
   oldNs: NamespacedApi;
 } | null = null;
 
-function getOrCreateOldCache(kit: string, herdr: string) {
+function getOrCreateOldCache(kit: string, herdr: HostDts) {
   if (cachedOldKey && cachedOldKey.kit === kit && cachedOldKey.herdr === herdr) {
     return cachedOldKey;
   }
@@ -302,12 +310,12 @@ interface NamespacedApi {
  */
 function namespaceDeclarations(
   kitDts: string,
-  herdrDts: string,
+  herdrDts: HostDts,
   prefix: "__old__/" | "__new__/",
   handles: Map<string, Set<string>>,
   emptyHandles: Map<string, Set<string>>,
 ): NamespacedApi {
-  const combined = `${kitDts.replace(/\r\n/g, "\n")}\n${wrapHerdrModule(herdrDts)}`;
+  const combined = `${kitDts.replace(/\r\n/g, "\n")}\n${wrapHostModules(herdrDts)}`;
   const sf = ts.createSourceFile("input.d.ts", combined, ts.ScriptTarget.ES2022, true);
 
   const declaredModules = new Set<string>();
@@ -1506,9 +1514,9 @@ function getTypeParamsMeta(
  */
 export function checkApiCompatibility(
   oldKit: string,
-  oldHerdr: string,
+  oldHerdr: HostDts,
   newKit: string,
-  newHerdr: string,
+  newHerdr: HostDts,
 ): CompatReport {
   const failures: CompatFailure[] = [];
 
@@ -2160,7 +2168,7 @@ function emitOverloadProbes(
  * Rule for automatic API inventory:
  * - Every exported runtime value (`function`, `const`, `class`, `var`, plus
  *   `export default` values) in every declared module of `api/gpui-kit.d.ts`
- *   (except the `"gpui"` alias) and `api/herdr.d.ts`, plus every global runtime
+ *   (except the `"gpui"` alias), `api/herdr.d.ts`, and `api/egregore.d.ts`, plus every global runtime
  *   declaration (`window`, `console`, `fetch`, `localStorage`, `sessionStorage`,
  *   `process`).
  * - Every static method or constructor on exported classes and object-typed
@@ -2192,7 +2200,7 @@ const VIEW_LIFECYCLE_HOOKS = new Set(["init", "update", "close", "render"]);
 
 export function checkKitchenSinkCoverage(
   kitDts: string,
-  herdrDts: string,
+  herdrDts: HostDts,
   fixturePath: string,
   allowlist: ReadonlyMap<string, string>,
 ): CoverageReport {
@@ -2213,7 +2221,7 @@ export function checkKitchenSinkCoverage(
  */
 export function checkKitchenSinkCoverageSource(
   kitDts: string,
-  herdrDts: string,
+  herdrDts: HostDts,
   fixtureSource: string,
   allowlist: ReadonlyMap<string, string>,
 ): CoverageReport {
@@ -2226,7 +2234,7 @@ export function checkKitchenSinkCoverageSource(
   const files = new Map<string, string>([
     ["/runtime-builtins.d.ts", RUNTIME_BUILTINS_DTS],
     ["/gpui-kit.d.ts", normalizedKit],
-    ["/herdr.d.ts", wrapHerdrModule(herdrDts)],
+    ["/herdr.d.ts", wrapHostModules(herdrDts)],
     ["/fixture.js", fixtureSource],
   ]);
 
@@ -2541,16 +2549,19 @@ export function checkKitchenSinkCoverageSource(
   };
 }
 
-export function loadRepoApi(root = resolve(".")): {
-  releasedKit: string;
-  releasedHerdr: string;
-  currentKit: string;
-  currentHerdr: string;
-} {
-  return {
-    releasedKit: readFileSync(join(root, "api/released/gpui-kit.d.ts"), "utf8"),
-    releasedHerdr: readFileSync(join(root, "api/released/herdr.d.ts"), "utf8"),
-    currentKit: readFileSync(join(root, "api/gpui-kit.d.ts"), "utf8"),
-    currentHerdr: readFileSync(join(root, "api/herdr.d.ts"), "utf8"),
-  };
+/** The declarations of every module that the version of the mod API covers. */
+export interface ModApi {
+  kit: string;
+  herdr: string;
+  egregore: string;
+}
+
+/** Returns the released declarations of this repository and the current ones. */
+export function loadRepoApi(root = resolve(".")): { released: ModApi; current: ModApi } {
+  const read = (dir: string): ModApi => ({
+    kit: readFileSync(join(root, dir, "gpui-kit.d.ts"), "utf8"),
+    herdr: readFileSync(join(root, dir, "herdr.d.ts"), "utf8"),
+    egregore: readFileSync(join(root, dir, "egregore.d.ts"), "utf8"),
+  });
+  return { released: read("api/released"), current: read("api") };
 }

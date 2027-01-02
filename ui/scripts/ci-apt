@@ -14,9 +14,10 @@ packages=(
 )
 
 install() {
+  # Both take about 15 seconds together, so a mirror that needs longer than this has stalled.
   # timeout runs under sudo: sudo does not pass on a signal from its own caller.
-  sudo timeout 90 apt-get "${apt[@]}" update &&
-    sudo timeout 240 apt-get "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
+  sudo timeout 30 apt-get "${apt[@]}" update &&
+    sudo timeout 90 apt-get "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
 }
 
 case "$(dpkg --print-architecture)" in
@@ -31,7 +32,9 @@ for next in "${fallbacks[@]}" ""; do
   fi
   [ -n "$next" ] || break
   echo "package archive $current failed; using $next"
-  sudo sed -i "s|$current|$next|g" /etc/apt/sources.list
+  # Ubuntu images name the mirror in sources.list or, since 24.04, in a file under sources.list.d.
+  sudo find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
+    -exec sed -i "s|$current|$next|g" {} +
   current=$next
   # An install cut off by the timeout can leave packages half set up.
   sudo dpkg --configure -a || true

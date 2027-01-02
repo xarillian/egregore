@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
+use crate::model_attribution::ModelAttribution;
 
 /// Manifest keys of the paths a role table names.
 pub const SKILLS: &str = "skills";
@@ -42,6 +43,9 @@ pub struct DeclaredEnvironment {
     /// Silences the warning the daemon logs when a role gets the baseline alone.
     #[serde(default)]
     pub no_context: bool,
+    /// Allows the agent's commits and pull request descriptions to carry model attribution, such as a
+    /// `Co-Authored-By` trailer naming a model. Off by default.
+    pub model_attribution: Option<ModelAttribution>,
     /// Settings only Claude Code reads.
     pub claude: Option<ClaudeEnvironment>,
     /// Settings and hooks only Antigravity reads.
@@ -64,6 +68,7 @@ impl DeclaredEnvironment {
             user_mcp_servers: joined(&machine.user_mcp_servers, &manifest.user_mcp_servers),
             mcp_servers: machine.mcp_servers.clone().into_iter().chain(manifest.mcp_servers.clone()).collect(),
             no_context: machine.no_context || manifest.no_context,
+            model_attribution: manifest.model_attribution.or(machine.model_attribution),
             claude: layered_option(machine.claude.as_ref(), manifest.claude.as_ref(), |machine, manifest| {
                 ClaudeEnvironment { settings: overlaid(&machine.settings, &manifest.settings) }
             }),
@@ -82,9 +87,17 @@ impl DeclaredEnvironment {
     }
 
     /// Returns whether the role names nothing beyond the baseline and has not said that is intended.
+    /// `model_attribution` gives the role no context, so it does not count.
     #[must_use]
     pub fn is_unconfigured(&self) -> bool {
-        *self == Self::default()
+        *self == Self { model_attribution: self.model_attribution, ..Self::default() }
+    }
+
+    /// Returns whether the role's commits and pull requests may carry model attribution, which they may not unless a
+    /// table says so.
+    #[must_use]
+    pub fn model_attribution(&self) -> ModelAttribution {
+        self.model_attribution.unwrap_or_default()
     }
 
     /// Returns each path the table names, with its key and what the path must be.
@@ -159,7 +172,8 @@ impl PathKind {
 }
 
 /// Returns `path` when it is a skill, or else the subdirectories of `path` that are skills, sorted by name.
-fn skills_in(path: &Path) -> Vec<PathBuf> {
+#[must_use]
+pub fn skills_in(path: &Path) -> Vec<PathBuf> {
     let is_skill = |dir: &Path| dir.join("SKILL.md").is_file();
     if is_skill(path) {
         return vec![path.to_path_buf()];
@@ -337,4 +351,60 @@ pub struct EmbeddedSkillFile {
 pub struct EmbeddedSkill {
     pub name: &'static str,
     pub files: &'static [EmbeddedSkillFile],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeclaredEnvironment;
+    use crate::model_attribution::ModelAttribution;
+
+    fn table(model_attribution: Option<ModelAttribution>) -> DeclaredEnvironment {
+        DeclaredEnvironment { model_attribution, ..DeclaredEnvironment::default() }
+    }
+
+    #[test]
+    fn model_attribution_is_refused_unless_a_table_allows_it_and_the_manifest_wins() {
+        // Setup
+        let (on, off, unset) =
+            (table(Some(ModelAttribution::Allowed)), table(Some(ModelAttribution::Refused)), table(None));
+
+        // Execute
+        let layered = [(&unset, &unset), (&on, &off), (&off, &on), (&on, &unset)]
+            .map(|(machine, manifest)| DeclaredEnvironment::layered(machine, manifest).model_attribution());
+
+        // Assert
+        assert_eq!(
+            layered,
+            [
+                ModelAttribution::Refused,
+                ModelAttribution::Refused,
+                ModelAttribution::Allowed,
+                ModelAttribution::Allowed
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_that_only_sets_model_attribution_is_unconfigured() {
+        // Setup
+        let role = table(Some(ModelAttribution::Allowed));
+
+        // Execute
+        let unconfigured = role.is_unconfigured();
+
+        // Assert
+        assert!(unconfigured);
+    }
+
+    #[test]
+    fn a_role_that_names_anything_besides_model_attribution_is_configured() {
+        // Setup
+        let role = DeclaredEnvironment { no_context: true, ..table(Some(ModelAttribution::Allowed)) };
+
+        // Execute
+        let unconfigured = role.is_unconfigured();
+
+        // Assert
+        assert!(!unconfigured);
+    }
 }

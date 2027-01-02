@@ -64,7 +64,7 @@ mod tests {
 
         // Assert
         let lines: Vec<&str> = block.lines().collect();
-        assert_eq!(lines[..2], ["nudge", "  Reader:  spec, implementation"]);
+        assert_eq!(lines[..2], ["nudge", "  Reader:  spec, implementation, reviewer"]);
         assert!(lines[2].starts_with("  When:    The stall watch"), "{block}");
         assert_eq!(lines[4], "  Source:  crates/factory/rules/src/daemon/stall/prompts/nudge.md");
     }

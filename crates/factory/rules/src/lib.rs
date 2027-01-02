@@ -2,6 +2,7 @@
 
 //! Factory domain rules, port traits, reconcilers, stall predicates, and structured factory events.
 
+pub mod adversarial_review;
 pub mod aeon_mail;
 pub mod aeon_pause;
 pub mod app_permissions;
@@ -9,14 +10,15 @@ pub mod attribution;
 pub mod daemon;
 pub mod daemon_log;
 pub mod hooks;
-pub mod issue_status;
+pub mod issue_control;
 pub mod ports;
 pub mod spec;
-pub mod template;
+pub mod text;
 pub mod triage;
 
 pub use egregore_config::{
-    aeon, compose, config, decision, environment, labels, migration, notify, persistent, pickup, prompts, roles,
-    schema, secrets, stage, strata,
+    MachineText, aeon, archon_checks, archon_files, compose, config, decision, environment, issue_status, labels,
+    migration, notify, persistent, project_archons, prompts, queue, roles, schema, secrets, share, stage, strata,
+    template, templates,
 };
-pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails};
+pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails, model_attribution};

@@ -1,11 +1,9 @@
 //! Local `chorus-decide` adapter implementing [`ClassifierBackend`] with a decision model on this machine.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write as _};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -15,13 +13,14 @@ use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
 
+use crate::child::{self, Finished};
+
 mod queue;
 
 pub use queue::DecisionQueue;
 
 // Loading the model and answering one request takes about 10 s on a laptop, so this only stops a hung process.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EXCERPT_CHARS: usize = 200;
 // Clef-Flash measured about 3.2 bytes per token on egregore's own diffs, so 3 errs toward refusing a request that
 // would barely fit over loading a model only to have it fail.
@@ -39,14 +38,6 @@ pub struct ChorusDecideAdapter {
     context_size: usize,
     queue: DecisionQueue,
     timeout: Duration,
-}
-
-/// Exit status and captured output of one finished `chorus-decide` run.
-struct Finished {
-    status: ExitStatus,
-    sent: io::Result<()>,
-    stdout: String,
-    stderr: String,
 }
 
 /// One stdout line holding either answers on success or the error that kept the model from answering.
@@ -106,18 +97,8 @@ impl ChorusDecideAdapter {
         ))))
     }
 
-    fn run(&self, line: String) -> Result<Finished> {
-        let mut child = self.spawn()?;
-        let sender = send(&mut child, line);
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
-        let status = self.wait(&mut child)?;
-        Ok(Finished {
-            status,
-            sent: joined(sender)?,
-            stdout: lossy(&joined(stdout)?.map_err(|err| self.failure(&format!("could not read stdout: {err}")))?),
-            stderr: lossy(&joined(stderr)?.map_err(|err| self.failure(&format!("could not read stderr: {err}")))?),
-        })
+    fn run(&self, line: &str) -> Result<Finished> {
+        child::finish(self.spawn()?, format!("{line}\n"), self.timeout).map_err(|detail| self.failure(&detail))
     }
 
     fn spawn(&self) -> Result<Child> {
@@ -137,34 +118,9 @@ impl ChorusDecideAdapter {
             })
     }
 
-    fn wait(&self, child: &mut Child) -> Result<ExitStatus> {
-        let started = Instant::now();
-        loop {
-            if let Some(status) =
-                child.try_wait().map_err(|err| self.failure(&format!("could not wait for the process: {err}")))?
-            {
-                return Ok(status);
-            }
-            if started.elapsed() >= self.timeout {
-                let stopped = match child.kill().and_then(|()| child.wait()) {
-                    Ok(_) => "stopped it".to_owned(),
-                    Err(err) => format!("could not stop it: {err}"),
-                };
-                return Err(self.failure(&format!("gave no answer within {:?}; egregore {stopped}", self.timeout)));
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-
     fn answer(&self, finished: Finished) -> Result<ClassificationResponse> {
-        if !finished.status.success() {
-            let stderr = finished.stderr.trim();
-            let reason = if stderr.is_empty() { "nothing on stderr" } else { stderr };
-            return Err(self.failure(&format!("exited with {}: {reason}", finished.status)));
-        }
-        finished.sent.map_err(|err| self.failure(&format!("could not send the request: {err}")))?;
-        let line = finished
-            .stdout
+        let stdout = finished.into_stdout().map_err(|detail| self.failure(&detail))?;
+        let line = stdout
             .lines()
             .find(|line| !line.trim().is_empty())
             .ok_or_else(|| self.failure("exited without printing an answer"))?;
@@ -203,41 +159,10 @@ impl ClassifierBackend for ChorusDecideAdapter {
             .map_err(|err| self.failure(&format!("could not encode the request: {err}")))?;
         self.check_fits(&line)?;
         let turn = self.queue.wait_turn()?;
-        let finished = self.run(line);
+        let finished = self.run(&line);
         drop(turn);
         self.answer(finished?)
     }
-}
-
-/// Writes `line` to the child's stdin on its own thread and closes it, so a child that never reads cannot block us.
-fn send(child: &mut Child, line: String) -> JoinHandle<io::Result<()>> {
-    let stdin = child.stdin.take();
-    thread::spawn(move || {
-        let Some(mut stdin) = stdin else {
-            return Err(io::Error::other("stdin was not piped"));
-        };
-        stdin.write_all(line.as_bytes())?;
-        stdin.write_all(b"\n")
-    })
-}
-
-/// Reads `source` to its end on its own thread, so a full pipe cannot stall the child.
-fn drain(source: Option<impl Read + Send + 'static>) -> JoinHandle<io::Result<Vec<u8>>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut source) = source {
-            source.read_to_end(&mut bytes)?;
-        }
-        Ok(bytes)
-    })
-}
-
-fn joined<T>(handle: JoinHandle<T>) -> Result<T> {
-    handle.join().map_err(|panic| Error::Classifier(format!("chorus-decide pipe thread panicked: {panic:?}")))
-}
-
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn excerpt(line: &str) -> String {

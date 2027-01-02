@@ -103,9 +103,14 @@ impl Session {
         }
     }
 
-    /// Takes a step that needs a pane to act on.
+    /// Takes a step that needs a space to act on.
     fn arrange(&mut self, step: Step) {
         let panes = pane_ids(&self.model);
+        let needs_pane =
+            !matches!(step, Step::AddTab(_) | Step::AddTabUnselected(_) | Step::RemoveSpace(_) | Step::MoveSpace(..));
+        if needs_pane && panes.is_empty() {
+            return;
+        }
         let pane = |index: Index| index.get(&panes).clone();
         let tab = |model: &Model, index: Index| model.tab_of(index.get(&panes)).unwrap().id.clone();
         let space = |model: &Model, index: Index| index.get(&model.spaces).id.clone();
@@ -138,7 +143,7 @@ impl Session {
             }
             Step::RemoveTab(at) => {
                 let id = tab(&self.model, at);
-                let (closed, _) = self.model.remove_tab(&id);
+                let closed = self.model.remove_tab(&id);
                 self.terminals.retain(|address| !closed.contains(address));
             }
             Step::RemoveSpace(at) => {
@@ -198,7 +203,7 @@ proptest! {
     }
 
     #[test]
-    fn there_is_always_a_shown_space_tab_and_pane_to_type_in(steps in steps()) {
+    fn a_space_with_tabs_always_has_a_shown_tab_and_a_pane_to_type_in(steps in steps()) {
         let mut session = Session::default();
         for step in steps {
             // Execute
@@ -209,7 +214,8 @@ proptest! {
             prop_assert_eq!(model.active.is_some(), !model.spaces.is_empty());
             prop_assert!(model.active.iter().all(|id| model.space(id).is_some()));
             for space in &model.spaces {
-                prop_assert!(space.active.as_deref().is_some_and(|id| space.tab(id).is_some()), "{}", space.id);
+                let shows = space.active.as_deref().is_some_and(|id| space.tab(id).is_some());
+                prop_assert_eq!(shows, !space.tabs.is_empty(), "{}", space.id);
             }
             for tab in model.tabs() {
                 let focused = tab.focused.as_deref().and_then(|id| tab.root.find(id));
@@ -273,7 +279,7 @@ proptest! {
     ) {
         // Setup
         let mut model = Session::after(steps).model;
-        if model.spaces.is_empty() {
+        if pane_ids(&model).is_empty() {
             return Ok(());
         }
         let id = model.tab_of(tab.get(&pane_ids(&model))).unwrap().id.clone();

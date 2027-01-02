@@ -70,10 +70,11 @@ export function playSound(sound: string): null;
  * With no space shown, a new space is shown even with focus: false.
  * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ *   pane.focus {pane | terminal, select?} (select: false keeps the shown tab), pane.go {direction}, pane.swap {pane?, direction | target}.
  *   Pane menus get target { pane, terminal }.
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
- *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
+ *   terminal.keep {terminal, place?, beside?} (a running one without a pane, e.g. a sub-agent, gets one;
+ *     beside: right of or below the pane showing that terminal, without showing its tab),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
  *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
@@ -160,24 +161,6 @@ export function machines(): { name: string | null; layout: "loading" | "ready" |
 
 /** Spaces in order. Mods re-render when they change. */
 export function spaces(): SpaceInfo[];
-
-/** One egregore config file: its path, and every setting in force by its dotted key, defaults included,
- *  e.g. settings["aeon.effort"]. */
-export interface ConfigSettings {
-  path: string;
-  settings: Record<string, unknown>;
-}
-
-/** The egregore config that applies to a space, from its folder. Read-only, and mods re-render when a file
- *  changes. A part is null when there is no such file. `error` says why nothing could be read: a file that does
- *  not load, or a space on another machine. */
-export function resolvedConfig(spaceId: string): {
-  /** The project's `.agents/egregore.toml`, from its main checkout. */
-  manifest: ConfigSettings | null;
-  /** This computer's `~/.config/egregore/config.toml`. */
-  machine: ConfigSettings | null;
-  error: string | null;
-};
 
 /** How a terminal shows, from the app's program table (programs.json): the agent's own
  *  report, else the program it runs. Draw `icon` with `svg(icon)` in a color when `tint`
@@ -318,7 +301,9 @@ export interface TerminalSelectionState {
  *  pane.focus {terminal} prefers the first visible layout terminal block, then a model pane.
  *  `shown`: terminal.show replacement, if any. `agent`: the agent an agent block shows.
  *  `terminal` is null for mod panes. Selection describes the terminal that receives
- *  terminal commands (including a shown replacement or peek). Live. */
+ *  terminal commands (including a shown replacement or peek). A page is outside every
+ *  space: `tab` is then the page's own, in no space's `tabs`, and `space` stays the
+ *  selected space, "" with none. Live. */
 export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
@@ -389,12 +374,15 @@ export function placement(): {
 
 /** Every theme color by name: background (the terminals'), surface, canvas (behind cards),
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
- *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
- *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button or the
+ *  current row: ink on paper, paper on ink), selection, working, blocked, done, idle, unknown,
+ *  ansi0..ansi15. Signal colors: red (only for what needs the operator), yellow (a running
+ *  daemon or the mark of the aeon) and blue fill shapes, with red_foreground on red; red_text,
+ *  yellow_text and blue_text are their readable text forms.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
-/** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
+/** Every theme `app.theme` can use (the two defaults, the presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */
 export function themes(): { name: string; light: boolean; colors: Record<string, string> }[];
 

@@ -4,10 +4,16 @@ pub use egregore_contracts::git::{HoldReason, parse_rule_command_output};
 
 use crate::attribution::attribution_lines;
 use crate::config::{TrackerConfig, TrackerKind};
-use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview};
+use crate::model_attribution::ModelAttribution;
+use crate::ports::{
+    CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin, StatusVerdict,
+};
 
 /// Name of the review triage commit status and GitHub workflow.
 pub const REVIEW_TRIAGE: &str = "Review triage";
+
+/// Name of the workflow that runs review triage and the lints. Its runs judge a pull request rather than build it.
+pub const TRIAGE_WORKFLOW_NAME: &str = "Egregore";
 
 /// Maintainer sign-off that passes review triage immediately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +49,23 @@ impl CheckConclusion {
     }
 }
 
+/// Heads the verdict on a change that review triage sends back to its agent. The verdict concludes `action_required`, so
+/// a daemon that does not know the heading holds the change for the maintainer.
+pub const SENT_BACK_TO_AGENT: &str = "Sent back to the agent";
+
+/// Returns whether `verdict`, a `Review triage` status, sends its change back to the agent.
+#[must_use]
+pub fn is_sent_back(verdict: &StatusVerdict) -> bool {
+    verdict.failed() && verdict.description.starts_with(SENT_BACK_TO_AGENT)
+}
+
+/// Returns the rules that a verdict which [`is_sent_back`] names, each with the answer the decision model leaned to.
+#[must_use]
+pub fn sent_back_findings(verdict: &StatusVerdict) -> &str {
+    let findings = verdict.description.strip_prefix(SENT_BACK_TO_AGENT).unwrap_or(&verdict.description);
+    findings.trim_start_matches(": ")
+}
+
 /// Extracts the linked issue ID from a PR body or branch name according to `tracker`.
 #[must_use]
 pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> Option<IssueId> {
@@ -61,21 +84,23 @@ pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
 /// `head_ref`, such as `egregore/issue-N`.
 #[must_use]
 pub fn linked_issue_number(body: &str, head_ref: &str) -> Option<u64> {
-    let keywords = ["closes", "fixes", "resolves", "close", "fix", "resolve"];
-    let mut tokens = body.split_whitespace().peekable();
-    while let Some(token) = tokens.next() {
-        let normalized = token.trim_end_matches(':');
-        if keywords.iter().any(|kw| normalized.eq_ignore_ascii_case(kw))
-            && let Some(next_token) = tokens.peek()
-            && let Some(number) = parse_hash_issue_number(next_token)
-        {
-            return Some(number);
-        }
+    if let Some(number) = closed_reference(body, parse_hash_issue_number) {
+        return Some(number);
     }
 
     let branch_tail = head_ref.rsplit('/').next().unwrap_or(head_ref);
     let candidate = branch_tail.strip_prefix(ISSUE_SLUG_PREFIX).unwrap_or(branch_tail);
     parse_digits(candidate.split(['-', '_']).next()?)
+}
+
+/// Returns the first issue `parse` reads from the word after a closing keyword in `body`.
+fn closed_reference<T>(body: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let keywords = ["closes", "fixes", "resolves", "close", "fix", "resolve"];
+    let words = body.split_whitespace();
+    words.clone().zip(words.skip(1)).find_map(|(word, next)| {
+        let word = word.trim_end_matches(':');
+        keywords.iter().any(|keyword| word.eq_ignore_ascii_case(keyword)).then(|| parse(next)).flatten()
+    })
 }
 
 fn parse_hash_issue_number(token: &str) -> Option<u64> {
@@ -92,7 +117,9 @@ fn parse_digits(digits: &str) -> Option<u64> {
 }
 
 fn extract_linear_issue_id(body: &str, head_ref: &str, team_key: &str) -> Option<String> {
-    find_linear_key_in_text(body, team_key).or_else(|| find_linear_key_in_text(head_ref, team_key))
+    closed_reference(body, |word| find_linear_key_in_text(word, team_key))
+        .or_else(|| find_linear_key_in_text(head_ref, team_key))
+        .or_else(|| find_linear_key_in_text(body, team_key))
 }
 
 fn find_linear_key_in_text(text: &str, team_key: &str) -> Option<String> {
@@ -148,7 +175,7 @@ pub fn labelled_after_push(
         .rfind(|event| {
             event.event == "labeled"
                 && event.label.as_deref() == Some(label_name)
-                && event.actor.as_deref() == Some(maintainer)
+                && event.actor.as_deref().is_some_and(|actor| actor.eq_ignore_ascii_case(maintainer))
         })
         .map(|event| event.created_at.as_str());
 
@@ -168,14 +195,54 @@ pub fn model_attribution_hold(commits: &[CommitMessage], description: &str) -> O
     (!findings.is_empty()).then(|| HoldReason { reason: "carries model attribution".to_owned(), findings })
 }
 
+/// Returns the model attribution the marker in `pr`'s body allows. A fork's marker allows nothing, since anyone can
+/// type it into the description of their own pull request.
+#[must_use]
+pub fn marked_attribution(pr: &PullRequest) -> ModelAttribution {
+    match pr.origin {
+        PullRequestOrigin::SameRepository => ModelAttribution::in_body(&pr.body),
+        PullRequestOrigin::Fork => ModelAttribution::Refused,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, model_attribution_hold,
-        parse_rule_command_output,
+        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, marked_attribution,
+        model_attribution_hold, parse_rule_command_output,
     };
     use crate::config::{TrackerConfig, TrackerKind};
-    use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
+    use crate::model_attribution::ModelAttribution;
+    use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin};
+
+    fn marked(origin: PullRequestOrigin) -> PullRequest {
+        PullRequest {
+            node_id: String::new(),
+            number: 1,
+            title: String::new(),
+            body: ModelAttribution::Allowed.mark_body("Closes #53"),
+            head_sha: String::new(),
+            head_ref: String::new(),
+            base_ref: String::new(),
+            base_sha: String::new(),
+            author: String::new(),
+            origin,
+            labels: Vec::new(),
+            auto_merge_enabled: false,
+        }
+    }
+
+    #[test]
+    fn a_marker_allows_attribution_only_on_a_pull_request_from_the_same_repository() {
+        // Setup
+        let pull_requests = [PullRequestOrigin::SameRepository, PullRequestOrigin::Fork].map(marked);
+
+        // Execute
+        let allowed = pull_requests.each_ref().map(marked_attribution);
+
+        // Assert
+        assert_eq!(allowed, [ModelAttribution::Allowed, ModelAttribution::Refused]);
+    }
 
     fn commit(sha: &str, message: &str) -> CommitMessage {
         CommitMessage { sha: sha.to_owned(), message: message.to_owned() }
@@ -226,6 +293,18 @@ mod tests {
             Some(IssueId::Linear("CHR-42".to_owned()))
         );
         assert_eq!(extract_issue_id("No body link", "feature/other", &linear), None);
+        assert_eq!(
+            extract_issue_id("Builds on CHR-12. Closes CHR-197.", "feature/chr-42-fix", &linear),
+            Some(IssueId::Linear("CHR-197".to_owned()))
+        );
+        assert_eq!(
+            extract_issue_id("Builds on CHR-12.", "feature/chr-42-fix", &linear),
+            Some(IssueId::Linear("CHR-42".to_owned()))
+        );
+        assert_eq!(
+            extract_issue_id("For CHR-12.", "feature/other", &linear),
+            Some(IssueId::Linear("CHR-12".to_owned()))
+        );
     }
 
     fn review(state: &str, commit_id: &str) -> PrReview {
@@ -260,14 +339,35 @@ mod tests {
 
     #[test]
     fn external_review_label_must_be_applied_by_maintainer_after_ci_start() {
+        // Setup
         let labels = vec!["egregore:review".into()];
-        let events = vec![IssueEvent {
+        let other = vec![IssueEvent {
             event: "labeled".into(),
             label: Some("egregore:review".into()),
             actor: Some("contributor".into()),
             created_at: "2026-12-04T12:00:00Z".into(),
         }];
-        assert!(!labelled_after_push("egregore:review", "xarillian", &labels, &events, Some("2026-12-04T11:00:00Z")));
+        let maintainer_mixed_case = vec![IssueEvent {
+            event: "labeled".into(),
+            label: Some("egregore:review".into()),
+            actor: Some("Xarillian".into()),
+            created_at: "2026-12-04T12:00:00Z".into(),
+        }];
+
+        // Execute
+        let by_other =
+            labelled_after_push("egregore:review", "xarillian", &labels, &other, Some("2026-12-04T11:00:00Z"));
+        let by_maintainer = labelled_after_push(
+            "egregore:review",
+            "xarillian",
+            &labels,
+            &maintainer_mixed_case,
+            Some("2026-12-04T11:00:00Z"),
+        );
+
+        // Assert
+        assert!(!by_other);
+        assert!(by_maintainer);
     }
 
     #[test]

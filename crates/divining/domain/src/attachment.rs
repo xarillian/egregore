@@ -45,11 +45,17 @@ pub struct FileChange {
 
 impl FileChange {
     /// Returns the change as one hunk: a `@@ line N` heading, then each removed line after `-` and each added line after
-    /// `+`, leaving out the lines both versions start and end with. Returns nothing when the lines are the same.
+    /// `+`, leaving out the lines both versions start and end with. Returns nothing when both versions are the same.
+    ///
+    /// Lines that differ only in their ending count as different. A carriage return shows as `\r`, and a last line
+    /// without a newline is followed by `\ No newline at end of file`, as in `git diff`.
     #[must_use]
     pub fn diff(&self) -> Vec<String> {
-        let before: Vec<&str> = self.before.as_deref().unwrap_or_default().lines().collect();
-        let after: Vec<&str> = self.after.lines().collect();
+        if self.before.is_none() && self.after.is_empty() {
+            return vec!["@@ creates an empty file".to_owned()];
+        }
+        let before: Vec<&str> = self.before.as_deref().unwrap_or_default().split_inclusive('\n').collect();
+        let after: Vec<&str> = self.after.split_inclusive('\n').collect();
         let same_head = before.iter().zip(&after).take_while(|(old, new)| old == new).count();
         let (old_rest, new_rest) =
             (before.get(same_head..).unwrap_or_default(), after.get(same_head..).unwrap_or_default());
@@ -60,9 +66,18 @@ impl FileChange {
             return Vec::new();
         }
         let heading = format!("@@ line {}", same_head.saturating_add(1));
-        let removed = removed.iter().map(|line| format!("-{line}"));
-        let added = added.iter().map(|line| format!("+{line}"));
+        let removed = removed.iter().flat_map(|line| diff_rows('-', line));
+        let added = added.iter().flat_map(|line| diff_rows('+', line));
         std::iter::once(heading).chain(removed).chain(added).collect()
+    }
+}
+
+/// Returns the row for `line` after `sign`, and a second row when the line has no newline.
+fn diff_rows(sign: char, line: &str) -> Vec<String> {
+    let row = |text: &str| format!("{sign}{}", text.replace('\r', "\\r"));
+    match line.strip_suffix('\n') {
+        Some(text) => vec![row(text)],
+        None => vec![row(line), "\\ No newline at end of file".to_owned()],
     }
 }
 
@@ -101,6 +116,10 @@ impl RequestedFile {
 pub enum AttachmentPayload {
     FileRequest {
         files: Vec<RequestedFile>,
+        /// The fingerprint of the worktree the files are in, absent on requests from before it was asked for. It picks
+        /// one of the several worktrees an archon has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
     },
     SpecDraft {
         repo: String,
@@ -149,7 +168,7 @@ impl AttachmentPayload {
     /// Returns [`Error::Validation`] when required fields are empty or a poll has fewer than two options.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::FileRequest { files } => {
+            Self::FileRequest { files, .. } => {
                 if files.is_empty() {
                     return Err(Error::Validation("file_request must name at least one file".to_owned()));
                 }
@@ -253,14 +272,15 @@ pub fn validate_verdict_for_kind(kind: AttachmentKind, verdict: VerdictKind, cho
 }
 
 /// Checks that someone in `role` may resolve an attachment of `kind`. Only the operator resolves a file request, since an
-/// approval writes past the guardrails.
+/// approval writes past the guardrails, and a spec draft, since it is on the board to get the operator's own approval.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] when anyone else resolves a file request.
+/// Returns [`Error::Validation`] when anyone else resolves a file request or a spec draft.
 pub fn validate_resolver_for_kind(kind: AttachmentKind, role: AuthorRole) -> Result<()> {
-    if kind == AttachmentKind::FileRequest && role != AuthorRole::Operator {
-        return Err(Error::Validation("only the operator approves or refuses a file_request".to_owned()));
+    let for_the_operator = matches!(kind, AttachmentKind::FileRequest | AttachmentKind::SpecDraft);
+    if for_the_operator && role != AuthorRole::Operator {
+        return Err(Error::Validation(format!("only the operator resolves a {}", kind.as_str())));
     }
     Ok(())
 }
@@ -320,6 +340,7 @@ mod tests {
         };
         let file_req = AttachmentPayload::FileRequest {
             files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add crate".to_owned(), change: None }],
+            fingerprint: None,
         };
         let bad_poll = AttachmentPayload::Poll {
             question: "Only one?".to_owned(),
@@ -365,6 +386,7 @@ mod tests {
         let change = Some(FileChange { before: None, after });
         AttachmentPayload::FileRequest {
             files: vec![RequestedFile { path: path.to_owned(), reason: "lint".to_owned(), change }],
+            fingerprint: None,
         }
     }
 
@@ -404,16 +426,34 @@ mod tests {
     }
 
     #[test]
-    fn only_the_operator_resolves_a_file_request() {
+    fn a_change_to_line_endings_or_an_empty_new_file_is_shown() {
+        // Setup
+        let change = |before: Option<&str>, after: &str| FileChange {
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+
+        // Execute
+        let dropped_newline = change(Some("a\nb\n"), "a\nb").diff();
+        let carriage_return = change(Some("a\n"), "a\r\n").diff();
+        let empty_file = change(None, "").diff();
+
+        // Assert
+        assert_eq!(dropped_newline, ["@@ line 2", "-b", "+b", "\\ No newline at end of file"]);
+        assert_eq!(carriage_return, ["@@ line 1", "-a", "+a\\r"]);
+        assert_eq!(empty_file, ["@@ creates an empty file"]);
+    }
+
+    #[test]
+    fn only_the_operator_resolves_a_file_request_or_a_spec_draft() {
         // Setup
         let roles = [AuthorRole::Operator, AuthorRole::Aeon, AuthorRole::Servitor];
 
         // Execute
-        let allowed: Vec<bool> =
-            roles.iter().map(|role| validate_resolver_for_kind(AttachmentKind::FileRequest, *role).is_ok()).collect();
+        let allowed = [AttachmentKind::FileRequest, AttachmentKind::SpecDraft, AttachmentKind::Poll]
+            .map(|kind| roles.map(|role| validate_resolver_for_kind(kind, role).is_ok()));
 
         // Assert
-        assert_eq!(allowed, [true, false, false]);
-        assert!(validate_resolver_for_kind(AttachmentKind::SpecDraft, AuthorRole::Aeon).is_ok());
+        assert_eq!(allowed, [[true, false, false], [true, false, false], [true, true, true]]);
     }
 }

@@ -81,6 +81,9 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(
             &daemon_config(&self.repo.path)?,
@@ -190,7 +193,7 @@ fn review_triage_status(run_url: &str, at: &str) -> serde_json::Value {
 fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -231,7 +234,7 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (200, pull_request_151().to_string()),
         ("POST", "/graphql") if req.body.contains("search(") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -240,10 +243,11 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
 
 /// Pull request #151, whose head carries a passing `Review triage` status and no CI yet.
 fn pull_request_151() -> serde_json::Value {
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 151,
         "title": "Fix 150",
         "headRefOid": PR_HEAD,
+        "isCrossRepository": false,
         "headRefName": "egregore/issue-150",
         "baseRefName": "main",
         "labels": { "nodes": [] },
@@ -416,7 +420,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
     support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )?;
     repo.init_git_with_base("main")?;
     write_fake_hc(&repo.path)?;
@@ -441,6 +445,9 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         run_pass(
             &config,

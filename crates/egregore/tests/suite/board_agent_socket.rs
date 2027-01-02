@@ -1,16 +1,16 @@
 //! `egregore divine` run by an agent posts and reads through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
 
 use crate::isolated;
+use crate::support::{git, text};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use egregore_divining_domain::{AuthorRole, ThreadFilter};
-use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
+use egregore_divining_server::{AgentDesks, BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_divining_store::DiviningStore;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
@@ -28,6 +28,17 @@ pub(crate) fn serve_agent(
     socket: &Path,
     agent_id: &str,
 ) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
+    serve_agent_with_desks(db, socket, agent_id, AgentDesks::default)
+}
+
+/// Serves `agent_id`'s socket with the desks that `desks` returns. The serving thread calls `desks`, since a desk cannot
+/// cross threads.
+pub(crate) fn serve_agent_with_desks(
+    db: &Path,
+    socket: &Path,
+    agent_id: &str,
+    desks: impl FnOnce() -> AgentDesks + Send + 'static,
+) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
     let store = DiviningStore::open(db).map_err(io::Error::other)?;
     let (socket, agent_id) = (socket.to_path_buf(), agent_id.to_owned());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -42,7 +53,7 @@ pub(crate) fn serve_agent(
                 &socket,
                 StoreHandle::spawn(store),
                 BoardIdentity::servitor(agent_id),
-                None,
+                desks(),
             ) {
                 Ok(server) => server,
                 Err(err) => return drop(ready.send(Err(err.to_string()))),
@@ -65,16 +76,12 @@ pub(crate) fn issue_checkout(home: &Path) -> io::Result<PathBuf> {
     let steps: [&[&str]; 3] = [
         &["init", "--quiet", "--initial-branch=egregore/issue-42"],
         &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "base"],
+        &["commit", "--quiet", "--allow-empty", "-m", "base"],
     ];
     for args in steps {
-        assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+        git(&checkout, args)?;
     }
     Ok(checkout)
-}
-
-fn said(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 #[test]
@@ -105,10 +112,10 @@ fn a_servitor_asks_and_requests_approval_under_its_own_name_but_cannot_post() ->
     join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
 
     // Assert
-    assert!(approval.status.success(), "{}", said(&approval));
-    assert!(asked.status.success(), "{}", said(&asked));
-    assert!(!posted.status.success(), "a servitor has no general post: {}", said(&posted));
-    let listing = said(&listed);
+    assert!(approval.status.success(), "{}", text(&approval));
+    assert!(asked.status.success(), "{}", text(&asked));
+    assert!(!posted.status.success(), "a servitor has no general post: {}", text(&posted));
+    let listing = text(&listed);
     assert!(listing.contains("Approve changes to 1 file") && listing.contains("Which store holds it?"), "{listing}");
     let store = DiviningStore::open(&db).map_err(io::Error::other)?;
     let threads = store.list_threads(None, ThreadFilter::All).map_err(io::Error::other)?;

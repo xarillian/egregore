@@ -5,14 +5,16 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind, HookProfile};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_contracts::{ARCHON_ENV, CiCheck, HookKind, SHARED_TARGET_ENV};
+use egregore_factory_rules::config::{ForgeConfig, ProjectConfig};
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::hooks::validate_commit_message;
+use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -20,16 +22,23 @@ use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
     format_tool_failure_note,
 };
-use egregore_harness_adapters::transcript::{antigravity, quiet_reply, session_start_reply};
+use egregore_harness_adapters::transcript::{antigravity, from_hook, quiet_reply, session_start_reply};
+use egregore_harness_core::transcript::HookSession;
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
+use egregore_harness_env::shared_units::{store_units, take_units};
+use egregore_swarm_core::ReportedSession;
 use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
-use crate::wiring::{decision_model, lint_fallback};
+use super::status_line::draw_status_line;
+use crate::issue_desk::ask_stop_asked;
+use crate::rpc::agent_socket;
+use crate::transcript_desk::report_session;
+use crate::wiring::{body_rules, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum HookAction {
@@ -48,6 +57,19 @@ pub(crate) enum HookAction {
     /// Answer a call from Egregore's pi extension.
     #[command(hide = true)]
     Pi(HookArgs),
+    /// Report the usage limits that Claude Code passes to its status line, and draw the user's own status line.
+    #[command(hide = true)]
+    ClaudeStatusLine {
+        /// The user's own status line command, run by `sh`.
+        #[arg(long, allow_hyphen_values = true)]
+        then: Option<String>,
+    },
+    /// Refuse model attribution in a commit message, as the git hook a launched agent is configured with.
+    #[command(hide = true)]
+    CommitAttribution {
+        /// The message file git passes to a `commit-msg` hook.
+        message_file: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -99,12 +121,32 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
         HookAction::Claude(args) => answer_hook(HarnessKind::Claude, args),
         HookAction::Antigravity(args) => answer_hook(HarnessKind::Antigravity, args),
         HookAction::Pi(args) => answer_hook(HarnessKind::Pi, args),
+        HookAction::ClaudeStatusLine { then } => draw_status_line(then.as_deref()),
+        HookAction::CommitAttribution { message_file } => {
+            check_commit_attribution(&message_file, ModelAttribution::from_env())
+        }
+    }
+}
+
+/// Answers git's `commit-msg` call: exits non-zero, so that git creates no commit, when the message carries model
+/// attribution that `attribution` does not allow.
+fn check_commit_attribution(message_file: &Path, attribution: ModelAttribution) -> Result<ExitCode> {
+    match validate_commit_attribution(&read_lossily(message_file)?, attribution) {
+        HookVerdict::Refuse(reason) => {
+            writeln!(
+                io::stderr().lock(),
+                "{reason}\n`model_attribution = true` in this agent's `[agents.<role>]` table allows it."
+            )?;
+            Ok(ExitCode::FAILURE)
+        }
+        HookVerdict::Allow | HookVerdict::AllowWithNotice(_) => Ok(ExitCode::SUCCESS),
     }
 }
 
 fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
     let mut blocks: Vec<String> = every_event().map(describe_event).collect();
     blocks.extend(describe_other_session_hooks());
+    blocks.push(describe_attribution_hook());
     blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
     writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -140,12 +182,11 @@ fn describe_event(event: HookEvent) -> String {
 
 /// Returns the roles whose launch wires `event`, or which other sessions run it.
 fn sessions_running(event: HookEvent) -> String {
+    let any_archon = Role::Archon("archon".to_owned());
     let roles: Vec<&str> = Role::ALL
         .iter()
-        .filter(|role| {
-            let profile = if role.is_archon() { HookProfile::Archon } else { HookProfile::TaskBranch };
-            hook_events(profile).contains(&event)
-        })
+        .chain([&any_archon])
+        .filter(|role| hook_events(role.hook_profile()).contains(&event))
         .map(Role::as_str)
         .collect();
     if matches!(event, HookEvent::Herdr | HookEvent::Mending) {
@@ -158,11 +199,12 @@ fn sessions_running(event: HookEvent) -> String {
 }
 
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
-const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
+const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, reviewer, aeon, archon, on Claude Code only";
+const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, reviewer, aeon, archon, on pi only";
 
-/// Describes the session hooks that `egregore hook` does not answer: two that `oneironautics` answers, which the
-/// operator's harness config registers, and two that Egregore's pi extensions handle themselves.
-fn describe_other_session_hooks() -> [String; 4] {
+/// Describes the session hooks that are no [`HookEvent`]: two that `oneironautics` answers, which the operator's harness
+/// config registers, two that Egregore's pi extensions handle themselves, and Claude Code's status line.
+fn describe_other_session_hooks() -> [String; 5] {
     let describe = |name, when, purpose, roles| {
         entry(
             name,
@@ -191,7 +233,7 @@ fn describe_other_session_hooks() -> [String; 4] {
         describe(
             "pi compaction",
             "A turn completes",
-            "Compacts the session at 400,000 tokens. Claude Code and Antigravity take that limit as a launch setting",
+            "Compacts the session at its `context_limit`. Claude Code and Antigravity take it as a launch setting",
             EVERY_LAUNCHED_PI_AGENT,
         ),
         describe(
@@ -200,7 +242,27 @@ fn describe_other_session_hooks() -> [String; 4] {
             "Sets the terminal title to the agent's heading",
             EVERY_LAUNCHED_PI_AGENT,
         ),
+        describe(
+            "claude-status-line",
+            "Claude Code draws its status line",
+            "Reports the usage limits to the daemon, then draws the user's own status line",
+            EVERY_LAUNCHED_CLAUDE_AGENT,
+        ),
     ]
+}
+
+/// Describes the git hook that a launch configures, which no harness event runs.
+fn describe_attribution_hook() -> String {
+    entry(
+        "commit-attribution",
+        &[
+            ("Kind", kind_name(HookKind::Authoring)),
+            ("When", "Git runs it on `commit-msg`, in every repository"),
+            ("Purpose", "Refuses a commit message that carries model attribution"),
+            ("Roles", "every launched agent whose `model_attribution` is off"),
+            ("CI", ci_repeat(HookKind::Authoring)),
+        ],
+    )
 }
 
 fn describe_git_hook(name: &str) -> String {
@@ -342,13 +404,16 @@ fn hook_verdict(
 ) -> Result<HookVerdict> {
     let raw = match payload_arg {
         Some(path) if event == HookEvent::CommitMsg && Path::new(&path).is_file() => {
-            return Ok(validate_commit_message(&fs::read_to_string(path)?));
+            return Ok(validate_commit_message(&fs::read_to_string(path)?, ModelAttribution::from_env()));
         }
         Some(arg) => arg,
         None => read_stdin()?,
     };
 
     let payload = parse_payload(&raw)?;
+    if matches!(event, HookEvent::Start | HookEvent::Secrets) {
+        report_transcript(harness, &payload);
+    }
 
     let directory = extract_hook_directory(harness, &payload);
     // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
@@ -356,7 +421,13 @@ fn hook_verdict(
     let project = root.unwrap_or(&directory);
 
     let verdict = match event {
-        HookEvent::Start => run_start(project)?,
+        // The session of an archon can move into the operator's own checkout, whose git config stays as it is.
+        HookEvent::Start if env::var_os(ARCHON_ENV).is_some() => HookVerdict::Allow,
+        HookEvent::Start => {
+            let verdict = run_start(project)?;
+            share_units(|worktree, shared| take_units(worktree, shared, TAKE_LIMIT), root)?;
+            verdict
+        }
         HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
@@ -368,27 +439,101 @@ fn hook_verdict(
                 None => HookVerdict::Allow,
             }
         }
-        HookEvent::CommitMsg => validate_commit_message(&file_or_field(file_arg, &payload, "message")?),
+        HookEvent::CommitMsg => {
+            validate_commit_message(&file_or_field(file_arg, &payload, "message")?, ModelAttribution::from_env())
+        }
         HookEvent::Preflight => {
             let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            let connect = decision_model(None, None);
+            let connect = lint_judge(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
-            run_preflight(&directory, &body, branch, None, &lints)?
+            let config = ProjectConfig::load_layered_or_default(project, &manifest_defaults(None)?)?;
+            let rules = body_rules(&directory, config.forge.kind)?;
+            run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
-        HookEvent::Stop => match root {
-            Some(root) if !extract_already_sent_back(harness, &payload) => {
-                let config = ProjectConfig::load_from_repo(root)?;
-                run_stop(root, &config.verify_cmd, &config.default_branch)?
-            }
-            _ => HookVerdict::Allow,
-        },
+        HookEvent::Stop => {
+            let verdict = match root {
+                Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,
+                _ => HookVerdict::Allow,
+            };
+            share_units(store_units, root)?;
+            verdict
+        }
         HookEvent::Secrets => secrets_verdict(harness, &payload),
         // `answer_hook` answers these before asking for a verdict, and an allow changes nothing in the session.
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Reports the session that `payload` names to the daemon, which reads its transcript to see that the agent acts. It does
+/// nothing outside an agent, or when the payload names no transcript. A failed report goes to stderr, because an error
+/// here would make `secrets` refuse the call.
+fn report_transcript(harness: HarnessKind, payload: &serde_json::Value) {
+    let HookSession { session_id, root_session_id, transcript, .. } = from_hook(harness, payload);
+    let Some(socket) = agent_socket().filter(|_| !transcript.as_os_str().is_empty()) else {
+        return;
+    };
+    let session = ReportedSession { harness, session_id, root_session_id, transcript };
+    if let Err(err) = report_session(&socket, &session) {
+        // The verdict must stand even when stderr takes nothing.
+        drop(writeln!(io::stderr().lock(), "egregore: the session's transcript was not reported: {err}"));
+    }
+}
+
+/// How long `start` copies compiled dependencies. A harness stops the hook after 30 seconds, and a file system that cannot
+/// share blocks between files, such as ext4, copies every byte.
+const TAKE_LIMIT: Duration = Duration::from_secs(20);
+
+/// Copies compiled dependencies with `copy` between the worktree at `root` and the shared directory that the launch
+/// named, if any. A failed copy costs the agent only build time, so it goes to stderr and changes no verdict.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if stderr cannot take the failure.
+fn share_units(copy: fn(&Path, &Path) -> Result<()>, root: Option<&Path>) -> Result<()> {
+    let (Some(root), Some(shared_target)) = (root, env::var_os(SHARED_TARGET_ENV)) else {
+        return Ok(());
+    };
+    copy(root, Path::new(&shared_target)).or_else(|err| {
+        writeln!(
+            io::stderr().lock(),
+            "egregore: not every compiled dependency was shared, so Cargo compiles it: {err}"
+        )?;
+        Ok(())
+    })
+}
+
+/// Runs the project's checks before the agent ends its turn. A servitor that was asked to stop ends it unchecked,
+/// since its work is unfinished. Its next turn end after it continues runs the checks.
+fn stop_verdict(root: &Path) -> Result<HookVerdict> {
+    if stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    let config = ProjectConfig::load_from_repo(root)?;
+    let verdict = run_stop(root, &config.verify_cmd, &config.default_branch)?;
+    // Ask again, since a stop request can arrive while the checks run.
+    if matches!(verdict, HookVerdict::Refuse(_)) && stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    Ok(verdict)
+}
+
+/// Returns whether the daemon asked the agent this hook runs in to stop. Without an agent socket, or when the daemon
+/// cannot say, it returns `false`, so the checks run.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if stderr cannot take the warning that the daemon could not say.
+fn stop_asked() -> Result<bool> {
+    let Some(socket) = agent_socket() else {
+        return Ok(false);
+    };
+    ask_stop_asked(&socket).or_else(|err| {
+        writeln!(io::stderr().lock(), "egregore: {err}, so the checks run")?;
+        Ok(false)
+    })
 }
 
 /// Returns the text of `file`, or else the payload's string field `key`.
@@ -405,21 +550,24 @@ fn secrets_verdict(harness: HarnessKind, payload: &serde_json::Value) -> HookVer
         Err(reason) => return HookVerdict::Refuse(unchecked_refusal(&reason)),
     };
     // Only a shell command can reach the project's own forge host, so other calls skip reading the manifest.
-    let project = match call.input {
-        ToolInput::Shell(_) => match enclosing_project(&call.cwd) {
-            Ok(project) => project,
+    let forge = match call.input {
+        ToolInput::Shell(_) => match enclosing_forge(&call.cwd) {
+            Ok(forge) => forge,
             Err(reason) => return HookVerdict::Refuse(unchecked_refusal(&reason)),
         },
         ToolInput::Text(_) => None,
     };
-    run_secrets(&call, project.as_ref().and_then(|p| p.forge.host.as_deref()), &BetterleaksScanner, read_lossily)
+    run_secrets(&call, forge.as_ref().and_then(|forge| forge.host.as_deref()), &BetterleaksScanner, read_lossily)
 }
 
-fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, String> {
+fn enclosing_forge(dir: &Path) -> std::result::Result<Option<ForgeConfig>, String> {
     let Some(root) = project_root(dir) else {
         return Ok(None);
     };
-    ProjectConfig::load_from_repo(root).map(Some).map_err(|err| format!("cannot read the project manifest: {err}"))
+    manifest_defaults(None)
+        .and_then(|defaults| ProjectConfig::load_forge(root, &defaults))
+        .map(Some)
+        .map_err(|err| format!("cannot read the project manifest: {err}"))
 }
 
 /// Returns the nearest directory at or above `dir` that holds `.agents/egregore.toml`.
@@ -435,30 +583,24 @@ fn read_lossily(path: &Path) -> std::io::Result<String> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use egregore_contracts::CiCheck;
     use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
+    use egregore_test_support::git::{TempRepo, git_in};
 
     use super::{
         checks_ci_must_repeat, describe_event, describe_git_hook, filter_reply, herdr_reply, hook_verdict,
         mending_reply,
     };
 
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    /// A git checkout of a project whose agent works in `crates/cli`, removed on drop.
+    /// A git checkout of a project whose agent works in `crates/cli`.
     struct Project {
-        root: PathBuf,
+        checkout: TempRepo,
     }
 
     impl Project {
         fn new(manifest: &str) -> Self {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("egregore-hook-root-{}-{id}", std::process::id()));
-            drop(fs::remove_dir_all(&root));
-            let project = Self { root };
+            let project = Self { checkout: TempRepo::new("hook-root").expect("directory") };
             project.write(".agents/egregore.toml", manifest);
             fs::create_dir_all(project.subdirectory()).expect("subdirectory");
             project.git(&["init", "--quiet"]);
@@ -466,18 +608,15 @@ mod tests {
         }
 
         fn write(&self, relative: &str, content: &str) {
-            let path = self.root.join(relative);
-            fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-            fs::write(path, content).expect("write");
+            self.checkout.write(relative, content).expect("write");
         }
 
         fn subdirectory(&self) -> PathBuf {
-            self.root.join("crates/cli")
+            self.checkout.path.join("crates/cli")
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let output = Command::new("git").args(args).current_dir(&self.root).output().expect("git");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            git_in(&self.checkout.path, args).expect("git")
         }
 
         /// Runs `event` the way Claude Code does from an agent that ran `cd crates/cli`.
@@ -487,12 +626,6 @@ mod tests {
                 payload["tool_input"] = serde_json::json!({ "file_path": path });
             }
             hook_verdict(HarnessKind::Claude, event, Some(payload.to_string()), None, "HEAD").expect("hook runs")
-        }
-    }
-
-    impl Drop for Project {
-        fn drop(&mut self) {
-            drop(fs::remove_dir_all(&self.root));
         }
     }
 
@@ -517,7 +650,7 @@ mod tests {
         project.write(".agents/guardrails", "AGENTS.md\n");
 
         // Execute
-        let verdict = project.hook_from_subdirectory(HookEvent::Guard, Some(&project.root.join("AGENTS.md")));
+        let verdict = project.hook_from_subdirectory(HookEvent::Guard, Some(&project.checkout.path.join("AGENTS.md")));
 
         // Assert
         assert!(matches!(verdict, HookVerdict::Refuse(reason) if reason.contains("AGENTS.md is a guardrail file")));
@@ -571,7 +704,7 @@ mod tests {
         let project = Project::new("");
         project.write("failed.jsonl", r#"{"type":"GENERIC","status":"ERROR","error":"file does not exist"}"#);
         project.write("passed.jsonl", r#"{"type":"GENERIC","status":"DONE","exit_code":0}"#);
-        let after = |transcript| serde_json::json!({ "transcriptPath": project.root.join(transcript) });
+        let after = |transcript| serde_json::json!({ "transcriptPath": project.checkout.path.join(transcript) });
 
         // Execute
         let [claude, agy, pi] =
@@ -599,7 +732,7 @@ mod tests {
         assert!(guard.contains("  Roles:   spec, implementation\n"), "{guard}");
         assert!(guard.contains("  CI:      review triage must hold"), "{guard}");
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
-        assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
+        assert!(secrets.contains("  Roles:   spec, implementation, reviewer, aeon, archon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
     }
 

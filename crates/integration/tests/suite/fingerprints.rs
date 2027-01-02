@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::support::TestResult;
-use crate::support::pickup_fakes::{self, FakeIssue};
+use crate::support::queue_fakes::{self, FakeIssue};
 use crate::support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_reply,
     write_standard_classifiers,
@@ -32,12 +32,12 @@ struct Factory {
 
 impl Factory {
     fn new(prefix: &str) -> TestResult<Self> {
-        let server = pickup_fakes::github_serving(vec![FakeIssue::passing(ISSUE)], rest_of_github)?;
+        let server = queue_fakes::github_serving(vec![FakeIssue::passing(ISSUE)], rest_of_github)?;
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let work = TempRepo::new(prefix)?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[queue]\nunfiltered = true\n")?;
         work.init_git_with_base("main")?;
         work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -73,7 +73,7 @@ esac
         let manifest = ProjectConfig::load_from_repo(&self.work.path)?;
         let base = &self.server.base_url;
         let github = GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok")
-            .with_pickup(manifest.pickup_filter(), manifest.tracker.effective_maintainer(&repo));
+            .with_queue(manifest.queue_filter(), manifest.tracker.effective_maintainer(&repo));
         let projects =
             [ProjectHandle { repo, path: self.work.path.clone(), config: manifest, tracker: &github, forge: &github }];
         let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));
@@ -91,6 +91,9 @@ esac
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            archons: None,
+            machine_templates: None,
         };
         Ok(run_pass(&config, &projects, &deps, 14, 1_796_602_200, &PassContext::default())?)
     }
@@ -116,12 +119,12 @@ fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
         return reply;
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.ends_with("/comments?per_page=100") => {
+        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/comments?per_page=100") => {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
@@ -138,7 +141,7 @@ fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }

@@ -3,26 +3,54 @@
 /// Role of a session the daemon did not launch, or whose first message names no known launch.
 pub const OTHER: &str = "other";
 
+/// Agent of an [`OTHER`] session that egregore started.
+pub const BESPOKE: &str = "bespoke";
+
+/// Agent of every other [`OTHER`] session. That includes a session whose origin the log does not know, because egregore
+/// marks the ones it starts.
+pub const OUTSIDE: &str = "outside";
+
 /// Role of the factory aeon.
 pub const AEON: &str = "aeon";
+
+/// Role of an implementing agent.
+pub const IMPLEMENT: &str = "implement";
+
+/// What precedes the archon's name in the role of an archon's session.
+const ARCHON_PREFIX: &str = "archon:";
 
 /// Wrapper Antigravity puts around user input.
 const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
-/// Heading that opens the aeon prompt. Antigravity and Pi receive it inside their first message.
+/// Heading that opens the aeon prompt. Older Antigravity and Pi sessions hold it inside their first message.
 const AEON_HEADING: &str = "# Egregore Aeon";
 
 /// Previous heading kept for recognizing older demiurge transcripts.
 const LEGACY_DEMIURGE_HEADING: &str = "# Egregore Demiurge";
 
 /// First-line prefixes of the daemon's launch prompts (`crates/factory/workflows/src/prompts/`) and their roles.
-const KICKOFF_ROLES: [(&str, &str); 5] = [
+const KICKOFF_ROLES: [(&str, &str); 8] = [
     ("# Spec ", "spec"),
-    ("# Implement ", "implement"),
+    ("# Implement ", IMPLEMENT),
+    ("# Review ", "reviewer"),
     ("# Repair Failed CI", "ci-repair"),
+    ("# Answer Review Triage", "ci-repair"),
+    ("# Continue the Repair", "ci-repair"),
     ("# Resolve Conflicts", "conflict-repair"),
     ("# Answer comments on", "comment-handover"),
 ];
+
+/// Returns the role of a session that belongs to the archon `name`.
+#[must_use]
+pub fn archon_role(name: &str) -> String {
+    format!("{ARCHON_PREFIX}{name}")
+}
+
+/// Returns the archon that `role` names, or `None` for any other role.
+#[must_use]
+pub fn archon_of(role: &str) -> Option<&str> {
+    role.strip_prefix(ARCHON_PREFIX)
+}
 
 /// Returns the role named by a session's first user message, after a leading `<USER_REQUEST>` wrapper.
 ///
@@ -52,7 +80,10 @@ mod tests {
         let prompts = [
             "# Spec 415 (x/y)\n\nbody",
             "# Implement #415 (x/y)\n",
+            "# Review #415 (x/y)\n",
             "# Repair Failed CI on PR #1 (x/y)",
+            "# Answer Review Triage on PR #1 (x/y)",
+            "# Continue the Repair of PR #1 (x/y)",
             "# Resolve Conflicts on PR #2 (x/y)",
             "# Answer comments on PR #3 (x/y)",
         ];
@@ -61,7 +92,19 @@ mod tests {
         let roles: Vec<&str> = prompts.iter().map(|p| role_of(p)).collect();
 
         // Assert
-        assert_eq!(roles, ["spec", "implement", "ci-repair", "conflict-repair", "comment-handover"]);
+        assert_eq!(
+            roles,
+            [
+                "spec",
+                "implement",
+                "reviewer",
+                "ci-repair",
+                "ci-repair",
+                "ci-repair",
+                "conflict-repair",
+                "comment-handover"
+            ]
+        );
     }
 
     #[test]

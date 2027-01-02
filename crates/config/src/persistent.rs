@@ -1,14 +1,25 @@
-//! Machine-level configuration for `[archons.<name>]` (long-lived persistent agents) in `~/.config/egregore/config.toml`.
+//! The settings of archons (long-lived persistent agents), as `[archons.<name>]` in the machine config or a file of the
+//! archon's own holds them.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
+use egregore_contracts::MAX_ARCHON_NAME;
+use egregore_contracts::ids::RepoId;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::environment::is_machine_path;
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
+use crate::share::{CpuShare, MemoryShare};
 
-const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
+/// Longest name of an archon that the machine config or a file on the machine defines, and longest stem of any archon
+/// file.
+const MAX_MACHINE_ARCHON_NAME: usize = 32;
+
+const RESERVED_ARCHON_NAMES: [&str; 8] =
+    ["spec", "implementation", "reviewer", "daemon", "operator", "swarm", "factory", "aeon"];
 
 /// Execution lifecycle for an archon (a long-lived persistent agent).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -16,22 +27,9 @@ const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "o
 pub enum ArchonLifecycleConfig {
     /// Long-lived interactive pane kept alive in Herdr.
     Resident,
-    /// Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.
+    /// Runs in a Herdr terminal that opens at the first wake and stays open while the archon has nothing to do.
     #[default]
     OnDemand,
-}
-
-/// Isolation profile applied when launching an archon.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SandboxProfileConfig {
-    /// Gives the archon a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/archons/<name>/`.
-    Workspace,
-    /// Runs the archon with a read-only filesystem and ephemeral `/tmp`.
-    #[default]
-    ReadOnly,
-    /// Runs the archon with normal user permissions outside `bwrap`.
-    Unsandboxed,
 }
 
 /// Network namespace policy for sandboxed persistent agents.
@@ -55,10 +53,24 @@ pub enum SwarmCapabilityConfig {
     Logs,
     /// Pause, resume, and request shutdown of the daemon.
     DaemonControl,
-    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.
+    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and open terminals.
     SwarmControl,
     /// Enqueue items into archon mailboxes.
     MailboxIngress,
+}
+
+impl SwarmCapabilityConfig {
+    /// Returns the capability as `swarm_grants` spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Logs => "logs",
+            Self::DaemonControl => "daemon_control",
+            Self::SwarmControl => "swarm_control",
+            Self::MailboxIngress => "mailbox_ingress",
+        }
+    }
 }
 
 /// Factory state transitions an archon can subscribe to via `[archons.<name>.watch.factory]`.
@@ -175,112 +187,114 @@ impl Default for ArchonWakeConfig {
     }
 }
 
-/// Per-archon wake, write, turn duration, and spend limits under `[archons.<name>.budget]`.
-#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ArchonBudgetConfig {
-    /// Maximum wakes permitted per UTC day before holding further wakes.
-    #[serde(default = "default_max_wakes_per_day")]
-    pub max_wakes_per_day: u32,
-    /// Maximum outbound writes permitted per hour (0 disables the write cap).
-    #[serde(default = "default_max_writes_per_hour")]
-    pub max_writes_per_hour: u32,
-    /// Maximum duration in seconds allowed for a single turn.
-    #[serde(default = "default_max_turn_secs")]
-    pub max_turn_secs: u64,
-    /// Optional per-turn spend cap in US dollars forwarded to harnesses that support it.
-    pub max_budget_usd: Option<f64>,
-}
-
-impl Eq for ArchonBudgetConfig {}
-
-impl Default for ArchonBudgetConfig {
-    fn default() -> Self {
-        Self {
-            max_wakes_per_day: default_max_wakes_per_day(),
-            max_writes_per_hour: default_max_writes_per_hour(),
-            max_turn_secs: default_max_turn_secs(),
-            max_budget_usd: None,
-        }
-    }
-}
-
-/// Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.
+/// Settings of one archon: a `[archons.<name>]` table of the machine config, or a file `<name>.toml` in the machine's
+/// `archons/` folder or a project's `.agents/archons/`.
 ///
 /// An archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).
 /// `aeon` is the built-in resident archon configured under `[aeon]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ArchonFields {
-    /// Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.
+    /// Execution lifecycle: `on_demand` (a Herdr terminal that opens at the first wake). `resident` is reserved for
+    /// `[aeon]`.
     #[serde(default)]
     lifecycle: ArchonLifecycleConfig,
-    /// Filesystem isolation profile for the archon process. Defaults to `read_only`.
-    #[serde(default)]
-    sandbox: SandboxProfileConfig,
     /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
     #[serde(default)]
     network: NetworkPolicyConfig,
+    /// Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override
+    /// it. Without either, the archon runs on every harness in turn.
+    harness: Option<String>,
+    /// Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without
+    /// it, the harness's `default_model`.
+    model: Option<String>,
     /// Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.
     #[serde(default)]
     effort: String,
-    /// Optional path to a markdown file supplying the archon's standing system prompt.
+    /// Optional path to a markdown file supplying the archon's standing system prompt. In an archon's own file, a
+    /// relative path starts at the folder of that file.
     prompt_file: Option<PathBuf>,
     /// Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.
+    /// In a project's archon file, a relative path starts at the checkout, and without any entry the archon reads the
+    /// checkout.
     #[serde(default)]
     read_only_paths: Vec<PathBuf>,
+    /// Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there
+    /// with `egregore worktree create`, commits, and opens pull requests.
+    #[serde(default)]
+    implement_in: Vec<String>,
+    /// Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses.
+    #[serde(default = "default_open_pull_requests")]
+    open_pull_requests: u32,
     /// Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).
     #[serde(default)]
     watch: ArchonWatchConfig,
-    /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
-    #[serde(default = "default_idle_ttl_secs")]
-    idle_ttl_secs: u64,
-    /// Context token threshold at which the wake envelope asks the archon to prepare a handoff note.
-    #[serde(default = "default_handoff_warn_tokens")]
-    handoff_warn_tokens: u64,
-    /// Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.
-    #[serde(default = "default_handoff_max_tokens")]
-    handoff_max_tokens: u64,
+    /// Context tokens at which the harness compacts the archon's session. A `[[role_slots]]` entry overrides it. Without
+    /// it, the harness's `context_limit`, then 400,000.
+    context_limit: Option<u64>,
     /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
     swarm_grants: Vec<SwarmCapabilityConfig>,
-    /// Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).
-    memory_max: Option<String>,
-    /// Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.
-    tasks_max: Option<u32>,
-    /// Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).
-    cpu_quota: Option<String>,
+    /// Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the
+    /// shared `cpu_share` limits the archon, and a value above the shared one has no effect.
+    cpu_share: Option<CpuShare>,
+    /// Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,
+    /// only the shared `memory_share` limits the archon, and a value above the shared one has no effect.
+    memory_share: Option<MemoryShare>,
     /// Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).
     schedule: Option<ArchonScheduleConfig>,
     /// Coalescing, pairwise pacing, retry, and silent-run reoffer rules.
     #[serde(default)]
     wake: ArchonWakeConfig,
-    /// Wake, outbound write, turn duration, and optional spend caps.
-    #[serde(default)]
-    budget: ArchonBudgetConfig,
+    /// Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone
+    /// (`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,
+    /// the schedule, alarms, retries, and reoffers still wake the archon.
+    #[serde(default = "default_agent_wakes_per_day")]
+    agent_wakes_per_day: u32,
 }
 
-/// Configured archon (long-lived persistent agent) parsed from `[archons.<name>]`.
+impl ArchonFields {
+    /// Checks that `text` has the form of an archon's own file.
+    pub(crate) fn check(text: &str) -> Result<()> {
+        toml::from_str(text)
+            .map(|_: Self| ())
+            .map_err(|err| Error::Config(format!("not the settings of an archon: {err}")))
+    }
+}
+
+/// Where an archon is defined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchonSource {
+    /// `[archons.<name>]` in the machine config.
+    Table,
+    /// A file in the `archons/` folder beside the machine config.
+    MachineFile(PathBuf),
+    /// A file in `.agents/archons/` of the project `repo`, an `owner/repo` slug.
+    ProjectFile { repo: String, path: PathBuf },
+}
+
+/// A configured archon (long-lived persistent agent).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchonConfig {
     pub name: String,
+    pub source: ArchonSource,
     pub lifecycle: ArchonLifecycleConfig,
-    pub sandbox: SandboxProfileConfig,
     pub network: NetworkPolicyConfig,
+    pub harness: Option<String>,
+    pub model: Option<String>,
     pub effort: String,
     pub prompt_file: Option<PathBuf>,
     pub read_only_paths: Vec<PathBuf>,
+    pub implement_in: Vec<String>,
+    pub open_pull_requests: u32,
     pub watch: ArchonWatchConfig,
-    pub idle_ttl_secs: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: Option<u64>,
     pub swarm_grants: Vec<SwarmCapabilityConfig>,
-    pub memory_max: Option<String>,
-    pub tasks_max: Option<u32>,
-    pub cpu_quota: Option<String>,
+    pub cpu_share: Option<CpuShare>,
+    pub memory_share: Option<MemoryShare>,
     pub schedule: Option<ArchonScheduleConfig>,
     pub wake: ArchonWakeConfig,
-    pub budget: ArchonBudgetConfig,
+    pub agent_wakes_per_day: u32,
 }
 
 impl Keyed for ArchonConfig {
@@ -289,124 +303,203 @@ impl Keyed for ArchonConfig {
     fn from_keyed(name: String, fields: ArchonFields) -> Self {
         Self {
             name,
+            source: ArchonSource::Table,
             lifecycle: fields.lifecycle,
-            sandbox: fields.sandbox,
             network: fields.network,
+            harness: fields.harness,
+            model: fields.model,
             effort: fields.effort,
             prompt_file: fields.prompt_file,
             read_only_paths: fields.read_only_paths,
+            implement_in: fields.implement_in,
+            open_pull_requests: fields.open_pull_requests,
             watch: fields.watch,
-            idle_ttl_secs: fields.idle_ttl_secs,
-            handoff_warn_tokens: fields.handoff_warn_tokens,
-            handoff_max_tokens: fields.handoff_max_tokens,
+            context_limit: fields.context_limit,
             swarm_grants: fields.swarm_grants,
-            memory_max: fields.memory_max,
-            tasks_max: fields.tasks_max,
-            cpu_quota: fields.cpu_quota,
+            cpu_share: fields.cpu_share,
+            memory_share: fields.memory_share,
             schedule: fields.schedule,
             wake: fields.wake,
-            budget: fields.budget,
+            agent_wakes_per_day: fields.agent_wakes_per_day,
         }
     }
 }
 
 impl ArchonConfig {
-    /// Validates archon naming, token thresholds, schedules, wake windows, and budget bounds.
+    /// Returns the archon `name` with the default of every setting.
+    pub(crate) fn without_settings(name: String, source: ArchonSource) -> Result<Self> {
+        let fields = toml::from_str("").map_err(|err| Error::Config(format!("an archon needs a setting: {err}")))?;
+        Ok(Self { source, ..Self::from_keyed(name, fields) })
+    }
+
+    /// Returns where the archon's settings are, as an error names it: `[archons.docs.wake]` for the `wake` table of a
+    /// machine config entry, and `/path/docs.toml [wake]` for the one of a file. An empty `table` stands for the
+    /// archon's top-level keys.
+    #[must_use]
+    pub fn place(&self, table: &str) -> String {
+        match (self.path(), table) {
+            (None, "") => format!("[archons.{}]", self.name),
+            (None, table) => format!("[archons.{}.{table}]", self.name),
+            (Some(path), "") => path.display().to_string(),
+            (Some(path), table) => format!("{} [{table}]", path.display()),
+        }
+    }
+
+    /// Returns the archon's own file, or `None` for a `[archons.<name>]` table.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        match &self.source {
+            ArchonSource::Table => None,
+            ArchonSource::MachineFile(path) | ArchonSource::ProjectFile { path, .. } => Some(path),
+        }
+    }
+
+    /// Validates archon naming, the harness choice, schedules, and wake windows.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if any invariant fails.
     pub fn validate(&self) -> Result<()> {
-        validate_custom_archon_name(&self.name)?;
+        self.validate_name()?;
         if self.lifecycle == ArchonLifecycleConfig::Resident {
-            return Err(Error::Config(format!(
-                "[archons.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \"on_demand\"",
-                self.name
-            )));
+            return Err(self.refusal(
+                "",
+                "lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \
+                 \"on_demand\"",
+            ));
         }
-        if self.handoff_warn_tokens >= self.handoff_max_tokens {
-            return Err(Error::Config(format!(
-                "[archons.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
-                self.name, self.handoff_warn_tokens, self.handoff_max_tokens
-            )));
+        if self.model.is_some() && self.harness.is_none() {
+            return Err(self.refusal("", "sets model without harness. Add the harness that runs the model"));
         }
-        if self.wake.settle_secs > self.wake.max_wait_secs {
-            return Err(Error::Config(format!(
-                "[archons.{}.wake] settle_secs ({}) must not exceed max_wait_secs ({})",
-                self.name, self.wake.settle_secs, self.wake.max_wait_secs
-            )));
+        self.validate_wake()?;
+        self.validate_schedule()?;
+        self.validate_read_only_paths()?;
+        self.validate_projects()?;
+        self.validate_watch()
+    }
+
+    pub(crate) fn refusal(&self, table: &str, reason: &str) -> Error {
+        Error::Config(format!("{} {reason}", self.place(table)))
+    }
+
+    fn validate_name(&self) -> Result<()> {
+        let checked = match &self.source {
+            ArchonSource::Table | ArchonSource::MachineFile(_) => validate_custom_archon_name(&self.name),
+            ArchonSource::ProjectFile { .. } => validate_project_archon_name(&self.name),
+        };
+        match self.path() {
+            Some(path) => checked.map_err(|err| Error::Config(format!("{}: {}", path.display(), err.into_reason()))),
+            None => checked,
         }
-        if self.wake.reoffer_after_secs > self.wake.reoffer_window_secs {
-            return Err(Error::Config(format!(
-                "[archons.{}.wake] reoffer_after_secs ({}) must not exceed reoffer_window_secs ({})",
-                self.name, self.wake.reoffer_after_secs, self.wake.reoffer_window_secs
-            )));
+    }
+
+    fn validate_wake(&self) -> Result<()> {
+        let ArchonWakeConfig { settle_secs, max_wait_secs, reoffer_after_secs, reoffer_window_secs, .. } = &self.wake;
+        if settle_secs > max_wait_secs {
+            let reason = format!("settle_secs ({settle_secs}) must not exceed max_wait_secs ({max_wait_secs})");
+            return Err(self.refusal("wake", &reason));
         }
-        if let Some(schedule) = &self.schedule {
-            if schedule.every_minutes.is_none() && schedule.daily_hours.is_empty() {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] must set every_minutes or daily_hours",
-                    self.name
-                )));
-            }
-            if schedule.every_minutes == Some(0) {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] every_minutes must be greater than zero",
-                    self.name
-                )));
-            }
-            if let Some(&bad_hour) = schedule.daily_hours.iter().find(|&&hour| hour > 23) {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] daily_hours entry {bad_hour} must be in 0..=23",
-                    self.name
-                )));
-            }
+        if reoffer_after_secs > reoffer_window_secs {
+            let reason = format!(
+                "reoffer_after_secs ({reoffer_after_secs}) must not exceed reoffer_window_secs ({reoffer_window_secs})"
+            );
+            return Err(self.refusal("wake", &reason));
         }
-        if self.budget.max_turn_secs == 0 {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_turn_secs must be greater than zero",
-                self.name
-            )));
+        Ok(())
+    }
+
+    fn validate_schedule(&self) -> Result<()> {
+        let Some(schedule) = &self.schedule else {
+            return Ok(());
+        };
+        if schedule.every_minutes.is_none() && schedule.daily_hours.is_empty() {
+            return Err(self.refusal("schedule", "must set every_minutes or daily_hours"));
         }
-        if let Some(usd) = self.budget.max_budget_usd
-            && (!usd.is_finite() || usd <= 0.0)
-        {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_budget_usd must be a finite positive number",
-                self.name
-            )));
+        if schedule.every_minutes == Some(0) {
+            return Err(self.refusal("schedule", "every_minutes must be greater than zero"));
         }
+        match schedule.daily_hours.iter().find(|&&hour| hour > 23) {
+            Some(bad_hour) => Err(self.refusal("schedule", &format!("daily_hours entry {bad_hour} must be in 0..=23"))),
+            None => Ok(()),
+        }
+    }
+
+    fn validate_read_only_paths(&self) -> Result<()> {
         for path in &self.read_only_paths {
             let raw = path.to_string_lossy();
             if raw.trim().is_empty() {
-                return Err(Error::Config(format!(
-                    "[archons.{}] read_only_paths entries must not be empty",
-                    self.name
-                )));
+                return Err(self.refusal("", "read_only_paths entries must not be empty"));
             }
-            if !path.is_absolute() && !raw.starts_with("~/") {
-                return Err(Error::Config(format!(
-                    "[archons.{}] read_only_paths entry `{raw}` must be absolute or start with `~/`",
-                    self.name
-                )));
-            }
-        }
-        if let Some(watch) = &self.watch.factory {
-            if watch.events.is_empty() {
-                return Err(Error::Config(format!("[archons.{}.watch.factory] events must not be empty", self.name)));
-            }
-            for repo in &watch.repos {
-                let parts: Vec<&str> = repo.split('/').collect();
-                if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
-                    return Err(Error::Config(format!(
-                        "[archons.{}.watch.factory] repo `{repo}` must be in `owner/repo` form",
-                        self.name
-                    )));
-                }
+            if !is_host_path(path) {
+                let reason = format!("read_only_paths entry `{raw}` must be absolute or start with `~/`");
+                return Err(self.refusal("", &reason));
             }
         }
         Ok(())
     }
+
+    fn validate_watch(&self) -> Result<()> {
+        let Some(watch) = &self.watch.factory else {
+            return Ok(());
+        };
+        if watch.events.is_empty() {
+            return Err(self.refusal("watch.factory", "events must not be empty"));
+        }
+        for repo in &watch.repos {
+            if RepoId::parse(repo).is_err() {
+                return Err(self.refusal("watch.factory", &format!("repo `{repo}` must be in `owner/repo` form")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether the archon may change `repo`, an `owner/repo` slug.
+    #[must_use]
+    pub fn may_change(&self, repo: &str) -> bool {
+        self.implement_in.iter().any(|allowed| allowed == repo)
+    }
+
+    fn validate_projects(&self) -> Result<()> {
+        if self.open_pull_requests == 0 {
+            return Err(self.refusal(
+                "",
+                "open_pull_requests must be at least 1. Leave implement_in empty for an archon that opens none",
+            ));
+        }
+        let mut named = BTreeSet::new();
+        if let Some(twice) = self.implement_in.iter().find(|repo| !named.insert(repo.as_str())) {
+            return Err(self.refusal("", &format!("implement_in names `{twice}` twice")));
+        }
+        if !self.implement_in.is_empty() && self.network == NetworkPolicyConfig::None {
+            return Err(self.refusal(
+                "",
+                "implement_in needs network = \"host\", because an archon without a network cannot push",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Returns whether `path` names a place on the host by itself: it is absolute or starts with `~/`.
+pub(crate) fn is_host_path(path: &Path) -> bool {
+    is_machine_path(&path.to_string_lossy())
+}
+
+/// Refuses the `sandbox` key that chose a profile before every archon had the same sandbox, and says what replaces it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] naming the first archon table of `machine` that has the key.
+pub(crate) fn reject_sandbox_profiles(machine: &toml::Table) -> Result<()> {
+    let archons = machine.get("archons").and_then(toml::Value::as_table).into_iter().flatten();
+    let named = archons.filter_map(|(name, fields)| Some((name, fields.as_table()?.get("sandbox")?))).next();
+    named.map_or(Ok(()), |(name, profile)| {
+        Err(Error::Config(format!(
+            "`archons.{name}.sandbox = {profile}` is no longer a setting, because every archon runs in the same \
+             sandbox. Remove the key. List the projects the archon may change in `implement_in`, and the paths it may \
+             read in `read_only_paths`"
+        )))
+    })
 }
 
 /// Checks that `name` is a valid non-reserved custom archon name (`[a-z0-9][a-z0-9_-]{0,31}`).
@@ -415,17 +508,26 @@ impl ArchonConfig {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub fn validate_custom_archon_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        return Err(Error::Config(format!("archon name `{name}` must be 1 to 32 characters long")));
+    validate_archon_name(name, MAX_MACHINE_ARCHON_NAME)
+}
+
+/// Checks that `name` can be the name of a project's archon: the characters of a custom archon name, and 64 at most.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
+pub(crate) fn validate_project_archon_name(name: &str) -> Result<()> {
+    validate_archon_name(name, MAX_ARCHON_NAME)
+}
+
+fn validate_archon_name(name: &str, max_characters: usize) -> Result<()> {
+    if name.is_empty() || name.len() > max_characters {
+        return Err(Error::Config(format!("archon name `{name}` must be 1 to {max_characters} characters long")));
     }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return Err(Error::Config("archon name must not be empty".to_owned()));
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+    if !name.starts_with(|first: char| first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return Err(Error::Config(format!("archon name `{name}` must start with an ASCII lowercase letter or digit")));
     }
-    if !chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-') {
+    if !name.chars().all(is_archon_name_character) {
         return Err(Error::Config(format!(
             "archon name `{name}` may contain only lowercase ASCII letters, digits, `_`, and `-`"
         )));
@@ -438,20 +540,16 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const fn is_archon_name_character(character: char) -> bool {
+    character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '_' | '-')
+}
+
 fn default_factory_watch_events() -> Vec<FactoryWatchEventConfig> {
     vec![FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]
 }
 
-const fn default_idle_ttl_secs() -> u64 {
-    3_000
-}
-
-const fn default_handoff_warn_tokens() -> u64 {
-    250_000
-}
-
-const fn default_handoff_max_tokens() -> u64 {
-    300_000
+const fn default_open_pull_requests() -> u32 {
+    3
 }
 
 const fn default_settle_secs() -> u64 {
@@ -486,16 +584,8 @@ const fn default_max_reoffers_per_day() -> u32 {
     12
 }
 
-const fn default_max_wakes_per_day() -> u32 {
-    48
-}
-
-const fn default_max_writes_per_hour() -> u32 {
-    16
-}
-
-const fn default_max_turn_secs() -> u64 {
-    600
+const fn default_agent_wakes_per_day() -> u32 {
+    20
 }
 
 #[cfg(test)]
@@ -504,7 +594,7 @@ mod tests {
 
     use super::{
         ArchonLifecycleConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig, NetworkPolicyConfig,
-        SandboxProfileConfig, SwarmCapabilityConfig,
+        SwarmCapabilityConfig,
     };
 
     #[test]
@@ -517,11 +607,11 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-sandbox = "workspace"
 network = "host"
 effort = "medium"
 read_only_paths = ["~/dev/projects/egregore"]
 swarm_grants = ["observe", "mailbox_ingress"]
+agent_wakes_per_day = 24
 
 [archons.herald.watch.factory]
 repos = ["xarillian/egregore"]
@@ -533,10 +623,6 @@ daily_hours = [8, 20]
 [archons.herald.wake]
 settle_secs = 120
 max_wait_secs = 600
-
-[archons.herald.budget]
-max_wakes_per_day = 24
-max_budget_usd = 2.5
 
 [[role_slots]]
 role = "herald"
@@ -557,7 +643,6 @@ no_context = true
         let herald = &cfg.archons[0];
         assert_eq!(herald.name, "herald");
         assert_eq!(herald.lifecycle, ArchonLifecycleConfig::OnDemand);
-        assert_eq!(herald.sandbox, SandboxProfileConfig::Workspace);
         assert_eq!(herald.network, NetworkPolicyConfig::Host);
         assert_eq!(herald.swarm_grants, [SwarmCapabilityConfig::Observe, SwarmCapabilityConfig::MailboxIngress]);
         assert_eq!(herald.read_only_paths.len(), 1);
@@ -565,24 +650,72 @@ no_context = true
         assert_eq!(watch.repos, ["xarillian/egregore"]);
         assert_eq!(watch.events, [FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]);
         assert_eq!(watch.priority, FactoryWatchPriorityConfig::Waking);
-        assert_eq!(herald.budget.max_wakes_per_day, 24);
+        assert_eq!(herald.agent_wakes_per_day, 24);
     }
 
     #[test]
-    fn archon_validation_rejects_reserved_names_and_inverted_thresholds() {
+    fn archon_validation_rejects_reserved_names_resident_archons_and_aeon_grants() {
         // Setup
         let reserved = "[archons.aeon]\n";
         let resident = "[archons.herald]\nlifecycle = \"resident\"\n";
-        let inverted = "[archons.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
         let aeon_grants = "[aeon]\nswarm_grants = [\"observe\"]\n";
 
         // Execute / Assert
         assert!(DaemonConfig::parse(reserved).expect_err("reserved").to_string().contains("reserved"));
         assert!(DaemonConfig::parse(resident).expect_err("resident").to_string().contains("on_demand"));
-        assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
         let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
         assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);
+        assert_eq!(default_net.archons[0].agent_wakes_per_day, 20);
+    }
+
+    #[test]
+    fn an_archon_changes_only_the_projects_it_names_that_the_machine_has() {
+        // Setup
+        let with = |fields: &str| {
+            format!(
+                "[projects.\"acme/app\"]\npath = \"/src/app\"\n[projects.\"acme/lib\"]\npath = \"/src/lib\"\n[archons.herald]\n{fields}\n"
+            )
+        };
+
+        // Execute
+        let none = DaemonConfig::parse(&with("")).expect("no projects");
+        let both = DaemonConfig::parse(&with("implement_in = [\"acme/lib\", \"acme/app\"]\nopen_pull_requests = 1"))
+            .expect("two projects");
+        let refused = [
+            "implement_in = [\"acme/other\"]",
+            "implement_in = [\"acme/app\", \"acme/app\"]",
+            "implement_in = [\"acme/app\"]\nnetwork = \"none\"",
+            "open_pull_requests = 0",
+        ]
+        .map(|fields| DaemonConfig::parse(&with(fields)).expect_err(fields).to_string());
+
+        // Assert
+        let allowed = |config: &DaemonConfig| -> Vec<String> {
+            config.projects_changed_by(&config.archons[0]).map(|project| project.repo.clone()).collect()
+        };
+        assert_eq!((allowed(&none), none.archons[0].open_pull_requests), (Vec::new(), 3));
+        assert_eq!((allowed(&both).len(), both.archons[0].open_pull_requests), (2, 1));
+        assert!(both.archons[0].may_change("acme/lib") && !both.archons[0].may_change("acme/other"));
+        for (error, reason) in refused.iter().zip(["acme/other", "twice", "network", "open_pull_requests"]) {
+            assert!(error.contains("archons.herald") && error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_config_that_names_an_old_sandbox_profile_says_what_to_write_instead() {
+        for profile in ["read_only", "workspace", "unsandboxed"] {
+            // Execute
+            let error = DaemonConfig::parse(&format!("[archons.herald]\nsandbox = \"{profile}\"\n"))
+                .expect_err(profile)
+                .to_string();
+
+            // Assert
+            for named in ["archons.herald.sandbox", "implement_in", "read_only_paths"] {
+                assert!(error.contains(named), "{error}");
+            }
+            assert!(!error.contains("config migrate"), "{error}");
+        }
     }
 
     #[test]
@@ -599,9 +732,6 @@ settle_secs = 600
 max_wait_secs = 600
 reoffer_after_secs = 3600
 reoffer_window_secs = 3600
-[archons.herald.budget]
-max_turn_secs = 60
-max_budget_usd = 1.0
 
 [[role_slots]]
 role = "herald"
@@ -622,8 +752,6 @@ nighttime_slots = 1
         let bad_sched_empty = "[archons.h]\n[archons.h.schedule]\n";
         let bad_sched_zero = "[archons.h]\n[archons.h.schedule]\nevery_minutes = 0\n";
         let bad_sched_hour = "[archons.h]\n[archons.h.schedule]\ndaily_hours = [24]\n";
-        let bad_turn = "[archons.h]\n[archons.h.budget]\nmax_turn_secs = 0\n";
-        let bad_budget = "[archons.h]\n[archons.h.budget]\nmax_budget_usd = 0.0\n";
         let bad_ro_rel = "[archons.h]\nread_only_paths = [\"relative/path\"]\n";
         let bad_watch_events = "[archons.h]\n[archons.h.watch.factory]\nevents = []\n";
         let bad_watch_repo = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"no-slash\"]\n";
@@ -655,8 +783,6 @@ nighttime_slots = 1
             bad_sched_empty,
             bad_sched_zero,
             bad_sched_hour,
-            bad_turn,
-            bad_budget,
             bad_ro_rel,
             bad_watch_events,
             bad_watch_repo,

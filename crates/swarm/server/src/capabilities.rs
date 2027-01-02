@@ -7,19 +7,22 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
-use egregore_swarm_core::{SwarmCapability, SwarmGrants};
+use egregore_swarm_core::wire::{
+    from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
+    write_activity_mark, write_agent_counts, write_archon_activity, write_archon_alarm, write_archon_change,
+    write_archon_summary, write_cooldown, write_held_message, write_log_record, write_polling_undo, write_terminal,
+};
+use egregore_swarm_core::{MuteAction, PULL_REQUEST_SOURCE, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::archon_changes::{self, ArchonChanges};
 use crate::handle::SwarmHandle;
-use crate::persistent::{ArchonSwarmBackend, MuteAction};
-use crate::wire::{
-    from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
-    to_capnp_polling, write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary,
-    write_cooldown, write_held_message, write_log_record, write_terminal,
-};
+use crate::persistent::ArchonSwarmBackend;
+use crate::polling;
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +48,6 @@ impl AgentSwarmIdentity {
 struct SwarmServiceServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
-    peer_pid: Option<i32>,
 }
 
 impl SwarmServiceServer {
@@ -121,7 +123,6 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         results.get().set_control(capnp_rpc::new_client(ArchonControlServer {
             handle: self.handle.clone(),
             identity: self.identity.clone(),
-            peer_pid: self.peer_pid,
         }));
         Ok(())
     }
@@ -140,11 +141,14 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         let polling = self.handle.state.polling_state()?;
         let list = Arc::clone(&self.handle.list_terminals);
         let terminals = off_thread(move || list()).await?;
-        let counts = AgentCounts::from_terminals(&terminals);
+        let requests = Arc::clone(&self.handle.stop_requests);
+        let requests = off_thread(move || requests()).await?;
+        let counts = AgentCounts::from_terminals(&terminals, &requests);
         let now = (self.handle.now_epoch_secs)();
         let cooldowns = self.handle.state.cooldowns(now)?;
         let no_agents_until = (self.handle.launch_stop)(now)?;
         let aeon_limit_until = self.handle.state.aeon_limit(&counts.aeon, now)?;
+        let memory_limit_since = self.handle.state.memory_limit_since()?;
         let mut snap = results.get().init_snapshot();
         snap.set_polling(to_capnp_polling(polling));
         write_agent_counts(snap.reborrow().init_agents(), &counts);
@@ -163,6 +167,10 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         if let Some(until) = aeon_limit_until {
             snap.set_has_aeon_limit_until(true);
             snap.set_aeon_limit_until(until);
+        }
+        if let Some(since) = memory_limit_since {
+            snap.set_has_memory_limit_since(true);
+            snap.set_memory_limit_since(since);
         }
         snap.set_now_epoch_secs(now);
         Ok(())
@@ -309,9 +317,82 @@ impl sc::daemon_control::Server for DaemonControlServer {
         let state = from_capnp_polling(p.get_state()?);
         let updated_at = p.get_updated_at();
         self.handle.state.set_polling_state(state)?;
-        if let Some(hook) = &self.handle.on_polling_change {
-            hook(state, updated_at)?;
+        self.handle.report_polling(state, updated_at)?;
+        Ok(())
+    }
+
+    async fn change_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::ChangePollingParams,
+        mut results: sc::daemon_control::ChangePollingResults,
+    ) -> capnp::Result<()> {
+        let state = from_capnp_polling(params.get()?.get_state()?);
+        if let Some(id) = polling::change(&self.handle, state)? {
+            results.get().set_changed(true);
+            results.get().set_id(id);
         }
+        Ok(())
+    }
+
+    async fn undo_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::UndoPollingParams,
+        _results: sc::daemon_control::UndoPollingResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        if let Some(asked_since) = polling::undo(&self.handle, id)? {
+            polling::start_resuming(self.handle.clone(), asked_since);
+        }
+        Ok(())
+    }
+
+    async fn polling_undo(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingUndoParams,
+        mut results: sc::daemon_control::PollingUndoResults,
+    ) -> capnp::Result<()> {
+        let (state, undo) = self.handle.state.polling_undo()?;
+        let mut out = results.get();
+        out.set_state(to_capnp_polling(state));
+        if let Some(undo) = undo {
+            out.set_found(true);
+            write_polling_undo(out.init_undo(), &undo);
+        }
+        Ok(())
+    }
+
+    async fn resume_agent(
+        self: Rc<Self>,
+        params: sc::daemon_control::ResumeAgentParams,
+        _results: sc::daemon_control::ResumeAgentResults,
+    ) -> capnp::Result<()> {
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let hook = self
+            .handle
+            .resume_agent
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("swarm resume control is not enabled".to_owned()))?;
+        let hook = Arc::clone(hook);
+        off_thread(move || hook(&agent)).await
+    }
+
+    async fn end_cooldown(
+        self: Rc<Self>,
+        params: sc::daemon_control::EndCooldownParams,
+        mut results: sc::daemon_control::EndCooldownResults,
+    ) -> capnp::Result<()> {
+        let harness = params.get()?.get_harness()?.to_string()?;
+        let hook = self
+            .handle
+            .end_cooldown
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("swarm cooldown control is not enabled".to_owned()))?;
+        let hook = Arc::clone(hook);
+        let ended = off_thread(move || hook(&harness)).await?;
+        if ended {
+            self.handle.request_pass()?;
+        }
+        results.get().set_ended(ended);
         Ok(())
     }
 
@@ -387,6 +468,11 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
         }
         let backend = self.backend()?;
         let mut item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        if item.source == PULL_REQUEST_SOURCE {
+            return Err(capnp::Error::failed(format!(
+                "the source `{PULL_REQUEST_SOURCE}` is only for the daemon's own mail about pull requests"
+            )));
+        }
         if let Some(identity) = &self.identity {
             // Pin sender provenance to the socket's identity so no agent can forge operator mail.
             item.peer_id = Some(identity.name.clone());
@@ -445,7 +531,6 @@ fn resolve_scoped_target(
 struct ArchonControlServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
-    peer_pid: Option<i32>,
 }
 
 impl ArchonControlServer {
@@ -474,6 +559,17 @@ impl ArchonControlServer {
             "agent `{}` does not hold the `swarm_control` swarm capability",
             identity.name
         )))
+    }
+
+    fn require_operator(&self) -> capnp::Result<()> {
+        self.identity.as_ref().map_or(Ok(()), |identity| {
+            Err(capnp::Error::failed(format!("agent `{}` cannot act as the operator", identity.name)))
+        })
+    }
+
+    fn changes(&self) -> capnp::Result<ArchonChanges> {
+        self.require_operator()?;
+        Ok(ArchonChanges { handle: self.handle.clone(), backend: self.backend()? })
     }
 
     /// Resolves `(target_agent, actor)` for alarm operations: every archon may manage its own
@@ -560,37 +656,24 @@ impl sc::archon_control::Server for ArchonControlServer {
         let backend = self.backend()?;
         let agent = p.get_agent()?.to_string()?;
         let reason = p.get_reason()?.to_string()?;
-        off_thread(move || backend.trigger_wake(&agent, &reason)).await
+        let source = match &self.identity {
+            Some(identity) if identity.name != agent => WakeSource::OtherAgent,
+            Some(_) | None => WakeSource::Exempt,
+        };
+        off_thread(move || backend.trigger_wake(&agent, &reason, source)).await
     }
 
-    async fn prepare_attach(
+    async fn open_terminal(
         self: Rc<Self>,
-        params: sc::archon_control::PrepareAttachParams,
-        mut results: sc::archon_control::PrepareAttachResults,
+        params: sc::archon_control::OpenTerminalParams,
+        mut results: sc::archon_control::OpenTerminalResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let backend = self.backend()?;
         let agent = params.get()?.get_agent()?.to_string()?;
-        let peer_pid = self.peer_pid;
-        let now = (self.handle.now_epoch_secs)();
-        let prep = off_thread(move || backend.prepare_attach(&agent, peer_pid, now)).await?;
-        let mut res = results.get();
-        res.set_session_id(&prep.session_id);
-        res.set_harness(&prep.harness);
-        res.set_model(&prep.model);
+        let address = off_thread(move || backend.open_terminal(&agent)).await?;
+        results.get().set_address(&address);
         Ok(())
-    }
-
-    async fn complete_attach(
-        self: Rc<Self>,
-        params: sc::archon_control::CompleteAttachParams,
-        _results: sc::archon_control::CompleteAttachResults,
-    ) -> capnp::Result<()> {
-        self.require_control()?;
-        let backend = self.backend()?;
-        let agent = params.get()?.get_agent()?.to_string()?;
-        let now = (self.handle.now_epoch_secs)();
-        off_thread(move || backend.complete_attach(&agent, now)).await
     }
 
     async fn schedule_alarm(
@@ -638,18 +721,78 @@ impl sc::archon_control::Server for ArchonControlServer {
         }
         Ok(())
     }
+
+    async fn archon_activity(
+        self: Rc<Self>,
+        _params: sc::archon_control::ArchonActivityParams,
+        mut results: sc::archon_control::ArchonActivityResults,
+    ) -> capnp::Result<()> {
+        self.require_operator()?;
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let archons = off_thread(move || backend.archon_activity(now)).await?;
+        let changes = self.handle.state.archon_changes()?;
+        let mut answer = results.get();
+        write_list(answer.reborrow().init_archons(list_len(archons.len())), &archons, write_archon_activity);
+        write_list(answer.init_changes(list_len(changes.len())), &changes, write_archon_change);
+        Ok(())
+    }
+
+    async fn wake_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::WakeArchonParams,
+        mut results: sc::archon_control::WakeArchonResults,
+    ) -> capnp::Result<()> {
+        let agent = params.get()?.get_agent()?.to_string()?;
+        if let Some(id) = self.changes()?.wake(agent).await? {
+            results.get().set_changed(true);
+            results.get().set_id(id);
+        }
+        Ok(())
+    }
+
+    async fn message_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::MessageArchonParams,
+        mut results: sc::archon_control::MessageArchonResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (agent, text) = (p.get_agent()?.to_string()?, p.get_text()?.to_string()?);
+        results.get().set_id(self.changes()?.message(agent, text).await?);
+        Ok(())
+    }
+
+    async fn dismiss_mail(
+        self: Rc<Self>,
+        params: sc::archon_control::DismissMailParams,
+        mut results: sc::archon_control::DismissMailResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (agent, item) = (p.get_agent()?.to_string()?, p.get_item_id()?.to_string()?);
+        results.get().set_id(self.changes()?.dismiss(agent, item).await?);
+        Ok(())
+    }
+
+    async fn undo_archon_change(
+        self: Rc<Self>,
+        params: sc::archon_control::UndoArchonChangeParams,
+        _results: sc::archon_control::UndoArchonChangeResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        Ok(self.changes()?.undo_change(id).await?)
+    }
 }
 
 /// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
 #[must_use]
 pub fn service_client(handle: SwarmHandle) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None, peer_pid: None })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None })
 }
 
 /// Returns a per-agent attenuated [`sc::swarm_service::Client`] enforcing `identity.grants`.
 #[must_use]
 pub fn agent_service_client(handle: SwarmHandle, identity: AgentSwarmIdentity) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity), peer_pid: None })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity) })
 }
 
 /// Returns a [`sc::swarm_observer::Client`] backed by `handle`.
@@ -683,9 +826,9 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 /// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |peer| {
+    Ok(spawn_uds_server(listener, move || {
         let client: sc::swarm_service::Client =
-            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None, peer_pid: peer.pid });
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None });
         client.client
     }))
 }
@@ -701,20 +844,14 @@ pub fn spawn_agent_swarm_uds_server(
     identity: AgentSwarmIdentity,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |peer| {
-        let client: sc::swarm_service::Client = capnp_rpc::new_client(SwarmServiceServer {
-            handle: handle.clone(),
-            identity: Some(identity.clone()),
-            peer_pid: peer.pid,
-        });
+    Ok(spawn_uds_server(listener, move || {
+        let client: sc::swarm_service::Client =
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: Some(identity.clone()) });
         client.client
     }))
 }
 
-/// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.
+/// Runs `hook` on the blocking pool and reports its error to the caller.
 async fn off_thread<T: Send + 'static>(hook: impl FnOnce() -> Result<T> + Send + 'static) -> capnp::Result<T> {
-    tokio::task::spawn_blocking(hook)
-        .await
-        .map_err(|err| capnp::Error::failed(err.to_string()))?
-        .map_err(capnp::Error::from)
+    archon_changes::off_thread(hook).await.map_err(capnp::Error::from)
 }

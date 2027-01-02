@@ -3,7 +3,7 @@
 
 use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
-use super::{ConfigFile, Removal, Rewrite, is_array};
+use super::{ConfigFile, Removal, Rewrite, SCHEMA_LINE_PREFIX, is_array};
 use crate::error::{Error, Result};
 
 pub(super) const PROJECTS: Removal = Removal {
@@ -33,13 +33,6 @@ pub(super) const ROUTING: Removal = Removal {
     replacement: "give each role a slot pool with [[role_slots]] (role, harness, model, effort, daytime_slots, \
                   nighttime_slots)",
     rewrite: Rewrite::InPlace(comment_out_routing),
-};
-
-pub(super) const DIGEST_HOUR: Removal = Removal {
-    file: ConfigFile::Machine,
-    found: |table| table.contains_key("digest_hour").then(|| "digest_hour".to_owned()),
-    replacement: "set [digest].hour",
-    rewrite: Rewrite::InPlace(move_digest_hour),
 };
 
 pub(super) const WORKTREE_BASE_DIR: Removal = Removal {
@@ -118,13 +111,14 @@ fn take_key(entry: &mut Table, list: &str, key_field: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline.
-fn comment_lines(prefix: Option<&RawString>) -> String {
+/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline. Leaves out the
+/// `#:schema` line, which stays the first line of the file.
+pub(super) fn comment_lines(prefix: Option<&RawString>) -> String {
     raw(prefix)
         .into_iter()
         .flat_map(str::lines)
         .map(str::trim_start)
-        .filter(|line| line.starts_with('#'))
+        .filter(|line| line.starts_with('#') && !line.starts_with(SCHEMA_LINE_PREFIX))
         .map(|line| format!("{line}\n"))
         .collect()
 }
@@ -157,22 +151,6 @@ fn comment_out_routing(document: &mut DocumentMut) -> Result<Vec<String>> {
     Ok(vec![format!(
         "Commented out {count} [[routing]] {entries} at the end of the file. Rewrite them as [[role_slots]] pools by hand."
     )])
-}
-
-fn move_digest_hour(document: &mut DocumentMut) -> Result<Vec<String>> {
-    let Some(hour) = document.remove("digest_hour") else {
-        return Ok(Vec::new());
-    };
-    let digest = document
-        .entry("digest")
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or_else(|| Error::Config("digest is not a table, so digest_hour cannot move into it".to_owned()))?;
-    if digest.contains_key("hour") {
-        return Ok(vec!["Deleted digest_hour, because [digest].hour already sets the hour.".to_owned()]);
-    }
-    digest.insert("hour", hour);
-    Ok(vec!["Moved digest_hour to [digest].hour.".to_owned()])
 }
 
 /// Deletes `[notify.discord]`, and `[notify]` with it when nothing else is left in it.

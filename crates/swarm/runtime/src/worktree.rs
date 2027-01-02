@@ -8,14 +8,18 @@ use std::time::{Duration, Instant};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
-use egregore_contracts::git::CommitMessage;
+use egregore_contracts::git::{CommitMessage, GitInspector as _};
+use egregore_contracts::ids::ISSUE_BRANCH_PREFIX;
 use egregore_contracts::{Checkout, GuardedFiles, WorktreeManager};
 
-use crate::git::{COMMIT_LOG_FORMAT, common_dir, main_checkout_root, parse_commit_log, run_git};
+use crate::git::{COMMIT_LOG_FORMAT, LocalGit, common_dir, main_checkout_root, parse_commit_log, run_git};
 use crate::logged_command::{Exit, run_logged};
-use crate::{guarded_merge, xdg_path};
+use crate::{guarded_merge, review_copy, xdg_path};
 
 const FINGERPRINT_FILE: &str = "egregore-fingerprint";
+
+/// Marks, in its git directory, a worktree on a local branch that a person made and that outlives the worktree.
+const KEEP_BRANCH_FILE: &str = "egregore-keep-branch";
 
 /// How long a worktree's teardown may run before it is stopped, so a hung command cannot stall the daemon's pass.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -53,7 +57,7 @@ impl WorktreeManager for LocalWorktreeManager {
             return Ok(worktree);
         }
 
-        forget_deleted(&root, &worktree)?;
+        forget_deleted(&root, &worktree, branch)?;
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
         let wt_str = worktree.to_string_lossy().into_owned();
         if has_local_branch(&root, branch)? {
@@ -70,10 +74,15 @@ impl WorktreeManager for LocalWorktreeManager {
         let root = main_checkout_root(repo_path)?;
         let worktree = worktrees_dir(&root).join(slug);
         if worktree.is_dir() {
-            return Ok(worktree);
+            let on = run_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+            return if on.trim() == head_ref {
+                Ok(worktree)
+            } else {
+                Err(Error::Git(format!("{} is on `{}`, not on `{head_ref}`", worktree.display(), on.trim())))
+            };
         }
 
-        forget_deleted(&root, &worktree)?;
+        forget_deleted(&root, &worktree, head_ref)?;
         let remote_ref = format!("origin/{head_ref}");
         let refspec = format!("+refs/heads/{head_ref}:refs/remotes/{remote_ref}");
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", &refspec])?;
@@ -86,28 +95,26 @@ impl WorktreeManager for LocalWorktreeManager {
 
         let _out = run_git(&root, &["worktree", "add", "--quiet", &wt_str, head_ref])?;
         // Never reset a diverged branch: it may hold commits nobody pushed.
-        if let Err(err) = run_git(&worktree, &["merge", "--ff-only", "--quiet", &remote_ref]) {
+        if let Err(refusal) = fast_forward(&worktree, head_ref, &remote_ref) {
             let removal = match run_git(&root, &["worktree", "remove", "--force", &wt_str]) {
                 Ok(_) => String::new(),
                 Err(removal) => format!("; removing {wt_str} also failed: {removal}"),
             };
-            return Err(Error::Git(format!(
-                "local branch `{head_ref}` has diverged from the pull request's head `{remote_ref}`: {err}{removal}"
-            )));
+            return Err(Error::Git(format!("{refusal}{removal}")));
         }
         let _upstream = run_git(&worktree, &["branch", "--quiet", "--set-upstream-to", &remote_ref])?;
+        if !head_ref.starts_with(ISSUE_BRANCH_PREFIX) {
+            write_in_git_dir(&worktree, KEEP_BRANCH_FILE, "")?;
+        }
         Ok(worktree)
     }
 
     fn write_fingerprint(&self, worktree: &Path, fingerprint: &Fingerprint) -> Result<()> {
-        let path = fingerprint_path(worktree)?
-            .ok_or_else(|| Error::Git(format!("{} is not a git checkout", worktree.display())))?;
-        fs::write(&path, format!("{fingerprint}\n"))
-            .map_err(|err| Error::Git(format!("failed to write {}: {err}", path.display())))
+        write_in_git_dir(worktree, FINGERPRINT_FILE, &format!("{fingerprint}\n"))
     }
 
     fn read_fingerprint(&self, worktree: &Path) -> Result<Option<Fingerprint>> {
-        let Some(path) = fingerprint_path(worktree)? else {
+        let Some(path) = git_dir(worktree)?.map(|dir| dir.join(FINGERPRINT_FILE)) else {
             return Ok(None);
         };
         match fs::read_to_string(&path) {
@@ -147,26 +154,120 @@ impl WorktreeManager for LocalWorktreeManager {
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
         let root = main_checkout_root(repo_path)?;
         let wt_str = worktree.to_string_lossy().into_owned();
+        let keeps_branch = git_dir(worktree)?.is_some_and(|dir| dir.join(KEEP_BRANCH_FILE).exists());
         let _rm = run_git(&root, &["worktree", "remove", &wt_str])?;
-        let _branch = run_git(&root, &["branch", "--quiet", "-D", branch])?;
+        if !keeps_branch {
+            let _branch = run_git(&root, &["branch", "--quiet", "-D", branch])?;
+        }
         Ok(())
     }
 
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf> {
+        let shared = main_checkout_root(repo_path)?.join(".agents").join("target");
+        fs::create_dir_all(&shared)?;
+        Ok(shared)
     }
 
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles> {
         let state_dir = xdg_path("XDG_STATE_HOME", &[".local", "state"], "", "the default branch's commit")?;
         guarded_merge::bring_guarded_files(&state_dir, worktree, default_branch, tip)
     }
+
+    fn copy_commit(&self, repo_path: &Path, commit: &str, default_branch: &str, copy: &Path) -> Result<String> {
+        review_copy::make(repo_path, commit, copy)?;
+        LocalGit::default().merge_base(repo_path, &format!("origin/{default_branch}"), commit)
+    }
+
+    fn review_copies_dir(&self) -> Result<PathBuf> {
+        crate::review_copies_dir()
+    }
+
+    fn remove_copy(&self, copy: &Path) -> Result<()> {
+        review_copy::remove(copy)
+    }
 }
 
-/// Drops git's record of `worktree` when its directory was deleted, since `git worktree add` refuses a recorded path.
-fn forget_deleted(root: &Path, worktree: &Path) -> Result<()> {
+impl LocalWorktreeManager {
+    /// Makes a worktree at `worktree`, outside the managed directory, on the new branch `branch` from
+    /// `origin/<default_branch>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when git does not accept `branch` as a name, when it exists here or on `origin`, or
+    /// when `worktree` exists, and [`Error::Git`] when git fails. A failure leaves neither the worktree nor the branch.
+    pub fn open_on_new_branch(
+        &self,
+        repo_path: &Path,
+        default_branch: &str,
+        worktree: &Path,
+        branch: &str,
+    ) -> Result<()> {
+        let root = main_checkout_root(repo_path)?;
+        if run_git(&root, &["check-ref-format", &format!("refs/heads/{branch}")]).is_err() || branch.starts_with('-') {
+            return Err(Error::Validation(format!("git does not accept `{branch}` as a branch name")));
+        }
+        let pushed = run_git(&root, &["ls-remote", "--heads", "origin", &format!("refs/heads/{branch}")])?;
+        if has_local_branch(&root, branch)? || !pushed.trim().is_empty() {
+            return Err(Error::Validation(format!("the branch `{branch}` already exists. Name a new one")));
+        }
+        if worktree.exists() {
+            return Err(Error::Validation(format!("{} already exists. Name another branch", worktree.display())));
+        }
+        let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
+        let start_point = format!("origin/{default_branch}");
+        // Track nothing, so that a bare `git push` never targets the default branch.
+        let path = worktree.to_string_lossy();
+        let added = run_git(&root, &["worktree", "add", "--quiet", "--no-track", "-b", branch, &path, &start_point]);
+        added.map(drop).map_err(|err| match remove_partial(&root, worktree, branch) {
+            Ok(()) => err,
+            Err(left) => Error::Git(format!("{err}; removing {path} also failed: {left}")),
+        })
+    }
+}
+
+/// Removes what a failed `git worktree add` left at `worktree` and on `branch`, which it created. Git makes the branch
+/// before the files, and keeps both when a `post-checkout` hook fails.
+fn remove_partial(root: &Path, worktree: &Path, branch: &str) -> Result<()> {
+    if worktree.exists() {
+        let _out = run_git(root, &["worktree", "remove", "--force", &worktree.to_string_lossy()])?;
+    }
+    if has_local_branch(root, branch)? {
+        let _out = run_git(root, &["branch", "--quiet", "-D", branch])?;
+    }
+    Ok(())
+}
+
+/// Drops git's records of deleted managed worktrees at `worktree` or on `branch`, since `git worktree add` refuses a
+/// recorded path and a branch that another record holds. A worktree elsewhere may only be on an unmounted disk, so its
+/// record stays.
+fn forget_deleted(root: &Path, worktree: &Path, branch: &str) -> Result<()> {
     let recorded = parse_worktree_list(&run_git(root, &["worktree", "list", "--porcelain"])?);
-    if recorded.iter().any(|checkout| checkout.path == worktree) {
-        let _out = run_git(root, &["worktree", "remove", &worktree.to_string_lossy()])?;
+    let managed = worktrees_dir(root);
+    let blocking = |checkout: &&Checkout| {
+        checkout.path == worktree || (checkout.branch == branch && checkout.path.starts_with(&managed))
+    };
+    for deleted in recorded.iter().filter(blocking).filter(|checkout| !checkout.path.is_dir()) {
+        let _out = run_git(root, &["worktree", "remove", &deleted.path.to_string_lossy()])?;
+    }
+    Ok(())
+}
+
+/// Brings `branch`, checked out in `worktree`, to the pull request's pushed head `remote_ref`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] when the branch holds commits that `remote_ref` does not.
+fn fast_forward(worktree: &Path, branch: &str, remote_ref: &str) -> Result<()> {
+    if let Err(err) = run_git(worktree, &["merge", "--ff-only", "--quiet", remote_ref]) {
+        return Err(Error::Git(format!(
+            "local branch `{branch}` has diverged from the pull request's head `{remote_ref}`: {err}"
+        )));
+    }
+    // A fast-forward also succeeds on a branch that is ahead, and leaves it there.
+    if LocalWorktreeManager.has_commits_beyond(worktree, remote_ref)? {
+        return Err(Error::Git(format!(
+            "local branch `{branch}` has unpushed commits beyond the pull request's head `{remote_ref}`"
+        )));
     }
     Ok(())
 }
@@ -192,10 +293,18 @@ fn worktrees_dir(root: &Path) -> PathBuf {
     root.join(".agents").join("worktrees")
 }
 
-/// Returns where `worktree` keeps its fingerprint: `egregore-fingerprint` in its git directory. A linked worktree's
-/// `.git` is a file naming that directory, possibly relative to the worktree. The main checkout's is the directory.
-/// Returns `None` when `worktree` has no `.git`, as a worktree git still lists after its directory was deleted.
-fn fingerprint_path(worktree: &Path) -> Result<Option<PathBuf>> {
+/// Writes `content` to the file `name` in the git directory of `worktree`, which is never committed.
+fn write_in_git_dir(worktree: &Path, name: &str, content: &str) -> Result<()> {
+    let git_dir =
+        git_dir(worktree)?.ok_or_else(|| Error::Git(format!("{} is not a git checkout", worktree.display())))?;
+    let path = git_dir.join(name);
+    fs::write(&path, content).map_err(|err| Error::Git(format!("failed to write {}: {err}", path.display())))
+}
+
+/// Returns the git directory of `worktree`. A linked worktree's `.git` is a file naming that directory, possibly
+/// relative to the worktree. The main checkout's is the directory. Returns `None` when `worktree` has no `.git`, as a
+/// worktree git still lists after its directory was deleted.
+fn git_dir(worktree: &Path) -> Result<Option<PathBuf>> {
     let dot_git = worktree.join(".git");
     let git_dir = if dot_git.is_dir() {
         dot_git
@@ -211,7 +320,7 @@ fn fingerprint_path(worktree: &Path) -> Result<Option<PathBuf>> {
             .ok_or_else(|| Error::Git(format!("{} names no git directory", dot_git.display())))?;
         worktree.join(target.trim())
     };
-    Ok(Some(git_dir.join(FINGERPRINT_FILE)))
+    Ok(Some(git_dir))
 }
 
 fn has_local_branch(root: &Path, branch: &str) -> Result<bool> {
@@ -249,37 +358,4 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use egregore_contracts::Checkout;
-
-    use super::parse_worktree_list;
-
-    #[test]
-    fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
-        // Setup
-        let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
-                         worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
-                         worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
-                         worktree /mirror.git\nbare\n\n\
-                         worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
-
-        // Execute
-        let checkouts = parse_worktree_list(porcelain);
-
-        // Assert
-        let expected = [
-            ("/repo", "main", "aaa"),
-            ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
-            ("/side", "fix/red-ci", "ddd"),
-        ]
-        .map(|(path, branch, head)| Checkout {
-            path: PathBuf::from(path),
-            branch: branch.to_owned(),
-            head: head.to_owned(),
-            fingerprint: None,
-        });
-        assert_eq!(checkouts, expected);
-    }
-}
+mod tests;

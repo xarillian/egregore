@@ -11,22 +11,58 @@ use egregore_factory_rules::error::Result;
 
 mod agent_sockets;
 mod approvals;
+mod archon_mailbox;
+mod archon_room;
+mod archon_session;
+mod archon_watch;
 mod board_follow;
 mod board_store;
 mod commands;
 mod credentials;
 mod divining_adapter;
+#[cfg(test)]
+mod fake_terminals;
+#[cfg(test)]
+mod fake_work;
 mod github_token;
-mod interface;
+mod held_secrets;
 mod issue_command;
+mod issue_control;
 mod issue_desk;
+mod key_desk;
 mod live_machine;
+mod local_models;
+#[cfg(test)]
+mod logged_lines;
+mod memory_limit;
+mod memory_pressure;
+mod memory_stops;
+mod metrics_viewer;
+mod needed_secrets;
+mod off_thread;
 mod operator_bridge;
+mod operator_login;
 mod persistent_runner;
 mod projects;
+mod pull_request_control;
+mod queue_viewer;
+mod repeated_failure;
+mod rounds;
 mod rpc;
+mod rpc_host;
+mod served_log;
+mod snag_desk;
+mod snag_filing;
+mod taking;
+mod transcript_desk;
+mod transcript_watcher;
+mod usage_desk;
+mod usage_viewer;
+mod usage_watcher;
 mod window;
 mod wiring;
+mod work_viewer;
+mod worktree_desk;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
@@ -42,7 +78,8 @@ pub(crate) enum OutputFormat {
     name = "egregore",
     version = VERSION,
     about = "Egregore is a software factory for agent-driven development",
-    long_about = "Egregore is a software factory for agent-driven development. Opens egregore's window with the paused daemon's interface and the aeon beside it, when run with no subcommand. In a terminal of that window, or without a desktop, runs the interface in this terminal."
+    long_about = "Egregore is a software factory for agent-driven development. With no subcommand, opens egregore's window on its Home page and starts the paused daemon behind it. Without a desktop, starts nothing.",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
     /// Path to the daemon config TOML (defaults to ~/.config/egregore/config.toml).
@@ -59,12 +96,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Manage the factory daemon (run, pause).
+    /// Manage the factory daemon (run, pause, stop, resume, quit).
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and attach.
+    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and terminals.
     Archon {
         #[command(subcommand)]
         action: commands::agent::AgentAction,
@@ -75,7 +112,7 @@ enum Commands {
     /// Draw each project's dependency graph from its tracker.
     Graph(commands::graph::GraphArgs),
     /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
-    /// schema, explain).
+    /// show, schema, explain).
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigAction,
@@ -94,6 +131,16 @@ enum Commands {
     Pr {
         #[command(subcommand)]
         action: commands::pr::PrAction,
+    },
+    /// Make a worktree in a project that this archon may change (create).
+    Worktree {
+        #[command(subcommand)]
+        action: commands::worktree::WorktreeAction,
+    },
+    /// Have a change reviewed by another agent before its pull request opens (request, submit, answer).
+    Review {
+        #[command(subcommand)]
+        action: commands::review::ReviewAction,
     },
     /// Submit, review, or list design specifications.
     Spec {
@@ -117,9 +164,7 @@ enum Commands {
     Diagnose(commands::diagnose::DiagnoseArgs),
     /// Summarize token usage and ledger statistics.
     Tally(commands::tally::TallyArgs),
-    /// Generate a digest brief of recent factory activity.
-    Brief(commands::brief::BriefArgs),
-    /// Install the head of `main` over the running binary, and over an `oneironautics` or `egregore-ui` installed beside it.
+    /// Install the head of `main`: `egregore`, its window `egregore-ui`, and `oneironautics`.
     Update,
     /// List the hooks agents run (list).
     Hook {
@@ -130,6 +175,11 @@ enum Commands {
     Prompt {
         #[command(subcommand)]
         action: commands::prompt::PromptAction,
+    },
+    /// Print the pull request, snag, or comment signature template in use (show).
+    Template {
+        #[command(subcommand)]
+        action: commands::template::TemplateAction,
     },
     /// Git credential helper for GitHub App installation tokens.
     #[command(hide = true)]
@@ -154,7 +204,7 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     let Some(command) = cli.command else {
-        return commands::workspace::handle_workspace(cli.config.as_deref(), cli.ledger.as_deref());
+        return commands::workspace::handle_workspace(cli.config, cli.ledger);
     };
 
     match command {
@@ -167,6 +217,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Divine { action } => commands::divine::handle_divine(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
+        Commands::Worktree { action } => commands::worktree::handle_worktree(&action),
+        Commands::Review { action } => commands::review::handle_review(action),
         Commands::Spec { action } => commands::spec::handle_spec(action),
         Commands::Triage { target } => commands::triage::handle_triage(target),
         Commands::Snag(args) => commands::snag::handle_snag(args),
@@ -175,17 +227,71 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Sync(args) => commands::sync::handle_sync(&args),
         Commands::Diagnose(args) => commands::diagnose::handle_diagnose(&args),
         Commands::Tally(args) => commands::tally::handle_tally(&args),
-        Commands::Brief(args) => commands::brief::handle_brief(args),
         Commands::Update => commands::update::handle_update(),
         Commands::Hook { action } => commands::hook::handle_hook(action),
         Commands::Prompt { action } => commands::prompt::handle_prompt(&action),
+        Commands::Template { action } => commands::template::handle_template(action),
         Commands::Token(args) => commands::token::handle_token(&args),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use egregore_harness_env::secret_guard::{SUBCOMMANDS_THAT_POST_NOTHING, ShellVerdict, check_shell_command};
+
     use super::*;
+
+    #[test]
+    fn each_subcommand_that_the_secret_guard_passes_over_is_a_command() {
+        // Setup
+        let cli = Cli::command();
+
+        for (group, passed_over) in SUBCOMMANDS_THAT_POST_NOTHING {
+            // Execute
+            let command = cli.find_subcommand(group).expect(group);
+
+            // Assert
+            let missing: Vec<&&str> =
+                passed_over.iter().filter(|verb| command.find_subcommand(verb).is_none()).collect();
+            assert!(missing.is_empty(), "`egregore {group}` has no {missing:?}");
+            assert_eq!(passed_over.is_empty(), !command.has_subcommands(), "name the verbs of `egregore {group}`");
+        }
+    }
+
+    #[test]
+    fn the_secret_guard_reads_every_command_that_posts_to_a_forge_or_the_board() {
+        // Setup
+        let commands = [
+            "egregore issue create o/r --title t --body-file b.md",
+            "egregore issue resolve 3 --file c.md",
+            "egregore pr open o/r --title t --body-file b.md --head fix",
+            "egregore snag --kind repair summary",
+            "egregore review submit 3 --file r.md",
+            "egregore review answer 3 --finding 1.1 --declined reason",
+            "egregore spec submit 3 --blocked reason",
+            "egregore spec review 3 --deny reason",
+            "egregore divine approval --file a.rs new.rs reason",
+            "egregore divine ask question --why reason",
+            "egregore divine post --title t --body text",
+            "egregore divine record --question q --answer text",
+            "egregore divine reply q-3 answer",
+            "egregore divine tag thr-3 tag",
+            "egregore divine verdict att-3 --verdict ack --note text",
+            "egregore triage issue o/r 3",
+            "egregore sync --repo o/r",
+            "egregore daemon run --all",
+        ];
+
+        for command in commands {
+            // Execute
+            let parsed = Cli::try_parse_from(command.split(' '));
+            let verdict = check_shell_command(command, None);
+
+            // Assert
+            assert!(parsed.is_ok(), "{command} is not a command");
+            assert!(matches!(verdict, ShellVerdict::Scan { writes_to_forge: true, .. }), "{command} is not guarded");
+        }
+    }
 
     #[test]
     fn bare_egregore_parses_workspace_invocation() {
@@ -200,13 +306,15 @@ mod tests {
     }
 
     #[test]
-    fn daemon_run_and_pause_parse() {
+    fn daemon_state_commands_parse() {
         // Setup
         let cases: &[&[&str]] = &[
             &["egregore", "daemon", "run"],
-            &["egregore", "daemon", "run", "--once"],
-            &["egregore", "daemon", "run", "--paused"],
+            &["egregore", "daemon", "run", "--all", "--interval-secs", "60"],
             &["egregore", "daemon", "pause"],
+            &["egregore", "daemon", "stop"],
+            &["egregore", "daemon", "resume", "t3"],
+            &["egregore", "daemon", "quit"],
         ];
 
         // Execute / Assert
@@ -222,6 +330,9 @@ mod tests {
             &["egregore", "status"],
             &["egregore", "graph", "--all", "--dir", "/tmp/graphs"],
             &["egregore", "spec", "show", "7"],
+            &["egregore", "review", "request", "7"],
+            &["egregore", "review", "submit", "7", "--no-findings"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2", "--acted-on"],
             &[
                 "egregore",
                 "issue",
@@ -242,6 +353,7 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
+            &["egregore", "template", "show", "pull-request", "--repo-path", "."],
             &["egregore", "archon", "list"],
             &["egregore", "archon", "status", "herald"],
             &[
@@ -278,6 +390,31 @@ mod tests {
     }
 
     #[test]
+    fn a_report_and_an_answer_each_take_exactly_one_outcome() {
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "review", "submit", "7"],
+            &["egregore", "review", "submit", "7", "--file", "r.md", "--no-findings"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2"],
+            &["egregore", "review", "answer", "7", "--finding", "1.2", "--acted-on", "--declined", "No."],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_err(), "parsed {args:?}");
+        }
+    }
+
+    #[test]
+    fn brief_is_an_unknown_subcommand() {
+        // Execute
+        let refused = Cli::try_parse_from(["egregore", "brief"]).map(drop).expect_err("no such subcommand");
+
+        // Assert
+        assert_eq!(refused.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
     fn divine_subcommands_parse() {
         // Setup
         let cases: &[&[&str]] = &[
@@ -306,9 +443,6 @@ mod tests {
             &["egregore", "divine", "record", "--question", "Which?", "--answer", "A"],
             &["egregore", "divine", "search", "ship"],
             &["egregore", "divine", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
-            &["egregore", "divine", "proposals", "list", "--pending", "--format", "json"],
-            &["egregore", "divine", "proposals", "approve", "wp-1"],
-            &["egregore", "divine", "proposals", "reject", "wp-1"],
         ];
 
         // Execute / Assert

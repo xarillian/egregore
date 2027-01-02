@@ -1,22 +1,18 @@
 use std::fs;
 use std::path::Path;
 
-use proptest::prelude::*;
 use serde_json::json;
 
 use super::SettingsFile;
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
-use crate::schema::Field;
+use crate::schema::{Field, Source};
 
 const MACHINE: &str = "\
 poll_interval_secs = 300 # seconds
 
 [aeon]
 effort = \"high\" # raise for hard weeks
-
-[interface]
-show = \"daemon\"
 ";
 
 fn machine(name: &str) -> SettingsFile {
@@ -33,62 +29,6 @@ fn read(path: &Path) -> SettingsFile {
 
 fn field<'a>(settings: &'a SettingsFile, key: &str) -> &'a Field {
     settings.fields.iter().find(|field| field.setting.key == key).expect("field")
-}
-
-#[test]
-fn a_typed_string_needs_no_quotes_and_keeps_the_comment_on_its_line() {
-    // Setup
-    let settings = machine("typed");
-
-    // Execute
-    settings.set(field(&settings, "aeon.effort"), Some("low")).expect("sets");
-
-    // Assert
-    let text = fs::read_to_string(&settings.path).expect("config");
-    assert_eq!(text, MACHINE.replace("\"high\"", "\"low\""));
-}
-
-#[test]
-fn a_value_the_setting_does_not_accept_names_the_reason_and_leaves_the_file() {
-    // Setup
-    let settings = machine("refused");
-
-    // Execute
-    let interval = settings.set(field(&settings, "poll_interval_secs"), Some("often"));
-    let show = settings.set(field(&settings, "interface.show"), Some("nothing"));
-
-    // Assert
-    let interval = interval.expect_err("not a number").to_string();
-    assert!(interval.contains("`poll_interval_secs` takes a value of type integer"), "{interval}");
-    assert!(show.expect_err("not a pane").to_string().contains("daemon"));
-    assert_eq!(fs::read_to_string(&settings.path).expect("config"), MACHINE);
-}
-
-#[test]
-fn a_setting_back_at_its_default_leaves_the_file() {
-    // Setup
-    let settings = machine("default");
-    let effort = field(&settings, "aeon.effort");
-
-    // Execute
-    settings.set(effort, None).expect("resets");
-
-    // Assert
-    let after = read(&settings.path);
-    assert!(effort.is_set() && !field(&after, "aeon.effort").is_set());
-    assert_eq!(field(&after, "aeon.effort").text(), "");
-}
-
-#[test]
-fn a_setting_with_fixed_values_offers_them() {
-    // Setup
-    let settings = machine("choices");
-
-    // Execute
-    let choices = ["interface.show", "digest.enabled", "poll_interval_secs"].map(|key| field(&settings, key).choices());
-
-    // Assert
-    assert_eq!(choices, [vec!["daemon", "aeon"], vec!["true", "false"], vec![]]);
 }
 
 #[test]
@@ -120,16 +60,23 @@ fn a_project_lists_its_manifest_before_the_machine_config() {
     assert_eq!(files, [ConfigFile::Manifest, ConfigFile::Machine]);
 }
 
-proptest! {
-    #[test]
-    fn a_string_reads_back_as_it_was_typed(typed in any::<String>()) {
-        // Setup
-        let settings = machine("round-trip");
+#[test]
+fn an_inherited_setting_two_tables_deep_names_its_line_in_the_machine_config() {
+    // Setup
+    let settings = machine("inherited");
+    fs::write(&settings.path, "[defaults.review.passes]\nclaude = [\"/a\"]\n").expect("machine config");
+    let root = settings.path.with_file_name("app");
+    fs::create_dir_all(root.join(".git")).expect("checkout");
+    fs::create_dir_all(root.join(".agents")).expect("manifest directory");
+    fs::write(root.join(".agents/egregore.toml"), "default_branch = \"trunk\"\n").expect("manifest");
 
-        // Execute
-        settings.set(field(&settings, "aeon.effort"), Some(&typed)).expect("sets");
+    // Execute
+    let files = ResolvedConfig::resolve(&root, &settings.path).and_then(|resolved| resolved.settings_files());
 
-        // Assert
-        prop_assert_eq!(field(&read(&settings.path), "aeon.effort").text(), typed);
-    }
+    // Assert
+    let manifest = files.expect("files").remove(0);
+    let inherited = field(&manifest, "review.passes.claude");
+    assert_eq!((inherited.json(), inherited.setting.source), (json!(["/a"]), Source::Defaults(2)));
+    assert_eq!(field(&manifest, "default_branch").setting.source, Source::Line(1));
+    assert_eq!(field(&manifest, "spec.dir").setting.source, Source::Default);
 }

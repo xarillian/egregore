@@ -1,6 +1,7 @@
 //! Operational SQLite ledger port and persisted telemetry record types.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use crate::config::TrackerKind;
 use crate::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
@@ -8,7 +9,21 @@ use crate::error::Result;
 use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
-use super::{BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict};
+use super::{
+    BranchUpdate, ChangeReviewStore, CommitStatus, DaemonPollingState, IssueChoiceStore, IssueId, ObservedPr,
+    PullRequestChangeStore, RepoId, StackedBase, StateStore, StatusVerdict, StopRequest, TerminalInfo,
+};
+
+/// A worktree the daemon made for an archon. The archon owns `branch` in `repo`, and does the work on its pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonWorktree {
+    pub repo: RepoId,
+    pub branch: String,
+    /// The name of the archon, as in `[archons.<name>]`.
+    pub archon: String,
+    pub path: PathBuf,
+    pub fingerprint: Fingerprint,
+}
 
 /// Triage verdict persisted for analytics and override tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,15 +41,50 @@ pub struct TriageVerdictRecord {
 pub enum TriageVerdict {
     /// Issue triage judged the issue whose telemetry number is `number`.
     Issue { number: u64, readiness: IssueReadiness },
-    /// Review triage concluded on pull request `number` at `head_sha`.
-    Review { number: u64, head_sha: String, conclusion: CheckConclusion },
+    /// Review triage concluded on pull request `number` at `head_sha`, and `description` is the text its status shows.
+    Review { number: u64, head_sha: String, conclusion: CheckConclusion, description: String },
 }
 
-/// Whether issue triage found an issue ready for an agent.
+/// The review verdict stored for a pull request head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReviewVerdict {
+    pub conclusion: CheckConclusion,
+    /// The text the head's `Review triage` status shows.
+    pub description: String,
+    /// Why review triage held the head, empty when the head passed.
+    pub reasons: Vec<String>,
+    pub recorded_at_epoch_secs: u64,
+}
+
+/// The latest review verdict of each pull request head in a repository, by pull request number and head SHA.
+pub type ReviewVerdicts = BTreeMap<(u64, String), StoredReviewVerdict>;
+
+impl StoredReviewVerdict {
+    /// Returns the verdict in the form the readers of a posted `Review triage` status take.
+    #[must_use]
+    pub fn status(&self) -> CommitStatus {
+        CommitStatus {
+            verdict: StatusVerdict::stored(self.conclusion, self.description.clone()),
+            target_url: String::new(),
+            created_at_epoch_secs: self.recorded_at_epoch_secs,
+        }
+    }
+}
+
+/// The verdict of issue triage that sent an issue back, without the operator having decided it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentBackIssue {
+    pub reasons: Vec<String>,
+    pub recorded_at_epoch_secs: u64,
+}
+
+/// Whether an issue is ready for an agent, as issue triage or the operator decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueReadiness {
     Ready,
     NotReady,
+    /// The operator answered triage's question by sending the issue back.
+    SentBackByOperator,
 }
 
 /// Maintainer override recorded when a held head SHA is later approved.
@@ -102,6 +152,8 @@ pub struct SnagInput {
     pub model: String,
     pub summary: String,
     pub hypothesis: Option<String>,
+    /// The agent whose socket the snag came through. `None` for a snag recorded without the daemon.
+    pub reporter: Option<String>,
 }
 
 /// Persisted snag row deduplicated by fingerprint in SQLite.
@@ -113,21 +165,11 @@ pub struct SnagRecord {
     pub model: String,
     pub summary: String,
     pub hypothesis: Option<String>,
+    /// The agent whose socket the snag came through. `None` for a snag recorded without the daemon.
+    pub reporter: Option<String>,
     pub occurrences: u64,
     pub github_issue_number: Option<u64>,
     pub updated_at: String,
-}
-
-/// Aggregate operational metrics included in a morning digest email.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DigestSnapshot {
-    pub since: Option<String>,
-    pub runs_started: u64,
-    pub issue_triages: u64,
-    pub review_triages: u64,
-    pub ci_repairs: u64,
-    pub override_stats: Vec<ClassifierOverrideStat>,
-    pub recent_snags: Vec<SnagRecord>,
 }
 
 /// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
@@ -141,13 +183,28 @@ pub struct Resolution {
 }
 
 /// Persistence port for operational telemetry and override statistics.
-pub trait LedgerStore: StateStore {
+pub trait LedgerStore: StateStore + IssueChoiceStore + PullRequestChangeStore + ChangeReviewStore {
     /// Records an issue or review triage verdict.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()>;
+
+    /// Returns the latest review verdict recorded for each pull request head in `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
+    fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts>;
+
+    /// Returns the issues in `repo` whose newest issue triage verdict sent them back, by
+    /// [`IssueId::telemetry_number`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>>;
 
     /// Records a maintainer override on a previously held commit SHA.
     ///
@@ -184,6 +241,48 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure, or an error for a stored issue or fingerprint that does not parse.
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>>;
+
+    /// Stores `fingerprint` for pull request `pr_number` in `repo` unless one is stored already, and returns the stored
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_pull_request_fingerprint(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint>;
+
+    /// Returns every pull request fingerprint stored for `repo`, by pull request number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or for a stored fingerprint that does not parse.
+    fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>>;
+
+    /// Stores that an archon owns a branch and its worktree, replacing an earlier owner of the same branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_archon_worktree(&self, worktree: &ArchonWorktree) -> Result<()>;
+
+    /// Returns the worktrees of every archon, by repository and branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure, or an error for a stored repository or fingerprint
+    /// that does not parse.
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>>;
+
+    /// Removes the record that an archon owns `branch` in `repo`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn forget_archon_worktree(&self, repo: &RepoId, branch: &str) -> Result<()>;
 
     /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
     ///
@@ -255,12 +354,35 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()>;
 
+    /// Records the effect named by `key` with `detail`, and replaces the time and the detail of one already recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()>;
+
+    /// Deletes the record of the effect named by `key`, if the ledger has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn forget_effect(&self, key: &EffectKey) -> Result<()>;
+
     /// Returns every applied effect of `kind` on `subject`, oldest first.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>>;
+
+    /// Returns the applied effect that `key` names, or `None` when the ledger has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn applied_effect(&self, key: &EffectKey) -> Result<Option<AppliedEffect>> {
+        Ok(self.applied_effects(key.kind, &key.subject)?.into_iter().find(|effect| effect.event == key.event))
+    }
 
     /// Counts the applied effects of `kind` on `subject` across every event.
     ///
@@ -312,47 +434,56 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on update failure.
     fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()>;
 
-    /// Lists the most recently updated snags.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>>;
-
-    /// Returns the timestamp cursor from the last delivered digest, if any.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn last_digest_cursor(&self) -> Result<Option<String>>;
-
-    /// Records delivery of a digest covering events up to `cursor_at`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()>;
-
-    /// Aggregates runs, triages, repairs, classifier overrides, and recent snags since `since_iso`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
-
-    /// Returns whether the daemon is currently set to poll trackers or stay paused in standby.
+    /// Returns whether the daemon is set to poll trackers, to stand by paused, or to stand by stopped.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn daemon_polling_state(&self) -> Result<DaemonPollingState>;
 
-    /// Sets whether the daemon polls trackers or stays paused in standby, recording `updated_at` (Unix epoch seconds).
+    /// Sets the daemon's polling state, recording `updated_at` (Unix epoch seconds), and drops the stop requests the
+    /// operator resumed, so a later stop asks those agents again.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()>;
+
+    /// Returns every stop request, resumed ones included, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn stop_requests(&self) -> Result<Vec<StopRequest>>;
+
+    /// Records `request`, unless its terminal already has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn record_stop_request(&self, request: &StopRequest) -> Result<()>;
+
+    /// Removes the stop request of `terminal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn clear_stop_request(&self, terminal: &str) -> Result<()>;
+
+    /// Closes the stop request of `terminal` as resumed at `resumed_at` (Unix epoch seconds), keeping it until the
+    /// polling state is next set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()>;
+
+    /// Removes each stop request that is for none of the agents in `live`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query or write failure.
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()>;
 }
 
 /// Pure-RAM store holding per-repository mirror cursors and observed pull requests.

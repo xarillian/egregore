@@ -127,7 +127,8 @@ gitlab_events() {
         return 0
     fi
     names="$(jq -r '.[].project_id' <<<"$events" | sort -u | while read -r id; do
-        glab api --hostname "$host" "projects/$id" | jq -c '{(.id | tostring): .path}'
+        # The events below fall back to the project's id when its name cannot be read.
+        glab api --hostname "$host" "projects/$id" | jq -c '{(.id | tostring): .path}' || true
     done | jq -s 'add // {}')"
 
     echo "### $host"

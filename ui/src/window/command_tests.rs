@@ -149,8 +149,6 @@ fn space_commands(cx: &mut gpui::TestAppContext) {
         ("space.close", json!({ "id": "nope", "confirmed": true })),
         ("space.close", json!({ "id": "space" })),
         ("space.close", json!({ "id": "space", "confirmed": false })),
-        // The last tab takes its space along.
-        ("tab.close", json!({ "id": "a" })),
     ] {
         refusal(&view, cx, command, args);
         assert_eq!(spaces(cx).1, "space second", "{command}");
@@ -161,6 +159,31 @@ fn space_commands(cx: &mut gpui::TestAppContext) {
     // A person is asked instead of refused.
     view.update_in(cx, |this, window, cx| this.run("space.close", json!({}), window, cx));
     assert_eq!((spaces(cx).1.as_str(), open_overlays(&view, cx).len()), ("space second", 1));
+}
+
+#[test]
+fn a_space_outlives_its_last_tab_and_then_closes_without_asking() {
+    in_own_process("space_without_tabs");
+}
+
+#[gpui::test]
+fn space_without_tabs(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("space_without_tabs") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_tabs(cx, &["a"]);
+    let spaces = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.spaces.len());
+
+    // Execute
+    script(&view, cx, "tab.close", json!({ "id": "a" }));
+    let (kept, selected) = (spaces(cx), script(&view, cx, "space.select", json!({ "index": 1 })));
+    script(&view, cx, "space.close", json!({ "id": "space" }));
+
+    // Assert
+    assert_eq!((kept, selected), (1, json!({ "ok": true })));
+    assert_eq!(spaces(cx), 0);
 }
 
 #[test]
@@ -225,6 +248,39 @@ fn pane_commands(cx: &mut gpui::TestAppContext) {
     script(&view, cx, "pane.close", json!({ "pane": below }));
     script(&view, cx, "pane.close", json!({ "pane": "p-a" }));
     assert_eq!(active_tab(&view, cx), "b", "the last pane takes its tab along");
+}
+
+#[test]
+fn focusing_the_terminal_of_a_block_gives_it_the_keyboard_unless_a_dialog_is_open() {
+    in_own_process("block_terminal_focus");
+}
+
+#[gpui::test]
+fn block_terminal_focus(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("block_terminal_focus") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "children": [
+        { "id": "tab", "type": "block", "content": { "tab": "active" } },
+        { "id": "shell", "type": "block", "content": { "terminal": "t9" } }
+    ] });
+    let (view, cx) = open_window(cx, "notes", "export default () => null;", layout);
+    let shell_gets_keys = |cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |this, window, cx| this.focus.clone().focus(window, cx));
+        script(&view, cx, "pane.focus", json!({ "terminal": "t9" }));
+        view.update_in(cx, |this, window, _| this.terms["shell"].focus.is_focused(window))
+    };
+
+    // Execute
+    let alone = shell_gets_keys(cx);
+    let dialog = json!({ "kind": "dialog", "mod": "notes" });
+    view.update_in(cx, |this, window, cx| this.open_overlay("dialog".into(), dialog, window, cx));
+    let behind_a_dialog = shell_gets_keys(cx);
+
+    // Assert
+    assert_eq!((alone, behind_a_dialog), (true, false));
 }
 
 #[test]
@@ -312,7 +368,6 @@ fn dialog_commands(cx: &mut gpui::TestAppContext) {
 
     for (command, args, id) in [
         ("app.palette", json!({}), "palette"),
-        ("app.config", json!({}), "config"),
         ("app.help", json!({}), "help"),
         ("mod.open", json!({ "name": "viewer" }), "mod-viewer"),
     ] {

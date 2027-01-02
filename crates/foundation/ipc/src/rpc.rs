@@ -1,6 +1,7 @@
 //! Two-party Cap'n Proto RPC wiring over Tokio streams, UDS listeners, and in-process duplex pairs.
 
 use std::path::Path;
+use std::time::Duration;
 
 use capnp::capability::{Client, FromClientHook};
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -10,10 +11,10 @@ use futures_util::io::{BufReader, BufWriter};
 use tokio::io::{AsyncRead, AsyncWrite, duplex};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use crate::uds::{PeerCredentials, PrivateUnixListener};
+use crate::uds::PrivateUnixListener;
 
 /// Task handle driving a Cap'n Proto [`RpcSystem`] to completion on a `LocalSet`.
 pub type RpcTask = JoinHandle<std::result::Result<(), capnp::Error>>;
@@ -51,7 +52,10 @@ where
     RpcSystem::new(Box::new(network), bootstrap)
 }
 
-/// Handle to a Unix domain socket RPC accept loop running on the current `LocalSet`.
+/// Wait after a failed accept, so a listener that keeps failing does not spin.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Handle to a Unix domain socket RPC server running on the current `LocalSet`: its accept loop and its connections.
 #[derive(Debug)]
 pub struct UdsServerHandle {
     shutdown: oneshot::Sender<()>,
@@ -59,7 +63,8 @@ pub struct UdsServerHandle {
 }
 
 impl UdsServerHandle {
-    /// Signals the accept loop to stop and waits until the listener has been dropped.
+    /// Stops the server and waits until its listener and every open connection are closed. A client loses each capability
+    /// that it got through its connection.
     pub async fn shutdown(self) {
         let _sent = self.shutdown.send(());
         drop(self.task.await);
@@ -69,25 +74,30 @@ impl UdsServerHandle {
 /// Spawns a Cap'n Proto RPC accept loop for `listener` on the current `LocalSet`.
 ///
 /// Each accepted connection is UID-verified against the socket owner before `make_bootstrap`
-/// creates its root capability.
+/// creates its root capability. A connection lasts at most as long as the server.
 pub fn spawn_uds_server<F>(listener: PrivateUnixListener, make_bootstrap: F) -> UdsServerHandle
 where
-    F: Fn(PeerCredentials) -> Client + 'static,
+    F: Fn() -> Client + 'static,
 {
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task = tokio::task::spawn_local(async move {
+        let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept_verified() => {
-                    if let Ok((stream, peer)) = accepted {
-                        let bootstrap = make_bootstrap(peer);
-                        let rpc_system = serve_stream(stream, bootstrap);
-                        let _conn = tokio::task::spawn_local(rpc_system);
+                    match accepted {
+                        Ok(stream) => {
+                            connections.spawn_local(serve_stream(stream, make_bootstrap()));
+                        }
+                        // Without file descriptors, accept fails at once and the connection stays queued.
+                        Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
                     }
                 }
+                Some(_ended) = connections.join_next() => {}
             }
         }
+        connections.shutdown().await;
     });
     UdsServerHandle { shutdown: shutdown_tx, task }
 }
@@ -209,7 +219,7 @@ mod tests {
         let (top_reply, scoped_reply) = local
             .run_until(async {
                 let listener = PrivateUnixListener::bind(&sock).expect("bind uds listener");
-                let server = spawn_uds_server(listener, |_peer| {
+                let server = spawn_uds_server(listener, || {
                     let root: ping::Client = capnp_rpc::new_client(PingImpl);
                     root.client
                 });
@@ -230,6 +240,44 @@ mod tests {
         assert_eq!(scoped_reply, "[worker-1] pong: status");
         assert!(!sock.exists());
 
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_open_connection_and_its_capabilities_end_with_the_server() {
+        // Setup
+        let dir = temp_socket_dir("rpc-uds-shutdown");
+        let sock = dir.join("ping.sock");
+
+        // Execute
+        let (before, after) = LocalSet::new()
+            .run_until(async {
+                let listener = PrivateUnixListener::bind(&sock).expect("bind uds listener");
+                let server = spawn_uds_server(listener, || {
+                    let root: ping::Client = capnp_rpc::new_client(PingImpl);
+                    root.client
+                });
+                let (client, _client_task) = connect_uds::<ping::Client>(&sock).await.expect("connect uds");
+                let mut scope = client.scope_request();
+                scope.get().set_label("held");
+                let scoped = scope.send().promise.await.expect("scope");
+                let scoped = scoped.get().expect("results").get_scoped().expect("scoped capability");
+                let call = async || {
+                    let (mut root, mut held) = (client.ping_request(), scoped.ping_request());
+                    root.get().set_message("hello");
+                    held.get().set_message("hello");
+                    [root.send().promise.await.is_ok(), held.send().promise.await.is_ok()]
+                };
+
+                let before = call().await;
+                server.shutdown().await;
+                (before, call().await)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(before, [true, true]);
+        assert_eq!(after, [false, false]);
         drop(fs::remove_dir_all(&dir));
     }
 

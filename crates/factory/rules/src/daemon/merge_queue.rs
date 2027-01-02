@@ -8,26 +8,77 @@
 use crate::config::ForgeKind;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::lint_gate::{lints_clear, lints_passed};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
-use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
+use crate::daemon::work_state::Condition;
+use crate::daemon::world::{LintRequirement, MergeState, ProjectWorld, WorldView};
 use crate::ports::{Approval, BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 use crate::template::fill;
 
-/// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
-/// an answer, and the forge reports that it merges cleanly.
+/// A requirement a pull request does not meet yet before it can merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeHold {
+    /// It targets another branch than the default one.
+    Base,
+    /// Neither a trusted passing `Review triage` status nor the maintainer's approval covers its head.
+    ReviewTriage,
+    /// Its lints have not passed and no approval of its head clears them.
+    Lints,
+    /// CI has not passed on its head.
+    Ci,
+    /// A review thread waits for an answer.
+    UnresolvedThreads,
+    /// The forge does not report that it merges cleanly.
+    Mergeability,
+}
+
+/// Returns each requirement `pr` still misses before it may merge into `default_branch` once its head is built on the
+/// tip.
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
+pub(crate) fn merge_holds(
+    pr: &OpenPullRequest,
+    default_branch: &str,
+    forge: ForgeKind,
+    maintainer: &str,
+    lints: LintRequirement,
+) -> Vec<MergeHold> {
     let triaged =
-        pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer));
-    pr.base_ref == default_branch
-        && (triaged || pr.approval.is_maintainer())
-        && pr.ci == HeadCi::Passed
-        && !pr.unresolved_threads
-        && pr.mergeable == Mergeability::Clean
+        pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_triage_status(forge, maintainer));
+    [
+        (MergeHold::Base, pr.base_ref != default_branch),
+        (MergeHold::ReviewTriage, !triaged && !pr.approval.is_maintainer()),
+        (MergeHold::Lints, !lints_clear(pr, forge, maintainer, lints)),
+        (MergeHold::Ci, pr.ci != HeadCi::Passed),
+        (MergeHold::UnresolvedThreads, pr.unresolved_threads),
+        (MergeHold::Mergeability, pr.mergeable != Mergeability::Clean),
+    ]
+    .into_iter()
+    .filter_map(|(hold, missed)| missed.then_some(hold))
+    .collect()
+}
+
+/// Returns whether `pr` misses none of the requirements `merge_holds` checks.
+#[must_use]
+pub fn is_merge_candidate(
+    pr: &OpenPullRequest,
+    default_branch: &str,
+    forge: ForgeKind,
+    maintainer: &str,
+    lints: LintRequirement,
+) -> bool {
+    merge_holds(pr, default_branch, forge, maintainer, lints).is_empty()
+}
+
+/// Returns what keeps `project`'s merge queue from acting on any pull request: `auto_merge` is off, or the default
+/// branch is not green.
+pub(crate) fn queue_hold(project: &ProjectWorld) -> Option<Condition> {
+    if project.auto_merge.merge_method().is_none() {
+        return Some(Condition::MergeByHand);
+    }
+    (!project.is_default_branch_green()).then_some(Condition::DefaultBranchRed)
 }
 
 /// Returns the key recording that the agent on pull request `pr_number` heard of the update from `old_head_sha`.
@@ -105,25 +156,24 @@ impl Reconciler for MergeQueue {
 /// otherwise brings the tip into it. Neither happens unless default-branch CI reads green: dispatch logs the pause for
 /// a red branch.
 fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
-    let Observed::Fresh(None) = project.default_branch_failure else {
+    if queue_hold(project).is_some() {
         return None;
-    };
+    }
     let method = project.auto_merge.merge_method()?;
     let merge_state = project.merge_state.as_ref()?;
     let in_flight = world.pending_branch_updates(&project.repo);
-    let next = oldest_actionable(project, merge_state, in_flight)?;
+    let next = oldest_actionable(world, project, merge_state, in_flight)?;
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
+    let triage = next.review_triage.as_ref();
+    let untriaged = next.approval.is_maintainer() && !triage.is_some_and(StatusVerdict::passed);
+    let unlinted = !lints_passed(next, project.forge, &project.maintainer, project.lints);
+    let rests_on_approval = untriaged || unlinted;
     if merge_state.current.contains(&next.number) {
-        let basis = if next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed)
-        {
-            MergeBasis::MaintainerApproval
-        } else {
-            MergeBasis::ReviewTriage
-        };
+        let basis = if rests_on_approval { MergeBasis::MaintainerApproval } else { MergeBasis::ReviewTriage };
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
-        let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
+        let prior = if rests_on_approval || triage.is_some_and(StatusVerdict::is_maintainer_approval) {
             Approval::Maintainer
         } else {
             Approval::None
@@ -137,8 +187,10 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
 ///
 /// A conflicting candidate goes to conflict hand-over, one whose mergeability is unknown or blocked waits, an external
 /// one that fell behind waits for its contributor, and one whose update to this tip the forge has yet to apply waits for
-/// it, so none of them holds back the rest. An update that never lands is retried once the tip moves.
+/// it, so none of them holds back the rest. Neither does one that the operator holds. An update that never lands is
+/// retried once the tip moves.
 fn oldest_actionable<'a>(
+    world: &WorldView<'_>,
     project: &'a ProjectWorld,
     merge_state: &MergeState,
     in_flight: &[BranchUpdate],
@@ -150,8 +202,9 @@ fn oldest_actionable<'a>(
     let updatable = |pr: &OpenPullRequest| factory.iter().any(|owned| owned.number == pr.number);
     open_prs
         .iter()
-        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer))
+        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer, project.lints))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
+        .filter(|pr| !world.is_held(project, pr))
         .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)
 }
@@ -171,8 +224,7 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
     };
     let mut intents = Vec::new();
     for update in world.pending_branch_updates(&project.repo) {
-        let Some(pr) = open_prs.iter().find(|pr| pr.number == update.pr_number && pr.head_sha != update.old_head_sha)
-        else {
+        let Some(pr) = open_prs.iter().find(|pr| update.has_landed_on(pr)) else {
             continue;
         };
         if update.prior_approval.is_maintainer() {
@@ -188,9 +240,17 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
             ImplementingAgent::Ready(terminal) => {
                 intents.push(slots.deliver(world, terminal, MessagePurpose::BranchUpdated(Box::new(notice))));
             }
+            ImplementingAgent::Archon(owned) => {
+                let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+                intents.push(Intent::mail_archon(purpose, owned));
+            }
             ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
-            // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it.
-            ImplementingAgent::Busy | ImplementingAgent::Errored(_) => {}
+            // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it, and an
+            // archon once it may change the project again.
+            ImplementingAgent::Busy
+            | ImplementingAgent::Stalled(_)
+            | ImplementingAgent::Errored(_)
+            | ImplementingAgent::BarredArchon(_) => {}
         }
     }
     intents
@@ -210,19 +270,24 @@ fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUp
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ReviewRuns;
+    use crate::daemon::world::HeadReview;
+    use crate::ports::StatusSource;
+    use proptest::prelude::*;
+    use proptest::sample::select;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
-    use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
+    use crate::config::{AutoMergeMode, ForgeKind, MergeMethod};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::fingerprint_factory_work;
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
-        WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
+        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
         Approval, BranchUpdate, Checkout, CiFailure, HeadCi, MergeBasis, Mergeability, OpenPullRequest,
@@ -243,23 +308,8 @@ mod tests {
     /// Factory pull request that passed review triage, targets `main`, and merges cleanly.
     fn candidate(number: u64) -> OpenPullRequest {
         OpenPullRequest {
-            number,
-            approval: crate::ports::Approval::None,
-            title: format!("Fix {number}"),
-            head_sha: format!("sha-{number}"),
-            head_ref: format!("egregore/issue-{number}"),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
+            review_triage: Some(ci_verdict("success", "Pass")),
+            ..passed_pr(number, &format!("egregore/issue-{number}"))
         }
     }
 
@@ -288,30 +338,15 @@ mod tests {
             open_prs.iter().filter(|pr| pr.head_ref.starts_with("egregore/")).map(worktree).collect();
         let checkouts = worktrees.iter().map(|state| state.worktree.clone()).collect();
         ProjectWorld {
-            repo: repo(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Squash,
-            default_branch: "main".to_owned(),
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
-            closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(worktrees),
             checkouts: Observed::Fresh(checkouts),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
             merge_state: Observed::Fresh(MergeState {
                 default_tip: TIP.to_owned(),
                 current: current.iter().copied().collect(),
             }),
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 
@@ -460,12 +495,9 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
-        let approved = StatusVerdict {
-            state: "success".to_owned(),
-            description: "Approved by the maintainer".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+    fn an_approved_pull_request_whose_head_ci_failed_was_cancelled_or_is_unfinished_neither_merges_nor_updates() {
+        // Setup
+        let approved = ci_verdict("success", "Approved by the maintainer");
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/7".to_owned(),
@@ -474,12 +506,19 @@ mod tests {
             has_newer_run: false,
         });
 
-        for ci in [failed, HeadCi::Unfinished] {
-            let red = OpenPullRequest { review_triage: Some(approved.clone()), ci: ci.clone(), ..candidate(7) };
+        let held = [failed, HeadCi::Other("cancelled".to_owned()), HeadCi::Unfinished].map(|ci| OpenPullRequest {
+            review_triage: Some(approved.clone()),
+            ci,
+            ..candidate(7)
+        });
 
-            assert_eq!(step(project(vec![red.clone()], &[7])), [], "{ci:?} on a head at the tip");
-            assert_eq!(step(project(vec![red], &[])), [], "{ci:?} on a head behind the tip");
-        }
+        // Execute
+        let at_the_tip = held.clone().map(|pr| step(project(vec![pr], &[7])));
+        let behind_the_tip = held.map(|pr| step(project(vec![pr], &[])));
+
+        // Assert
+        assert_eq!(at_the_tip, [[], [], []]);
+        assert_eq!(behind_the_tip, [[], [], []]);
     }
 
     #[test]
@@ -488,7 +527,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Approved by the maintainer".to_owned(),
-                creator: Some("egregore-servitor[bot]".to_owned()),
+                source: StatusSource::Forge(Some("egregore-servitor[bot]".to_owned())),
             }),
             ..candidate(5)
         };
@@ -496,7 +535,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Pass".to_owned(),
-                creator: None,
+                source: StatusSource::Forge(None),
             }),
             ..candidate(6)
         };
@@ -505,13 +544,27 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_branch_records_the_approval_only_when_triage_or_the_lints_did_not_pass_it() {
+        // Setup
+        let approved = OpenPullRequest { approval: Approval::Maintainer, ..candidate(7) };
+        let unjudged = OpenPullRequest { review_triage: None, ..approved.clone() };
+        let update = |approval| Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), approval);
+
+        // Execute
+        let on_approval = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![unjudged], &[]) });
+        let on_triage = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![approved.clone()], &[]) });
+        let without_lints = step(ProjectWorld { lints: LintRequirement::Required, ..project(vec![approved], &[]) });
+
+        // Assert
+        assert_eq!(on_approval, [update(Approval::Maintainer)]);
+        assert_eq!(on_triage, [update(Approval::None)]);
+        assert_eq!(without_lints, [update(Approval::Maintainer)]);
+    }
+
+    #[test]
     fn updating_an_approved_branch_records_its_approval_and_requests_reapproval_when_new_head_lands() {
         let approved = OpenPullRequest {
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Approved by the maintainer".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
+            review_triage: Some(ci_verdict("success", "Approved by the maintainer")),
             ..candidate(7)
         };
         let intents = step(project(vec![approved], &[]));
@@ -543,13 +596,7 @@ mod tests {
 
     #[test]
     fn held_pending_unchecked_blocked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
-        let verdict = |state: &str| {
-            Some(StatusVerdict {
-                state: state.to_owned(),
-                description: String::new(),
-                creator: Some("github-actions[bot]".to_owned()),
-            })
-        };
+        let verdict = |state: &str| Some(ci_verdict(state, ""));
         let skipped = [
             OpenPullRequest { review_triage: verdict("failure"), ..candidate(5) },
             OpenPullRequest { review_triage: verdict("pending"), ..candidate(5) },
@@ -727,11 +774,63 @@ mod tests {
         let unapproved = OpenPullRequest { review_triage: None, approval: Approval::None, ..candidate(6) };
 
         // Execute
-        let approved_merges = super::is_merge_candidate(&approved, "main", ForgeKind::Forgejo, "xarillian");
-        let unapproved_merges = super::is_merge_candidate(&unapproved, "main", ForgeKind::Forgejo, "xarillian");
+        let approved_merges =
+            super::is_merge_candidate(&approved, "main", ForgeKind::Forgejo, "xarillian", LintRequirement::NotRequired);
+        let unapproved_merges = super::is_merge_candidate(
+            &unapproved,
+            "main",
+            ForgeKind::Forgejo,
+            "xarillian",
+            LintRequirement::NotRequired,
+        );
 
         // Assert
         assert!(approved_merges);
         assert!(!unapproved_merges);
+    }
+
+    /// Any status that someone could post as `Review triage` on a head, or none.
+    fn posted() -> impl Strategy<Value = Option<StatusVerdict>> {
+        let login =
+            proptest::option::of(select(vec!["github-actions[bot]", "egregore-servitor[bot]", "acme", "mallory"]));
+        let state = select(vec!["success", "failure", "failed", "error", "pending"]);
+        let description = prop_oneof![Just("Pass".to_owned()), "[ -~]{0,20}"];
+        proptest::option::of((state, description, login).prop_map(|(state, description, login)| StatusVerdict {
+            state: state.to_owned(),
+            description,
+            source: StatusSource::Forge(login.map(str::to_owned)),
+        }))
+    }
+
+    /// The verdict stored for a head, or none for one the daemon has yet to judge.
+    fn stored() -> impl Strategy<Value = Option<StatusVerdict>> {
+        proptest::option::of(select(vec!["success", "failure"]).prop_map(|state| StatusVerdict {
+            state: state.to_owned(),
+            description: "Pass".to_owned(),
+            source: StatusSource::Ledger,
+        }))
+    }
+
+    proptest! {
+        #[test]
+        fn a_posted_status_changes_no_merge_where_the_daemon_judges(posted in posted(), stored in stored()) {
+            // Setup
+            let judged_here = |posted| {
+                let pr = OpenPullRequest { review_triage: stored.clone(), ..candidate(7) };
+                let reviews = BTreeMap::from([(7, HeadReview { posted, release: None })]);
+                ProjectWorld {
+                    review_runs: ReviewRuns::Daemon,
+                    head_reviews: Observed::Fresh(reviews),
+                    ..project(vec![pr], &[7])
+                }
+            };
+
+            // Execute
+            let (planned, without_status) = (step(judged_here(posted)), step(judged_here(None)));
+
+            // Assert
+            prop_assert_eq!(&planned, &without_status);
+            prop_assert_eq!(planned.is_empty(), !stored.is_some_and(|verdict| verdict.passed()));
+        }
     }
 }

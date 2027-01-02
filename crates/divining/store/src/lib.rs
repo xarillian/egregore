@@ -6,16 +6,20 @@
 
 mod attention;
 mod cursors;
+mod held;
 mod learning;
+mod metrics;
 mod migrate;
 mod questions;
 mod reads;
+mod reminders;
 mod schema;
 mod search;
 mod specs;
 mod tags;
 mod threads;
 mod weights;
+mod work_reactions;
 
 use std::fmt;
 use std::fs;
@@ -23,8 +27,10 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::xdg_path;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+pub use held::{Application, BoardWrite};
+pub use metrics::{GivenAnswer, SpecVerdictGiven};
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
 
 /// Persistent SQLite store backing the `divining` subsystem in WAL mode.
@@ -87,6 +93,12 @@ impl<T> DbResult<T> for rusqlite::Result<T> {
     }
 }
 
+/// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as busy,
+/// without waiting, when another connection writes in between.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()
+}
+
 /// Returns the SQL `LIMIT` for `limit`, where 0 asks for every row. `SQLite` reads a negative limit as no limit.
 pub(crate) fn sql_limit(limit: u32) -> i64 {
     if limit == 0 { -1 } else { i64::from(limit) }
@@ -111,13 +123,47 @@ mod tests {
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
-        NewVerdict, ProposalDecision, ProposalStatus, RankWeights, ReactionKind, ReactionTarget, RequestedFile,
-        ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply,
+        NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, RankWeights, ReactionKind, ReactionTarget,
+        RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
+    use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
 
     use super::{DiviningStore, migrate_from_connection};
+
+    pub(crate) fn new_database(name: &str) -> TempDatabase {
+        TempDatabase::new(name).expect("directory")
+    }
+
+    /// Posts a thread of the servitor `author` that carries `attachments`.
+    pub(crate) fn post_by(store: &DiviningStore, author: &str, attachments: Vec<AttachmentPayload>) -> ThreadDetail {
+        let thread = NewThread {
+            id: None,
+            board_id: BoardId::parse("acme").expect("board"),
+            author_id: author.to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: "Bump ureq?".to_owned(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            parent_ref: None,
+            attachments: attachments.into_iter().map(|payload| NewAttachment { id: None, payload }).collect(),
+            tags: Vec::new(),
+            created_at: 1_000,
+        };
+        store.post_thread(&thread).expect("post thread")
+    }
+
+    pub(crate) fn thread_opened(thread: &ThreadId, created_at: u64) -> NewEngagementEvent {
+        NewEngagementEvent {
+            kind: EngagementKind::ThreadOpened,
+            thread_id: Some(thread.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at,
+        }
+    }
 
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
@@ -130,7 +176,7 @@ mod tests {
                 title: title.to_owned(),
                 body: "Context body".to_owned(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
@@ -139,6 +185,7 @@ mod tests {
                             reason: "add dep".to_owned(),
                             change: None,
                         }],
+                        fingerprint: None,
                     },
                 }],
                 created_at: 1_000,
@@ -149,8 +196,7 @@ mod tests {
     #[test]
     fn rows_written_under_the_maintainer_role_read_back_as_the_operator() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-role-rename-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("role-rename");
         let thread_id = {
             let store = DiviningStore::open(&path).expect("open");
             let thread = sample_thread(&store, "general", "Bump ureq?");
@@ -165,20 +211,69 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
-        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_thread_keeps_what_its_reference_names_in_every_read() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let name = "acme/app#7".to_owned();
+        let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
+        let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
+
+        for parent_ref in references {
+            // Execute
+            let request =
+                NewThread { title: "Zebra".to_owned(), parent_ref: parent_ref.clone(), ..aeon_thread(Vec::new()) };
+            let id = store.post_thread(&request).expect("post").summary.id;
+            let listed = store.list_threads(Some(&request.board_id), ThreadFilter::All).expect("list");
+            let found = store.search_threads("zebra", 10).expect("search");
+
+            // Assert
+            assert_eq!(store.get_thread(&id).expect("read").expect("thread").summary.parent_ref, parent_ref);
+            for threads in [listed, found] {
+                let read = threads.into_iter().find(|thread| thread.id == id).expect("the posted thread");
+                assert_eq!(read.parent_ref, parent_ref);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reference_from_before_kinds_keeps_its_text_and_has_no_kind_however_often_the_database_opens() {
+        // Setup
+        let path = new_database("parent-kind");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "ALTER TABLE threads DROP COLUMN parent_kind;
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 11;",
+            )
+            .expect("make the older database");
+
+        for _ in 0..2 {
+            // Execute
+            let upgraded = DiviningStore::open(&path).expect("open again");
+
+            // Assert
+            let read = upgraded.get_thread(&thread).expect("read").expect("thread").summary.parent_ref;
+            assert_eq!(read, Some(ParentRef { name: "acme/app#42".to_owned(), kind: None }));
+        }
     }
 
     #[test]
     fn an_older_database_loses_the_tables_nothing_uses_now() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-external-links-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("external-links");
         {
             drop(DiviningStore::open(&path).expect("open"));
             let old = Connection::open(&path).expect("raw connection");
             old.execute_batch(
                 "CREATE TABLE external_links (thread_id TEXT, bridge TEXT);
                  CREATE TABLE attention_checkpoints (consumer TEXT PRIMARY KEY, last_seq INTEGER, updated_at INTEGER);
+                 CREATE TABLE weight_proposals (id TEXT PRIMARY KEY);
                  DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 4;",
             )
             .expect("recreate the old tables");
@@ -191,20 +286,60 @@ mod tests {
         let conn = Connection::open(&path).expect("raw connection");
         let tables: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('external_links', 'attention_checkpoints')",
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name IN ('external_links', 'attention_checkpoints', 'weight_proposals')",
                 [],
                 |r| r.get(0),
             )
             .expect("count");
         assert_eq!(tables, 0);
-        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn an_older_database_keeps_its_approved_weights_and_counts_the_events_behind_every_ruling() {
+        // Setup
+        let path = new_database("weight-proposals");
+        let approved = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
+        {
+            drop(DiviningStore::open(&path).expect("open"));
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute_batch(
+                "DROP TABLE rank_weights;
+                 CREATE TABLE rank_weights (id INTEGER PRIMARY KEY AUTOINCREMENT, weights_json TEXT NOT NULL,
+                     active INTEGER NOT NULL CHECK(active IN (0, 1)), source_proposal_id TEXT,
+                     activated_at INTEGER NOT NULL);
+                 CREATE TABLE weight_proposals (id TEXT PRIMARY KEY, proposer_id TEXT NOT NULL,
+                     weights_json TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '', based_on_seq INTEGER NOT NULL,
+                     status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, resolved_at INTEGER);
+                 INSERT INTO weight_proposals VALUES
+                     ('wp-1', 'divining', '{}', 'approved reason', 7, 'approved', 100, 110),
+                     ('wp-2', 'divining', '{}', 'rejected reason', 9, 'rejected', 200, 210),
+                     ('wp-3', 'divining', '{}', 'pending reason', 12, 'pending', 300, NULL);
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 7;",
+            )
+            .expect("recreate the old tables");
+            old.execute(
+                "INSERT INTO rank_weights (weights_json, active, source_proposal_id, activated_at)
+                 VALUES (?1, 1, 'wp-1', 110)",
+                [serde_json::to_string(&approved).expect("encode")],
+            )
+            .expect("seed the approved weights");
+        }
+
+        // Execute
+        drop(DiviningStore::open(&path).expect("upgrade"));
+        let active = DiviningStore::open(&path).expect("open again").active_weights().expect("weights");
+
+        // Assert
+        assert_eq!(active.weights, approved);
+        assert_eq!(active.rationale, "approved reason");
+        assert_eq!((active.based_on_seq, active.activated_at, active.learned_at), (Seq::new(9), 110, 110));
     }
 
     #[test]
     fn a_database_from_before_thread_posted_events_accepts_them_and_keeps_counting() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-thread-posted-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("thread-posted");
         let reply_seq = {
             let store = DiviningStore::open(&path).expect("open");
             let thread = sample_thread(&store, "general", "Bump ureq?");
@@ -253,7 +388,6 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -374,33 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn weight_proposals_swap_single_active_row_atomically_on_approval() {
-        // Setup
-        let store = DiviningStore::open_in_memory().expect("store");
-        let initial = store.active_weights().expect("initial weights");
-        let proposed_weights = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
-
-        // Execute
-        let proposal =
-            store.propose_weights("divining", &proposed_weights, "boost urgent", Seq::new(5), 2_000).expect("propose");
-        let before_approval = store.active_weights().expect("before approval");
-        let resolved = store.resolve_weight_proposal(&proposal.id, ProposalDecision::Approve, 2_010).expect("approve");
-        let after_approval = store.active_weights().expect("after approval");
-        let active_rows: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
-            .expect("count");
-
-        // Assert
-        assert_eq!(initial.weights.urgency_urgent, 75.0);
-        assert_eq!(before_approval.weights.urgency_urgent, 75.0);
-        assert_eq!(resolved.status, ProposalStatus::Approved);
-        assert_eq!(after_approval.weights.urgency_urgent, 99.0);
-        assert_eq!(after_approval.source_proposal_id.as_deref(), Some(proposal.id.as_str()));
-        assert_eq!(active_rows, 1);
-    }
-
-    #[test]
     fn opening_or_answering_a_thread_reads_it_and_a_later_agent_reply_does_not() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -415,18 +522,10 @@ mod tests {
             body: "More".to_owned(),
             created_at,
         };
-        let opened = NewEngagementEvent {
-            kind: EngagementKind::ThreadOpened,
-            thread_id: Some(id.clone()),
-            board_id: None,
-            dwell_ms: 0,
-            metadata_json: "{}".to_owned(),
-            created_at: 1_010,
-        };
 
         // Execute
         let before = store.operator_reads().expect("reads").get(&id).copied();
-        store.record_engagement(&[opened]).expect("open");
+        store.record_engagement(&[thread_opened(&id, 1_010)]).expect("open");
         let after_opening = store.operator_reads().expect("reads").get(&id).copied();
         store.add_reply(&reply(AuthorRole::Servitor, 1_020)).expect("agent reply");
         let after_agent = store.operator_reads().expect("reads").get(&id).copied();
@@ -449,13 +548,14 @@ mod tests {
     }
 
     #[test]
-    fn attention_signals_tally_the_log_by_thread_board_and_author() {
+    fn attention_signals_tally_the_last_30_days_by_thread_board_and_author() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let opened = sample_thread(&store, "acme", "Opened twice").summary.id;
         let skipped = sample_thread(&store, "other", "Skipped once").summary.id;
         store
             .record_engagement(&[
+                NewEngagementEvent { created_at: 99, ..engagement(EngagementKind::ThreadOpened, &opened, "acme") },
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ScrollSkip, &skipped, "other"),
@@ -464,7 +564,7 @@ mod tests {
             .expect("record");
 
         // Execute
-        let signals = store.attention_signals().expect("signals");
+        let signals = store.attention_signals(100 + crate::attention::ATTENTION_RETENTION_SECS).expect("signals");
 
         // Assert
         assert_eq!(signals.thread_opens, BTreeMap::from([(opened, 2)]));
@@ -477,6 +577,22 @@ mod tests {
             ])
         );
         assert_eq!(signals.author_affinity, BTreeMap::from([("servitor-1".to_owned(), 1.5)]));
+    }
+
+    #[test]
+    fn an_engagement_recorded_without_a_board_counts_for_the_board_of_its_thread() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let opened = sample_thread(&store, "acme", "Opened").summary.id;
+        let without_board =
+            NewEngagementEvent { board_id: None, ..engagement(EngagementKind::ThreadOpened, &opened, "acme") };
+
+        // Execute
+        store.record_engagement(&[without_board]).expect("record");
+
+        // Assert
+        let events = store.read_attention_since(Cursor::START, 10).expect("events");
+        assert_eq!(events[0].board_id, Some(BoardId::parse("acme").expect("board")));
     }
 
     #[test]
@@ -602,28 +718,8 @@ mod tests {
     fn specs_version_revisions_and_revise_spec_draft_attachments() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let v1 = store
-            .save_spec(&egregore_divining_domain::NewSpec {
-                repo: "acme/app".to_owned(),
-                issue: "#42".to_owned(),
-                episode: 1,
-                commit_sha: "abc123".to_owned(),
-                author_id: "spec-42".to_owned(),
-                body: "# Spec v1".to_owned(),
-                created_at: 100,
-            })
-            .expect("save v1");
-        let v2 = store
-            .save_spec(&egregore_divining_domain::NewSpec {
-                repo: "acme/app".to_owned(),
-                issue: "#42".to_owned(),
-                episode: 1,
-                commit_sha: "abc123".to_owned(),
-                author_id: "spec-42".to_owned(),
-                body: "# Spec v2".to_owned(),
-                created_at: 110,
-            })
-            .expect("save v2");
+        let v1 = store.save_spec(&new_spec("# Spec v1")).expect("save v1");
+        let v2 = store.save_spec(&NewSpec { created_at: 110, ..new_spec("# Spec v2") }).expect("save v2");
         let thread = store
             .post_thread(&NewThread {
                 tags: Vec::new(),
@@ -634,7 +730,7 @@ mod tests {
                 title: "Spec draft #42".to_owned(),
                 body: v2.body.clone(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::SpecDraft {
@@ -677,8 +773,8 @@ mod tests {
         assert_eq!(verdict_of(&store, &v3.id), Some((SpecVerdict::Approved, "tightened scope".to_owned())));
     }
 
-    fn save_spec(store: &DiviningStore, body: &str) -> String {
-        let spec = egregore_divining_domain::NewSpec {
+    fn new_spec(body: &str) -> NewSpec {
+        NewSpec {
             repo: "acme/app".to_owned(),
             issue: "#42".to_owned(),
             episode: 1,
@@ -686,8 +782,125 @@ mod tests {
             author_id: "spec-42".to_owned(),
             body: body.to_owned(),
             created_at: 100,
-        };
-        store.save_spec(&spec).expect("save").id
+        }
+    }
+
+    fn save_spec(store: &DiviningStore, body: &str) -> String {
+        store.save_spec(&new_spec(body)).expect("save").id
+    }
+
+    /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
+    pub(crate) fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+        while_another_connection_runs(path, "", write)
+    }
+
+    /// Returns what `write` returns when it starts after another connection ran `sql` and before it commits.
+    pub(crate) fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
+        let other = Connection::open(path).expect("other connection");
+        other.execute_batch(&format!("BEGIN IMMEDIATE; {sql}")).expect("take the write lock");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").expect("release the write lock");
+        });
+        let written = write();
+        release.join().expect("release");
+        written
+    }
+
+    #[test]
+    fn a_spec_saved_while_another_connection_writes_waits_for_it() {
+        // Setup
+        let path = new_database("busy-save");
+        let store = DiviningStore::open(&path).expect("open");
+
+        // Execute
+        let saved = while_another_connection_writes(&path, || save_spec(&store, "# Spec"));
+
+        // Assert
+        assert_eq!(store.get_spec(&saved).expect("read").expect("spec").body, "# Spec");
+    }
+
+    #[test]
+    fn a_spec_ruled_on_while_another_connection_writes_waits_for_it() {
+        // Setup
+        let path = new_database("busy-rule");
+        let store = DiviningStore::open(&path).expect("open");
+        let spec = save_spec(&store, "# Spec");
+        let denial = ruling(SpecVerdict::Denied, "AC2 is missing.");
+
+        // Execute
+        let ruled = while_another_connection_writes(&path, || store.rule_on_spec(&spec, &denial));
+
+        // Assert
+        ruled.expect("rule");
+        assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
+    }
+
+    #[test]
+    fn a_spec_that_another_connection_puts_on_the_board_at_the_same_moment_is_posted_once() {
+        // Setup
+        let path = new_database("busy-post");
+        let store = DiviningStore::open(&path).expect("open");
+        let spec = save_spec(&store, "# Spec");
+        store.post_thread(&aeon_thread(Vec::new())).expect("a thread that names the board");
+        let same_spec = format!(
+            "INSERT INTO threads (id, board_id, author_id, author_role, title, body, status, urgency,
+                                  created_at, updated_at, last_activity_at)
+             SELECT 'thr-2', board_id, author_id, author_role, title, body, status, urgency, 130, 130, 130 FROM threads;
+             INSERT INTO attachments (id, thread_id, kind, payload_json)
+             VALUES ('thr-2-att-1', 'thr-2', 'spec_draft', '{{\"spec_id\": \"{spec}\"}}');"
+        );
+
+        // Execute
+        let posted = while_another_connection_runs(&path, &same_spec, || store.post_thread(&spec_thread(&spec)));
+
+        // Assert
+        let refusal = posted.expect_err("the spec is on the board").to_string();
+        assert!(refusal.contains("already waits for the operator"), "{refusal}");
+    }
+
+    #[test]
+    fn a_spec_withdrawn_from_the_board_takes_no_verdict() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
+
+        // Execute
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
+        let approved = store.submit_verdict(&approval);
+
+        // Assert
+        assert!(approved.is_err_and(|refusal| refusal.to_string().contains("no longer open")));
+        assert_eq!(verdict_of(&store, &spec), None);
+    }
+
+    #[test]
+    fn a_spec_that_the_operator_approved_before_its_withdrawal_takes_no_reply() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 150);
+        store.submit_verdict(&approval).expect("approve");
+        let approved = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+
+        // Execute
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
+
+        // Assert
+        let withdrawn = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+        assert_eq!(withdrawn, approved);
+        assert_eq!(withdrawn.summary.status, ThreadStatus::Resolved);
+    }
+
+    fn withdrawal(thread: &ThreadId) -> NewReply {
+        NewReply {
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            ..NewReply::by_operator(thread.clone(), "The issue closed.".to_owned(), 200)
+        }
     }
 
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
@@ -701,7 +914,7 @@ mod tests {
         SpecRuling { verdict, by: "aeon".to_owned(), reason: reason.to_owned(), at: 200 }
     }
 
-    fn spec_thread(spec: &str) -> NewThread {
+    fn aeon_thread(attachments: Vec<NewAttachment>) -> NewThread {
         NewThread {
             tags: Vec::new(),
             id: None,
@@ -712,20 +925,22 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             parent_ref: None,
-            attachments: vec![NewAttachment {
-                id: None,
-                payload: AttachmentPayload::SpecDraft {
-                    repo: "acme/app".to_owned(),
-                    issue: "#42".to_owned(),
-                    episode: 1,
-                    spec_id: spec.to_owned(),
-                    revision: 1,
-                    spec_path: String::new(),
-                    commit_sha: String::new(),
-                },
-            }],
+            attachments,
             created_at: 120,
         }
+    }
+
+    fn spec_thread(spec: &str) -> NewThread {
+        let payload = AttachmentPayload::SpecDraft {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            episode: 1,
+            spec_id: spec.to_owned(),
+            revision: 1,
+            spec_path: String::new(),
+            commit_sha: String::new(),
+        };
+        aeon_thread(vec![NewAttachment { id: None, payload }])
     }
 
     #[test]
@@ -765,6 +980,27 @@ mod tests {
     }
 
     #[test]
+    fn a_spec_on_the_board_takes_no_new_revision_until_the_operator_rules_on_it() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let denial = NewVerdict {
+            note: "Keep the old flag.".to_owned(),
+            ..NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Refuse, 300)
+        };
+
+        // Execute
+        let while_waiting = store.save_spec(&new_spec("Second"));
+        store.submit_verdict(&denial).expect("verdict");
+        let once_denied = store.save_spec(&new_spec("Second")).expect("save");
+
+        // Assert
+        assert!(while_waiting.is_err_and(|err| err.to_string().contains("waits for the operator")));
+        assert_eq!(once_denied.revision, 2);
+    }
+
+    #[test]
     fn only_the_operators_verdict_settles_a_spec_on_the_board() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -780,14 +1016,49 @@ mod tests {
             ..NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Refuse, 300)
         };
         let silent = store.submit_verdict(&NewVerdict { note: String::new(), ..denial.clone() });
+        let aeon_verdict = store.submit_verdict(&NewVerdict { actor_role: AuthorRole::Aeon, ..denial.clone() });
         store.submit_verdict(&denial).expect("verdict");
 
         // Assert
         assert!(by_aeon.is_err_and(|err| err.to_string().contains("operator")));
+        assert!(aeon_verdict.is_err_and(|err| err.to_string().contains("only the operator")));
         assert!(twice.is_err());
         assert_eq!(waiting, SpecReview::WithOperator);
         assert!(silent.is_err_and(|err| err.to_string().contains("reason")));
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "Keep the old flag.".to_owned())));
+    }
+
+    #[test]
+    fn a_revise_verdict_without_the_edited_spec_is_refused_and_the_spec_keeps_waiting() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let revise = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Revise, 300);
+
+        // Execute
+        let plain = store.submit_verdict(&revise);
+
+        // Assert
+        assert!(plain.is_err_and(|err| err.to_string().contains("needs the edited spec")));
+        assert_eq!(store.spec_review(&spec).expect("review"), SpecReview::WithOperator);
+    }
+
+    #[test]
+    fn an_edited_spec_whose_draft_already_has_a_verdict_is_not_saved() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let draft = &thread.attachments[0].id;
+        store.submit_verdict(&NewVerdict::by_operator(draft.clone(), VerdictKind::Approve, 300)).expect("approve");
+
+        // Execute
+        let late = store.revise_spec_attachment(draft, "operator", AuthorRole::Operator, "Edited", "", 400);
+
+        // Assert
+        assert!(late.is_err_and(|err| err.to_string().contains("already has a verdict")));
+        assert_eq!(store.latest_spec("acme/app", "#42", None).expect("latest").map(|latest| latest.id), Some(spec));
     }
 
     #[test]
@@ -813,6 +1084,95 @@ mod tests {
         // Assert
         assert_eq!(verdict_of(&store, &reviewed).map(|(verdict, _)| verdict), Some(SpecVerdict::Approved));
         assert_eq!(store.spec_review(&unreviewed).expect("review"), SpecReview::WithAeon);
+    }
+
+    #[test]
+    fn a_spec_with_a_blank_repo_issue_author_or_body_is_refused() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let blank = || " ".to_owned();
+        let incomplete = [
+            NewSpec { repo: blank(), ..new_spec("# Spec") },
+            NewSpec { issue: blank(), ..new_spec("# Spec") },
+            NewSpec { author_id: blank(), ..new_spec("# Spec") },
+            new_spec(" "),
+        ];
+
+        // Execute
+        let saved: Vec<&NewSpec> = incomplete.iter().filter(|spec| store.save_spec(spec).is_ok()).collect();
+
+        // Assert
+        assert_eq!(saved, Vec::<&NewSpec>::new());
+        assert_eq!(store.latest_spec("acme/app", "#42", None).expect("read"), None);
+    }
+
+    fn post_notes(store: &DiviningStore, count: usize) -> ThreadDetail {
+        let payload = AttachmentPayload::Note { text: "Read this".to_owned(), context: String::new() };
+        store.post_thread(&aeon_thread(vec![NewAttachment { id: None, payload }; count])).expect("post")
+    }
+
+    #[test]
+    fn a_verdict_reads_the_thread_for_the_operator_only_when_the_operator_gives_it() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let [by_operator, by_aeon] = [post_notes(&store, 1), post_notes(&store, 1)];
+        let ack =
+            |thread: &ThreadDetail| NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Ack, 300);
+
+        // Execute
+        store.submit_verdict(&ack(&by_operator)).expect("operator verdict");
+        store
+            .submit_verdict(&NewVerdict { actor_id: "aeon".to_owned(), actor_role: AuthorRole::Aeon, ..ack(&by_aeon) })
+            .expect("aeon verdict");
+
+        // Assert
+        assert_eq!(store.operator_reads().expect("reads"), BTreeMap::from([(by_operator.summary.id, 300)]));
+    }
+
+    #[test]
+    fn a_thread_stays_open_until_each_of_its_attachments_has_a_verdict() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post_notes(&store, 2);
+
+        // Execute
+        let after_each = [(0, 300), (1, 310)].map(|(index, at)| {
+            let ack = NewVerdict::by_operator(thread.attachments[index].id.clone(), VerdictKind::Ack, at);
+            store.submit_verdict(&ack).expect("verdict");
+            let summary = store.get_thread_summary(&thread.summary.id).expect("read").expect("thread");
+            (summary.status, summary.unresolved_attachments, summary.last_activity_at)
+        });
+
+        // Assert
+        assert_eq!(after_each, [(ThreadStatus::Open, 1, 300), (ThreadStatus::Resolved, 0, 310)]);
+    }
+
+    #[test]
+    fn an_attachment_leads_to_its_thread_and_an_unknown_one_to_none() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post_notes(&store, 1);
+        let unknown = AttachmentId::parse("att-99").expect("id");
+
+        // Execute
+        let found = store.attachment_thread_id(&thread.attachments[0].id).expect("read");
+        let missing = store.attachment_thread_id(&unknown).expect("read");
+
+        // Assert
+        assert_eq!((found, missing), (Some(thread.summary.id), None));
+    }
+
+    #[test]
+    fn a_reply_to_a_thread_that_does_not_exist_is_refused_by_name() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let nowhere = ThreadId::parse("thr-99").expect("id");
+
+        // Execute
+        let replied = store.add_reply(&NewReply::by_operator(nowhere, "Yes".to_owned(), 100));
+
+        // Assert
+        assert!(replied.is_err_and(|err| err.to_string().contains("no thread thr-99")));
     }
 
     #[test]
@@ -912,12 +1272,9 @@ mod tests {
         store
             .add_reaction(&ReactionTarget::Thread(body_mention.summary.id.clone()), "op", ReactionKind::Dismiss, 261)
             .expect("dismiss");
-        store
-            .add_reaction(&ReactionTarget::Thread(title_mention.summary.id.clone()), "op", ReactionKind::Snooze, 262)
-            .expect("snooze");
 
         // Execute
-        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 200).expect("snapshots");
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 200, 300).expect("snapshots");
         let by_id =
             |id: &egregore_contracts::ids::ThreadId| snapshots.iter().find(|s| &s.summary.id == id).expect("present");
         let s_plain = by_id(&plain.summary.id);
@@ -928,12 +1285,11 @@ mod tests {
         // Assert
         assert_eq!(s_plain.recent_reply_count, 1);
         assert_eq!(s_plain.pinned, egregore_divining_rank::FlagState::Present);
-        assert_eq!(s_plain.dismissed, egregore_divining_rank::FlagState::Absent);
-        assert_eq!(s_plain.snoozed, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_plain.dismissed_at, None);
+        assert_eq!(s_plain.reminder, None);
         assert_eq!(s_plain.unresolved_mention, egregore_divining_rank::FlagState::Absent);
-        assert_eq!(s_body.dismissed, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_body.dismissed_at, Some(261));
         assert_eq!(s_body.unresolved_mention, egregore_divining_rank::FlagState::Present);
-        assert_eq!(s_title.snoozed, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_title.unresolved_mention, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_att.unresolved_mention, egregore_divining_rank::FlagState::Present);
         assert!(format!("{store:?}").contains("DiviningStore"));
@@ -1004,5 +1360,97 @@ mod tests {
         assert_eq!(d2.summary.title, "Check note");
         assert_eq!(d2.summary.author_id, "legacy");
         assert_eq!(s1.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Revise));
+    }
+
+    fn say(store: &DiviningStore, on: &ThreadId, role: AuthorRole, body: &str) {
+        let reply = NewReply {
+            id: None,
+            thread_id: on.clone(),
+            parent_message_id: None,
+            author_id: role.as_str().to_owned(),
+            author_role: role,
+            body: body.to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&reply).expect("reply");
+    }
+
+    fn replies(events: Vec<ThreadEvent>) -> Vec<String> {
+        let body = |event: ThreadEvent| match event.body {
+            ThreadEventBody::ReplyPosted(reply) => Some(reply.body),
+            ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => None,
+        };
+        events.into_iter().filter_map(body).collect()
+    }
+
+    #[test]
+    fn only_the_operators_replies_with_an_at_sign_name_agents() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+
+        // Execute
+        say(&store, &thread, AuthorRole::Operator, "@aeon first");
+        say(&store, &thread, AuthorRole::Operator, "No one");
+        for role in [AuthorRole::Servitor, AuthorRole::Aeon, AuthorRole::Archon, AuthorRole::Factory] {
+            say(&store, &thread, role, "@issue-5 from an agent");
+        }
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 last");
+
+        // Assert
+        let naming = replies(store.operator_replies_naming_agents().expect("replies"));
+        assert_eq!(naming, ["@aeon first", "@issue-5 last"]);
+    }
+
+    #[test]
+    fn an_upgrade_to_mentions_leaves_out_the_replies_from_before_it_once() {
+        // Setup
+        let path = new_database("mentions-upgrade");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 before");
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "DELETE FROM subscription_checkpoints WHERE consumer = 'mentions';
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 10;",
+            )
+            .expect("make the older database");
+
+        // Execute
+        let upgraded = DiviningStore::open(&path).expect("upgrade");
+        say(&upgraded, &thread, AuthorRole::Operator, "@issue-5 after");
+        let opened_again = DiviningStore::open(&path).expect("open again");
+
+        // Assert
+        assert_eq!(replies(opened_again.operator_replies_naming_agents().expect("replies")), ["@issue-5 after"]);
+    }
+
+    #[test]
+    fn a_reply_by_the_factory_to_a_message_is_no_answer_to_the_threads_author_and_any_other_one_is() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        let mention = NewReply::by_operator(thread.clone(), "@issue-77 look".to_owned(), 1_004);
+        let (mention, _) = store.add_reply(&mention).expect("reply");
+
+        // Execute
+        let notice = NewReply {
+            id: None,
+            thread_id: thread.clone(),
+            parent_message_id: Some(mention.id),
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            body: "No agent is working on #77. The next one gets this reply.".to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&notice).expect("notice");
+        say(&store, &thread, AuthorRole::Factory, "The issue closed.");
+        say(&store, &thread, AuthorRole::System, "Wrote the approved file.");
+
+        // Assert
+        let answers = store.answers_to("servitor-1", Cursor::START).expect("answers");
+        assert_eq!(replies(answers), ["@issue-77 look", "The issue closed.", "Wrote the approved file."]);
     }
 }

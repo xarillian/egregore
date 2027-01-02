@@ -3,6 +3,8 @@
 use egregore_contracts::{Error, Result};
 use rusqlite::Connection;
 
+use crate::{db_err, write_transaction};
+
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -19,21 +21,19 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE TABLE IF NOT EXISTS archons (
     name                  TEXT PRIMARY KEY,
     lifecycle             TEXT NOT NULL CHECK (lifecycle IN ('resident', 'on_demand')),
-    state                 TEXT NOT NULL CHECK (state IN ('sleeping', 'starting', 'working', 'warm_idle', 'attached', 'error')),
+    state                 TEXT NOT NULL CHECK (state IN ('sleeping', 'starting', 'working', 'error')),
     terminal_address      TEXT,
     active_session_id     TEXT,
     session_harness       TEXT,
     session_model         TEXT,
     last_context_tokens   INTEGER NOT NULL DEFAULT 0,
-    handoff_note          TEXT,
-    handoff_session_id    TEXT,
     last_wake_at          INTEGER,
     last_turn_ended_at    INTEGER,
-    idle_until            INTEGER,
     consecutive_failures  INTEGER NOT NULL DEFAULT 0,
     refused_wakes_today   INTEGER NOT NULL DEFAULT 0,
     refused_day_utc       TEXT,
-    updated_at            INTEGER NOT NULL
+    updated_at            INTEGER NOT NULL,
+    retired_at            INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS archon_mailbox (
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS archon_wake_batches (
     batch_id              TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN ('mailbox', 'schedule', 'alarm', 'manual', 'retry', 'reoffer')),
+    wake_source           TEXT NOT NULL DEFAULT 'exempt' CHECK (wake_source IN ('other_agent', 'exempt')),
     fired_at              INTEGER NOT NULL,
     finished_at           INTEGER,
     outcome               TEXT NOT NULL CHECK (outcome IN ('running', 'completed', 'failed', 'rate_limited', 'silent')),
@@ -147,10 +148,77 @@ CREATE INDEX IF NOT EXISTS idx_archon_action_ledger_agent_time
     ON archon_action_ledger (agent_name, created_at DESC);
 ";
 
-/// Initializes the `swarm` v1 schema inside `egregore.db`.
+/// Initializes the `swarm` v4 schema inside `egregore.db`.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
-    conn.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 1, 0)", [])
-        .map_err(|err| Error::Database(err.to_string()))?;
+    ensure_column(
+        conn,
+        "archon_wake_batches",
+        "wake_source",
+        "TEXT NOT NULL DEFAULT 'exempt' CHECK (wake_source IN ('other_agent', 'exempt'))",
+    )?;
+    ensure_column(conn, "archons", "retired_at", "INTEGER")?;
+    ensure_column(conn, "archon_wake_batches", "start_turns", "INTEGER")?;
+    ensure_column(conn, "archon_wake_batches", "start_cost_microusd", "INTEGER")?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('swarm', 1, 0), ('swarm', 2, 0)",
+        [],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
+    forget_sessions_of_old_homes(conn)?;
+    forget_daemon_owned_sessions(conn)
+}
+
+/// Clears each archon's stored session once, in version 3. Before it, a session could live in a temporary or host
+/// home, which the sandbox every archon now runs in does not have.
+fn forget_sessions_of_old_homes(conn: &Connection) -> Result<()> {
+    migrate_once(conn, 3, |tx| {
+        tx.execute("UPDATE archons SET active_session_id = NULL", []).map(drop).map_err(|err| db_err(&err))
+    })
+}
+
+/// Moves archons once, in version 4, from the sessions that the daemon ran to Herdr terminals: it puts each one that the
+/// daemon kept warm or attached to rest, and drops the handoff note, which compaction replaces.
+fn forget_daemon_owned_sessions(conn: &Connection) -> Result<()> {
+    migrate_once(conn, 4, |tx| {
+        tx.execute("UPDATE archons SET state = 'sleeping' WHERE state IN ('warm_idle', 'attached')", [])
+            .map_err(|err| db_err(&err))?;
+        for column in ["handoff_note", "handoff_session_id", "idle_until"] {
+            if has_column(tx, "archons", column)? {
+                tx.execute(&format!("ALTER TABLE archons DROP COLUMN {column}"), []).map_err(|err| db_err(&err))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Runs `migrate` and records `version` in one transaction, unless the database has that version already.
+fn migrate_once(conn: &Connection, version: u32, migrate: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    let recorded = tx
+        .execute(
+            "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', ?1, 0)",
+            [version],
+        )
+        .map_err(|err| db_err(&err))?;
+    if recorded > 0 {
+        migrate(&tx)?;
+    }
+    tx.commit().map_err(|err| db_err(&err))
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", [table, column], |row| {
+        row.get(0)
+    })
+    .map_err(|err| db_err(&err))
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
+    if !has_column(conn, table, column)? {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
+            .map_err(|err| Error::Database(err.to_string()))?;
+    }
     Ok(())
 }

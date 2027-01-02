@@ -1,8 +1,14 @@
-use super::{Setting, Source, effective, pools};
+use super::{Setting, Source, effective};
+use crate::error::Result;
+use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 
 fn setting<'a>(settings: &'a [Setting], key: &str) -> Option<&'a Setting> {
     settings.iter().find(|setting| setting.key == key)
+}
+
+fn pools(text: &str) -> Result<Vec<Setting>> {
+    super::pools(&DaemonConfig::parse(text)?, text)
 }
 
 const MACHINE: &str = r#"poll_interval_secs = 60
@@ -83,12 +89,18 @@ fn pools_resolve_harness_defaults_and_name_the_line_each_entry_comes_from() {
 
     // Assert
     let aeon = setting(&pools, "roles.aeon[0]").expect("aeon chain");
-    assert_eq!((aeon.value.as_str(), aeon.source), ("claude/sonnet, effort low", Source::Line(18)));
+    assert_eq!(
+        (aeon.value.as_str(), aeon.source),
+        ("claude/sonnet, effort low, context_limit 400000", Source::Line(18))
+    );
     let implementation = setting(&pools, "roles.implementation[0]").expect("implicit pool");
-    assert_eq!(implementation.value, "claude/opus, effort unset, 2 day, 3 night");
+    assert_eq!(implementation.value, "claude/opus, effort unset, context_limit 400000, 2 day, 3 night");
     assert_eq!(implementation.source, Source::Line(6), "an implicit entry comes from its harness table");
     let second = setting(&pools, "roles.implementation[1]").expect("second harness");
-    assert_eq!((second.value.as_str(), second.source), ("pi, effort unset, 1 day, 1 night", Source::Line(11)));
+    assert_eq!(
+        (second.value.as_str(), second.source),
+        ("pi, effort unset, context_limit 400000, 1 day, 1 night", Source::Line(11))
+    );
 }
 
 #[test]
@@ -127,6 +139,6 @@ fn an_inline_role_slots_entry_names_its_line_in_the_pool() {
 
     // Assert
     let implementation = setting(&pools, "roles.implementation[0]").expect("inline pool entry");
-    assert_eq!(implementation.value, "claude/opus, effort unset, 1 day, 1 night");
+    assert_eq!(implementation.value, "claude/opus, effort unset, context_limit 400000, 1 day, 1 night");
     assert_eq!(implementation.source, Source::Line(2));
 }

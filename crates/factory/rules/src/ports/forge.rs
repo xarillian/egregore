@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use egregore_contracts::work::LinesChanged;
 use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
@@ -104,6 +105,18 @@ pub enum PullRequestOrigin {
     Fork,
 }
 
+impl PullRequestOrigin {
+    /// Compares the IDs of the repositories the head and base branches live in. A missing ID reads as a fork, so a pull
+    /// request from a deleted fork is never taken for the repository's own.
+    #[must_use]
+    pub fn of_repositories(head: Option<u64>, base: Option<u64>) -> Self {
+        match (head, base) {
+            (Some(head), Some(base)) if head == base => Self::SameRepository,
+            _ => Self::Fork,
+        }
+    }
+}
+
 /// Pull request review entry used for maintainer sign-off detection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrReview {
@@ -136,12 +149,41 @@ pub struct RemoteLabel {
     pub description: Option<String>,
 }
 
+/// State of a commit status. A pending status neither passes nor fails its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusState {
+    Success,
+    Failure,
+    Pending,
+}
+
+impl StatusState {
+    /// Returns the state as GitHub's and Forgejo's status APIs spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+            Self::Pending => "pending",
+        }
+    }
+}
+
+impl From<CheckConclusion> for StatusState {
+    fn from(conclusion: CheckConclusion) -> Self {
+        match conclusion {
+            CheckConclusion::Success => Self::Success,
+            CheckConclusion::ActionRequired => Self::Failure,
+        }
+    }
+}
+
 /// Payload for publishing a commit status on a pull request head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitStatusRequest {
     pub context: String,
     pub sha: String,
-    pub conclusion: CheckConclusion,
+    pub state: StatusState,
     /// Where the status links for details, or empty when it links nowhere.
     pub target_url: String,
     pub description: String,
@@ -151,9 +193,17 @@ pub struct CommitStatusRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequiredCheck {
     pub context: String,
-    /// Whether only the forge's own CI can satisfy the check, so a status anyone else posts under the same context
-    /// does not.
-    pub ci_only: bool,
+    pub source: CheckSource,
+}
+
+/// Whose status satisfies a required check. A status anyone else posts under the same context does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckSource {
+    Anyone,
+    /// The forge's own CI, which is GitHub Actions on GitHub.
+    ForgeCi,
+    /// The GitHub App with this id.
+    App(u64),
 }
 
 /// Who a branch ruleset lets merge past its rules.
@@ -188,8 +238,12 @@ pub struct JobLog {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadCi {
     Unfinished,
+    /// Every workflow's latest run on the head passed, no job of those runs was cancelled, and no run is active.
+    /// GitLab passes over an active pipeline older than the one that passed.
     Passed,
+    /// A workflow's latest run failed. On GitLab and Forgejo, a cancelled run counts as failed.
     Failed(CiFailure),
+    /// CI ended another way, such as `cancelled` for a run that passed although one of its jobs was cancelled.
     Other(String),
 }
 
@@ -251,33 +305,71 @@ pub struct CiFailure {
     pub has_newer_run: bool,
 }
 
-/// Commit status posted for `Review triage` on a pull request's head commit.
+/// How a workflow run that judged a pull request's code ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Passed,
+    Failed,
+}
+
+/// Workflow run on any head of a pull request that passed or failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedRun {
+    pub outcome: RunOutcome,
+    pub head_sha: String,
+    /// When the run started, or when it was created on forges that serve no start time.
+    pub started_at_epoch_secs: u64,
+    /// When the run ended, or when it was created on forges that serve no end time.
+    pub finished_at_epoch_secs: u64,
+}
+
+/// Commit status that the triage workflow posts on a pull request's head commit, such as `Review triage` or `Lints`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusVerdict {
     /// The forge's own word for the state, such as `success` or `failure`.
     pub state: String,
     pub description: String,
-    /// Login of whoever created the status, as REST names it (`github-actions[bot]` for GitHub Actions).
-    pub creator: Option<String>,
+    pub source: StatusSource,
+}
+
+/// Where a verdict was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusSource {
+    /// A commit status, with the login of whoever created it as REST names it (`github-actions[bot]` for GitHub
+    /// Actions), or `None` where the forge does not name one.
+    Forge(Option<String>),
+    /// The verdict the daemon reached and stored in its ledger, which nobody else can write.
+    Ledger,
 }
 
 impl StatusVerdict {
+    /// Returns the verdict that the ledger stores as `conclusion`, in the words of a commit status.
+    #[must_use]
+    pub fn stored(conclusion: CheckConclusion, description: String) -> Self {
+        Self { state: StatusState::from(conclusion).as_str().to_owned(), description, source: StatusSource::Ledger }
+    }
+
     /// Returns whether the verdict lets the pull request merge.
     #[must_use]
     pub fn passed(&self) -> bool {
         self.state == "success"
     }
 
-    /// Returns whether the `Review triage` status was created by a trusted CI actor for `forge`.
+    /// Returns whether the verdict is a failure, under any forge's name for one.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        // GitLab names the state `failed` where GitHub and Forgejo name it `failure`.
+        matches!(self.state.as_str(), "failure" | "failed")
+    }
+
+    /// Returns whether the daemon stored the verdict, or a trusted CI actor for `forge` created the status.
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
     #[must_use]
-    pub fn is_trusted_review_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
-        match forge {
-            ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
-            ForgeKind::GitLab => true,
-            // The daemon writes the status with the maintainer's token, so any other creator is untrusted.
-            ForgeKind::Forgejo => self.creator.as_deref() == Some(maintainer),
+    pub fn is_trusted_triage_status(&self, forge: ForgeKind, maintainer: &str) -> bool {
+        match &self.source {
+            StatusSource::Ledger => true,
+            StatusSource::Forge(login) => is_triage_login(login.as_deref(), forge, maintainer),
         }
     }
 
@@ -291,6 +383,36 @@ impl StatusVerdict {
     #[must_use]
     pub fn describe(&self) -> String {
         if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
+    }
+}
+
+/// Returns whether `login` is the one the triage workflow writes as on `forge`. GitLab names no one login.
+fn is_triage_login(login: Option<&str>, forge: ForgeKind, maintainer: &str) -> bool {
+    match forge {
+        ForgeKind::GitHub => login == Some(REVIEW_TRIAGE_LOGIN),
+        ForgeKind::GitLab => true,
+        // The daemon writes with the maintainer's token, so any other login is untrusted.
+        ForgeKind::Forgejo => login == Some(maintainer),
+    }
+}
+
+/// Longest commit status description GitHub accepts.
+pub const STATUS_DESCRIPTION_MAX_CHARS: usize = 140;
+
+/// Comment that may carry a report a triage job keeps on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportComment {
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+}
+
+impl ReportComment {
+    /// Returns whether the comment's author may post a report on `forge`: the login whose statuses are trusted. On
+    /// GitLab every author [`CodeForge::report_comments`] returns has write access.
+    #[must_use]
+    pub fn is_from_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
+        is_triage_login(Some(&self.author), forge, maintainer)
     }
 }
 
@@ -309,20 +431,26 @@ pub struct CommitStatus {
 pub struct OpenPullRequest {
     pub number: u64,
     pub title: String,
+    /// Unix epoch seconds, or `None` when the forge gave no time.
+    pub opened_at: Option<u64>,
     pub head_sha: String,
     pub head_ref: String,
     pub base_ref: String,
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    /// The head commit's `Lints` status.
+    pub lints: Option<CommitStatus>,
     /// Description, empty when the pull request has none.
     pub body: String,
     pub label_actors: Vec<LabelActor>,
     pub mergeable: Mergeability,
     /// Whether the maintainer approved the head commit.
     pub approval: Approval,
-    /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
-    /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
+    pub origin: PullRequestOrigin,
+    /// Whether a review thread on the pull request is unresolved. GitLab and Forgejo read threads only on a pull request
+    /// that could merge, and report `false` for the rest. On GitLab that takes a passed `Review triage`, and on Forgejo
+    /// either that or the maintainer's approval.
     pub unresolved_threads: bool,
 }
 
@@ -400,10 +528,21 @@ pub struct BranchUpdate {
     pub prior_approval: Approval,
 }
 
+impl BranchUpdate {
+    /// Returns whether `pr` is the updated pull request and its head has moved since the update was asked for.
+    #[must_use]
+    pub fn has_landed_on(&self, pr: &OpenPullRequest) -> bool {
+        self.pr_number == pr.number && self.old_head_sha != pr.head_sha
+    }
+}
+
 /// Pull or merge request closed or merged since the previous mirror cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedPullRequest {
     pub number: u64,
+    pub title: String,
+    /// The address of its web page.
+    pub url: String,
     pub head_ref: String,
     pub base_ref: String,
     pub labels: Vec<String>,
@@ -555,12 +694,38 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()>;
 
+    /// Lists the conversation comments on pull request `number` that open with `opening`, oldest first, reading every
+    /// page. GitLab leaves out comments whose author has no write access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>>;
+
+    /// Returns the web address of pull request `number`.
+    fn pull_request_url(&self, number: u64) -> String;
+
+    /// Replaces the body of conversation comment `comment_id` on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn edit_pull_request_comment(&self, number: u64, comment_id: u64, body: &str) -> Result<()>;
+
     /// Fetches pull request `number`.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn get_pull_request(&self, number: u64) -> Result<PullRequest>;
+
+    /// Returns how many lines pull request `number` adds and removes, or `None` when the forge leaves a file out of the
+    /// diff that it serves, as GitLab does for a large one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>>;
 
     /// Finds the open pull request whose head commit matches `sha`.
     ///
@@ -585,6 +750,17 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>>;
 
+    /// Posts an approving review of `head_sha` on pull request `number`, in the name of the account that the adapter
+    /// authenticates as.
+    ///
+    /// GitHub and Forgejo record the review on `head_sha` even when the head has moved, where it approves nothing. Only
+    /// GitLab answers [`HeadGuarded::HeadMoved`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, such as a refused review.
+    fn approve_pull_request(&self, number: u64, head_sha: &str) -> Result<HeadGuarded>;
+
     /// Lists timeline label events on pull request `number`.
     ///
     /// # Errors
@@ -599,13 +775,32 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>>;
 
-    /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
-    /// workflow exists.
+    /// Returns a time by which `sha` had been pushed, in the forge's own format, or `None` when no CI run shows one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>>;
+
+    /// Returns the URL of the newest CI run on `branch` that passed, failed, or timed out, when it did not pass.
+    ///
+    /// Passes over cancelled, skipped, and unfinished runs. Returns `None` when that run passed, and when the newest
+    /// page of runs has no such run.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Lists the runs of `workflow_name` that passed or failed on any head of `pr`, in no set order.
+    ///
+    /// Leaves out cancelled, skipped, and unfinished runs. Reads one page of the newest runs, so older runs can be
+    /// missing. Each attempt of a re-run counts as a run on forges that keep them apart.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, workflow_name: &str) -> Result<Vec<FinishedRun>>;
 
     /// Lists the Egregore workflow runs that finished as failed, newest first.
     ///
@@ -639,6 +834,14 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, or [`crate::error::Error::Forge`] when a merged pull request carries
     /// no commit SHA.
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
+
+    /// Returns the name of the repository's default branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, or for a repository without
+    /// a branch.
+    fn default_branch(&self) -> Result<String>;
 
     /// Returns the SHA of the commit at the tip of `branch`.
     ///
@@ -683,6 +886,15 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
+
+    /// Returns whether a review thread of the listed `pr` is unresolved. The listing answers on GitHub, which reads the
+    /// threads of every pull request. GitLab and Forgejo read them there only on a pull request that could merge (see
+    /// [`OpenPullRequest::unresolved_threads`]), and ask again here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool>;
 
     /// Lists every comment created at or after `since` (Unix epoch seconds) on the `watched` pull requests and issues,
     /// with each author's write access already resolved.
@@ -782,7 +994,19 @@ pub trait CodeForge: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CiFailure, CiSummary, HeadCi, StatusVerdict};
+    use super::{CiFailure, CiSummary, HeadCi, PullRequestOrigin, ReportComment, StatusVerdict};
+    use crate::config::ForgeKind;
+    use crate::ports::StatusSource;
+
+    #[test]
+    fn a_pull_request_is_the_repositorys_own_only_when_head_and_base_name_the_same_repository() {
+        let pairs = [(Some(1), Some(1)), (Some(2), Some(1)), (None, Some(1)), (None, None)];
+
+        let origins = pairs.map(|(head, base)| PullRequestOrigin::of_repositories(head, base));
+
+        let fork = PullRequestOrigin::Fork;
+        assert_eq!(origins, [PullRequestOrigin::SameRepository, fork, fork, fork]);
+    }
 
     #[test]
     fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {
@@ -811,10 +1035,27 @@ mod tests {
         let verdict = |description: &str| StatusVerdict {
             state: "success".to_owned(),
             description: description.to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         };
 
         assert_eq!(verdict("Approved by the maintainer").describe(), "success: Approved by the maintainer");
         assert_eq!(verdict("").describe(), "success");
+    }
+
+    #[test]
+    fn each_forge_trusts_a_report_from_the_login_whose_statuses_it_trusts() {
+        // Setup
+        let authors = ["github-actions[bot]", "maintainer", "stranger"];
+
+        // Execute
+        let trusted = [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo].map(|forge| {
+            authors.map(|author| {
+                let comment = ReportComment { id: 1, author: author.to_owned(), body: String::new() };
+                comment.is_from_triage(forge, "maintainer")
+            })
+        });
+
+        // Assert
+        assert_eq!(trusted, [[true, false, false], [true, true, true], [false, true, false]]);
     }
 }

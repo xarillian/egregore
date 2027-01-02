@@ -13,7 +13,7 @@ pub use egregore_contracts::declared_env::{
     DeclaredEnvironment as RoleEnvironment, DeclaredPath, EXCLUDE_SKILLS, EmbeddedSkill, EmbeddedSkillFile, McpServer,
     PI_EXTENSIONS, PathKind, PiEnvironment, SKILLS, is_machine_path, resolve_manifest_path,
 };
-use egregore_contracts::swarm::{EnvironmentBundle, HookProfile, SubagentAccess};
+use egregore_contracts::swarm::{EnvironmentBundle, SubagentAccess};
 
 use crate::error::{Error, Result};
 use crate::roles::Role;
@@ -22,17 +22,17 @@ use egregore_contracts::RepoId;
 /// The `[agents.<role>]` tables of a machine config or a project manifest, keyed by role.
 pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
 
-/// Refuses a machine config `[agents.<role>]` path that is relative, since the machine config serves every
-/// repository and has none to resolve it against.
+/// Refuses a machine config path that is relative in `agents`, the `[agents.<role>]` tables under `parent`, since a path
+/// there names a file on the machine.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] naming the role, the key, and the path.
-pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
+pub(crate) fn require_machine_paths(parent: &str, agents: &AgentsConfig) -> Result<()> {
     for (role, declared) in agents {
         if let Some(path) = declared.declared_paths().find(|path| !is_machine_path(path.raw)) {
             return Err(Error::Config(format!(
-                "[agents.{role}] {} in the machine config lists {}, a path relative to no repository: write it from \
+                "[{parent}agents.{role}] {} in the machine config lists {}, a path relative to no repository: write it from \
                  ~/ or /, or move it to [agents.{role}] in the project's .agents/egregore.toml",
                 path.key, path.raw
             )));
@@ -90,7 +90,7 @@ pub fn baseline_skills(role: &Role) -> Vec<EmbeddedSkill> {
         .iter()
         .filter(|skill| match role {
             Role::Archon(_) => skill.name == "mending",
-            Role::Spec | Role::Implementation | Role::Aeon => skill.roles.contains(role),
+            Role::Spec | Role::Implementation | Role::Reviewer | Role::Aeon => skill.roles.contains(role),
         })
         .map(|skill| EmbeddedSkill { name: skill.name, files: skill.files })
         .collect()
@@ -118,7 +118,7 @@ impl AgentEnvironment {
         machine: &AgentsConfig,
         manifest: &AgentsConfig,
     ) -> Self {
-        let declared = RoleEnvironment::layered(&table(machine, &role), &table(manifest, &role));
+        let declared = layered_table(&role, machine, manifest);
         Self { role, repo: Some(repo.clone()), repo_root: Some(repo_root.to_path_buf()), declared }
     }
 
@@ -159,16 +159,18 @@ impl AgentEnvironment {
     /// Converts this role-aware environment request into the decoupled [`EnvironmentBundle`].
     #[must_use]
     pub fn to_environment_bundle(&self) -> EnvironmentBundle {
-        let scope_label =
-            self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
+        let scope_label = self.repo.as_ref().map_or_else(|| "no-project".to_owned(), RepoId::folder_name);
         let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
-            Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
+            Role::Spec | Role::Reviewer => {
+                (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()])
+            }
             Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),
         };
-        let (hook_profile, subagent_access, include_code_intelligence) = match &self.role {
-            Role::Spec | Role::Implementation => (HookProfile::TaskBranch, SubagentAccess::Unavailable, true),
-            Role::Aeon => (HookProfile::Archon, SubagentAccess::Herdr, false),
-            Role::Archon(_) => (HookProfile::Archon, SubagentAccess::Unavailable, false),
+        let (subagent_access, include_code_intelligence) = match &self.role {
+            Role::Spec | Role::Implementation => (SubagentAccess::Unavailable, true),
+            Role::Aeon => (SubagentAccess::Herdr, false),
+            // A language server builds the project, and a reviewer does not build.
+            Role::Reviewer | Role::Archon(_) => (SubagentAccess::Unavailable, false),
         };
         EnvironmentBundle {
             scope_label,
@@ -177,12 +179,27 @@ impl AgentEnvironment {
             declared: self.declared.clone(),
             baseline_skills: baseline_skills(&self.role),
             include_code_intelligence,
-            hook_profile,
+            hook_profile: self.role.hook_profile(),
             subagent_access,
             claude_disallowed_tools,
             pi_excluded_tools,
         }
     }
+}
+
+/// Returns what `role` declares in a project: its table in the machine config's `machine` under its table in the
+/// manifest's `manifest`.
+#[must_use]
+pub fn layered_table(role: &Role, machine: &AgentsConfig, manifest: &AgentsConfig) -> RoleEnvironment {
+    RoleEnvironment::layered(&table(machine, role), &table(manifest, role))
+}
+
+/// Returns the tables that a project's agents get from this machine: those for every project under `own`, the ones for
+/// this project alone.
+#[must_use]
+pub fn machine_tables(every_project: &AgentsConfig, own: &AgentsConfig) -> AgentsConfig {
+    let roles = every_project.keys().chain(own.keys());
+    roles.map(|role| (role.clone(), layered_table(role, every_project, own))).collect()
 }
 
 fn table(agents: &AgentsConfig, role: &Role) -> RoleEnvironment {
@@ -200,7 +217,9 @@ mod tests {
     use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path};
     use crate::prompts::PROMPTS;
     use crate::roles::Role;
+    use egregore_contracts::RepoId;
     use egregore_contracts::declared_env::profile_skills;
+    use egregore_contracts::model_attribution::ModelAttribution;
 
     #[derive(serde::Deserialize)]
     struct Manifest {
@@ -210,6 +229,57 @@ mod tests {
 
     fn agents(toml_text: &str) -> Result<AgentsConfig, String> {
         toml::from_str::<Manifest>(toml_text).map(|m| m.agents).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn a_skill_chosen_for_one_project_reaches_only_the_agents_of_that_project() {
+        // Setup
+        let machine = crate::machine::DaemonConfig::parse(
+            r#"
+            [agents.implementation]
+            skills = ["~/skills/everywhere"]
+            [projects."acme/app"]
+            path = "/app"
+            [projects."acme/app".agents.implementation]
+            skills = ["~/skills/app"]
+            exclude_skills = ["~/skills/everywhere"]
+            [projects."acme/site"]
+            path = "/site"
+            "#,
+        )
+        .expect("machine config");
+        let given = |repo: &str| {
+            let table = machine.agents_in(&RepoId::parse(repo).expect("repo"));
+            let role = &table[&Role::Implementation];
+            (role.skills.clone(), role.exclude_skills.clone())
+        };
+
+        // Execute
+        let [app, site] = ["acme/app", "acme/site"].map(given);
+
+        // Assert
+        let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+        assert_eq!(app, (paths(&["~/skills/everywhere", "~/skills/app"]), paths(&["~/skills/everywhere"])));
+        assert_eq!(site, (paths(&["~/skills/everywhere"]), Vec::new()));
+    }
+
+    #[test]
+    fn the_tables_for_one_project_take_only_agent_roles_and_paths_on_the_machine() {
+        // Setup
+        let refusal = |role: &str| {
+            let config = format!(
+                "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/app\".agents.{role}]\nskills = [\"skills/one\"]\n"
+            );
+            crate::machine::DaemonConfig::parse(&config).expect_err(role).to_string()
+        };
+
+        // Execute
+        let relative = refusal("spec");
+        let archon = refusal("docs").replace("skills/one", "");
+
+        // Assert
+        assert!(relative.contains("[projects.\"acme/app\".agents.spec] skills"), "{relative}");
+        assert!(archon.contains("agents.docs]"), "{archon}");
     }
 
     #[test]
@@ -266,15 +336,15 @@ mod tests {
 
     #[test]
     fn a_role_the_daemon_does_not_launch_is_refused() {
-        let machine_err = crate::machine::DaemonConfig::parse("[agents.reviewer]\nskills = []\n")
+        let machine_err = crate::machine::DaemonConfig::parse("[agents.critic]\nskills = []\n")
             .expect_err("undeclared persistent role in machine config")
             .to_string();
-        let manifest_err = crate::config::ProjectConfig::parse("[agents.reviewer]\nskills = []\n")
+        let manifest_err = crate::config::ProjectConfig::parse("[agents.critic]\nskills = []\n")
             .expect_err("persistent role in project manifest")
             .to_string();
 
-        assert!(machine_err.contains("reviewer"), "{machine_err}");
-        assert!(manifest_err.contains("reviewer"), "{manifest_err}");
+        assert!(machine_err.contains("critic"), "{machine_err}");
+        assert!(manifest_err.contains("critic"), "{manifest_err}");
     }
 
     #[test]
@@ -670,5 +740,27 @@ mod tests {
 
         // Assert
         assert_eq!(names, vec!["mending"]);
+    }
+
+    #[test]
+    fn a_role_the_aeon_and_a_custom_archon_each_take_model_attribution_from_their_agents_table() {
+        // Setup
+        let text = "[agents.implementation]\nmodel_attribution = true\n[agents.aeon]\nmodel_attribution = true\n\
+                    [agents.herald]\nmodel_attribution = true\n";
+        let machine = agents(text).expect("parses");
+        let repo = egregore_contracts::RepoId::parse("acme/green").expect("repo");
+
+        // Execute
+        let allowed = [
+            AgentEnvironment::for_project(Role::Implementation, &repo, repo_root(), &machine, &AgentsConfig::new()),
+            AgentEnvironment::aeon_outside_projects(&machine),
+            AgentEnvironment::for_archon("herald", &machine),
+            AgentEnvironment::for_project(Role::Spec, &repo, repo_root(), &machine, &AgentsConfig::new()),
+        ]
+        .map(|environment| environment.declared.model_attribution());
+
+        // Assert
+        let (on, off) = (ModelAttribution::Allowed, ModelAttribution::Refused);
+        assert_eq!(allowed, [on, on, on, off]);
     }
 }

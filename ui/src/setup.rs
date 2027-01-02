@@ -105,11 +105,24 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         app_id: Some("egregore-ui".into()),
         ..Default::default()
     };
+    show_person_look(cx);
     let icon = if settings::get().dark { DARK_ICON } else { LIGHT_ICON };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, icon.to_vec()));
     cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
         .expect("cannot open the egregore window");
     cx.activate(true);
+}
+
+/// Puts the person's theme and font in use before the setup window opens: no main window has composed them yet.
+fn show_person_look(cx: &mut App) {
+    let person = settings::load_person().unwrap_or_else(|e| {
+        tracing::warn!("settings.json not applied: {e}");
+        settings::Person::default()
+    });
+    let system_dark = crate::window::is_dark(cx.window_appearance());
+    if settings::set(settings::Settings::compose(&person, &crate::layout::Look::default(), system_dark)) {
+        crate::mods::apply_theme(cx);
+    }
 }
 
 impl Setup {
@@ -305,7 +318,6 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .px(px(18.0))
         .flex()
         .items_center()
-        .rounded(px(9.0))
         .cursor_pointer()
         .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
