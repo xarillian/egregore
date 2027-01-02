@@ -124,6 +124,8 @@ pub enum ForgeKind {
 }
 
 impl ForgeKind {
+    pub(crate) const ALL: [Self; 3] = [Self::GitHub, Self::GitLab, Self::Forgejo];
+
     /// Returns the canonical lowercase forge kind string.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -171,6 +173,23 @@ impl ForgeKind {
                 names: &["PULL_REQUEST_TEMPLATE.md", "pull_request_template.md"],
                 letter_case: LetterCase::Exact,
             },
+        }
+    }
+
+    /// Returns the folders, from the repository root, where this forge reads issue templates. It offers the templates of
+    /// all of them.
+    pub(crate) const fn issue_template_dirs(self) -> &'static [&'static str] {
+        match self {
+            Self::GitHub => &[".github/ISSUE_TEMPLATE"],
+            Self::GitLab => &[".gitlab/issue_templates"],
+            Self::Forgejo => &[
+                ".forgejo/ISSUE_TEMPLATE",
+                ".gitea/ISSUE_TEMPLATE",
+                ".github/ISSUE_TEMPLATE",
+                ".gitlab/ISSUE_TEMPLATE",
+                "ISSUE_TEMPLATE",
+                "docs/ISSUE_TEMPLATE",
+            ],
         }
     }
 

@@ -355,6 +355,7 @@ fn a_file_outside_the_configuration_is_refused() {
         setup.root.join(".agents/lints/deep/names.yml"),
         setup.root.join("vendor/AGENTS.md"),
         setup.root.join(".github/notes.md"),
+        setup.root.join(".github/ISSUE_TEMPLATE/config.yml"),
         setup.root.join("src/pull_request_template.md"),
         setup.root.with_file_name("AGENTS.md"),
     ];
@@ -383,6 +384,43 @@ fn a_template_is_saved_for_a_project_and_for_the_machine() {
 
     // Assert
     assert_eq!((read(&project), read(&machine)), ("# Why\n".to_owned(), "{{summary}}\n".to_owned()));
+}
+
+#[test]
+fn an_issue_template_is_added_and_another_deleted_in_one_save() {
+    // Setup
+    let setup = Setup::new("issue-templates");
+    let folder = setup.root.join(".github/ISSUE_TEMPLATE");
+    let (old, new) = (folder.join("old.md"), folder.join("new.md"));
+    write(&old, "# Old\n");
+
+    // Execute
+    let plan = setup.plan(&[text(&new, Some("# New\n")), text(&old, None)]);
+    let planned = plan.places(&setup.machine, &[]).expect("places").remove(1).issue_templates.expect("a project's");
+    plan.write(&before(&plan)).expect("write");
+
+    // Assert
+    assert_eq!(planned.files.iter().map(|file| &file.path).collect::<Vec<_>>(), [&new]);
+    assert_eq!(read(&new), "# New\n");
+    assert!(!old.exists());
+}
+
+#[test]
+fn an_issue_template_that_links_out_of_the_project_is_refused() {
+    // Setup
+    let setup = Setup::new("issue-template-link");
+    let secret = setup.root.with_file_name("secret.md");
+    write(&secret, "secret");
+    let template = setup.root.join(".github/ISSUE_TEMPLATE/bug.md");
+    fs::create_dir_all(template.parent().expect("parent")).expect("directory");
+    std::os::unix::fs::symlink(&secret, &template).expect("link");
+
+    // Execute
+    let plan = setup.plan(&[text(&template, Some("# Bug\n"))]);
+
+    // Assert
+    assert_eq!((plan.refusals.len(), plan.files.len()), (1, 0));
+    assert_eq!(read(&secret), "secret");
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::archon_files::{ArchonFiles, archons_dir};
 use crate::config::ProjectConfig;
 use crate::edit;
 use crate::error::{Error, Result};
+use crate::issue_templates::is_issue_template;
 use crate::migration::ConfigFile;
 use crate::persistent::validate_custom_archon_name;
 use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects, machine_prompts};
@@ -112,7 +113,7 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
     if LISTS.iter().any(|list| relative == Path::new(list)) {
         return Some(Target::Text);
     }
-    if TEMPLATES.iter().any(|template| template.is_kept_at(relative)) {
+    if is_issue_template(relative) || TEMPLATES.iter().any(|template| template.is_kept_at(relative)) {
         let stays = is_in_checkout(root, path) && refuse_link_to_untracked(root, path).is_ok();
         return stays.then_some(Target::Text);
     }

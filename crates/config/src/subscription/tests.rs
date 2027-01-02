@@ -156,6 +156,33 @@ fn a_new_rule_of_a_listed_project_reaches_the_subscriber_of_every_place() {
 }
 
 #[test]
+fn an_added_issue_template_reaches_the_subscriber() {
+    // Setup
+    let dir = scratch("issue-template");
+    let root = dir.join("app");
+    fs::create_dir_all(&root).expect("checkout");
+    let config = dir.join("config.toml");
+    fs::write(&config, format!("[projects.\"acme/app\"]\npath = {root:?}\n")).expect("config");
+    let (sender, calls) = channel();
+    let machine = MachineFiles { config, home: dir.join("home") };
+    let _subscription =
+        subscribe_to_places(machine, move |current: CurrentPlaces| drop(sender.send(current))).expect("subscribes");
+    let templates = |places: CurrentPlaces| {
+        places.expect("places").remove(1).issue_templates.expect("a project has issue templates").files.len()
+    };
+    let before = templates(calls.recv_timeout(PATIENCE).expect("first call"));
+
+    // Execute
+    let folder = root.join(".github/ISSUE_TEMPLATE");
+    fs::create_dir_all(&folder).expect("folder");
+    fs::write(folder.join("bug.md"), "# Steps\n").expect("template");
+
+    // Assert
+    assert_eq!(before, 0);
+    assert_eq!(templates(calls.recv_timeout(PATIENCE).expect("second call")), 1);
+}
+
+#[test]
 fn an_added_archon_file_reaches_the_subscriber() {
     for folder_exists in [true, false] {
         // Setup

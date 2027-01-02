@@ -64,7 +64,7 @@ The **Config** page edits every setting of this computer and of each project tha
 
 - A setting shows the value in force. A default is faded, and a value from the machine config's `[defaults]` reads **From Global**. The tooltip of a setting names its key and its file.
 - The reset button removes the key from the file. The setting then takes Global's value, or else egregore's.
-- The page also edits triage rules, lints, `AGENTS.md` and `CLAUDE.md` files, `.agents/guardrails`, `.agents/protected`, and [[Templates]].
+- The page also edits triage rules, lints, `AGENTS.md` and `CLAUDE.md` files, `.agents/guardrails`, `.agents/protected`, and [[Templates]]. It adds and deletes the [[Templates#Issue templates|issue templates]] of a project.
 - The **Workflow** page draws the steps that an issue passes through. A step that is turned off is dashed.
 - Edits collect in a draft that closes with the window. The bar at the bottom counts the changes and lists the lines that each file gains and loses.
 - egregore's own parsers check the draft. A value that they refuse shows the reason, and nothing can be saved until you change it.
@@ -80,7 +80,7 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod 
 
 | Function | Use |
 |---|---|
-| `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, and templates |
+| `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, templates, and issue templates |
 | `configRevision()` | How many times `configPlaces()` got a new answer |
 | `projectAt(folder)` | The main checkout of a folder's repository, and its name in `[projects]` |
 | `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |

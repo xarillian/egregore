@@ -180,7 +180,7 @@ impl Template {
                 else {
                     return false;
                 };
-                [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo].into_iter().any(|forge| {
+                ForgeKind::ALL.into_iter().any(|forge| {
                     let places = forge.pull_request_template_places();
                     places.directories.iter().any(|place| directory == Path::new(place))
                         && places.names.iter().any(|name| places.letter_case.matches(name, file))

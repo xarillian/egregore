@@ -1,5 +1,5 @@
 ---
-summary: The templates a person can edit (pull request, snag issue, comment signature), where each is read from, and their placeholders.
+summary: The templates a person can edit (pull request, snag issue, comment signature, a project's issue templates), where each is read from, and their placeholders.
 tags: [egregore/configuration]
 ---
 # Templates
@@ -63,6 +63,24 @@ These limits apply:
 - GitHub uses a file in a `PULL_REQUEST_TEMPLATE/` directory only when a URL names it, so egregore does not read that directory.
 - GitLab prefers a template from the project's settings, and then one from the parent group, over the repository's file. egregore reads only the file.
 - Forgejo also accepts YAML forms. egregore skips them, because they have no Markdown headings.
+
+## Issue templates
+
+A project can have any number of issue templates, which its forge offers for a new issue. The Templates page of a project lists them after the three templates above, adds one with **+**, and removes the selected one with **Delete template**. Both wait for **Save**, as every edit does. Global has none, because a forge reads them from a repository.
+
+| Forge | Folders |
+|---|---|
+| GitHub | `.github/ISSUE_TEMPLATE/` |
+| GitLab | `.gitlab/issue_templates/` |
+| Forgejo | `.forgejo/ISSUE_TEMPLATE/`, `.gitea/ISSUE_TEMPLATE/`, `.github/ISSUE_TEMPLATE/`, `.gitlab/ISSUE_TEMPLATE/`, `ISSUE_TEMPLATE/`, `docs/ISSUE_TEMPLATE/` |
+
+A new template goes in the folder of the first one that exists, or else in the first folder of the table. On GitHub and Forgejo it starts with a `name` and an `about` in its front matter, because those forges do not offer a template without them. GitLab names a template after its file.
+
+These limits apply:
+
+- The page lists only `.md` files. It skips YAML issue forms and `config.yml`.
+- egregore fills in no placeholder in an issue template, and `egregore template show` does not print one. Agents read the file itself.
+- Forgejo also reads the folders above in lowercase, as `issue_template/`. The page does not.
 
 ## Comment signature
 
