@@ -58,6 +58,12 @@ The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it 
 
 A daemon without `EGREGORE_WINDOW`, or whose window has closed, does not start.
 
+## Text
+
+The window's text moves into message catalogs in the [Fluent](https://projectfluent.org) format, `ui/defaults/locales/en-US/<mod>.ftl`. Each message has an ID, and a mod draws it with `message(id, values)`. A `messages.ftl` in the window's home replaces any of them, and the window reads it again after each edit. `ui/src/messages.rs` holds the catalog.
+
+Only the Placeholders, Prompts, and Templates pages of Config use it so far. English is the only language, and no setting selects another.
+
 ## The Config page
 
 The **Config** page edits every setting of this computer and of each project that the machine config lists. The bar at the top selects **Global**, which is this computer, or a project. **Config** in a space's menu opens the page at the space's project, and `egregore-ui do app.config` opens it at Global.
@@ -65,6 +71,7 @@ The **Config** page edits every setting of this computer and of each project tha
 - A setting shows the value in force. A default is faded, and a value from the machine config's `[defaults]` reads **From Global**. The tooltip of a setting names its key and its file.
 - The reset button removes the key from the file. The setting then takes Global's value, or else egregore's.
 - The page also edits triage rules, lints, `AGENTS.md` and `CLAUDE.md` files, `.agents/guardrails`, `.agents/protected`, and [[Templates]]. It adds and deletes the [[Templates#Issue templates|issue templates]] of a project.
+- The **Placeholders** page adds, changes, and deletes [[Templates#Your own placeholders|your own placeholders]], and lists the ones that egregore fills in, which cannot be deleted.
 - The **Workflow** page draws the steps that an issue passes through. A step that is turned off is dashed.
 - Edits collect in a draft that closes with the window. The bar at the bottom counts the changes and lists the lines that each file gains and loses.
 - egregore's own parsers check the draft. A value that they refuse shows the reason, and nothing can be saved until you change it.
@@ -80,12 +87,13 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod 
 
 | Function | Use |
 |---|---|
-| `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, templates, and issue templates |
+| `configPlaces()` | Every place that holds settings, with its values, rules, instruction files, templates, issue templates, and placeholders |
 | `configRevision()` | How many times `configPlaces()` got a new answer |
 | `projectAt(folder)` | The main checkout of a folder's repository, and its name in `[projects]` |
 | `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |
 | `saveConfig(changes, seen)` | Writes the changes, unless a file differs from its text in `seen` |
 | `needsKey()` | Whether a project needs a key that is missing or locked. False while no daemon runs |
+| `message(id, values)` | The text of a message, see [[#Text]] |
 | `prompts()` | The prompts, skills, and templates that egregore ships, and what each placeholder means |
 
 These functions concern this computer. In a space on another machine, `needsKey()` still speaks of this computer. `crates/config` reads the places (`places.rs`), and it plans, checks, and writes the changes (`changes.rs`).

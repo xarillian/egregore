@@ -384,6 +384,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("configPlaces", json!({ "places": [], "error": null })),
         ("configRevision", json!(0)),
         ("needsKey", json!(false)),
+        ("message", json!("Placeholders")),
         ("apiVersion", json!(1)),
         ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (

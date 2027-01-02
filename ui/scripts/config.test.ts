@@ -11,7 +11,7 @@ const MANIFEST = "/app/.agents/egregore.toml";
 const file = (value: unknown) => ({ value, source: "file" });
 const fallback = (value: unknown) => ({ value, source: "egregore" });
 const place = (project: string | null, path: string, settings: object) => ({
-  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], issue_templates: null, skills: [], commands: [], servers: [], archons: [],
+  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], issue_templates: null, placeholders: { path: `${path}.ftl`, texts: {}, error: null }, skills: [], commands: [], servers: [], archons: [],
 });
 
 function values(manifest: object = {}, machine: object = {}) {
@@ -102,6 +102,22 @@ test("a new rule counts as one change", () => {
 
   expect(v.count()).toBe(1);
   expect(v.rules(APP, "issues").map(({ name, rule }) => [name, rule.answers.filter(a => a.passes).map(a => a.name)])).toEqual([["new_rule_1", ["no"]]]);
+});
+
+test("a project's placeholders are its own with the draft on top, and a change back leaves none", () => {
+  const v = values();
+  const { placeholders } = v.livePlace(APP);
+  placeholders.texts = { team: "Platform", site: "Here" };
+
+  v.setPlaceholder(APP, "team", "Core");
+  v.setPlaceholder(APP, "site", null);
+  v.setPlaceholder(APP, "desk", "");
+  const drafted = v.placeholders(APP);
+  v.setPlaceholder(APP, "team", "Platform");
+
+  expect(drafted).toEqual([{ name: "desk", text: "", isChanged: true }, { name: "team", text: "Core", isChanged: true }]);
+  expect(v.changes()).toEqual([{ path: placeholders.path, key: ["site"], value: null }, { path: placeholders.path, key: ["desk"], value: "" }]);
+  expect(v.placeholders(null)).toEqual([]);
 });
 
 test("a threshold stays between its neighbours", () => {

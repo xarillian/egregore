@@ -15,7 +15,8 @@ use crate::wiring::{manifest_defaults, template_scope};
 
 #[derive(Subcommand)]
 pub(crate) enum TemplateAction {
-    /// Print the template in use, with its placeholders unfilled. Where it came from goes to stderr.
+    /// Print the template in use, with your own placeholders filled in and egregore's as written. Where it came from goes to
+    /// stderr.
     Show {
         /// `pull-request`, `snag`, or `comment-signature`.
         name: String,

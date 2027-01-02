@@ -5,7 +5,7 @@
 Install [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3 and [Bun](https://bun.sh), then run:
 
 ```sh
-cargo install --locked cargo-about --version 0.9.3
+cargo install --locked cargo-about --version 0.9.3 --features cli
 cargo xtask ui notices
 ```
 

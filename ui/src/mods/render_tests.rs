@@ -275,6 +275,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("messageArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("dismissMail", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .function("message", |a| message(&a))
         .function("configRevision", |_| Ok(to_host(&json!(1))))
         .function("needsKey", |_| Ok(HostValue::Bool(true)))
         .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))

@@ -1,12 +1,13 @@
 // What egregore sends to models: its prompts and skills, to read, and what each placeholder in them stands for.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { message } from "egregore";
 import { icon, mono } from "./controls.js";
 import { shipped } from "./shipped.js";
 
-const READERS = [["implementation", "Implementing agent"], ["reviewer", "Reviewer"], ["spec", "Spec agent"], ["issue", "Agents of an issue"], ["aeon", "Aeon"],
-  ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
-export const TEMPLATE_NAMES = { "pull-request": "Pull request", snag: "Snag", "comment-signature": "Comment signature" };
+const READERS = ["implementation", "reviewer", "spec", "issue", "aeon", "every", "hook", "judge", "skill"];
+export const templateName = name => message(`config-template-${name}`);
+const templateLink = name => message("config-template-link", { template: templateName(name) });
 // Placeholders that hold the text of a template.
 const FROM_TEMPLATE = { agent_marker: "comment-signature" };
 const braces = name => `{{${name}}}`;
@@ -72,7 +73,7 @@ export class Prompts {
     const template = FROM_TEMPLATE[name];
     return h_flex().w_full().max_w(1000).items_start().gap(18).py(8).border_b_1().border_color(t.border).line_height(1.45)
       .child(mono(div().w(290).flex_none().text_size(13.5).font_medium()).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)))
-      .when(template !== undefined, el => el.child(controls.press(`template-of-${name}`, () => this.openTemplate(template)).underline().child(`${TEMPLATE_NAMES[template]} template`)));
+      .when(template !== undefined, el => el.child(controls.press(`template-of-${name}`, () => this.openTemplate(template)).underline().child(templateLink(template))));
   }
 
   openTemplate(name) {
@@ -82,13 +83,13 @@ export class Prompts {
 
   draw() {
     const { t, controls } = this.page;
-    return READERS.flatMap(([reader, name]) => {
+    return READERS.flatMap(reader => {
       const names = shipped().prompts.filter(prompt => prompt.reader === reader).map(prompt => prompt.name);
-      return names.length ? [controls.heading(name).mb(0).pb(4).w_full().max_w(860).border_b_1().border_color(t.border), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
+      return names.length ? [controls.heading(message(`config-reader-${reader}`)).mb(0).pb(4).w_full().max_w(860).border_b_1().border_color(t.border), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
     });
   }
 
-  // Every placeholder, with the prompts that use it.
+  // Every placeholder that egregore fills in, with the prompts that use it.
   glossary() {
     const { t, ui, controls } = this.page;
     const { templates } = shipped();
@@ -96,19 +97,19 @@ export class Prompts {
     const used = name => [
       ...this.usersOf(name).map(prompt => ({ label: prompt, open: () => { this.page.go(null, "prompts"); ui.prompt = prompt; } })),
       ...templates.filter(template => template.placeholders.some(placeholder => placeholder.name === name))
-        .map(template => ({ label: `${TEMPLATE_NAMES[template.name]} template`, open: () => this.openTemplate(template.name) })),
+        .map(template => ({ label: templateLink(template.name), open: () => this.openTemplate(template.name) })),
     ];
     const link = (name, { label, open }) => mono(controls.press(`used-${name}-${label}`, open, { label })).text_size(13).underline().child(label);
     const cell = name => {
       const names = used(name);
       const isShut = names.length > 3 && !ui.used.has(name);
       return v_flex().w(230).flex_none().items_start()
-        .when(names.length > 3, el => el.child(controls.press(`used-${name}`, () => { if (!ui.used.delete(name)) ui.used.add(name); }).flex().items_center().gap(4).child(`${names.length} places`).child(icon(isShut ? "down" : "up", 14))))
+        .when(names.length > 3, el => el.child(controls.press(`used-${name}`, () => { if (!ui.used.delete(name)) ui.used.add(name); }).flex().items_center().gap(4).child(message("config-placeholder-places", { count: names.length })).child(icon(isShut ? "down" : "up", 14))))
         .children(isShut ? [] : names.map(place => link(name, place)));
     };
     const row = (a, b, c) => h_flex().w_full().items_start().gap(18).border_b_1().border_color(t.border).py(8).line_height(1.45).child(a).child(b).child(c);
     return [v_flex().w_full().max_w(1000)
-      .child(row(div().w(270).flex_none().child("Placeholder"), div().flex_1().child("What egregore puts there"), div().w(230).flex_none().child("Used in")).text_size(13).font_medium().text_color(t.muted))
+      .child(row(div().w(270).flex_none().child(message("config-placeholder-column-name")), div().flex_1().child(message("config-placeholder-column-meaning")), div().w(230).flex_none().child(message("config-placeholder-column-used"))).text_size(13).font_medium().text_color(t.muted))
       .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5).font_medium()).child(braces(name)), div().flex_1().min_w(0).child(controls.prose(`means-${name}`, meaning, t.foreground)), cell(name))))];
   }
 

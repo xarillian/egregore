@@ -18,6 +18,7 @@ use crate::config::{ManifestDefaults, ProjectConfig};
 use crate::edit::{self, Step};
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
+use crate::placeholders::with_placeholder;
 use crate::places::{Listing, MachineFiles, Place, Texts, places, rule_paths};
 use crate::rules::{RuleKind, no_rules_in, with_rule_value};
 
@@ -290,8 +291,17 @@ fn changed(target: &Target, text: Option<String>, change: &Change) -> Result<Opt
             Ok(Some(document.to_string()))
         }
         Target::Rule { .. } => with_rule_value(&text, &names(key)?, value.as_ref()).map(Some),
+        Target::Placeholders => {
+            let [Step::Key(name)] = key.as_slice() else { return Err(no_placeholder_text()) };
+            let placed = value.as_ref().map(|value| value.as_str().ok_or_else(no_placeholder_text)).transpose()?;
+            with_placeholder(&text, name, placed).map(Some)
+        }
         Target::Text => Err(Error::Config("the file holds text, not settings".to_owned())),
     }
+}
+
+fn no_placeholder_text() -> Error {
+    Error::Config("a change to the placeholders gives one name its text".to_owned())
 }
 
 fn table_value(text: &str) -> Result<Value> {

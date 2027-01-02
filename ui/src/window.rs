@@ -535,6 +535,7 @@ struct Watched {
     settings: Option<SystemTime>,
     keys: Option<SystemTime>,
     programs: Option<SystemTime>,
+    messages: Option<SystemTime>,
 }
 
 pub struct AppWindow {
@@ -836,6 +837,7 @@ impl AppWindow {
         });
         settings::install_themes();
         crate::programs::install_icons();
+        crate::messages::install();
         install_layouts();
         let missing = w.load_initial_layout(window, cx);
         #[cfg(target_os = "macos")]
@@ -1217,7 +1219,7 @@ impl AppWindow {
         }
     }
 
-    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool, bool) {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
@@ -1259,11 +1261,22 @@ impl AppWindow {
             }
             self.watched.programs = p_time;
         }
-        (settings_changed, programs_changed)
+        let m_time = mtime(&crate::messages::path());
+        let messages_changed = m_time != self.watched.messages;
+        if messages_changed {
+            match crate::messages::load() {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(file("messages.error"));
+                }
+                Err(e) => self.report("messages", &e),
+            }
+            self.watched.messages = m_time;
+        }
+        (settings_changed, programs_changed, messages_changed)
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (settings_changed, programs_changed) = self.read_config(cx);
+        let (settings_changed, programs_changed, messages_changed) = self.read_config(cx);
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -1276,6 +1289,9 @@ impl AppWindow {
         }
         if programs_changed {
             self.publish(cx);
+        }
+        if messages_changed {
+            self.refresh_mods_matching(|_| true, None, cx);
         }
     }
 
@@ -5641,8 +5657,9 @@ impl AppWindow {
         let top = |p: &std::path::PathBuf| {
             p.components().next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)).unwrap_or_default()
         };
-        if changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "themes"))
-        {
+        if changed.iter().any(|p| {
+            matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "messages.ftl" | "themes")
+        }) {
             self.reload_config(window, cx);
         }
         // The theme showing may be the file that changed.

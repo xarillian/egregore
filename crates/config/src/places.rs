@@ -21,12 +21,15 @@ use crate::error::{Error, Result};
 use crate::issue_templates::{IssueTemplates, issue_template_paths};
 use crate::library::{LibraryEntry, Shelf, user_servers};
 use crate::migration::ConfigFile;
+use crate::placeholders::{OwnPlaceholders, PROJECT_FILE, machine_file};
 use crate::project_archons::PROJECT_ARCHONS_DIR;
 use crate::queue::MISSING_QUEUE;
 use crate::roles::Role;
 use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
 use crate::schema::{Field, Source, checkout_fields, fields, layered_fields, leaves};
-use crate::templates::{FoundTemplate, TEMPLATES, Template, TemplateScope, TemplateSource};
+use crate::templates::{
+    FoundTemplate, TEMPLATES, Template, TemplateScope, TemplateSource, project_placeholders, read_placeholders,
+};
 
 mod archons;
 
@@ -195,10 +198,42 @@ pub struct PlacedTemplate {
     pub source: ValueSource,
     /// The text in force when the place has no file of its own.
     pub inherited: String,
-    /// The placeholders in `text` that egregore does not fill in.
+    /// The placeholders in `text` that nothing fills in.
     pub unfilled: Vec<String>,
     /// Why egregore cannot use the file at `path`.
     pub error: Option<String>,
+}
+
+/// The placeholders that a person added in a place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PlacedPlaceholders {
+    /// The place's own file, or where a new one goes.
+    pub path: PathBuf,
+    /// The text of each, by name.
+    pub texts: BTreeMap<String, String>,
+    /// Why egregore cannot use the file at `path`.
+    pub error: Option<String>,
+}
+
+impl PlacedPlaceholders {
+    fn new(path: PathBuf, read: Result<OwnPlaceholders>) -> (Self, OwnPlaceholders) {
+        let (own, error) = match read {
+            Ok(own) => (own, None),
+            Err(err) => (OwnPlaceholders::default(), Some(err.into_reason())),
+        };
+        let texts = own.iter().map(|(name, text)| (name.to_owned(), text.to_owned())).collect();
+        (Self { path, texts, error }, own)
+    }
+
+    fn of_machine(templates_dir: &Path, texts: &Texts) -> (Self, OwnPlaceholders) {
+        let path = machine_file(templates_dir);
+        let read = read_placeholders(&path, texts);
+        Self::new(path, read)
+    }
+
+    fn of_project(root: &Path, texts: &Texts) -> (Self, OwnPlaceholders) {
+        Self::new(root.join(PROJECT_FILE), project_placeholders(root, texts))
+    }
 }
 
 /// The machine config, or a project with everything of it that the operator can set.
@@ -223,6 +258,7 @@ pub struct Place {
     pub templates: Vec<PlacedTemplate>,
     /// `None` for the machine, which has no issue templates.
     pub issue_templates: Option<IssueTemplates>,
+    pub placeholders: PlacedPlaceholders,
     pub skills: Vec<LibraryEntry>,
     pub commands: Vec<LibraryEntry>,
     /// Names of the MCP servers in the operator's own Claude Code setup.
@@ -307,10 +343,12 @@ fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Lis
     hide_server_definitions(&mut settings);
     join_thresholds(&mut settings, "defaults.");
     let shelf = Shelf::Home(&machine.home);
+    let (placeholders, own) = PlacedPlaceholders::of_machine(&machine.templates_dir(), texts);
     let mut place = Place {
         path: machine.config.clone(),
         error,
-        templates: machine_templates(&machine.templates_dir(), texts),
+        templates: machine_templates(&machine.templates_dir(), &own, texts),
+        placeholders,
         ..Place::default()
     };
     place.fill_library(shelf, &settings, listing);
@@ -356,6 +394,8 @@ fn project_place(
         forge,
         machine_dir: Some(machine.templates_dir()),
     };
+    let (_, of_machine) = PlacedPlaceholders::of_machine(&machine.templates_dir(), texts);
+    let (placeholders, of_project) = PlacedPlaceholders::of_project(&root, texts);
     let mut unreadable = Vec::new();
     let documents = text_files(documents(&repo, &root, texts, listing), texts, &mut unreadable);
     let lists = text_files(LISTS.iter().map(|list| root.join(list)), texts, &mut unreadable);
@@ -367,8 +407,9 @@ fn project_place(
         rules: rule_files(&root, texts),
         documents,
         lists,
-        templates: project_templates(&scope, texts)?,
+        templates: project_templates(&scope, &of_machine.under(of_project), texts)?,
         issue_templates: Some(IssueTemplates::new(&root, forge, issue_templates)),
+        placeholders,
         path,
         project: Some(repo),
         ..Place::default()
@@ -391,22 +432,22 @@ fn project_warning(config: &ProjectConfig) -> Option<String> {
     (!warnings.is_empty()).then(|| warnings.join("\n"))
 }
 
-fn machine_templates(dir: &Path, texts: &Texts) -> Vec<PlacedTemplate> {
+fn machine_templates(dir: &Path, own: &OwnPlaceholders, texts: &Texts) -> Vec<PlacedTemplate> {
     let placed = |template: Template| {
         let found = template.find_on_machine(Some(dir), texts);
-        placed_template(template, template.machine_path(dir), found, template.shipped().to_owned())
+        placed_template(template, template.machine_path(dir), found, template.shipped().to_owned(), own)
     };
     TEMPLATES.into_iter().map(placed).collect()
 }
 
-fn project_templates(scope: &TemplateScope, texts: &Texts) -> Result<Vec<PlacedTemplate>> {
+fn project_templates(scope: &TemplateScope, own: &OwnPlaceholders, texts: &Texts) -> Result<Vec<PlacedTemplate>> {
     let placed = |template: Template| {
         let path = template.project_path_or_first(scope, texts)?;
         // The machine's own place says why its file cannot be read.
         let inherited = template
             .find_on_machine(scope.machine_dir.as_deref(), texts)
             .map_or_else(|_| template.shipped().to_owned(), |found| found.text().to_owned());
-        Ok(placed_template(template, path, template.find_in(scope, texts), inherited))
+        Ok(placed_template(template, path, template.find_written(scope, texts), inherited, own))
     };
     TEMPLATES.into_iter().map(placed).collect()
 }
@@ -416,6 +457,7 @@ fn placed_template(
     path: PathBuf,
     found: Result<FoundTemplate>,
     inherited: String,
+    own: &OwnPlaceholders,
 ) -> PlacedTemplate {
     let name = template.name();
     match found {
@@ -427,7 +469,7 @@ fn placed_template(
                 TemplateSource::Shipped => ValueSource::Egregore,
             },
             text: found.text().to_owned(),
-            unfilled: found.unfilled_placeholders().into_iter().map(str::to_owned).collect(),
+            unfilled: found.with(own).unfilled_placeholders().into_iter().map(str::to_owned).collect(),
             path,
             inherited,
             error: None,

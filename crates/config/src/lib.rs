@@ -22,6 +22,7 @@ pub mod machine;
 pub mod migration;
 pub mod notify;
 pub mod persistent;
+pub mod placeholders;
 pub mod places;
 pub mod project_archons;
 pub mod prompts;

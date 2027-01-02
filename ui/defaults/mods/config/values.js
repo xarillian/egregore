@@ -101,6 +101,8 @@ export class Values {
   onDisk(change) {
     const place = this.known().find(place => place.path === change.path) ?? this.placedArchons().find(archon => archon.path === change.path);
     if (isText(change)) return this.textOnDisk(change.path);
+    const holder = this.known().find(({ placeholders }) => placeholders.path === change.path);
+    if (holder) return holder.placeholders.texts[change.key[0]] ?? null;
     if (!place) return this.ruleValue(this.known().flatMap(place => place.rules).find(rule => rule.path === change.path), change.key);
     if (typeof change.key.at(-1) === "number") return this.entry(place, change.key);
     const setting = place.settings[dotted(change.key)];
@@ -695,6 +697,23 @@ export class Values {
   isIssueTemplate(project, path) {
     const place = this.livePlace(project);
     return issueTemplatesOf(place).some(file => file.path === path) || folderOf(path) === place?.issue_templates?.folder;
+  }
+
+  // Placeholders --------------------------------------------------------------
+
+  // The placeholders that a person added in a place as the changes leave them, by name.
+  placeholders(project) {
+    const held = this.livePlace(project)?.placeholders;
+    if (!held) return [];
+    const edits = this.changes().filter(change => change.path === held.path && change.key);
+    const texts = withoutNulls({ ...held.texts, ...Object.fromEntries(edits.map(({ key: [name], value }) => [name, value])) });
+    const isEdited = name => edits.some(({ key }) => key[0] === name);
+    return Object.keys(texts).sort().map(name => ({ name, text: texts[name], isChanged: isEdited(name) }));
+  }
+
+  // Sets the text of a placeholder, or removes the placeholder for null.
+  setPlaceholder(project, name, text) {
+    this.put({ path: this.livePlace(project).placeholders.path, key: [name], value: text });
   }
 
   // Texts ---------------------------------------------------------------------

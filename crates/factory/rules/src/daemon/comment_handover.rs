@@ -664,11 +664,7 @@ mod tests {
     #[test]
     fn a_signature_fills_in_every_placeholder_that_its_template_declares() {
         // Setup
-        let template: String = COMMENT_SIGNATURE
-            .placeholders()
-            .iter()
-            .map(|placeholder| format!("{{{{{}}}}} ", placeholder.name))
-            .collect();
+        let template: String = COMMENT_SIGNATURE.placeholders().iter().map(|name| format!("{{{{{name}}}}} ")).collect();
 
         // Execute
         let signature = CommentSignature::new(&template, Some("opus"), AgentMarker::for_pull_request(47)).to_string();

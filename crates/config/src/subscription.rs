@@ -115,13 +115,21 @@ fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
     let templates = places.iter().flat_map(|place| &place.templates).map(|template| template.path.clone());
     let issue_templates = places.iter().filter_map(|place| place.issue_templates.as_ref());
     let issue_templates = issue_templates.map(|templates| templates.folder.join(ANY));
+    let placeholders = places.iter().map(|place| place.placeholders.path.clone());
     let projects = listed_projects(&text).into_iter().flat_map(|(_, root)| of_project(root));
     let archons = archon_files(&machine.config);
     let prompts = places.iter().flat_map(|place| &place.archons).map(|archon| archon.prompt.path.clone());
     // An archon can name any path, and one that cannot be watched must not keep the places from being read.
     let prompts = prompts.filter(|prompt| directories(prompt).iter().all(|dir| fs::read_dir(dir).is_ok()));
     let of_machine = [machine.config.clone()].into_iter().chain(archons);
-    of_machine.chain(projects).chain(documents).chain(templates).chain(issue_templates).chain(prompts).collect()
+    of_machine
+        .chain(projects)
+        .chain(documents)
+        .chain(templates)
+        .chain(issue_templates)
+        .chain(placeholders)
+        .chain(prompts)
+        .collect()
 }
 
 /// What a subscriber gets, and the files it comes from.

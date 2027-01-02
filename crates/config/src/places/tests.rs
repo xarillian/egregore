@@ -560,3 +560,36 @@ fn a_missing_path_leads_somewhere_only_when_a_draft_needs_it() {
     // Assert
     assert_eq!(found, [Some(dir.join("new")), Some(dir.join("new/docs.md")), None, None, None]);
 }
+
+#[test]
+fn a_template_keeps_a_persons_placeholder_as_written_and_does_not_count_it_as_unfilled() {
+    // Setup
+    let dir = scratch("placeholders");
+    let machine = machine_with_a_project(&dir, "", "");
+    write(&machine.templates_dir().join("placeholders.ftl"), "team = Platform\n");
+    write(&dir.join("app/.agents/templates/snag.md"), "{{team}} {{nobody}}");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let snag = places[1].templates.iter().find(|template| template.name == "snag").expect("snag");
+    assert_eq!((snag.text.as_str(), snag.unfilled.as_slice()), ("{{team}} {{nobody}}", &["nobody".to_owned()][..]));
+    assert_eq!(places[0].placeholders.texts.get("team").map(String::as_str), Some("Platform"));
+}
+
+#[test]
+fn a_placeholders_file_that_does_not_parse_keeps_its_place_with_the_reason() {
+    // Setup
+    let dir = scratch("broken-placeholders");
+    let machine = machine_with_a_project(&dir, "", "");
+    write(&dir.join("app/.agents/templates/placeholders.ftl"), "not fluent\n");
+
+    // Execute
+    let place = read(&machine).remove(1);
+
+    // Assert
+    let error = place.placeholders.error.as_deref();
+    assert!(error.is_some_and(|error| error.contains("line 1")), "{error:?}");
+    assert!(place.templates.iter().all(|template| template.error.is_none()));
+}

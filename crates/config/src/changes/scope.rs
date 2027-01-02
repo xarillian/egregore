@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::issue_templates::is_issue_template;
 use crate::migration::ConfigFile;
 use crate::persistent::validate_custom_archon_name;
+use crate::placeholders::{OwnPlaceholders, PROJECT_FILE, machine_file};
 use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects, machine_prompts};
 use crate::project_archons::PROJECT_ARCHONS_DIR;
 use crate::rules::{RULE_EXTENSION, RuleKind};
@@ -23,6 +24,8 @@ pub(super) enum Target {
         name: String,
         root: PathBuf,
     },
+    /// The placeholders that a person added.
+    Placeholders,
     /// An instruction file, a list of paths, a template, or the prompt of an archon. egregore accepts any text in it.
     Text,
 }
@@ -35,6 +38,7 @@ impl Target {
             Self::Config(ConfigFile::Machine) => Ok(()),
             Self::Config(file) => edit::check(*file, text, &ArchonFiles::default()),
             Self::Rule { kind, name, .. } => kind.check(name, text),
+            Self::Placeholders => OwnPlaceholders::parse(text).map(drop),
             Self::Text => Ok(()),
         }
     }
@@ -84,6 +88,9 @@ impl Scope {
         if TEMPLATES.iter().any(|template| path == template.machine_path(&self.templates)) {
             return Ok(Target::Text);
         }
+        if path == machine_file(&self.templates) {
+            return Ok(Target::Placeholders);
+        }
         if path.parent() == Some(&self.archons)
             && let Some(target) = archon_target(path)
         {
@@ -113,9 +120,12 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
     if LISTS.iter().any(|list| relative == Path::new(list)) {
         return Some(Target::Text);
     }
+    let stays = || is_in_checkout(root, path) && refuse_link_to_untracked(root, path).is_ok();
+    if relative == Path::new(PROJECT_FILE) {
+        return stays().then_some(Target::Placeholders);
+    }
     if is_issue_template(relative) || TEMPLATES.iter().any(|template| template.is_kept_at(relative)) {
-        let stays = is_in_checkout(root, path) && refuse_link_to_untracked(root, path).is_ok();
-        return stays.then_some(Target::Text);
+        return stays().then_some(Target::Text);
     }
     if relative.parent() == Some(Path::new(PROJECT_ARCHONS_DIR)) {
         let is_link = path.is_symlink();

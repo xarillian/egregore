@@ -141,7 +141,7 @@ import {
   setFloatClearance, SnapScroll, snapBy, snapPosition, snapTo, Terminal, waitingAnswers, workForOperator, issueChanges, issuesOutsideQueue, start, pause, resume, hold,
   release, addToQueue, removeFromQueue, bringBackRemoved, approvePullRequest, sendBackPullRequest, pullRequestChanges, reply, answer, react, removeReaction, remind, removeReminder,
   reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, openArchonTerminal, messageArchon, dismissMail, queryMetrics, queueChoices, countPassingFilter,
-  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
+  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, message, apiVersion,
 } from "egregore";
 
 class ChildCard extends View {
@@ -447,6 +447,7 @@ export default class KitchenSink extends View {
     void configPlaces();
     void configRevision();
     void needsKey();
+    void message("config-placeholders-own");
     void apiVersion();
     void prompts();
     void daemon();

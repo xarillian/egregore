@@ -87,6 +87,8 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `dashboards/` | the Metrics page's dashboards: the person's own, and in `dashboards/<mod>/` their copies of those that a mod ships | live |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by egregore |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
+| `messages.ftl` | the window's own text, on top of the shipped one in `locales/` | live |
+| `locales/en-US/` | the shipped text of the window, with the ID of each message | rewritten by egregore on every start: put yours in `messages.ftl` |
 | `mod-api-changelog.md` | what each version of the mod API removed, changed, or deprecated | rewritten by egregore on every start |
 | `icons/` | the shipped program icons | written by egregore (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by egregore on every start: don't edit, it won't stick |
@@ -1124,6 +1126,21 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - It follows what runs in the terminal now (lazygit, nvim), else what it
   started with.
 
+## Text: `messages.ftl`
+
+The window's text is in the [Fluent](https://projectfluent.org/fluent/guide/) format, and each message has an ID. To
+change one, find its ID in `locales/en-US/` and give the ID a new text in `messages.ftl`:
+
+```ftl
+config-template-snag = Papercut
+```
+
+- A `{ $name }` in a message is a value that the window fills in. Keep it, or the message loses that value.
+- An ID that the window does not have, or a file that does not parse, is reported in `messages.error`. The window then
+  shows the shipped text.
+- So far the Placeholders, Prompts, and Templates pages of Config have their text here. The other text is still in the
+  code of each mod.
+
 ## Mods: `mods/<name>/`
 
 ```
@@ -1607,6 +1624,8 @@ draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `set
 functions that change the board, an issue, or an archon write anything.
 
 - `apiVersion()`: the version of the mod API that this window supports.
+- `message(id, values)`: the text of a message from `locales/en-US/`, or the person's own from `messages.ftl`, with
+  `values` filled in. Call it while drawing, so that an edit shows at once. It throws for an ID that does not exist.
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
   the mod's own page.
 - `setFloatClearance({ right, bottom })` keeps that much of this copy's pane free of the frameless blocks that float on
@@ -1617,7 +1636,7 @@ functions that change the board, an issue, or an archon write anything.
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
 - `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
-  egregore reads, its triage rules, lints, instruction files, templates, issue templates, skills, commands and `archons`). It is a lot to take on
+  egregore reads, its triage rules, lints, instruction files, templates, issue templates, the `placeholders` that the person added, skills, commands and `archons`). It is a lot to take on
   each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
   changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
   them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.

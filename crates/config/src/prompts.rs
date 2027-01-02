@@ -610,107 +610,6 @@ pub const PROMPTS: &[Prompt] = &[
     ),
 ];
 
-/// What stands in place of each `{{placeholder}}` when egregore sends a prompt, for the operator.
-pub const PLACEHOLDERS: &[(&str, &str)] = &[
-    ("agent", "The label of the agent that asks, such as 42-ldthmrgp."),
-    ("agent_marker", "The comment signature, and then a hidden tag that tells egregore which agent wrote the comment."),
-    ("agent_wakes_per_day", "The number of times a day that other agents can wake the archon."),
-    ("allowed_projects", "The projects that the archon can change, from its implement_in setting."),
-    ("base", "The commit at which the change left the main branch."),
-    ("branch", "The branch that the agent works on, such as egregore/issue-12."),
-    ("by", "Who denied the spec."),
-    ("commit", "The commit that the review covers."),
-    ("comments", "The new comments, oldest first, as their authors wrote them."),
-    ("context_limit", "The number of tokens at which the archon starts a new session."),
-    ("cores", "The number of CPU cores that all agents on this computer share."),
-    ("count", "The number of processes that stopped."),
-    ("decisions", "The text of decisions_prompt."),
-    ("default_branch", "The project's main branch, such as main."),
-    ("default_tip", "The newest commit on the main branch."),
-    (
-        "description",
-        "In an agent's first prompt, the text of the issue. In verdict_message, the reasons for the verdict.",
-    ),
-    ("earlier_agent", "The text of stalled_agent_section, which hands over from the stalled agent."),
-    ("episode", "The number of the current claim. If an issue is reopened and claimed again, it gets a new number."),
-    ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
-    ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
-    (
-        "failure",
-        "The text of ci_repair_workflow_failure, ci_repair_lint_failure, ci_repair_sent_back, or \
-         ci_repair_operator_sent_back.",
-    ),
-    (
-        "findings",
-        "What each failed lint found, what review triage said about the change, or each finding of the adversarial \
-         review.",
-    ),
-    ("head_ref", "The branch of the pull request."),
-    ("head_sha", "The newest commit on the pull request's branch."),
-    ("id", "The ID of the question, such as q-3."),
-    ("inspect", "What the agent looks at first: the logs of the failed run, or the code that a lint or a rule names."),
-    ("issue", "The issue number without #, for use in a command."),
-    ("issue_arg", "The issue number without #, for use in a command."),
-    ("issue_id", "The issue, such as #12, or OPS-7 in Linear."),
-    ("last_seen", "The agent's last status message and the command that it was running. Empty if neither is known."),
-    ("machine_cores", "The number of CPU cores that this computer has."),
-    ("memory_gib", "The memory that all agents on this computer share, in GiB."),
-    ("merge_commit_sha", "The commit that merged the pull request underneath."),
-    ("new_base", "The branch that the stacked pull request now targets."),
-    ("new_head_sha", "The newest commit on the branch after the update."),
-    ("next_stall", "What egregore does if the session stalls again: it resumes the session, or it asks you."),
-    (
-        "next_step",
-        "The step that the agent should take now. In nudge, it is the text of one of the other nudge prompts. After a \
-         review, it says whether another one follows. After self-review, it is how the change gets its pull request.",
-    ),
-    ("note", "What you wrote to the new agent when you answered. Empty if you wrote nothing."),
-    ("old_head_sha", "The newest commit on the branch before the update."),
-    ("number", "The number of the review within its change, starting at 1."),
-    ("open_pull_requests", "The number of pull requests that the archon can have open at the same time."),
-    ("outcome", "How the review ended: without findings, skipped by you, or dropped in the settings."),
-    ("own_scope", "The archon's own part of the CPU and memory. Empty if it has none."),
-    ("passes", "The steps of self-review, as a list."),
-    ("pr_number", "The number of the pull request, without #."),
-    ("program", "The command that starts the agent's harness, such as claude."),
-    ("program_with_model", "The command that starts the agent's harness with a chosen model and effort."),
-    ("project", "The folder of the project."),
-    ("projects", "Every project in Global, with its repository and folder."),
-    ("pull", "The git command that updates the agent's copy of the branch. It rebases on GitLab and merges elsewhere."),
-    ("pull_request_markers", "The text of pull_request_markers."),
-    ("question", "The question that the agent asks."),
-    ("questions", "The question and the possible answers of each rule or lint."),
-    ("reason", "Why the spec was denied, or a sentence that says that no reason was given."),
-    ("recorded_base", "The branch that the stacked pull request still targets."),
-    ("repo", "The repository, such as xarillian/egregore."),
-    ("report", "When and why the earlier agent stalled, and its last message."),
-    ("reviewer", "The harness and model that reviewed the change, such as antigravity/gemini-pro."),
-    ("role", "The kind of agent: spec agent, implementing agent, or CI repair agent."),
-    ("run_url", "The link to the failed CI run."),
-    ("spec", "The full text of the spec."),
-    ("spec_landing", "The text of spec_landing, which says where egregore stores the spec."),
-    ("spec_ref", "The ID of the stored spec."),
-    ("stall", "What egregore saw when the agent stalled, such as idle 31m with no open pull request."),
-    ("steps", "The instructions for the reviewer from the settings, as a list."),
-    ("state", "The result of review triage, such as success or failure."),
-    ("state_json", "The issue or the change that the judge reads, as JSON."),
-    ("target", "The pull request or issue that has the new comments."),
-    ("target_url", "The link to the review triage run."),
-    ("task", "What the agent is there for: to repair failed CI, or a change that review triage sent back."),
-    ("title", "The title of the issue."),
-    ("triage_run", "The text of verdict_triage_run. Empty if the verdict has no link."),
-    ("underneath", "The number of the pull request that this one is stacked on."),
-    ("watch_minutes", "The number of minutes between the aeon's checks."),
-    ("why", "Why the agent needs an answer."),
-    ("window_minutes", "The number of minutes before egregore stops the stalled agent."),
-    (
-        "work",
-        "The issue or pull request that the agent works on. It can name both, such as pull request #12 and issue #86.",
-    ),
-    ("workflow_name", "The name of the CI workflow that failed."),
-    ("worktree", "The folder that holds the agent's copy of the project."),
-];
-
 /// What each baseline skill holds, for the operator.
 pub const SKILLS: &[(&str, &str)] = &[
     (
@@ -756,8 +655,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{PLACEHOLDERS, PROMPTS, Prompt, SKILLS};
+    use super::{PROMPTS, Prompt, SKILLS};
     use crate::environment::baseline_skills;
+    use crate::placeholders::of_prompts;
     use crate::roles::Role;
     use crate::templates::{PULL_REQUEST, SNAG};
 
@@ -812,7 +712,7 @@ mod tests {
         let used: BTreeSet<&str> = PROMPTS.iter().flat_map(written).collect();
 
         // Assert
-        assert_eq!(PLACEHOLDERS.iter().map(|(name, _)| *name).collect::<BTreeSet<_>>(), used);
+        assert_eq!(of_prompts().into_keys().collect::<BTreeSet<_>>(), used);
     }
 
     #[test]

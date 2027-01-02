@@ -8,8 +8,9 @@ use egregore_config::{
     environment::baseline_skills,
     machine::DaemonConfig,
     migration::ConfigFile,
+    placeholders::{meaning_in, of_prompts},
     places::{Listing, MachineFiles, Place, Texts, ValueSource, places as read_places},
-    prompts::{PLACEHOLDERS, PROMPTS, Reader, SKILLS},
+    prompts::{PROMPTS, Reader, SKILLS},
     resolved::{ResolvedConfig, main_checkout, repository_at},
     roles::Role,
     settings::SettingsFile,
@@ -251,15 +252,14 @@ pub fn prompts() -> Value {
             "about": about, "part_of": null, "roles": roles,
         }))
     });
-    let placeholders: BTreeMap<&str, &str> = PLACEHOLDERS.iter().copied().collect();
-    json!({ "prompts": sent.chain(given).collect::<Vec<_>>(), "placeholders": placeholders, "templates": templates() })
+    json!({ "prompts": sent.chain(given).collect::<Vec<_>>(), "placeholders": of_prompts(), "templates": templates() })
 }
 
 /// Returns what each template that a person can edit is filled in with.
 fn templates() -> Vec<Value> {
     let placeholders = |template: &Template| -> Vec<Value> {
-        let placeholders = template.placeholders().iter();
-        placeholders.map(|placeholder| json!({ "name": placeholder.name, "meaning": placeholder.meaning })).collect()
+        let names = template.placeholders().iter();
+        names.map(|name| json!({ "name": name, "meaning": meaning_in(template.name(), name) })).collect()
     };
     TEMPLATES
         .iter()

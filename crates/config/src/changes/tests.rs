@@ -540,3 +540,41 @@ proptest! {
         prop_assert!(!archon.with_extension("md").exists());
     }
 }
+
+#[test]
+fn a_placeholder_is_added_changed_and_removed_and_the_rest_of_the_file_stays() {
+    // Setup
+    let setup = Setup::new("placeholders");
+    let project = setup.root.join(".agents/templates/placeholders.ftl");
+    let machine = setup.machine.config.with_file_name("templates").join("placeholders.ftl");
+    write(&project, "# Who to ask\nteam = Platform\nsite = Here\n");
+    let remove = Change::Value { path: project.clone(), key: vec![Step::Key("site".to_owned())], value: None };
+    let changes =
+        [set(&project, json!(["team"]), json!("Core {1}")), remove, set(&machine, json!(["desk"]), json!("Ours"))];
+
+    // Execute
+    let plan = setup.plan(&changes);
+    plan.write(&before(&plan)).expect("write");
+    let places = plan.places(&setup.machine, &[]).expect("places");
+
+    // Assert
+    assert_eq!(read(&project), "# Who to ask\nteam = Core { \"{\" }1{ \"}\" }\n");
+    assert_eq!(read(&machine), "desk = Ours\n");
+    assert_eq!(places[1].placeholders.texts, BTreeMap::from([("team".to_owned(), "Core {1}".to_owned())]));
+}
+
+#[test]
+fn a_placeholder_with_a_name_of_egregores_is_refused_and_the_other_changes_go_on() {
+    // Setup
+    let setup = Setup::new("taken-placeholder");
+    let project = setup.root.join(".agents/templates/placeholders.ftl");
+    let changes = [set(&project, json!(["model"]), json!("opus")), set(&project, json!(["team"]), json!("Platform"))];
+
+    // Execute
+    let plan = setup.plan(&changes);
+
+    // Assert
+    assert_eq!(plan.refusals.iter().map(|refusal| refusal.change).collect::<Vec<_>>(), [Some(0)]);
+    assert!(plan.refusals[0].reason.contains("fills in"), "{}", plan.refusals[0].reason);
+    assert_eq!(plan.files[0].after.as_deref(), Some("team = Platform\n"));
+}
