@@ -1,4 +1,4 @@
-//! Chooses the projects `egregore run` and `egregore status` work on from the directory they start in.
+//! Chooses the projects `egregore daemon run` and `egregore status` work on from the directory they start in.
 
 use std::env;
 use std::fs;
@@ -13,7 +13,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::RepoId;
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
-/// Flags choosing where `egregore run` and `egregore status` look for their projects.
+/// Flags choosing where `egregore daemon run` and `egregore status` look for their projects.
 #[derive(Debug, Default, Args)]
 pub(crate) struct ProjectScopeArgs {
     /// Use the machine config's `[projects]` tables wherever the command starts.
@@ -28,7 +28,7 @@ impl ProjectScopeArgs {
     }
 }
 
-/// Where `egregore run` and `egregore status` look for their projects.
+/// Where `egregore daemon run` and `egregore status` look for their projects.
 #[derive(Debug)]
 pub(crate) enum ProjectScope {
     /// The project whose checkout holds this directory, or the machine config's `[projects]` tables outside any project.

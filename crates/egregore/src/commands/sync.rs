@@ -18,7 +18,7 @@ use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daem
 
 #[derive(Args)]
 struct WorkflowsOnlyFlag {
-    /// Write only the GitHub workflow stubs without calling the forge.
+    /// Write only the forge's workflow stubs without calling the forge.
     #[arg(long)]
     workflows_only: bool,
 }

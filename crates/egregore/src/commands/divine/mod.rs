@@ -42,7 +42,7 @@ pub(crate) enum DivineAction {
     Verdict(threads::VerdictArgs),
     /// Record an already-settled conversational outcome as a resolved thread.
     Record(posts::RecordArgs),
-    /// Migrate legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews`.
+    /// Migrate legacy `decisions` and `spec_reviews`.
     Migrate(MigrateArgs),
 }
 
@@ -86,7 +86,7 @@ pub(crate) struct MigrateArgs {
     /// Source legacy ledger path (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     from: Option<PathBuf>,
-    /// Target `divining.db` path (defaults to `$XDG_DATA_HOME/egregore/divining.db`).
+    /// Target database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     db: Option<PathBuf>,
 }

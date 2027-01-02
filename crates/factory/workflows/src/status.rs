@@ -668,7 +668,7 @@ impl QueueLine {
         match self {
             Self::Passing(1) => format!("Queue for {repo}: 1 open issue passes the filter."),
             Self::Passing(count) => format!("Queue for {repo}: {count} open issues pass the filter."),
-            Self::Missing => format!("Queue for {repo}: no [queue] section, so egregore run will not start."),
+            Self::Missing => format!("Queue for {repo}: no [queue] section, so egregore daemon run will not start."),
         }
     }
 }

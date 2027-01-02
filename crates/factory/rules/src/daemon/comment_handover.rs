@@ -195,7 +195,7 @@ pub enum SkipReason {
 
 /// Returns the pull requests and issues whose comments the daemon reads.
 ///
-/// These are the open pull requests whose head branch is checked out and, on a GitHub or GitLab tracker, the issues of
+/// These are the open pull requests whose head branch is checked out and, on a GitHub, GitLab, or Forgejo tracker, the issues of
 /// checked-out `egregore/issue-<n>` branches. Labels and triage verdicts play no part.
 #[must_use]
 pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tracker: TrackerKind) -> WatchedTargets {
@@ -411,7 +411,7 @@ fn route(
 }
 
 /// Returns the issue `branch` belongs to: a listed issue that opens it, else the issue an `egregore/issue-<n>` branch
-/// names on a GitHub or GitLab tracker.
+/// names on a GitHub, GitLab, or Forgejo tracker.
 pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: TrackerKind) -> Option<IssueId> {
     issues
         .iter()

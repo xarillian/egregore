@@ -26,12 +26,12 @@ pub mod sleep;
 pub mod strata;
 pub mod worktree;
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 
+pub(crate) use egregore_contracts::url::encode_path_segment;
 pub(crate) use egregore_contracts::xdg_path;
 
 /// Returns the folder dependency graph pages go in: `$XDG_STATE_HOME/egregore/graphs`, or
@@ -63,19 +63,6 @@ pub fn review_rules_dir() -> Result<PathBuf> {
 /// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
 pub fn review_copies_dir() -> Result<PathBuf> {
     xdg_path("XDG_STATE_HOME", &[".local", "state"], "reviews", "the copies that reviewers read")
-}
-
-/// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
-pub(crate) fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _res = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
 }
 
 /// Reads the JSON at `path`, or an empty object when there is no file.

@@ -42,7 +42,7 @@ pub(crate) struct StrataFields {
     /// URL where the server answers OpenAI-compatible requests.
     #[serde(default = "default_base_url")]
     base_url: String,
-    /// Seconds egregore waits for the server to answer after `serve` exits.
+    /// Seconds `serve` and the server get to serve the model before the launch is refused.
     #[serde(default = "default_ready_timeout_secs")]
     ready_timeout_secs: u64,
     /// GiB of free memory the machine must have before egregore runs `serve`.

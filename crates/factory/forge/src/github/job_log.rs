@@ -1,5 +1,7 @@
 //! Reads the first error line and cleaned log tail out of a GitHub Actions job log.
 
+use egregore_contracts::ansi::strip_ansi;
+
 /// Returns the first line of `log` that starts with `Error:`, without the timestamp and colour codes GitHub adds.
 pub(super) fn first_error_line(log: &str) -> Option<String> {
     log.lines().map(plain_line).find(|line| line.starts_with("Error:"))
@@ -65,22 +67,6 @@ fn clean_line(line: &str) -> String {
 /// Recognises the RFC 3339 stamp GitHub puts before every log line, such as `2026-12-08T20:56:22.7490096Z`.
 fn is_timestamp(word: &str) -> bool {
     word.ends_with('Z') && word.get(4..5) == Some("-") && word.get(10..11) == Some("T")
-}
-
-/// Drops ANSI control sequences: an escape, `[`, parameters, and one final letter.
-fn strip_ansi(line: &str) -> String {
-    let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            plain.push(c);
-            continue;
-        }
-        if chars.next() == Some('[') {
-            chars.by_ref().find(char::is_ascii_alphabetic);
-        }
-    }
-    plain
 }
 
 #[cfg(test)]

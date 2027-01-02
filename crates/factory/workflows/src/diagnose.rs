@@ -227,7 +227,7 @@ fn check_review_runs(config: &ProjectConfig) -> DoctorFinding {
     DoctorFinding::pass("review-runs", detail)
 }
 
-/// Reports the `[queue]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// Reports the `[queue]` filter in force, failing when the section is missing, since `egregore daemon run` then refuses the
 /// project.
 fn check_queue(config: &ProjectConfig) -> DoctorFinding {
     match &config.queue {

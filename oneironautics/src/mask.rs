@@ -7,7 +7,7 @@ use egregore_betterleaks::ScanError;
 
 use crate::error::{Error, Result};
 
-/// Strategy interface for secret redaction (defaulting to [`BetterleaksMasker`]).
+/// Redacts secrets from text before it is stored.
 pub trait Masker {
     /// Masks secrets across `texts`, returning redacted copies in identical order.
     ///

@@ -186,7 +186,7 @@ skills = ["skills/truesight"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
-`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[queue] project` or `[queue] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
+`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[queue] project` or `[queue] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in `egregore.db`. `egregore config migrate` rewrites each of them.
 
 `[labels] priority_0` to `priority_3` were removed too. A manifest that sets one fails to load and names `[labels] priority`. So does a manifest on Linear that names `p0` to `p3` in `[queue] priority` or `[review] thorough_priorities`. `egregore config migrate` rewrites both.
 
@@ -304,7 +304,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
-| `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
+| `spec.dir` | string | `".agents/specs"` | Has no effect, since specs live in `egregore.db`. Kept so that older manifests load. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
 | `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |

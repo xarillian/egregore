@@ -231,7 +231,7 @@ esac
             "  spec: claude 0 of 1 held, from harness pools".to_owned(),
             "  implementation: claude 0 of 1 held, from harness pools".to_owned(),
             "xarillian/app (default branch green)".to_owned(),
-            "  Queue for xarillian/app: no [queue] section, so egregore run will not start.".to_owned(),
+            "  Queue for xarillian/app: no [queue] section, so egregore daemon run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [sgnd-5a5a5a]: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
@@ -360,7 +360,7 @@ esac
             "  spec: claude 1 of 2 held (t-spec), from harness pools".to_owned(),
             "  implementation: claude 1 of 2 held (t-fix), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
-            "  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned(),
+            "  Queue for acme/app: no [queue] section, so egregore daemon run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    pull request #47 in t-fix [spdpc-474747]: claude, default model, working; holds a claude slot"
                 .to_owned(),
@@ -539,7 +539,7 @@ esac
             "  spec: claude 0 of 1 held, from harness pools".to_owned(),
             "  implementation: claude 1 of 1 held (t1), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
-            "  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned(),
+            "  Queue for acme/app: no [queue] section, so egregore daemon run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [wrkng-050505]: claude, default model, working; holds a claude slot".to_owned(),
             "    #6 in t6 [wtng-060606]: claude, default model, idle; waits on egregore: review triage; holds no slot"
@@ -653,7 +653,7 @@ fn status_says_a_project_without_a_queue_section_will_not_run() {
     let lines = status_with_queue("", vec![FakeIssue::passing(1)]).expect("status");
 
     assert!(
-        lines.contains(&"  Queue for acme/app: no [queue] section, so egregore run will not start.".to_owned()),
+        lines.contains(&"  Queue for acme/app: no [queue] section, so egregore daemon run will not start.".to_owned()),
         "{lines:?}"
     );
 }

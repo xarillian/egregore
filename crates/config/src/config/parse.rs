@@ -300,7 +300,7 @@ struct RawSpecConfig {
     /// Runs a spec agent for each issue before an implementing agent starts.
     #[schemars(extend("default" = false))]
     enabled: Option<bool>,
-    /// Relative directory in the issue's worktree that holds the spec file. Git ignores it.
+    /// Has no effect, since specs live in `egregore.db`. Kept so that older manifests load.
     #[schemars(extend("default" = DEFAULT_SPEC_DIR))]
     dir: Option<String>,
     /// Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec.

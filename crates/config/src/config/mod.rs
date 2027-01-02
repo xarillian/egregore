@@ -652,7 +652,7 @@ impl TriageOnFail {
 pub struct SpecConfig {
     /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
     pub enabled: bool,
-    /// Directory inside the issue's worktree that holds the spec file.
+    /// Has no effect, since specs live in `egregore.db`. Kept so that older manifests load.
     pub dir: PathBuf,
     /// Who approves a spec before an implementing agent starts.
     pub approval: SpecApproval,

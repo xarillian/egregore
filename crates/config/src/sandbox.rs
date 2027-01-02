@@ -28,7 +28,7 @@ impl SandboxConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] naming the first path that is empty, absolute, leaves the checkout, or starts with `**/`.
+    /// Returns [`Error::Config`] naming the first path that is empty, absolute, leaves the checkout, or contains `**`.
     pub fn validate(&self) -> Result<()> {
         for path in &self.read_only {
             let outside = path.starts_with('/') || path.split('/').any(|part| part == "..");

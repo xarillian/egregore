@@ -20,7 +20,7 @@ tags: [egregore/commands]
 | `egregore divine tag <thread-id> [<tag>...]` | The thread's author | Replaces the tags on a thread. Giving no tags clears them. The board's `approval` tag stays. |
 | `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. Only the operator resolves a `file_request` or a `spec_draft`. Refuses `revise` on a `spec_draft`, because that verdict needs the edited spec. |
 | `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref> [--parent-kind issue\|pull-request]]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
-| `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
+| `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions` and `spec_reviews` from older databases into the `divining` tables. |
 
 Without `--parent-kind`, the kind of the reference is unknown, and on GitLab the window links nothing from such a thread. `show` prints a known kind after the reference, as in `Ref: acme/app#7 (pull_request)`, and the JSON of `show` and `list` has it in `parent_kind`. See [[divining#What a thread is about]].
 

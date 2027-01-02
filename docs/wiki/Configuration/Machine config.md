@@ -191,7 +191,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `defaults.snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `defaults.spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `defaults.spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
-| `defaults.spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
+| `defaults.spec.dir` | string | `".agents/specs"` | Has no effect, since specs live in `egregore.db`. Kept so that older manifests load. |
 | `defaults.spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `defaults.triage` | table |  | The triage workflow and what a failed issue verdict does. |
 | `defaults.triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
@@ -221,7 +221,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
-| `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
+| `projects` | table of tables |  | Repositories that `egregore daemon run` manages, one table per `owner/repo`. |
 | `projects.<name>.agents` | table of tables |  | What each agent role gets from this machine in this repository alone, on top of `[agents.<role>]`. Every path is on the machine. |
 | `projects.<name>.agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `projects.<name>.agents.<name>.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
@@ -265,7 +265,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `strata.<name>.base_url` | string | `"http://127.0.0.1:8080"` | URL where the server answers OpenAI-compatible requests. |
 | `strata.<name>.idle_stop_minutes` | integer | `30` | Minutes a server that egregore started may go unused before the running daemon stops it. Zero keeps it running until the daemon stops. |
 | `strata.<name>.min_free_ram_gib` | integer | `12` | GiB of free memory the machine must have before egregore runs `serve`. |
-| `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds egregore waits for the server to answer after `serve` exits. |
+| `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds `serve` and the server get to serve the model before the launch is refused. |
 | `strata.<name>.serve` | list of strings |  | Command that starts the server when no server answers. It must exit once the server is ready. |
 | `strata.<name>.stop` | list of strings |  | Command that stops a server that egregore started. Without it, egregore leaves every server running. |
 | `undo_secs` | integer | `8` | Seconds in which the operator can undo a change from the window. The daemon holds a reply, an answer, Play, a start or a resume of an issue, and a wake of an archon or a message to it until the time ends. Every other change applies at once, such as Pause, Stop, and a new key. |
