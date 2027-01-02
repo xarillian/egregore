@@ -43,12 +43,21 @@ test("the sidebar formats shortcut chords and secondary modifiers like the key g
   expect(formatShortcut(chord, true)).toBe("⇧⌘Page Down, ⌃-");
 });
 
-test("the first space uses layout clicks over a previously saved panel", async () => {
+test("a panel left open in the last space stays closed in the space that the window starts on", async () => {
   const h = await harness();
-  h.data.set("panels", '{"s1":"files","s2":"changes"}');
-  h.tabs().syncPanel({ id: "s1" }, { hidden: true }, {}, ["files", "changes"], h.cx);
-  expect(h.actions).toEqual([]);
-  expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: null, s2: "changes" });
+  h.data.set("panels", '{"last":"files"}');
+  const tabs = h.tabs();
+  tabs.syncPanel({ id: "home" }, { hidden: false }, { active: "files" }, ["files", "changes"], h.cx);
+  tabs.syncPanel({ id: "home" }, { hidden: true }, { active: "files" }, ["files", "changes"], h.cx);
+  expect(h.actions).toEqual([["layout.hide", { id: "panel" }]]);
+  expect(JSON.parse(h.data.get("panels")!)).toEqual({ last: "files", home: null });
+});
+
+test("the space that the window starts on opens the panel that was chosen there", async () => {
+  const h = await harness();
+  h.data.set("panels", '{"home":"changes"}');
+  h.tabs().syncPanel({ id: "home" }, { hidden: true }, { active: "files" }, ["files", "changes"], h.cx);
+  expect(h.actions).toEqual([["layout.select", { stack: "panel-body", child: "changes" }], ["layout.show", { id: "panel" }]]);
 });
 
 test("a reset that interrupts panel restoration records the final closed state", async () => {
@@ -66,7 +75,7 @@ test("a reset that interrupts panel restoration records the final closed state",
 
 test("closing a panel that is unavailable in this layout preserves its saved choice", async () => {
   const h = await harness();
-  h.data.set("panels", '{"s2":"prs"}');
+  h.data.set("panels", '{"s1":"files","s2":"prs"}');
   const tabs = h.tabs();
   tabs.syncPanel({ id: "s1" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
   tabs.syncPanel({ id: "s2" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
