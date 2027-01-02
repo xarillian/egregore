@@ -256,14 +256,20 @@ impl ForgejoAdapter {
         Ok(())
     }
 
-    /// Posts `body` as a repository issue comment, or updates the last triage feedback note when one exists.
+    /// Posts `body` as a repository issue comment, or updates the last triage feedback note posted by this account.
     fn upsert_feedback_note(&self, number: u64, body: &str) -> Result<()> {
         let path = format!("{}/issues/{number}/comments", self.encoded_repo());
-        let comments: Vec<ForgejoComment> = self.rest_pages(&path)?;
-        let existing = comments
-            .into_iter()
-            .rev()
-            .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
+        let mut marked: Vec<ForgejoComment> = self.rest_pages(&path)?;
+        marked.retain(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
+        let existing = if marked.is_empty() {
+            None
+        } else {
+            let own_login = self.current_user()?;
+            marked
+                .into_iter()
+                .rev()
+                .find(|comment| comment.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&own_login)))
+        };
         match existing {
             Some(comment) => self.edit_comment(comment.id, body),
             None => self.post_comment(number, body),

@@ -105,6 +105,7 @@ fn github_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedbac
     // Setup
     let server = serving(&[
         ("/graphql", GITHUB_OPEN),
+        ("/user", r#"{"login":"dev","type":"User"}"#),
         (
             "/repos/acme/app/issues/7/comments",
             r#"[{"id":11,"body":"<!-- egregore:lints abc -->","user":{"login":"github-actions[bot]"}},
@@ -217,6 +218,7 @@ impl StageStore for Stages {
 fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedback() {
     // Setup
     let server = serving(&[
+        ("/api/v1/user", r#"{"login":"dev"}"#),
         (
             "/api/v1/repos/acme/app/issues/7/comments",
             r#"[{"id":11,"body":"<!-- egregore:lints abc -->","created_at":"2026-12-13T01:00:00Z",
@@ -971,6 +973,73 @@ fn gitlab_posts_a_note_when_only_another_account_wrote_a_marked_one() {
     let written = written(&server);
     let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
     assert!(note.starts_with("POST /api/v4/projects/acme%2Fapp/issues/7/notes "), "{note}");
+}
+
+#[test]
+fn github_ignores_another_accounts_marked_comment_and_paginates_to_find_its_own() {
+    // Setup: issue 7 has only a third-party marked comment; issue 8 has 100 plain comments on page 1 and own comment on page 2.
+    let page_one: Vec<String> =
+        (1..=100).map(|id| format!(r#"{{"id":{id},"body":"plain","user":{{"login":"other"}}}}"#)).collect();
+    let page_one = format!("[{}]", page_one.join(","));
+    let server = MockHttpServer::with_handler(move |request| {
+        if request.method != "GET" {
+            return MockResponse::json(200, "{}");
+        }
+        let body = match request.path.as_str() {
+            "/user" => r#"{"login":"egregore-bot","type":"User"}"#,
+            "/repos/acme/app/issues/7/comments?per_page=100&page=1" => {
+                r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nspoofed","user":{"login":"attacker"}}]"#
+            }
+            "/repos/acme/app/issues/8/comments?per_page=100&page=1" => &page_one,
+            "/repos/acme/app/issues/8/comments?per_page=100&page=2" => {
+                r#"[{"id":105,"body":"<!-- egregore:triage-feedback -->\nold","user":{"login":"Egregore-Bot"}}]"#
+            }
+            _ => "[]",
+        };
+        MockResponse::json(200, body)
+    })
+    .expect("mock forge");
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    github
+        .mark_not_ready(&IssueId::GitHub(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("issue 7");
+    github
+        .mark_not_ready(&IssueId::GitHub(8), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("issue 8");
+
+    // Assert
+    let [_, posted, _, patched] = writes(&server).try_into().expect("four writes");
+    assert_eq!((posted.0.as_str(), posted.1.as_str()), ("POST", "/repos/acme/app/issues/7/comments"));
+    assert_eq!((patched.0.as_str(), patched.1.as_str()), ("PATCH", "/repos/acme/app/issues/comments/105"));
+}
+
+#[test]
+fn forgejo_posts_a_comment_when_only_another_account_wrote_a_marked_one() {
+    // Setup
+    let server = serving(&[
+        ("/api/v1/user", r#"{"login":"egregore-bot"}"#),
+        (
+            "/api/v1/repos/acme/app/issues/7/comments",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nspoofed","created_at":"2026-12-12T01:00:00Z",
+                 "user":{"login":"attacker"}}]"#,
+        ),
+    ]);
+    let forgejo = ForgejoAdapter::new(repo(), format!("{}/api/v1", server.base_url()), "tok");
+    let tracker = StagedForgejoTracker::new(forgejo, Arc::new(Stages::default()));
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    tracker
+        .mark_not_ready(&IssueId::Forgejo(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("sent back");
+
+    // Assert
+    let [posted] = writes(&server).try_into().expect("one write");
+    assert_eq!((posted.0.as_str(), posted.1.as_str()), ("POST", "/api/v1/repos/acme/app/issues/7/comments"));
 }
 
 #[test]

@@ -87,6 +87,8 @@ pub struct GitHubAdapter {
     backlog: String,
     /// The login `@daemon` searches for, or `None` for an App bot, which GitHub never lets anyone assign an issue to.
     daemon_login: OnceLock<Option<String>>,
+    /// The authenticated login for this token, cached once resolved.
+    own_login: OnceLock<String>,
 }
 
 impl fmt::Debug for GitHubAdapter {
@@ -146,6 +148,7 @@ impl GitHubAdapter {
             labels: LabelNames::default(),
             backlog: IssueStatus::Backlog.name().to_owned(),
             daemon_login: OnceLock::new(),
+            own_login: OnceLock::new(),
         }
     }
 
@@ -192,8 +195,17 @@ impl GitHubAdapter {
             return Ok(login.as_deref());
         }
         let actor = self.authenticated_actor()?;
+        let _cached = self.own_login.get_or_init(|| actor.login.clone());
         let login = (!actor.is_bot).then_some(actor.login);
         Ok(self.daemon_login.get_or_init(|| login).as_deref())
+    }
+
+    fn own_login(&self) -> Result<&str> {
+        if let Some(login) = self.own_login.get() {
+            return Ok(login);
+        }
+        let login = self.authenticated_actor()?.login;
+        Ok(self.own_login.get_or_init(|| login))
     }
 
     fn bearer_token(&self) -> Result<String> {
@@ -295,9 +307,18 @@ impl GitHubAdapter {
     }
 
     fn upsert_feedback_comment(&self, number: u64, body: &str) -> Result<()> {
-        let existing: Vec<RestIssueComment> =
-            self.rest_get(&format!("{}/comments?per_page=100", self.issue_path(number)))?;
-        let found_id = existing.into_iter().rev().find(|c| c.body.contains(crate::feedback::MARKER)).map(|c| c.id);
+        let mut marked: Vec<RestIssueComment> = self.rest_pages(&format!("{}/comments", self.issue_path(number)))?;
+        marked.retain(|c| c.body.contains(crate::feedback::MARKER));
+        let found_id = if marked.is_empty() {
+            None
+        } else {
+            let own_login = self.own_login()?;
+            marked
+                .into_iter()
+                .rev()
+                .find(|c| c.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(own_login)))
+                .map(|c| c.id)
+        };
 
         match found_id {
             Some(comment_id) => self.edit_comment(comment_id, body),
