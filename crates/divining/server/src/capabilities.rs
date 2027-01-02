@@ -23,7 +23,7 @@ use egregore_divining_domain::wire::{
 };
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, HeldAction, NewQuestion, NewReply, NewThread,
-    NewVerdict, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
+    NewVerdict, ReactionTarget, SpecRecord, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
@@ -478,6 +478,20 @@ impl BoardPosterServer {
         }
         Err(Error::Validation(format!("a servitor replies only on threads it started, and `{thread_id}` is not one")))
     }
+
+    /// Checks that `thread_id` belongs to `self.board_scope` when this poster is scoped to one board.
+    async fn check_board_scope(&self, thread_id: &ThreadId, action: &str) -> Result<()> {
+        let Some(expected_board) = &self.board_scope else {
+            return Ok(());
+        };
+        let actual = self.handle.thread_board_id(thread_id.clone()).await?;
+        if actual.as_ref() != Some(expected_board) {
+            return Err(Error::Validation(format!(
+                "poster capability scoped to board `{expected_board}`, cannot {action}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl dc::board_poster::Server for BoardPosterServer {
@@ -514,14 +528,7 @@ impl dc::board_poster::Server for BoardPosterServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let thread_id = read_thread_id(p.get_thread_id()?)?;
-        if let Some(expected_board) = &self.board_scope {
-            let actual = self.handle.thread_board_id(thread_id.clone()).await?;
-            if actual.as_ref() != Some(expected_board) {
-                return Err(capnp::Error::from(Error::Validation(format!(
-                    "poster capability scoped to board `{expected_board}`, cannot reply on thread `{thread_id}`"
-                ))));
-            }
-        }
+        self.check_board_scope(&thread_id, &format!("reply on thread `{thread_id}`")).await?;
         self.check_reply(&thread_id).await?;
         let parent_raw = text_str(p.get_parent_message_id()?)?;
         let author_raw = text_str(p.get_author_id()?)?;
@@ -549,6 +556,7 @@ impl dc::board_poster::Server for BoardPosterServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let thread_id = read_thread_id(p.get_thread_id()?)?;
+        self.check_board_scope(&thread_id, &format!("retag thread `{thread_id}`")).await?;
         let actor_raw = text_str(p.get_actor_id()?)?;
         let actor_id = self.pinned_agent_id.clone().unwrap_or_else(|| actor_raw.to_owned());
         let tags = read_texts(p.get_tags()?)?;
@@ -569,16 +577,11 @@ impl dc::board_poster::Server for BoardPosterServer {
         }
         let p = params.get()?;
         let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?)?)?;
-        if let Some(expected_board) = &self.board_scope {
+        if self.board_scope.is_some() {
             let tid = self.handle.attachment_thread_id(attachment_id.clone()).await?.ok_or_else(|| {
                 capnp::Error::from(Error::Validation(format!("attachment `{attachment_id}` was not found")))
             })?;
-            let actual = self.handle.thread_board_id(tid).await?;
-            if actual.as_ref() != Some(expected_board) {
-                return Err(capnp::Error::from(Error::Validation(format!(
-                    "poster capability scoped to board `{expected_board}`, cannot resolve `{attachment_id}`"
-                ))));
-            }
+            self.check_board_scope(&tid, &format!("resolve `{attachment_id}`")).await?;
         }
         let choice_raw = text_str(p.get_choice()?)?;
         let actor_raw = text_str(p.get_actor_id()?)?;
@@ -698,13 +701,17 @@ impl dc::question_desk::Server for QuestionDeskServer {
 
 struct BoardReaderServer {
     handle: StoreHandle,
-    /// The author whose threads are the only ones this reader shows, or `None` for the whole board.
+    /// The author whose threads and specs are the only ones this reader shows, or `None` for the whole board.
     only_from: Option<String>,
 }
 
 impl BoardReaderServer {
     fn shows(&self, thread: &ThreadSummary) -> bool {
         self.only_from.as_ref().is_none_or(|author| *author == thread.author_id)
+    }
+
+    fn shows_spec(&self, spec: &SpecRecord) -> bool {
+        self.only_from.as_ref().is_none_or(|author| *author == spec.author_id)
     }
 }
 
@@ -786,7 +793,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::GetSpecResults,
     ) -> capnp::Result<()> {
         let spec_id = text_str(params.get()?.get_spec_id()?)?.to_owned();
-        let spec = self.handle.get_spec(spec_id).await?;
+        let spec = self.handle.get_spec(spec_id).await?.filter(|spec| self.shows_spec(spec));
         let mut res = results.get();
         res.set_found(spec.is_some());
         if let Some(spec) = &spec {
@@ -804,7 +811,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         let repo = text_str(p.get_repo()?)?.to_owned();
         let issue = text_str(p.get_issue()?)?.to_owned();
         let episode = p.get_has_episode().then_some(p.get_episode());
-        let spec = self.handle.latest_spec(repo, issue, episode).await?;
+        let spec = self.handle.latest_spec(repo, issue, episode).await?.filter(|spec| self.shows_spec(spec));
         let mut res = results.get();
         res.set_found(spec.is_some());
         if let Some(spec) = &spec {

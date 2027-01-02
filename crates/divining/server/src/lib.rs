@@ -1023,4 +1023,141 @@ mod tests {
         assert!(agent_verdict_err.is_err());
         drop(fs::remove_dir_all(&dir));
     }
+
+    #[tokio::test]
+    async fn a_servitor_reader_sees_only_its_own_specs_through_get_spec_and_latest_spec() {
+        // Setup
+        let dir = temp_socket_dir("div-spec-scope");
+        let servitor_sock = dir.join("servitor-a.sock");
+        let aeon_sock = dir.join("aeon.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let own = handle
+            .save_spec(egregore_divining_domain::NewSpec {
+                repo: "acme/app".to_owned(),
+                issue: "#1".to_owned(),
+                episode: 1,
+                body: "# Own spec".to_owned(),
+                author_id: "servitor-a".to_owned(),
+                commit_sha: "aaa".to_owned(),
+                created_at: 10_000,
+            })
+            .await
+            .expect("own spec");
+        let other = handle
+            .save_spec(egregore_divining_domain::NewSpec {
+                repo: "other/secret".to_owned(),
+                issue: "#99".to_owned(),
+                episode: 1,
+                body: "# Secret spec".to_owned(),
+                author_id: "servitor-b".to_owned(),
+                commit_sha: "bbb".to_owned(),
+                created_at: 10_010,
+            })
+            .await
+            .expect("other spec");
+        let local = LocalSet::new();
+
+        // Execute
+        let (own_by_id, other_by_id, own_latest, other_latest, aeon_other_latest) = local
+            .run_until(async {
+                let s_srv = spawn_agent_uds_server(
+                    &servitor_sock,
+                    handle.clone(),
+                    BoardIdentity::servitor("servitor-a".to_owned()),
+                    AgentDesks::default(),
+                )
+                .expect("servitor server");
+                let a_srv = spawn_agent_uds_server(
+                    &aeon_sock,
+                    handle.clone(),
+                    BoardIdentity::aeon("aeon".to_owned()),
+                    AgentDesks::default(),
+                )
+                .expect("aeon server");
+                let (s_svc, s_task) = connect_uds::<dc::divining_service::Client>(&servitor_sock).await.expect("s");
+                let (a_svc, a_task) = connect_uds::<dc::divining_service::Client>(&aeon_sock).await.expect("a");
+                let s_reader = s_svc
+                    .board_reader_request()
+                    .send()
+                    .promise
+                    .await
+                    .expect("reader")
+                    .get()
+                    .expect("get")
+                    .get_reader()
+                    .expect("reader");
+
+                let mut own_req = s_reader.get_spec_request();
+                own_req.get().set_spec_id(&own.id);
+                let own_by_id = own_req.send().promise.await.expect("own get_spec").get().expect("g").get_found();
+
+                let mut other_req = s_reader.get_spec_request();
+                other_req.get().set_spec_id(&other.id);
+                let other_by_id = other_req.send().promise.await.expect("other get_spec").get().expect("g").get_found();
+
+                let own_latest = rpc_latest_spec(&s_svc, "acme/app", "#1", Some(1)).await.expect("own latest");
+                let other_latest = rpc_latest_spec(&s_svc, "other/secret", "#99", Some(1)).await.expect("other latest");
+                let aeon_other_latest =
+                    rpc_latest_spec(&a_svc, "other/secret", "#99", Some(1)).await.expect("aeon latest");
+
+                drop((s_reader, s_svc, a_svc));
+                s_task.abort();
+                a_task.abort();
+                drop((s_task.await, a_task.await));
+                s_srv.shutdown().await;
+                a_srv.shutdown().await;
+                (own_by_id, other_by_id, own_latest, other_latest, aeon_other_latest)
+            })
+            .await;
+
+        // Assert
+        assert!(own_by_id);
+        assert!(!other_by_id, "servitor must not read another agent's spec by id");
+        assert_eq!(own_latest.as_ref().map(|spec| spec.id.as_str()), Some(own.id.as_str()));
+        assert!(other_latest.is_none(), "servitor must not read another project's latest spec");
+        assert_eq!(aeon_other_latest.as_ref().map(|spec| spec.id.as_str()), Some(other.id.as_str()));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_board_scoped_poster_refuses_set_tags_on_another_board() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let mut on_alpha = sample_new_thread("alpha", "On alpha");
+        on_alpha.author_id = "agent-1".to_owned();
+        let on_alpha = handle.post_thread(on_alpha).await.expect("alpha thread");
+        let mut on_beta = sample_new_thread("beta", "On beta");
+        on_beta.author_id = "agent-1".to_owned();
+        let on_beta = handle.post_thread(on_beta).await.expect("beta thread");
+        let local = LocalSet::new();
+
+        // Execute
+        let (alpha_res, beta_res) = local
+            .run_until(async {
+                let poster = board_poster_client(
+                    handle.clone(),
+                    Some("agent-1".to_owned()),
+                    Some(BoardId::parse("alpha").expect("board")),
+                    VerdictPermission::Denied,
+                );
+                let mut ok_req = poster.set_tags_request();
+                ok_req.get().init_thread_id().set_value(on_alpha.summary.id.as_str());
+                ok_req.get().set_actor_id("agent-1");
+                ok_req.get().init_tags(1).set(0, "ci");
+                let alpha_res = ok_req.send().promise.await;
+
+                let mut denied_req = poster.set_tags_request();
+                denied_req.get().init_thread_id().set_value(on_beta.summary.id.as_str());
+                denied_req.get().set_actor_id("agent-1");
+                denied_req.get().init_tags(1).set(0, "ci");
+                let beta_res = denied_req.send().promise.await;
+
+                (alpha_res, beta_res)
+            })
+            .await;
+
+        // Assert
+        assert!(alpha_res.is_ok());
+        assert!(beta_res.is_err_and(|err| err.to_string().contains("scoped to board")));
+    }
 }
