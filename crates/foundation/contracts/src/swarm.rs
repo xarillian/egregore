@@ -1042,9 +1042,11 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentReadings, DaemonPollingState,
-        HARNESS_LABEL, PollingUndo, PressureSpan, StopProgress, StopRequest, TerminalActivity, TerminalInfo,
-        advance_activity, archon_in, board_name, is_blocked_status, is_busy_status, is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, ARCHON_LABEL, ActivityMark, AgentCounts, AgentLaunchSpec, AgentReadings,
+        ContextLimit, DaemonPollingState, DeclaredEnvironment, EnvironmentBundle, FINGERPRINT_LABEL, Fingerprint,
+        HARNESS_LABEL, HookProfile, LaunchRoom, PollingUndo, PressureSpan, RepoId, StopProgress, StopRequest,
+        SubagentAccess, TerminalActivity, TerminalInfo, WorkRef, advance_activity, archon_in, board_name,
+        is_blocked_status, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -1299,5 +1301,62 @@ mod tests {
 
         // Assert
         assert_eq!(counts.aeon, "t2");
+    }
+
+    #[test]
+    fn work_labels_include_work_ref_labels_and_optional_fingerprint() {
+        // Setup
+        let repo = RepoId::parse("acme/app").expect("repo id");
+        let fingerprint = Fingerprint::mint(&repo, &"#42", "Fix launch labels");
+        let spec = AgentLaunchSpec {
+            name: "herald".to_owned(),
+            title: "Fix launch labels".to_owned(),
+            heading: "#42".to_owned(),
+            repo,
+            harness: "claude".to_owned(),
+            model: "sonnet".to_owned(),
+            effort: "medium".to_owned(),
+            context_limit: ContextLimit::Default,
+            work: WorkRef {
+                kind: "issue".to_owned(),
+                key: "#42".to_owned(),
+                labels: vec![("egregore.issue".to_owned(), "#42".to_owned())],
+            },
+            worktree: PathBuf::from("/work"),
+            branch: "egregore/issue-42".to_owned(),
+            prompt: String::new(),
+            shared_target_dir: None,
+            environment: EnvironmentBundle {
+                scope_label: "acme/app".to_owned(),
+                profile_label: "implement".to_owned(),
+                repo_root: None,
+                declared: DeclaredEnvironment::default(),
+                baseline_skills: Vec::new(),
+                include_code_intelligence: false,
+                hook_profile: HookProfile::TaskBranch,
+                subagent_access: SubagentAccess::Unavailable,
+                claude_disallowed_tools: Vec::new(),
+                pi_excluded_tools: Vec::new(),
+            },
+            fingerprint: Some(fingerprint.clone()),
+            issue: Some("#42".to_owned()),
+            resume: None,
+            room: LaunchRoom::Servitor,
+        };
+        let reviewer = AgentLaunchSpec { fingerprint: None, room: LaunchRoom::Reviewer, ..spec.clone() };
+
+        // Execute
+        let with_fingerprint = spec.work_labels();
+        let without_fingerprint = reviewer.work_labels();
+
+        // Assert
+        assert_eq!(
+            with_fingerprint,
+            vec![
+                ("egregore.issue".to_owned(), "#42".to_owned()),
+                (FINGERPRINT_LABEL.to_owned(), fingerprint.to_string()),
+            ]
+        );
+        assert_eq!(without_fingerprint, vec![("egregore.issue".to_owned(), "#42".to_owned())]);
     }
 }

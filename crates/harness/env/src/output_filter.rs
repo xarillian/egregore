@@ -638,6 +638,24 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
     }
 
     #[test]
+    fn an_ascii_nextest_separator_ends_captured_test_output() {
+        // Setup
+        let input = "\
+  stdout ───
+    Checking inner v0.1.0
+------------
+    Checking after v0.1.0
+     Summary [   0.010s] 1 test run: 0 passed, 1 failed
+";
+
+        // Execute
+        let text = filtered_text(input);
+
+        // Assert
+        assert_eq!(text, input.replace("    Checking after v0.1.0\n", ""));
+    }
+
+    #[test]
     fn cargo_update_rows_that_name_a_version_stay() {
         // Setup
         let input = "    Updating crates.io index\n     Locking 2 packages to latest compatible versions\n    Updating serde v1.0.200 -> v1.0.229\n      Adding foo v0.3.0\n";
