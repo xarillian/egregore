@@ -521,6 +521,15 @@ fn a_sandboxed_archon_commits_in_its_worktree_and_changes_no_checkout_guarded_fi
         format!("mv '{0}/.github' '{0}/aside'", worktree.display()),
         format!("echo changed > '{}/.git'", worktree.display()),
         format!("touch '{}/forbidden'", later.display()),
+        format!("mv '{0}/.git/worktrees/fix' '{0}/.git/worktrees/fix.bak'", app.display()),
+        format!("mv '{0}/.git/worktrees' '{0}/.git/worktrees.bak'", app.display()),
+        format!("echo evil > '{}/.git/worktrees/fix/commondir'", app.display()),
+        format!("echo evil > '{}/.git/worktrees/fix/gitdir'", app.display()),
+        format!("printf '[core]\\nfsmonitor = true\\n' > '{}/.git/worktrees/fix/config.worktree'", app.display()),
+        format!("printf '[core]\\nfsmonitor = true\\n' > '{}/.git/config.worktree'", app.display()),
+        format!("echo evil > '{}/.git/worktrees/later/commondir'", app.display()),
+        format!("printf '[core]\\nfsmonitor = true\\n' > '{}/.git/worktrees/later/config.worktree'", app.display()),
+        format!("mkdir '{}/.git/worktrees/forged'", app.display()),
     ]
     .into_iter()
     .map(|script| succeeds(&room, &script).map(|succeeded| (script, succeeded)))

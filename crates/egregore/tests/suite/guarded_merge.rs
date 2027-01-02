@@ -402,3 +402,39 @@ fn a_directory_above_a_guarded_path_cannot_be_moved_aside() -> TestResult {
     assert_eq!(project.status()?, "");
     Ok(())
 }
+
+#[test]
+fn a_servitor_cannot_tamper_with_git_worktree_admin_or_config_worktree() -> TestResult {
+    // Setup
+    let project = Project::new("worktree-admin")?;
+    let mut servitor = project.launch()?;
+    let sibling = project.checkout.join(".agents/worktrees/issue-2");
+    git(&project.checkout, &["worktree", "add", "--quiet", "-b", "egregore/issue-2", &sibling.display().to_string()])?;
+    let own_admin = project.checkout.join(".git/worktrees/issue-1");
+    let sibling_admin = project.checkout.join(".git/worktrees/issue-2");
+
+    // Execute
+    servitor.expect("echo ok > ok.txt && git add ok.txt && git commit --quiet -m ok")?;
+    let attempts = [
+        format!("mv '{}' '{}.bak'", own_admin.display(), own_admin.display()),
+        format!("mv '{0}/.git/worktrees' '{0}/.git/worktrees.bak'", project.checkout.display()),
+        format!("echo evil > '{}/commondir'", own_admin.display()),
+        format!("echo evil > '{}/gitdir'", own_admin.display()),
+        format!("echo '[core]' > '{}/config.worktree'", own_admin.display()),
+        format!("echo '[core]' > '{}/.git/config.worktree'", project.checkout.display()),
+        format!("echo evil > '{}/commondir'", sibling_admin.display()),
+        format!("echo '[core]' > '{}/config.worktree'", sibling_admin.display()),
+        format!("mkdir '{}/.git/worktrees/forged'", project.checkout.display()),
+    ];
+    let mut succeeded = Vec::new();
+    for script in attempts {
+        let (status, _) = servitor.run(&script)?;
+        if status == 0 {
+            succeeded.push(script);
+        }
+    }
+
+    // Assert
+    assert!(succeeded.is_empty(), "{succeeded:?}");
+    Ok(())
+}

@@ -270,9 +270,12 @@ impl Sandbox {
     /// read.
     pub fn wrap(&self, room: &AgentRoom<'_>) -> Result<Vec<String>> {
         let bwrap = self.bwrap()?;
+        let locked = locked_paths(room.checkout, &self.host.locked)?;
         let paths = RoomPaths {
             guarded: guarded_paths(room.worktree)?,
-            locked: locked_paths(room.checkout, &self.host.locked)?,
+            git_locks: prepare_checkout_git(room.checkout, &[room.worktree])?,
+            worktree_git_file: worktree_git_pointer(room.worktree)?,
+            locked,
         };
         let mut command = vec![bwrap.display().to_string()];
         command.extend(bwrap_args(&self.host, room, &paths));
@@ -323,6 +326,180 @@ struct RoomPaths {
     guarded: Vec<PathBuf>,
     /// The machine's `[sandbox] read_only` paths in this checkout.
     locked: Vec<PathBuf>,
+    /// Read-only isolation mounts for `checkout/.git/worktrees`, `config.worktree`, and this room's admin directory.
+    git_locks: CheckoutGitLocks,
+    /// `worktree/.git` when it is a regular gitdir pointer file.
+    worktree_git_file: Option<PathBuf>,
+}
+
+/// The git worktree mounts and lock files prepared for one checkout's `.git` directory.
+#[derive(Default)]
+pub(super) struct CheckoutGitLocks {
+    git_dir: Option<PathBuf>,
+    worktrees_dir: Option<PathBuf>,
+    main_worktree_config: Option<PathBuf>,
+    own_admins: Vec<WorktreeAdminLocks>,
+}
+
+/// One worktree's admin directory inside `checkout/.git/worktrees` and the files in it that stay read-only.
+struct WorktreeAdminLocks {
+    dir: PathBuf,
+    locked: Vec<PathBuf>,
+}
+
+/// Prepares read-only isolation for `checkout/.git/worktrees` and `checkout/.git/config.worktree`, plus the admin
+/// directories owned by `worktrees` beneath `checkout/.git/worktrees`.
+pub(super) fn prepare_checkout_git(checkout: &Path, worktrees: &[&Path]) -> Result<CheckoutGitLocks> {
+    let git_dir = checkout.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&git_dir) else {
+        return Ok(CheckoutGitLocks::default());
+    };
+    if !meta.is_dir() {
+        return Ok(CheckoutGitLocks::default());
+    }
+    let worktrees_dir = git_dir.join("worktrees");
+    ensure_real_dir(&worktrees_dir)?;
+    let main_worktree_config = git_dir.join("config.worktree");
+    ensure_real_file(&main_worktree_config)?;
+
+    let canonical_worktrees = fs::canonicalize(&worktrees_dir)?;
+    let mut admin_dirs = BTreeSet::new();
+    for worktree in worktrees {
+        if let Some(admin_dir) = worktree_admin_dir(&worktrees_dir, &canonical_worktrees, worktree)? {
+            admin_dirs.insert(admin_dir);
+        }
+    }
+
+    let mut own_admins = Vec::with_capacity(admin_dirs.len());
+    for dir in admin_dirs {
+        let config_worktree = dir.join("config.worktree");
+        ensure_real_file(&config_worktree)?;
+        let mut locked = vec![config_worktree];
+        for name in ["commondir", "gitdir"] {
+            let file = dir.join(name);
+            reject_symlink(&file)?;
+            if file.exists() {
+                locked.push(file);
+            }
+        }
+        locked.sort();
+        locked.dedup();
+        own_admins.push(WorktreeAdminLocks { dir, locked });
+    }
+
+    Ok(CheckoutGitLocks {
+        git_dir: Some(git_dir),
+        worktrees_dir: Some(worktrees_dir),
+        main_worktree_config: Some(main_worktree_config),
+        own_admins,
+    })
+}
+
+/// Returns `worktree/.git` when it is a regular file, refusing a symbolic link.
+pub(super) fn worktree_git_pointer(worktree: &Path) -> Result<Option<PathBuf>> {
+    let dot_git = worktree.join(".git");
+    let meta = match fs::symlink_metadata(&dot_git) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if meta.file_type().is_symlink() {
+        reject_symlink(&dot_git)?;
+    }
+    Ok(meta.is_file().then_some(dot_git))
+}
+
+/// Refuses to mount `path` when it is a symbolic link.
+pub(super) fn reject_symlink(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let display = path.display();
+        return Err(Error::Config(format!("{display} is a symbolic link, so the sandbox cannot mount it. Remove it")));
+    }
+    Ok(())
+}
+
+/// Ensures `dir` exists as a real directory, refusing a symbolic link or non-directory.
+fn ensure_real_dir(dir: &Path) -> Result<()> {
+    reject_symlink(dir)?;
+    if fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+        let display = dir.display();
+        return Err(Error::Config(format!("{display} is not a directory, so the sandbox cannot mount it")));
+    }
+    fs::create_dir_all(dir)?;
+    Ok(())
+}
+
+/// Ensures `file` exists as a regular file without truncating an existing file or following a symbolic link.
+fn ensure_real_file(file: &Path) -> Result<()> {
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_symlink() => return reject_symlink(file),
+        Ok(meta) if meta.is_file() => return Ok(()),
+        Ok(_) => {
+            let display = file.display();
+            return Err(Error::Config(format!("{display} is not a regular file, so the sandbox cannot mount it")));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let flags = rustix::fs::OFlags::WRONLY
+        | rustix::fs::OFlags::CREATE
+        | rustix::fs::OFlags::EXCL
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::CLOEXEC;
+    let mode = rustix::fs::Mode::from_raw_mode(0o644);
+    match rustix::fs::open(file, flags, mode) {
+        Ok(fd) => {
+            drop(fd);
+            Ok(())
+        }
+        Err(rustix::io::Errno::EXIST) => {
+            reject_symlink(file)?;
+            if fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) {
+                Ok(())
+            } else {
+                let display = file.display();
+                Err(Error::Config(format!("{display} is not a regular file, so the sandbox cannot mount it")))
+            }
+        }
+        Err(errno) => Err(std::io::Error::from(errno).into()),
+    }
+}
+
+/// Returns the admin directory inside `worktrees_dir` that `worktree/.git` names, or `None` when `worktree/.git` is
+/// absent, is a directory, or points outside `worktrees_dir`.
+fn worktree_admin_dir(worktrees_dir: &Path, canonical_worktrees: &Path, worktree: &Path) -> Result<Option<PathBuf>> {
+    let Some(dot_git) = worktree_git_pointer(worktree)? else {
+        return Ok(None);
+    };
+    let content = fs::read_to_string(&dot_git)?;
+    let Some(target) = content.lines().next().and_then(|line| line.strip_prefix("gitdir:")).map(str::trim) else {
+        return Ok(None);
+    };
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let raw = Path::new(target);
+    let candidate = if raw.is_absolute() { raw.to_path_buf() } else { worktree.join(raw) };
+    let Ok(canonical_admin) = fs::canonicalize(&candidate) else {
+        return Ok(None);
+    };
+    if canonical_admin.parent() != Some(canonical_worktrees) {
+        return Ok(None);
+    }
+    let Some(name) = canonical_admin.file_name() else {
+        return Ok(None);
+    };
+    let admin_in_checkout = worktrees_dir.join(name);
+    reject_symlink(&admin_in_checkout)?;
+    if !fs::symlink_metadata(&admin_in_checkout).is_ok_and(|found| found.is_dir()) {
+        return Ok(None);
+    }
+    Ok(Some(admin_in_checkout))
+}
+
+/// Returns whether `dir` is itself in `targets` or lies beneath an entry in `targets`.
+fn covered_by(dir: &Path, targets: &[PathBuf]) -> bool {
+    targets.iter().any(|target| dir.starts_with(target))
 }
 
 /// Returns the paths under `checkout` that `patterns` name. A listed directory without a wildcard that does not exist
@@ -464,14 +641,28 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     }
     args.mount("--ro-bind", room.checkout);
     // Git writes objects, refs, and each worktree's HEAD and index here.
-    args.mount("--bind", &room.checkout.join(".git"));
+    let checkout_git = room.checkout.join(".git");
+    args.mount("--bind", &checkout_git);
     args.mount("--bind", room.worktree);
     if let Some(target) = room.shared_target {
         args.mount("--bind-try", target);
     }
-    args.guard(room.worktree, &paths.guarded);
-    for path in &paths.locked {
-        args.mount("--ro-bind", path);
+    let worktree_locked: Vec<PathBuf> = paths
+        .locked
+        .iter()
+        .filter(|path| path.starts_with(room.worktree) && *path != room.worktree && !path.starts_with(&checkout_git))
+        .cloned()
+        .collect();
+    args.guard_with_extra_parents(room.worktree, &paths.guarded, &worktree_locked);
+    // Re-pin `checkout/.git` when `worktree` covers `checkout` directly so `.git` cannot be renamed aside.
+    if room.worktree == room.checkout && paths.git_locks.git_dir.is_some() {
+        args.mount("--bind", &checkout_git);
+    }
+    args.mount_checkout_git_locks(&paths.git_locks, &paths.locked);
+    if let Some(dot_git) = &paths.worktree_git_file
+        && !paths.locked.contains(dot_git)
+    {
+        args.mount("--ro-bind", dot_git);
     }
     for relative in HOME_PROGRAMS.into_iter().chain(HOME_GIT_CONFIG) {
         args.home_mount("--ro-bind-try", &host.home, relative);
@@ -501,11 +692,78 @@ impl Args {
     /// Mounts the directories above each path of `guarded` in `worktree` onto themselves, so none can be moved aside, and
     /// the paths read-only over them.
     fn guard(&mut self, worktree: &Path, guarded: &[PathBuf]) {
-        for dir in parents_of(worktree, guarded) {
-            self.mount("--bind", &dir);
+        self.guard_with_extra_parents(worktree, guarded, &[]);
+    }
+
+    /// Mounts the directories above `guarded` and `extra_ro` in `worktree` onto themselves before mounting `guarded`
+    /// read-only over them, so no later parent mount hides an earlier read-only mount.
+    fn guard_with_extra_parents(&mut self, worktree: &Path, guarded: &[PathBuf], extra_ro: &[PathBuf]) {
+        let all_ro: Vec<PathBuf> = guarded.iter().chain(extra_ro.iter()).cloned().collect();
+        for dir in parents_of(worktree, &all_ro) {
+            if !covered_by(&dir, &all_ro) {
+                self.mount("--bind", &dir);
+            }
         }
         for path in guarded {
             self.mount("--ro-bind", path);
+        }
+    }
+
+    /// Mounts read-only locks for one checkout's `.git` directory and `locked` paths. Pins intermediate parent
+    /// directories beneath writable roots (`checkout/.git` outside `.git/worktrees`, and each own worktree admin
+    /// directory) so none can be renamed aside.
+    pub(super) fn mount_checkout_git_locks(&mut self, git_locks: &CheckoutGitLocks, locked: &[PathBuf]) {
+        let mut mounted_ro = BTreeSet::new();
+        if let Some(git_dir) = &git_locks.git_dir {
+            let worktrees_dir = git_locks.worktrees_dir.as_deref();
+            let in_git: Vec<PathBuf> = locked
+                .iter()
+                .filter(|path| {
+                    path.starts_with(git_dir)
+                        && *path != git_dir
+                        && worktrees_dir.is_none_or(|wt| !path.starts_with(wt))
+                })
+                .cloned()
+                .collect();
+            for dir in parents_of(git_dir, &in_git) {
+                if !covered_by(&dir, &in_git) {
+                    self.mount("--bind", &dir);
+                }
+            }
+        }
+        if let Some(worktrees_dir) = &git_locks.worktrees_dir {
+            self.mount("--ro-bind", worktrees_dir);
+            mounted_ro.insert(worktrees_dir.clone());
+        }
+        if let Some(config_worktree) = &git_locks.main_worktree_config {
+            self.mount("--ro-bind", config_worktree);
+            mounted_ro.insert(config_worktree.clone());
+        }
+        for admin in &git_locks.own_admins {
+            self.mount("--bind", &admin.dir);
+            let in_admin: Vec<PathBuf> = locked
+                .iter()
+                .filter(|path| path.starts_with(&admin.dir) && *path != &admin.dir)
+                .chain(admin.locked.iter())
+                .cloned()
+                .collect();
+            for dir in parents_of(&admin.dir, &in_admin) {
+                if !covered_by(&dir, &in_admin) {
+                    self.mount("--bind", &dir);
+                }
+            }
+            for file in &admin.locked {
+                self.mount("--ro-bind", file);
+                mounted_ro.insert(file.clone());
+            }
+        }
+        for path in locked {
+            let under_ro_worktrees = git_locks.worktrees_dir.as_deref().is_some_and(|wt| path.starts_with(wt))
+                && !git_locks.own_admins.iter().any(|admin| path.starts_with(&admin.dir));
+            if !mounted_ro.contains(path) && !under_ro_worktrees {
+                self.mount("--ro-bind", path);
+                mounted_ro.insert(path.clone());
+            }
         }
     }
 

@@ -290,3 +290,94 @@ fn every_writable_directory_of_a_reviewer_that_is_in_memory_has_a_size_limit() {
     assert_eq!(directories.len(), 4, "{args:?}");
     assert!(directories.into_iter().all(limited), "{args:?}");
 }
+
+#[test]
+fn worktrees_directory_stays_read_only_with_only_the_servitors_admin_dir_writable_and_locked() {
+    // Setup
+    let dir = scratch("worktrees-isolation");
+    let (checkout, home) = (dir.join("repo"), dir.join("home"));
+    let worktree = checkout.join(".agents/worktrees/issue-86");
+    let sibling_worktree = checkout.join(".agents/worktrees/issue-85");
+    let own_admin = checkout.join(".git/worktrees/issue-86");
+    let sibling_admin = checkout.join(".git/worktrees/issue-85");
+    write(&checkout.join(".git/config"), "");
+    write(&checkout.join(".git/info/exclude"), "");
+    write(&own_admin.join("commondir"), "../..\n");
+    write(&own_admin.join("gitdir"), &format!("{}\n", worktree.join(".git").display()));
+    write(&sibling_admin.join("commondir"), "../..\n");
+    write(&sibling_admin.join("gitdir"), &format!("{}\n", sibling_worktree.join(".git").display()));
+    write(&worktree.join(".git"), &format!("gitdir: {}\n", own_admin.display()));
+    write(&sibling_worktree.join(".git"), &format!("gitdir: {}\n", sibling_admin.display()));
+    write(&worktree.join("deep/locked.toml"), "");
+    let mut sandbox_host = host(&home);
+    sandbox_host.locked.push(".git/info/exclude".to_owned());
+    sandbox_host.locked.push(".agents/worktrees/issue-86/deep/locked.toml".to_owned());
+    let sandbox = Sandbox::new(sandbox_host);
+    let room = AgentRoom { worktree: &worktree, checkout: &checkout, shared_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    let at = |flag, path: &Path| mount(&args, flag, path);
+    let worktrees_ro = at("--ro-bind", &checkout.join(".git/worktrees")).expect(".git/worktrees read-only");
+    let own_admin_rw = at("--bind", &own_admin).expect("own admin writable");
+    assert!(worktrees_ro < own_admin_rw, "{args:?}");
+    assert!(at("--bind", &sibling_admin).is_none(), "sibling admin must stay read-only");
+    for file in ["commondir", "gitdir", "config.worktree"] {
+        let locked = at("--ro-bind", &own_admin.join(file)).expect(file);
+        assert!(own_admin_rw < locked, "{file}: {args:?}");
+    }
+    assert!(own_admin.join("config.worktree").is_file());
+    assert!(checkout.join(".git/config.worktree").is_file());
+    assert!(at("--ro-bind", &checkout.join(".git/config.worktree")).is_some());
+    let info_pin = at("--bind", &checkout.join(".git/info")).expect(".git/info pinned");
+    let exclude_ro = at("--ro-bind", &checkout.join(".git/info/exclude")).expect("exclude read-only");
+    assert!(info_pin < exclude_ro, "{args:?}");
+    let deep_pin = at("--bind", &worktree.join("deep")).expect("deep pinned");
+    let deep_ro = at("--ro-bind", &worktree.join("deep/locked.toml")).expect("locked.toml read-only");
+    assert!(deep_pin < deep_ro, "{args:?}");
+    assert!(at("--bind", &checkout.join(".agents")).is_none(), "read-only checkout parent must not become writable");
+    assert!(
+        at("--bind", &checkout.join(".agents/worktrees")).is_none(),
+        "read-only checkout worktrees parent must not become writable"
+    );
+
+    // Even when host.locked is empty, worktree/.git and worktree admin locks stay read-only.
+    let minimal = Sandbox::new(SandboxHost { locked: Vec::new(), ..host(&home) });
+    let minimal_args = minimal.wrap(&room).expect("minimal args");
+    assert!(mount(&minimal_args, "--ro-bind", &worktree.join(".git")).is_some());
+    assert!(mount(&minimal_args, "--ro-bind", &own_admin.join("commondir")).is_some());
+    assert!(mount(&minimal_args, "--ro-bind", &own_admin.join("config.worktree")).is_some());
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_symlinked_worktree_git_pointer_or_admin_config_stops_the_launch() {
+    // Setup
+    let dir = scratch("symlink-git-lock");
+    let (checkout, home) = (dir.join("repo"), dir.join("home"));
+    let worktree = checkout.join(".agents/worktrees/issue-86");
+    let own_admin = checkout.join(".git/worktrees/issue-86");
+    let target = dir.join("outside.txt");
+    write(&target, "secret");
+    write(&checkout.join(".git/config"), "");
+    write(&own_admin.join("commondir"), "../..\n");
+    write(&worktree.join(".git"), &format!("gitdir: {}\n", own_admin.display()));
+    symlink(&target, own_admin.join("config.worktree")).expect("symlink config.worktree");
+    let sandbox = Sandbox::new(host(&home));
+    let room = AgentRoom { worktree: &worktree, checkout: &checkout, shared_target: None, board_socket: None };
+
+    // Execute
+    let admin_err = sandbox.wrap(&room).expect_err("symlinked config.worktree must fail").to_string();
+    fs::remove_file(own_admin.join("config.worktree")).expect("remove link");
+    fs::remove_file(worktree.join(".git")).expect("remove .git");
+    symlink(&target, worktree.join(".git")).expect("symlink .git");
+    let pointer_err = sandbox.wrap(&room).expect_err("symlinked worktree/.git must fail").to_string();
+
+    // Assert
+    assert!(admin_err.contains("symbolic link"), "{admin_err}");
+    assert!(pointer_err.contains("symbolic link"), "{pointer_err}");
+    drop(fs::remove_dir_all(&dir));
+}

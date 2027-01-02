@@ -13,7 +13,10 @@ use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOC
 use egregore_swarm_core::NetworkPolicy;
 use serde_json::{Map, Value, json};
 
-use super::{Args, HOME_GIT_CONFIG, HOME_PROGRAMS, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
+use super::{
+    Args, HOME_GIT_CONFIG, HOME_PROGRAMS, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file,
+    prepare_checkout_git, reject_symlink,
+};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
 const HARNESS_AUTH_READ_ONLY: [&str; 9] = [
@@ -285,7 +288,7 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for path in room.read_only_paths {
         args.mount("--ro-bind-try", path);
     }
-    mount_checkouts(&mut args, host, room.checkouts)?;
+    mount_checkouts(&mut args, host, room.checkouts, room.worktrees)?;
     // Keep a worktree made after this launch read-only, since nothing mounts its guarded files.
     args.mount("--ro-bind", &folder.worktrees());
     for worktree in room.worktrees {
@@ -299,15 +302,16 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     Ok(args.0)
 }
 
-/// Mounts each of `checkouts` read-only, its `.git` writable over it, and the machine's `[sandbox] read_only` paths
-/// read-only over that.
-fn mount_checkouts(args: &mut Args, host: &SandboxHost, checkouts: &[PathBuf]) -> Result<()> {
+/// Mounts each of `checkouts` read-only, its `.git` writable over it, `.git/worktrees` read-only with only this
+/// archon's worktree admin directories writable, and the machine's `[sandbox] read_only` paths read-only over that.
+fn mount_checkouts(args: &mut Args, host: &SandboxHost, checkouts: &[PathBuf], worktrees: &[PathBuf]) -> Result<()> {
+    let worktree_refs: Vec<&Path> = worktrees.iter().map(PathBuf::as_path).collect();
     for checkout in checkouts {
+        let locked = locked_paths(checkout, &host.locked)?;
+        let git_locks = prepare_checkout_git(checkout, &worktree_refs)?;
         args.mount("--ro-bind", checkout);
         args.mount("--bind", &checkout.join(".git"));
-        for path in locked_paths(checkout, &host.locked)? {
-            args.mount("--ro-bind", &path);
-        }
+        args.mount_checkout_git_locks(&git_locks, &locked);
     }
     Ok(())
 }
@@ -315,9 +319,11 @@ fn mount_checkouts(args: &mut Args, host: &SandboxHost, checkouts: &[PathBuf]) -
 /// Mounts `worktree` writable, and its guarded paths and its pointer to its git directory read-only over it.
 fn mount_worktree(args: &mut Args, worktree: &Path) -> Result<()> {
     let guarded = guarded_paths(worktree)?;
+    let dot_git = worktree.join(".git");
+    reject_symlink(&dot_git)?;
     args.mount("--bind", worktree);
     args.guard(worktree, &guarded);
-    args.mount("--ro-bind", &worktree.join(".git"));
+    args.mount("--ro-bind", &dot_git);
     Ok(())
 }
 
