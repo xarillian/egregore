@@ -202,6 +202,37 @@ mod tests {
     }
 
     #[test]
+    fn every_target_checkout_in_review_triage_pins_the_default_branch() {
+        // Setup
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let workflow = fs::read_to_string(root.join(".github/workflows/review-triage.yml")).expect("github workflow");
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&workflow).expect("valid yaml");
+        let jobs = parsed["jobs"].as_mapping().expect("jobs mapping");
+
+        // Execute
+        let mut target_checkouts = Vec::new();
+        for (job_name, job) in jobs {
+            let Some(steps) = job["steps"].as_sequence() else { continue };
+            for step in steps {
+                if step["with"]["path"].as_str() == Some("target") {
+                    let ref_val = step["with"]["ref"].as_str().map(str::to_owned);
+                    target_checkouts.push((job_name.as_str().unwrap_or_default().to_owned(), ref_val));
+                }
+            }
+        }
+
+        // Assert
+        assert_eq!(target_checkouts.len(), 2, "{target_checkouts:?}");
+        for (job, ref_val) in target_checkouts {
+            assert_eq!(
+                ref_val.as_deref(),
+                Some("${{ github.event.repository.default_branch }}"),
+                "job `{job}` must check out target at default_branch"
+            );
+        }
+    }
+
+    #[test]
     fn a_forgejo_caller_asks_for_triage_only_through_dispatch() {
         // Setup
         let files = render_workflow_stubs(ForgeKind::Forgejo, "v1", "Triage");
