@@ -1,7 +1,7 @@
 //! Takes the sessions that agents run, so that the daemon can read when each agent last acted. Every agent's socket
 //! grants a `TranscriptDesk`, and the `start` and `secrets` hooks report to it.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use capnp::capability::Rc;
@@ -29,9 +29,21 @@ pub(crate) struct SandboxHome {
 }
 
 impl SandboxHome {
-    /// Returns where the daemon finds `path`, which an agent in the sandbox named.
-    fn locate(&self, path: &Path) -> PathBuf {
-        path.strip_prefix(&self.inside).map_or_else(|_elsewhere| path.to_path_buf(), |rest| self.on_host.join(rest))
+    /// Returns where the daemon finds `path`, which an agent in the sandbox named, refusing paths outside the agent's
+    /// sandbox home and archon folder.
+    fn locate(&self, path: &Path) -> Result<PathBuf> {
+        if let Ok(rest) = path.strip_prefix(&self.inside)
+            && !rest.as_os_str().is_empty()
+        {
+            return Ok(self.on_host.join(rest));
+        }
+        if self.on_host.parent().is_some_and(|folder| path.starts_with(folder) && path != folder) {
+            return Ok(path.to_path_buf());
+        }
+        Err(Error::Validation(format!(
+            "a transcript path for a sandboxed home must lie inside {} or its archon folder",
+            self.inside.display()
+        )))
     }
 }
 
@@ -58,7 +70,7 @@ impl TranscriptDeskServer {
         let root_session_id = if root_session_id.is_empty() { session_id } else { root_session_id };
         let mut session = checked_session(harness, session_id, root_session_id, transcript)?;
         if let Some(home) = &self.home {
-            session.transcript = home.locate(&session.transcript);
+            session.transcript = home.locate(&session.transcript)?;
         }
         self.state.report_session(&self.agent, session)
     }
@@ -92,8 +104,12 @@ fn checked_session(
             "a session ID has 1 to {MAX_ID_BYTES} letters, digits, `-`, or `_`, and does not start with `-`"
         ));
     }
-    if transcript.len() > MAX_PATH_BYTES || !Path::new(transcript).is_absolute() {
-        return refused(format!("a transcript path is absolute and has at most {MAX_PATH_BYTES} bytes"));
+    let path = Path::new(transcript);
+    let has_parent_dir = path.components().any(|component| component == Component::ParentDir);
+    if transcript.len() > MAX_PATH_BYTES || transcript.contains('\0') || !path.is_absolute() || has_parent_dir {
+        return refused(format!(
+            "a transcript path is absolute, contains no `..` or NUL byte, and has at most {MAX_PATH_BYTES} bytes"
+        ));
     }
     Ok(ReportedSession {
         harness,
@@ -154,6 +170,8 @@ mod tests {
             desk.take("cursor", "s1", "", "/t.jsonl"),
             desk.take("claude", "s1", "", "t.jsonl"),
             desk.take("claude", "s1", "", ""),
+            desk.take("claude", "s1", "", "/home/ada/../etc/passwd"),
+            desk.take("claude", "s1", "", "/home/ada/s1\0.jsonl"),
             desk.take("claude", "s1", "", &long_path(MAX_PATH_BYTES + 1)),
             desk.take("claude", "", "", "/t.jsonl"),
             desk.take("claude", "../s1", "", "/t.jsonl"),
@@ -186,6 +204,27 @@ mod tests {
         // Assert
         let expected = ["/state/archons/herald/home/.claude/s1.jsonl", "/state/archons/herald/sessions/s1.jsonl"];
         assert_eq!(transcripts, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn a_sandboxed_agent_cannot_report_a_transcript_outside_its_own_home_or_archon_folder() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let home = SandboxHome { inside: "/home/ada".into(), on_host: "/state/archons/herald/home".into() };
+        let desk = TranscriptDeskServer { state: state.clone(), agent: "herald".to_owned(), home: Some(home) };
+
+        // Execute
+        let refused = [
+            desk.take("claude", "s1", "", "/etc/passwd"),
+            desk.take("claude", "s1", "", "/state/archons/other/sessions/s1.jsonl"),
+            desk.take("claude", "s1", "", "/home/ada/../other/s1.jsonl"),
+            desk.take("claude", "s1", "", "/home/ada"),
+            desk.take("claude", "s1", "", "/state/archons/herald"),
+        ];
+
+        // Assert
+        assert!(refused.iter().all(Result::is_err), "{refused:?}");
+        assert!(state.reported_sessions().expect("sessions").is_empty());
     }
 
     #[test]
