@@ -35,15 +35,35 @@ fn credential_command(command: &Command) -> Option<&'static str> {
 /// Programs that read a token from their environment and keep it to themselves.
 const TOKEN_CONSUMERS: [&str; 4] = ["gh", "glab", "git", "egregore"];
 
+/// Git options that can inject configuration or execute an arbitrary command with the inherited environment.
+const GIT_COMMAND_OPTIONS: [&str; 7] =
+    ["--config-env", "--exec-path", "--git-dir", "--upload-pack", "--receive-pack", "--exec", "--extcmd"];
+
 /// Returns whether `assignment` prefixes `command` in the allowed form, as in `GH_TOKEN="$(egregore token)" gh ...`:
 /// the command reads the token from its environment, never runs another script, and never names the variable.
 pub(super) fn is_allowed_credential_prefix(command: &Command, assignment: &Word) -> bool {
     let name = assignment.text.trim_end_matches('=');
     // Cargo gives its environment to build scripts too, so it is no token consumer when it runs egregore.
     command.executable().is_some_and(|executable| TOKEN_CONSUMERS.contains(&executable))
+        && !git_runs_arbitrary_command(command)
         && command.nested.is_empty()
         && !command.all_words().any(|word| names_variable(&word.text, name))
         && assigned_credential_command(assignment).is_some()
+}
+
+/// Returns whether a `git` command carries an option that overrides configuration or runs an external command.
+fn git_runs_arbitrary_command(command: &Command) -> bool {
+    if command.executable() != Some("git") {
+        return false;
+    }
+    command.argv().iter().skip(1).take_while(|word| word.text != "--").any(|word| {
+        let arg = word.text.as_str();
+        let short_config = arg == "-c" || (arg.starts_with("-c") && !arg.starts_with("--"));
+        short_config
+            || GIT_COMMAND_OPTIONS
+                .iter()
+                .any(|opt| arg == *opt || arg.strip_prefix(opt).is_some_and(|rest| rest.starts_with('=')))
+    })
 }
 
 /// Returns whether `text` expands the variable `name`, as `$NAME` or `${NAME}`.
@@ -311,5 +331,30 @@ mod tests {
 
         // Assert
         assert_eq!(found, [None; 10]);
+    }
+
+    #[test]
+    fn git_config_and_exec_options_disallow_a_credential_prefix() {
+        // Setup
+        let blocked = [
+            "GH_TOKEN=\"$(egregore token)\" git -c alias.x='!env' x",
+            "GH_TOKEN=\"$(egregore token)\" git -calias.x='!env' x",
+            "GH_TOKEN=\"$(egregore token)\" git -c core.pager=env log",
+            "GH_TOKEN=\"$(egregore token)\" git --config-env=alias.x=FOO x",
+            "GH_TOKEN=\"$(egregore token)\" git --config-env alias.x=FOO x",
+            "GH_TOKEN=\"$(egregore token)\" git --exec-path=/tmp/evil x",
+            "GH_TOKEN=\"$(egregore token)\" git --git-dir=/tmp/evil status",
+            "GH_TOKEN=\"$(egregore token)\" git fetch --upload-pack=env origin",
+            "GH_TOKEN=\"$(egregore token)\" git push --receive-pack=env origin",
+        ];
+        let allowed = "GH_TOKEN=\"$(egregore token)\" git push origin main";
+
+        // Execute
+        let blocked_results = blocked.map(exposed);
+        let allowed_result = exposed(allowed);
+
+        // Assert
+        assert_eq!(blocked_results, [Some("egregore token"); 9]);
+        assert_eq!(allowed_result, None);
     }
 }

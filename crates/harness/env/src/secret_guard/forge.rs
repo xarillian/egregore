@@ -89,6 +89,15 @@ fn is_forge_command(command: &Command, project_host: Option<&str>) -> bool {
     match command.program() {
         Some("gh" | "glab") => true,
         Some("egregore") => posts_through_egregore(command),
+        Some("curl") => {
+            let has_forge_host = argv
+                .iter()
+                .skip(1)
+                .filter_map(|word| host_of(&word.text))
+                .any(|host| is_forge_host(&host, project_host));
+            let args: Vec<&str> = argv.iter().skip(1).map(|word| word.text.as_str()).collect();
+            has_forge_host || !curl_values(&args, 'K', &["--config"]).is_empty()
+        }
         Some(program) if HTTP_CLIENTS.contains(&program) => {
             argv.iter().skip(1).filter_map(|word| host_of(&word.text)).any(|host| is_forge_host(&host, project_host))
         }
@@ -108,13 +117,14 @@ fn is_forge_host(host: &str, project_host: Option<&str>) -> bool {
     FORGE_HOSTS.contains(&host) || project_host.and_then(host_of).is_some_and(|project| project == host)
 }
 
-/// Returns the lowercased host of a URL, with or without its scheme, such as `api.github.com` for
-/// `https://api.github.com/repos`.
+/// Returns the lowercased host of a URL, with or without its scheme or `--url=` prefix, such as `api.github.com` for
+/// `https://api.github.com./repos`.
 fn host_of(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or(&lower);
+    let trimmed = lower.strip_prefix("--url=").unwrap_or(&lower);
+    let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")).unwrap_or(trimmed);
     let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?.trim_end_matches('.');
     (!host.is_empty()).then(|| host.to_owned())
 }
 
@@ -160,6 +170,7 @@ fn curl_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let mut files: Vec<&str> = values.into_iter().filter_map(|value| value.strip_prefix('@')).collect();
     files.extend(option_values(args, &["--data-urlencode", "--url-query"]).into_iter().filter_map(urlencoded_file));
     files.extend(curl_values(args, 'T', &["--upload-file"]));
+    files.extend(curl_values(args, 'K', &["--config"]));
     files.extend(curl_values(args, 'F', &["--form"]).into_iter().filter_map(form_file));
     files
 }
@@ -458,5 +469,30 @@ mod tests {
         assert_eq!(mentioned("gh gist create notes.md"), ["create", "gist", "notes.md"]);
         assert_eq!(files("cat b.md | gh issue comment 1 --body-file b.md"), ["b.md"]);
         assert!(!mentioned("cat b.md | gh issue comment 1 --body-file b.md").contains(&"b.md".to_owned()));
+    }
+
+    #[test]
+    fn curl_url_flag_trailing_dot_fqdn_and_config_file_are_detected() {
+        // Setup
+        let commands = [
+            "curl --url=https://api.github.com/repos/o/r/issues",
+            "curl https://api.github.com./repos/o/r/issues",
+            "curl --url=https://api.github.com.:443/repos/o/r/issues",
+            "curl -K req.cfg",
+            "curl --config=req.cfg",
+        ];
+
+        // Execute
+        let matched = commands.map(forge);
+        let config_files = [
+            files("curl -K req.cfg"),
+            files("curl -Kreq.cfg"),
+            files("curl -sK req.cfg"),
+            files("curl --config=req.cfg"),
+        ];
+
+        // Assert
+        assert_eq!(matched, [true; 5]);
+        assert!(config_files.iter().all(|found| found == &["req.cfg"]), "{config_files:?}");
     }
 }
